@@ -1,0 +1,1339 @@
+import * as THREE from 'three';
+import { freezeStaticHierarchy } from './engine/MatrixOptimizer';
+
+export interface BuildingAnimationOptions {
+  duration?: number;
+  delay?: number;
+  onComplete?: () => void;
+}
+
+export interface RoadAnimationOptions {
+  duration?: number;
+  onComplete?: () => void;
+}
+
+export interface LandscapeAnimationOptions {
+  duration?: number;
+  onComplete?: () => void;
+}
+
+export interface FurnitureAnimationOptions {
+  duration?: number;
+  onComplete?: () => void;
+}
+
+interface SubPartSnapshot {
+  object: THREE.Object3D;
+  basePosition: THREE.Vector3;
+  baseRotation: THREE.Euler;
+  baseScale: THREE.Vector3;
+  baseVisible: boolean;
+}
+
+interface InstancedMeshSnapshot {
+  mesh: THREE.InstancedMesh;
+  originalArray: Float32Array;
+  instanceNormT: Float32Array;
+}
+
+interface ActiveBuildingAnimation {
+  type: 'building';
+  group: THREE.Group;
+  duration: number;
+  delay: number;
+  elapsed: number;
+  started: boolean;
+  onComplete?: () => void;
+  basePosition: THREE.Vector3;
+  baseRotation: THREE.Euler;
+  baseScale: THREE.Vector3;
+  width: number;
+  length: number;
+  plinthHeight: number;
+  totalHeight: number;
+  worldBaseY: number;
+  scaffolding: THREE.Group;
+  dustRing: THREE.Group;
+  clipPlane: THREE.Plane;
+  clippedMaterials: Set<THREE.Material>;
+  originalMaterials: Map<THREE.Mesh, THREE.Material | THREE.Material[]>;
+  podiumSnapshots: SubPartSnapshot[];
+  structureSnapshots: SubPartSnapshot[];
+  roofSnapshots: SubPartSnapshot[];
+  detailSnapshots: SubPartSnapshot[];
+}
+
+interface ActiveRoadAnimation {
+  type: 'road';
+  group: THREE.Group;
+  duration: number;
+  elapsed: number;
+  onComplete?: () => void;
+  basePosition: THREE.Vector3;
+  baseRotation: THREE.Euler;
+  baseScale: THREE.Vector3;
+  startPoint: THREE.Vector3;
+  endPoint: THREE.Vector3;
+  sweepDir: THREE.Vector3;
+  sweepLength: number;
+  clipPlane: THREE.Plane;
+  clippedMaterials: Set<THREE.Material>;
+  originalMaterials: Map<THREE.Mesh, THREE.Material | THREE.Material[]>;
+  instancedSnapshots: InstancedMeshSnapshot[];
+}
+
+interface ActiveLandscapeAnimation {
+  type: 'landscape';
+  group: THREE.Group;
+  duration: number;
+  elapsed: number;
+  onComplete?: () => void;
+  basePosition: THREE.Vector3;
+  baseRotation: THREE.Euler;
+  baseScale: THREE.Vector3;
+}
+
+interface ActiveFurnitureAnimation {
+  type: 'furniture';
+  group: THREE.Group;
+  targetLocalPos: THREE.Vector3;
+  duration: number;
+  elapsed: number;
+  onComplete?: () => void;
+  baseRotation: THREE.Euler;
+}
+
+type ActiveConstructionAnimation =
+  | ActiveBuildingAnimation
+  | ActiveRoadAnimation
+  | ActiveLandscapeAnimation
+  | ActiveFurnitureAnimation;
+
+// Matte Pastel Architectural Palette (DESIGN.md compliant)
+const COLOR_CRIMSON_PINK = 0xfd6e8e; // #FD6E8E — Primary corner scaffolding posts
+const COLOR_NAVY_BLUE = 0x072d59;    // #072D59 — Structural floor grid lines
+const COLOR_SEAL_BLUE = 0xdbf2fc;    // #DBF2FC — Secondary bracing & pastel dust
+const COLOR_WARM_CREAM = 0xf8fafc;   // #F8FAFC — Soft architectural maquette dust
+
+const DUST_PUFF_COUNT = 10;
+
+function clamp01(val: number): number {
+  return Math.max(0, Math.min(1, val));
+}
+
+function easeOutQuad(t: number): number {
+  const x = clamp01(t);
+  return 1 - (1 - x) * (1 - x);
+}
+
+function easeOutCubic(t: number): number {
+  const x = clamp01(t);
+  return 1 - Math.pow(1 - x, 3);
+}
+
+function easeInOutCubic(t: number): number {
+  const x = clamp01(t);
+  return x < 0.5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+}
+
+/**
+ * Smooth backOut curve with controlled architectural overshoot.
+ */
+function easeOutBack(t: number, overshoot: number = 1.45): number {
+  const x = clamp01(t);
+  const c1 = overshoot;
+  const c3 = c1 + 1;
+  return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
+}
+
+/**
+ * Light organic elasticOut curve (0.0 -> ~1.08 -> 1.0) for trees & landscape props.
+ */
+function easeOutElasticLight(t: number): number {
+  const x = clamp01(t);
+  if (x === 0 || x === 1) return x;
+  return Math.pow(2, -9 * x) * Math.sin((x * 1.25 - 0.15) * (2 * Math.PI)) * -0.35 + easeOutCubic(x);
+}
+
+/**
+ * Centralized 3D Architectural Construction Animator (60-144 FPS Safe).
+ * Orchestrates 4-phase building construction with CAD wireframe scaffolding & pastel ground dust,
+ * forward road ribbon clipping sweeps, organic landscape tree growth, and opaque first-person furniture drops.
+ */
+export class ConstructionAnimator {
+  private activeAnimations: Map<THREE.Group, ActiveConstructionAnimation> = new Map();
+  private scaffoldingPool: THREE.Group[] = [];
+  private dustRingPool: THREE.Group[] = [];
+  private sharedDustGeometry: THREE.BufferGeometry | null = null;
+  private sharedCornerGeometry: THREE.BufferGeometry | null = null;
+  private sharedGridGeometry: THREE.BufferGeometry | null = null;
+
+  private readonly tempMat4 = new THREE.Matrix4();
+  private readonly tempPos = new THREE.Vector3();
+  private readonly tempQuat = new THREE.Quaternion();
+  private readonly tempScale = new THREE.Vector3();
+  private readonly tempBox = new THREE.Box3();
+
+  /**
+   * Returns number of currently active construction animations.
+   */
+  public get activeCount(): number {
+    return this.activeAnimations.size;
+  }
+
+  /**
+   * Checks whether a 3D group currently has an active construction animation.
+   */
+  public isAnimating(group: THREE.Group | undefined | null): boolean {
+    if (!group) return false;
+    return this.activeAnimations.has(group);
+  }
+
+  /**
+   * Returns true if an animation is registered for the given group AND has begun stepping via update(dt).
+   */
+  public isActivelyStepping(group: THREE.Object3D | undefined | null): boolean {
+    if (!group) return false;
+    const anim = this.activeAnimations.get(group as THREE.Group);
+    if (!anim) return false;
+    if (anim.type === 'building') {
+      return anim.started || anim.elapsed > -anim.delay;
+    }
+    return anim.elapsed > 0;
+  }
+
+  /**
+   * Returns normalized progress [0..1] for an active animation, or null if not animating.
+   */
+  public getProgress(group: THREE.Group | undefined | null): number | null {
+    if (!group) return null;
+    const anim = this.activeAnimations.get(group);
+    if (!anim) return null;
+    if (anim.elapsed <= 0) return 0;
+    return clamp01(anim.elapsed / anim.duration);
+  }
+
+  /**
+   * Returns current pool sizes for unit testing & telemetry.
+   */
+  public getPoolCounts(): { scaffolding: number; dustRings: number } {
+    return {
+      scaffolding: this.scaffoldingPool.length,
+      dustRings: this.dustRingPool.length,
+    };
+  }
+
+  /**
+   * Alias for pool sizes inspection in unit tests.
+   */
+  public getPoolSizes(): { scaffoldingPoolSize: number; dustPoolSize: number } {
+    return {
+      scaffoldingPoolSize: this.scaffoldingPool.length,
+      dustPoolSize: this.dustRingPool.length,
+    };
+  }
+
+  /**
+   * 1a. 4-Phase Building Construction Choreography (default 1.10s):
+   * - Phase 1 (0.00 - 0.25): Foundation & Plinth Rise + Pastel Ground Dust Ring
+   * - Phase 2 (0.15 - 0.78): Vertical Structure Growth (THREE.Plane downward clip) + CAD Scaffolding Wireframe
+   * - Phase 3 (0.65 - 0.96): Roof & Canopy Drop-Lock (+1.5m drop with backOut overshoot)
+   * - Phase 4 (0.80 - 1.00): Tectonic Detail Pop (windows, louvers, balconies, lot vegetation) & Scaffolding Fade
+   */
+  public animateBuildingConstruction(
+    buildingGroup: THREE.Group,
+    options?: BuildingAnimationOptions
+  ): void {
+    if (!buildingGroup) return;
+
+    // Cancel any existing animation on this group first so snapshots are clean
+    if (this.activeAnimations.has(buildingGroup)) {
+      this.cancelAnimation(buildingGroup);
+    }
+
+    const duration = Math.max(0.05, options?.duration ?? 1.10);
+    const delay = Math.max(0, options?.delay ?? 0);
+
+    const basePosition = buildingGroup.position.clone();
+    const baseRotation = buildingGroup.rotation.clone();
+    const baseScale = new THREE.Vector3(1, 1, 1);
+
+    // Extract or compute building dimensions
+    const dims = buildingGroup.userData?.constructionDimensions;
+    let width = dims?.width ?? 10;
+    let length = dims?.length ?? 10;
+    let plinthHeight = dims?.plinthHeight ?? 0.35;
+    let totalHeight = dims?.totalHeight ?? 7.5;
+
+    if (!dims) {
+      this.tempBox.setFromObject(buildingGroup);
+      if (!this.tempBox.isEmpty()) {
+        const sizeX = this.tempBox.max.x - this.tempBox.min.x;
+        const sizeY = this.tempBox.max.y - this.tempBox.min.y;
+        const sizeZ = this.tempBox.max.z - this.tempBox.min.z;
+        if (sizeX > 0.5 && sizeX < 200) width = sizeX;
+        if (sizeZ > 0.5 && sizeZ < 200) length = sizeZ;
+        if (sizeY > 0.5 && sizeY < 300) totalHeight = sizeY;
+      }
+    }
+
+    buildingGroup.updateMatrixWorld(true);
+    const worldPos = new THREE.Vector3();
+    buildingGroup.getWorldPosition(worldPos);
+    const worldBaseY = worldPos.y;
+
+    // Collect 4-phase sub-part targets
+    const podiumSnapshots: SubPartSnapshot[] = [];
+    const structureSnapshots: SubPartSnapshot[] = [];
+    const roofSnapshots: SubPartSnapshot[] = [];
+    const detailSnapshots: SubPartSnapshot[] = [];
+
+    const subPartGroups = buildingGroup.userData?.subPartGroups as Record<string, THREE.Group> | undefined;
+    const extShell = (buildingGroup.getObjectByName('ExteriorShell') || buildingGroup.userData?.exteriorShell) as THREE.Group | undefined;
+    const lotContext = (buildingGroup.getObjectByName('LotGroundContextGroup') || buildingGroup.userData?.lotGroundContext) as THREE.Group | undefined;
+    const detailProps = (buildingGroup.getObjectByName('DetailPropsGroup') || buildingGroup.userData?.detailPropsGroup) as THREE.Group | undefined;
+
+    if (subPartGroups) {
+      if (subPartGroups.podium_base) {
+        podiumSnapshots.push(this.captureSnapshot(subPartGroups.podium_base));
+      }
+      if (subPartGroups.main_tower) {
+        structureSnapshots.push(this.captureSnapshot(subPartGroups.main_tower));
+      }
+      if (subPartGroups.side_wing) {
+        structureSnapshots.push(this.captureSnapshot(subPartGroups.side_wing));
+      }
+      if (subPartGroups.roof_crown) {
+        roofSnapshots.push(this.captureSnapshot(subPartGroups.roof_crown));
+      }
+    } else if (extShell) {
+      for (const child of extShell.children) {
+        const pt = child.userData?.partType || child.name;
+        if (pt === 'podium_base' || pt === 'SubPart_podium_base' || child.userData?.isFoundationSkirt) {
+          podiumSnapshots.push(this.captureSnapshot(child));
+        } else if (pt === 'roof_crown' || pt === 'SubPart_roof_crown' || pt === 'RoofGroup') {
+          roofSnapshots.push(this.captureSnapshot(child));
+        } else {
+          structureSnapshots.push(this.captureSnapshot(child));
+        }
+      }
+    } else {
+      // Fallback for generic/mock THREE.Group in unit tests without ExteriorShell
+      for (const child of buildingGroup.children) {
+        if (child.userData?.isConstructionEffect) continue;
+        const name = child.name.toLowerCase();
+        const pt = child.userData?.partType;
+        if (pt === 'podium_base' || name.includes('plinth') || name.includes('podium') || name.includes('foundation')) {
+          podiumSnapshots.push(this.captureSnapshot(child));
+        } else if (pt === 'roof_crown' || name.includes('roof')) {
+          roofSnapshots.push(this.captureSnapshot(child));
+        } else if (name.includes('detail') || name.includes('window') || name.includes('prop')) {
+          detailSnapshots.push(this.captureSnapshot(child));
+        } else {
+          structureSnapshots.push(this.captureSnapshot(child));
+        }
+      }
+    }
+
+    if (lotContext) {
+      podiumSnapshots.push(this.captureSnapshot(lotContext));
+    }
+    if (detailProps) {
+      detailSnapshots.push(this.captureSnapshot(detailProps));
+    }
+
+    // Acquire pooled CAD Scaffolding Cage and Ground Dust Ring
+    const scaffolding = this.acquireScaffolding();
+    scaffolding.position.set(0, 0, 0);
+    scaffolding.scale.set(width + 0.5, 0.01, length + 0.5);
+    scaffolding.visible = true;
+    scaffolding.matrixAutoUpdate = true;
+    buildingGroup.add(scaffolding);
+
+    const dustRing = this.acquireDustRing();
+    dustRing.position.set(0, 0.05, 0);
+    dustRing.scale.set(1, 1, 1);
+    dustRing.visible = true;
+    dustRing.matrixAutoUpdate = true;
+    this.positionDustRingPuffs(dustRing, width, length, 0);
+    buildingGroup.add(dustRing);
+
+    // Ensure matrixAutoUpdate = true on group and animated children while in ConstructionAnimator queue
+    buildingGroup.matrixAutoUpdate = true;
+    if (extShell) extShell.matrixAutoUpdate = true;
+    for (const snap of podiumSnapshots) snap.object.matrixAutoUpdate = true;
+    for (const snap of structureSnapshots) snap.object.matrixAutoUpdate = true;
+    for (const snap of roofSnapshots) snap.object.matrixAutoUpdate = true;
+    for (const snap of detailSnapshots) snap.object.matrixAutoUpdate = true;
+    if (!extShell) {
+      buildingGroup.traverse((child) => {
+        child.matrixAutoUpdate = true;
+      });
+    }
+
+    const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), worldBaseY + totalHeight + 5);
+    const clippedMaterials = new Set<THREE.Material>();
+    const originalMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+
+    const anim: ActiveBuildingAnimation = {
+      type: 'building',
+      group: buildingGroup,
+      duration,
+      delay,
+      elapsed: -delay,
+      started: false,
+      onComplete: options?.onComplete,
+      basePosition,
+      baseRotation,
+      baseScale,
+      width,
+      length,
+      plinthHeight,
+      totalHeight,
+      worldBaseY,
+      scaffolding,
+      dustRing,
+      clipPlane,
+      clippedMaterials,
+      originalMaterials,
+      podiumSnapshots,
+      structureSnapshots,
+      roofSnapshots,
+      detailSnapshots,
+    };
+
+    this.activeAnimations.set(buildingGroup, anim);
+  }
+
+  /**
+   * 1b. Road & Bridge Ribbon Forward Sweep Animation (default 0.60s):
+   * - Forward clipping plane sweep from road start to end
+   * - Subtle vertical spring rise (y: -0.15m -> 0m)
+   * - Sequential pop-in of instanced sidewalk trees & streetlights from start to end
+   */
+  public animateRoadConstruction(
+    roadMeshGroup: THREE.Group,
+    options?: RoadAnimationOptions
+  ): void {
+    if (!roadMeshGroup) return;
+
+    if (this.activeAnimations.has(roadMeshGroup)) {
+      this.cancelAnimation(roadMeshGroup);
+    }
+
+    const duration = Math.max(0.05, options?.duration ?? 0.60);
+    const basePosition = roadMeshGroup.position.clone();
+    const baseRotation = roadMeshGroup.rotation.clone();
+    const baseScale = new THREE.Vector3(1, 1, 1);
+
+    let startPoint = (roadMeshGroup.userData?.startPoint as THREE.Vector3 | undefined)?.clone();
+    let endPoint = (roadMeshGroup.userData?.endPoint as THREE.Vector3 | undefined)?.clone();
+
+    if (!startPoint || !endPoint) {
+      this.tempBox.setFromObject(roadMeshGroup);
+      if (!this.tempBox.isEmpty()) {
+        startPoint = new THREE.Vector3(this.tempBox.min.x, 0, this.tempBox.min.z);
+        endPoint = new THREE.Vector3(this.tempBox.max.x, 0, this.tempBox.max.z);
+      } else {
+        startPoint = new THREE.Vector3(-10, 0, 0);
+        endPoint = new THREE.Vector3(10, 0, 0);
+      }
+    }
+
+    const delta = endPoint.clone().sub(startPoint);
+    const sweepLength = Math.max(1.0, delta.length());
+    const sweepDir = delta.lengthSq() > 1e-4 ? delta.normalize() : new THREE.Vector3(1, 0, 0);
+
+    // Plane keeps points where (-sweepDir) . P + constant >= 0  <=>  (P - startPoint) . sweepDir <= sweepDist
+    const clipPlane = new THREE.Plane(
+      sweepDir.clone().negate(),
+      startPoint.dot(sweepDir) + sweepLength + 10
+    );
+    const clippedMaterials = new Set<THREE.Material>();
+    const originalMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
+
+    // Snapshot any InstancedMesh props (trees, lamps, benches, bollards) for sequential pop-in
+    const instancedSnapshots: InstancedMeshSnapshot[] = [];
+    roadMeshGroup.traverse((child) => {
+      if ((child as THREE.InstancedMesh).isInstancedMesh) {
+        const inst = child as THREE.InstancedMesh;
+        const count = inst.count;
+        if (count > 0 && inst.instanceMatrix?.array) {
+          const originalArray = new Float32Array(inst.instanceMatrix.array);
+          const instanceNormT = new Float32Array(count);
+          for (let i = 0; i < count; i++) {
+            inst.getMatrixAt(i, this.tempMat4);
+            this.tempPos.setFromMatrixPosition(this.tempMat4);
+            const proj = this.tempPos.clone().sub(startPoint!).dot(sweepDir);
+            instanceNormT[i] = clamp01(proj / sweepLength);
+          }
+          instancedSnapshots.push({
+            mesh: inst,
+            originalArray,
+            instanceNormT,
+          });
+        }
+      }
+    });
+
+    roadMeshGroup.matrixAutoUpdate = true;
+
+    this.activeAnimations.set(roadMeshGroup, {
+      type: 'road',
+      group: roadMeshGroup,
+      duration,
+      elapsed: 0,
+      onComplete: options?.onComplete,
+      basePosition,
+      baseRotation,
+      baseScale,
+      startPoint,
+      endPoint,
+      sweepDir,
+      sweepLength,
+      clipPlane,
+      clippedMaterials,
+      originalMaterials,
+      instancedSnapshots,
+    });
+  }
+
+  /**
+   * 1c. Organic Tree & Landscape Placement Animation (default 0.48s):
+   * - Light elasticOut scale (0.0 -> 1.08 -> 1.0)
+   * - Subtle rotation.y twist (baseRotY + 0.15 rad -> baseRotY)
+   */
+  public animateLandscapePlacement(
+    propGroup: THREE.Group,
+    options?: LandscapeAnimationOptions
+  ): void {
+    if (!propGroup) return;
+
+    if (this.activeAnimations.has(propGroup)) {
+      this.cancelAnimation(propGroup);
+    }
+
+    const duration = Math.max(0.05, options?.duration ?? 0.48);
+    const basePosition = propGroup.position.clone();
+    const baseRotation = propGroup.rotation.clone();
+    const baseScale = new THREE.Vector3(1, 1, 1);
+
+    propGroup.matrixAutoUpdate = true;
+    propGroup.scale.set(0.001, 0.001, 0.001);
+    propGroup.rotation.y = baseRotation.y + 0.15;
+    propGroup.updateMatrix();
+    propGroup.updateMatrixWorld(true);
+
+    this.activeAnimations.set(propGroup, {
+      type: 'landscape',
+      group: propGroup,
+      duration,
+      elapsed: 0,
+      onComplete: options?.onComplete,
+      basePosition,
+      baseRotation,
+      baseScale,
+    });
+  }
+
+  /**
+   * 1d. First-Person Furniture Drop Animation (default 0.35s):
+   * - Drops from targetY + 0.22m to targetY with crisp settle curve
+   * - Enforces 100% opaque materials (transparent = false, opacity = 1.0) from millisecond 0
+   */
+  public animateFurnitureDrop(
+    furnitureGroup: THREE.Group,
+    targetLocalPos: THREE.Vector3,
+    options?: FurnitureAnimationOptions
+  ): void {
+    if (!furnitureGroup || !targetLocalPos) return;
+
+    if (this.activeAnimations.has(furnitureGroup)) {
+      this.cancelAnimation(furnitureGroup);
+    }
+
+    const duration = Math.max(0.05, options?.duration ?? 0.35);
+    const targetClone = targetLocalPos.clone();
+    const baseRotation = furnitureGroup.rotation.clone();
+
+    furnitureGroup.visible = true;
+    furnitureGroup.matrixAutoUpdate = true;
+    furnitureGroup.position.set(targetClone.x, targetClone.y + 0.22, targetClone.z);
+    this.enforceOpaqueFurnitureMaterials(furnitureGroup, true);
+    furnitureGroup.updateMatrix();
+    furnitureGroup.updateMatrixWorld(true);
+
+    this.activeAnimations.set(furnitureGroup, {
+      type: 'furniture',
+      group: furnitureGroup,
+      targetLocalPos: targetClone,
+      duration,
+      elapsed: 0,
+      onComplete: options?.onComplete,
+      baseRotation,
+    });
+  }
+
+  /**
+   * Advances all active construction animations by dt seconds.
+   */
+  public update(dt: number): void {
+    if (this.activeAnimations.size === 0) return;
+    const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    if (safeDt <= 0) return;
+
+    const completed: ActiveConstructionAnimation[] = [];
+
+    for (const anim of this.activeAnimations.values()) {
+      // If group was removed from parent/scene externally, cancel cleanly
+      if (!anim.group) {
+        completed.push(anim);
+        continue;
+      }
+
+      anim.elapsed += safeDt;
+
+      if (anim.type === 'building') {
+        this.stepBuildingAnimation(anim);
+        if (anim.elapsed >= anim.duration) {
+          completed.push(anim);
+        }
+      } else if (anim.type === 'road') {
+        this.stepRoadAnimation(anim);
+        if (anim.elapsed >= anim.duration) {
+          completed.push(anim);
+        }
+      } else if (anim.type === 'landscape') {
+        this.stepLandscapeAnimation(anim);
+        if (anim.elapsed >= anim.duration) {
+          completed.push(anim);
+        }
+      } else if (anim.type === 'furniture') {
+        this.stepFurnitureAnimation(anim);
+        if (anim.elapsed >= anim.duration) {
+          completed.push(anim);
+        }
+      }
+    }
+
+    for (const anim of completed) {
+      this.finalizeAnimation(anim, true);
+    }
+  }
+
+  /**
+   * Cancels an active animation on a group and restores its exact final state and pools.
+   */
+  public cancelAnimation(group: THREE.Group | undefined | null): void {
+    if (!group) return;
+    const anim = this.activeAnimations.get(group);
+    if (!anim) return;
+    this.finalizeAnimation(anim, false);
+  }
+
+  /**
+   * Cancels and finalizes all active animations, returning all temporary objects to pools.
+   */
+  public clear(): void {
+    const all = Array.from(this.activeAnimations.values());
+    for (const anim of all) {
+      this.finalizeAnimation(anim, false);
+    }
+    this.activeAnimations.clear();
+  }
+
+  private stepBuildingAnimation(anim: ActiveBuildingAnimation): void {
+    const { group } = anim;
+
+    // Ensure group and animated children have matrixAutoUpdate = true while running
+    group.matrixAutoUpdate = true;
+    group.traverse((child) => {
+      if (!child.userData?.isFurniture) {
+        child.matrixAutoUpdate = true;
+      }
+    });
+
+    // If still waiting on domino stagger delay, hold initial foundation prep state
+    if (anim.elapsed < 0) {
+      group.scale.set(1, 0.001, 1);
+      anim.scaffolding.visible = false;
+      anim.dustRing.visible = false;
+      group.updateMatrix();
+      group.updateMatrixWorld(true);
+      return;
+    }
+
+    const progress = clamp01(anim.elapsed / anim.duration);
+
+    // Register clipping planes on structural materials on first active step
+    if (!anim.started) {
+      anim.started = true;
+      this.bindBuildingClippingPlanes(anim);
+    }
+
+    // Overall group scale remains (1, 1, 1) while sub-parts and clipping planes choreograph the 4 phases.
+    // If no sub-parts exist (e.g. a single-mesh group), modulate group scale subtly so progress is visible.
+    const hasSubParts =
+      anim.podiumSnapshots.length > 0 ||
+      anim.structureSnapshots.length > 0 ||
+      anim.roofSnapshots.length > 0 ||
+      anim.detailSnapshots.length > 0;
+
+    if (!hasSubParts) {
+      const s = Math.max(0.01, easeOutBack(progress, 1.15));
+      group.scale.set(1, s, 1);
+    } else {
+      group.scale.set(1, 1, 1);
+    }
+
+    // -------------------------------------------------------------------------
+    // PHASE 1 (Progress 0.00 - 0.25): Foundation & Plinth Rise + Ground Dust Ring
+    // -------------------------------------------------------------------------
+    if (progress <= 0.28) {
+      const t1 = clamp01(progress / 0.25);
+      const ease1 = easeOutCubic(t1);
+      anim.dustRing.visible = true;
+      this.positionDustRingPuffs(anim.dustRing, anim.width, anim.length, t1);
+
+      for (const snap of anim.podiumSnapshots) {
+        snap.object.visible = true;
+        snap.object.position.set(
+          snap.basePosition.x,
+          snap.basePosition.y - (1 - ease1) * 0.55,
+          snap.basePosition.z
+        );
+        snap.object.scale.set(
+          snap.baseScale.x,
+          snap.baseScale.y * Math.max(0.05, ease1),
+          snap.baseScale.z
+        );
+      }
+    } else {
+      anim.dustRing.visible = false;
+      for (const snap of anim.podiumSnapshots) {
+        snap.object.visible = snap.baseVisible;
+        snap.object.position.copy(snap.basePosition);
+        snap.object.scale.copy(snap.baseScale);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // PHASE 2 (Progress 0.15 - 0.78): Vertical Structure Growth & CAD Scaffolding
+    // -------------------------------------------------------------------------
+    const t2 = clamp01((progress - 0.15) / (0.78 - 0.15));
+    const ease2 = easeInOutCubic(t2);
+    const currentWorldY =
+      anim.worldBaseY +
+      (progress < 0.15
+        ? anim.plinthHeight * clamp01(progress / 0.15)
+        : anim.plinthHeight + ease2 * (anim.totalHeight + 1.2));
+
+    anim.clipPlane.normal.set(0, -1, 0);
+    anim.clipPlane.constant = currentWorldY;
+
+    for (const snap of anim.structureSnapshots) {
+      snap.object.visible = progress >= 0.10 ? snap.baseVisible : false;
+      snap.object.position.copy(snap.basePosition);
+      snap.object.scale.copy(snap.baseScale);
+    }
+
+    // CAD Scaffolding growth & Phase 4 fade-out
+    if (progress >= 0.05 && progress < 0.99) {
+      anim.scaffolding.visible = true;
+      const scafGrow = clamp01((progress - 0.05) / 0.68);
+      const scafH = Math.max(0.1, easeOutCubic(scafGrow) * (anim.totalHeight + 0.4));
+      anim.scaffolding.scale.set(anim.width + 0.55, scafH, anim.length + 0.55);
+
+      const fadeAlpha = progress >= 0.80 ? 1.0 - clamp01((progress - 0.80) / 0.20) : 1.0;
+      this.setScaffoldingOpacity(anim.scaffolding, fadeAlpha);
+    } else {
+      anim.scaffolding.visible = false;
+    }
+
+    // -------------------------------------------------------------------------
+    // PHASE 3 (Progress 0.65 - 0.96): Roof & Canopy Drop-Lock (+1.5m backOut)
+    // -------------------------------------------------------------------------
+    for (const snap of anim.roofSnapshots) {
+      if (progress < 0.65) {
+        snap.object.visible = false;
+        snap.object.position.set(
+          snap.basePosition.x,
+          snap.basePosition.y + 1.5,
+          snap.basePosition.z
+        );
+      } else {
+        snap.object.visible = snap.baseVisible;
+        const t3 = clamp01((progress - 0.65) / (0.96 - 0.65));
+        const dropProgress = easeOutBack(t3, 1.55);
+        snap.object.position.set(
+          snap.basePosition.x,
+          snap.basePosition.y + 1.5 * (1.0 - dropProgress),
+          snap.basePosition.z
+        );
+        snap.object.scale.copy(snap.baseScale);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // PHASE 4 (Progress 0.80 - 1.00): Tectonic Detail Pop (Windows, Balconies, Lot)
+    // -------------------------------------------------------------------------
+    for (const snap of anim.detailSnapshots) {
+      if (progress < 0.80) {
+        snap.object.visible = false;
+        snap.object.scale.set(0.001, 0.001, 0.001);
+      } else {
+        snap.object.visible = snap.baseVisible;
+        const t4 = clamp01((progress - 0.80) / 0.20);
+        const popScale = Math.max(0.001, easeOutBack(t4, 1.4));
+        snap.object.scale.set(
+          snap.baseScale.x * popScale,
+          snap.baseScale.y * popScale,
+          snap.baseScale.z * popScale
+        );
+      }
+    }
+
+    group.updateMatrix();
+    group.updateMatrixWorld(true);
+  }
+
+  private stepRoadAnimation(anim: ActiveRoadAnimation): void {
+    const { group } = anim;
+    const progress = clamp01(anim.elapsed / anim.duration);
+
+    group.matrixAutoUpdate = true;
+    group.traverse((child) => {
+      child.matrixAutoUpdate = true;
+    });
+
+    if (anim.clippedMaterials.size === 0) {
+      this.bindRoadClippingPlanes(anim);
+    }
+
+    // 1. Forward clipping plane sweep from startPoint to endPoint
+    const sweepDist = easeOutCubic(progress) * (anim.sweepLength + 3.0);
+    anim.clipPlane.normal.copy(anim.sweepDir).negate();
+    anim.clipPlane.constant = anim.startPoint.dot(anim.sweepDir) + sweepDist;
+
+    // 2. Subtle vertical spring rise (-0.15m -> 0m)
+    const riseProgress = easeOutBack(progress, 1.25);
+    group.position.set(
+      anim.basePosition.x,
+      anim.basePosition.y - 0.15 * (1.0 - riseProgress),
+      anim.basePosition.z
+    );
+
+    // 3. Sequential pop-in of sidewalk trees & streetlights from start to end
+    for (const instSnap of anim.instancedSnapshots) {
+      const { mesh, originalArray, instanceNormT } = instSnap;
+      const count = mesh.count;
+      for (let i = 0; i < count; i++) {
+        const tStart = instanceNormT[i] * 0.65;
+        const localT = clamp01((progress - tStart) / 0.35);
+        const s = localT <= 0 ? 0.0001 : Math.max(0.0001, easeOutBack(localT, 1.35));
+
+        this.tempMat4.fromArray(originalArray, i * 16);
+        this.tempMat4.decompose(this.tempPos, this.tempQuat, this.tempScale);
+        this.tempScale.multiplyScalar(s);
+        this.tempMat4.compose(this.tempPos, this.tempQuat, this.tempScale);
+        mesh.setMatrixAt(i, this.tempMat4);
+      }
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+
+    group.updateMatrix();
+    group.updateMatrixWorld(true);
+  }
+
+  private stepLandscapeAnimation(anim: ActiveLandscapeAnimation): void {
+    const { group } = anim;
+    const progress = clamp01(anim.elapsed / anim.duration);
+
+    group.matrixAutoUpdate = true;
+
+    const elasticScale = Math.max(0.001, easeOutElasticLight(progress));
+    group.scale.set(
+      anim.baseScale.x * elasticScale,
+      anim.baseScale.y * elasticScale,
+      anim.baseScale.z * elasticScale
+    );
+
+    const rotOffset = 0.15 * (1.0 - easeOutCubic(progress));
+    group.rotation.set(
+      anim.baseRotation.x,
+      anim.baseRotation.y + rotOffset,
+      anim.baseRotation.z
+    );
+
+    group.updateMatrix();
+    group.updateMatrixWorld(true);
+  }
+
+  private stepFurnitureAnimation(anim: ActiveFurnitureAnimation): void {
+    const { group, targetLocalPos } = anim;
+    const progress = clamp01(anim.elapsed / anim.duration);
+
+    group.visible = true;
+    group.matrixAutoUpdate = true;
+    this.enforceOpaqueFurnitureMaterials(group, true);
+
+    // Crisp settle drop from targetY + 0.22m to targetY
+    const settleT = easeOutBack(progress, 1.15);
+    const currentY = targetLocalPos.y + 0.22 * (1.0 - settleT);
+    group.position.set(targetLocalPos.x, currentY, targetLocalPos.z);
+
+    group.updateMatrix();
+    group.updateMatrixWorld(true);
+    if (group.parent) {
+      group.parent.updateMatrixWorld(true);
+    }
+  }
+
+  private finalizeAnimation(anim: ActiveConstructionAnimation, invokeCallback: boolean): void {
+    this.activeAnimations.delete(anim.group);
+    const { group } = anim;
+    if (!group) return;
+
+    if (anim.type === 'building') {
+      // Restore group transform
+      group.position.copy(anim.basePosition);
+      group.rotation.copy(anim.baseRotation);
+      group.scale.set(1, 1, 1);
+
+      // Restore all sub-part snapshots
+      const allSnapshots = [
+        ...anim.podiumSnapshots,
+        ...anim.structureSnapshots,
+        ...anim.roofSnapshots,
+        ...anim.detailSnapshots,
+      ];
+      for (const snap of allSnapshots) {
+        snap.object.position.copy(snap.basePosition);
+        snap.object.rotation.copy(snap.baseRotation);
+        snap.object.scale.set(1, 1, 1);
+        snap.object.visible = snap.baseVisible;
+      }
+
+      // Restore original shared materials and dispose temporary per-mesh clipped material clones
+      for (const [mesh, origMat] of anim.originalMaterials.entries()) {
+        mesh.material = origMat;
+      }
+      anim.originalMaterials.clear();
+
+      for (const mat of anim.clippedMaterials) {
+        mat.clippingPlanes = null;
+        mat.needsUpdate = true;
+        mat.dispose();
+      }
+      anim.clippedMaterials.clear();
+      this.clearHierarchyClippingPlanes(group);
+
+      // Detach and return scaffolding & dust ring to object pools
+      if (anim.scaffolding.parent) {
+        anim.scaffolding.parent.remove(anim.scaffolding);
+      }
+      this.releaseScaffolding(anim.scaffolding);
+
+      if (anim.dustRing.parent) {
+        anim.dustRing.parent.remove(anim.dustRing);
+      }
+      this.releaseDustRing(anim.dustRing);
+
+      // Update world matrices and freeze static hierarchy (0 CPU matrix overhead)
+      group.updateMatrix();
+      group.updateMatrixWorld(true);
+      freezeStaticHierarchy(group);
+      group.matrixAutoUpdate = false;
+    } else if (anim.type === 'road') {
+      group.position.copy(anim.basePosition);
+      group.rotation.copy(anim.baseRotation);
+      group.scale.set(1, 1, 1);
+
+      for (const [mesh, origMat] of anim.originalMaterials.entries()) {
+        mesh.material = origMat;
+      }
+      anim.originalMaterials.clear();
+
+      for (const mat of anim.clippedMaterials) {
+        mat.clippingPlanes = null;
+        mat.needsUpdate = true;
+        mat.dispose();
+      }
+      anim.clippedMaterials.clear();
+      this.clearHierarchyClippingPlanes(group);
+
+      for (const instSnap of anim.instancedSnapshots) {
+        instSnap.mesh.instanceMatrix.array.set(instSnap.originalArray);
+        instSnap.mesh.instanceMatrix.needsUpdate = true;
+      }
+
+      group.updateMatrix();
+      group.updateMatrixWorld(true);
+      freezeStaticHierarchy(group);
+      group.matrixAutoUpdate = false;
+    } else if (anim.type === 'landscape') {
+      group.position.copy(anim.basePosition);
+      group.rotation.copy(anim.baseRotation);
+      group.scale.set(1, 1, 1);
+
+      group.updateMatrix();
+      group.updateMatrixWorld(true);
+      freezeStaticHierarchy(group);
+      group.matrixAutoUpdate = false;
+    } else if (anim.type === 'furniture') {
+      group.position.copy(anim.targetLocalPos);
+      group.rotation.copy(anim.baseRotation);
+      group.scale.set(1, 1, 1);
+      this.enforceOpaqueFurnitureMaterials(group, Boolean(group.userData?.isDynamic || group.userData?.furnitureId));
+
+      group.updateMatrix();
+      group.updateMatrixWorld(true);
+      if (group.parent) {
+        group.parent.updateMatrixWorld(true);
+      }
+      if (!group.userData?.isDynamic && !group.userData?.furnitureId) {
+        freezeStaticHierarchy(group);
+        group.matrixAutoUpdate = false;
+      }
+    }
+
+    if (invokeCallback && anim.onComplete) {
+      anim.onComplete();
+    }
+  }
+
+  private captureSnapshot(object: THREE.Object3D): SubPartSnapshot {
+    return {
+      object,
+      basePosition: object.position.clone(),
+      baseRotation: object.rotation.clone(),
+      baseScale: object.scale.clone(),
+      baseVisible: object.visible,
+    };
+  }
+
+  private bindBuildingClippingPlanes(anim: ActiveBuildingAnimation): void {
+    const targets =
+      anim.structureSnapshots.length > 0
+        ? anim.structureSnapshots.map((s) => s.object)
+        : [anim.group];
+
+    for (const root of targets) {
+      root.traverse((child) => {
+        if (child.userData?.isConstructionEffect || child.userData?.isFurniture) return;
+        if ((child as THREE.Mesh).isMesh) {
+          const mesh = child as THREE.Mesh;
+          if (!anim.originalMaterials.has(mesh)) {
+            anim.originalMaterials.set(mesh, mesh.material);
+          }
+          const origMat = anim.originalMaterials.get(mesh)!;
+          if (Array.isArray(origMat)) {
+            mesh.material = origMat.map((mat) => {
+              if (!mat) return mat;
+              const cloned = mat.clone();
+              cloned.clippingPlanes = [anim.clipPlane];
+              cloned.clipShadows = true;
+              cloned.needsUpdate = true;
+              anim.clippedMaterials.add(cloned);
+              return cloned;
+            });
+          } else if (origMat) {
+            const cloned = origMat.clone();
+            cloned.clippingPlanes = [anim.clipPlane];
+            cloned.clipShadows = true;
+            cloned.needsUpdate = true;
+            anim.clippedMaterials.add(cloned);
+            mesh.material = cloned;
+          }
+        }
+      });
+    }
+  }
+
+  private bindRoadClippingPlanes(anim: ActiveRoadAnimation): void {
+    anim.group.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        if (!anim.originalMaterials.has(mesh)) {
+          anim.originalMaterials.set(mesh, mesh.material);
+        }
+        const origMat = anim.originalMaterials.get(mesh)!;
+        if (Array.isArray(origMat)) {
+          mesh.material = origMat.map((mat) => {
+            if (!mat) return mat;
+            const cloned = mat.clone();
+            cloned.clippingPlanes = [anim.clipPlane];
+            cloned.clipShadows = true;
+            cloned.needsUpdate = true;
+            anim.clippedMaterials.add(cloned);
+            return cloned;
+          });
+        } else if (origMat) {
+          const cloned = origMat.clone();
+          cloned.clippingPlanes = [anim.clipPlane];
+          cloned.clipShadows = true;
+          cloned.needsUpdate = true;
+          anim.clippedMaterials.add(cloned);
+          mesh.material = cloned;
+        }
+      }
+    });
+  }
+
+  private clearHierarchyClippingPlanes(root: THREE.Object3D): void {
+    root.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          mat.clippingPlanes = null;
+        }
+      }
+    });
+  }
+
+  private enforceOpaqueFurnitureMaterials(root: THREE.Object3D, keepAutoUpdate: boolean): void {
+    root.traverse((child) => {
+      child.visible = true;
+      child.frustumCulled = false;
+      child.matrixAutoUpdate = keepAutoUpdate;
+      if ((child as THREE.Mesh).isMesh) {
+        const mesh = child as THREE.Mesh;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          mat.transparent = false;
+          mat.opacity = 1.0;
+          mat.depthWrite = true;
+          mat.clippingPlanes = null;
+        }
+      }
+    });
+  }
+
+  /**
+   * Acquires a reusable 3D Architectural Scaffolding Wireframe Grid from the pool.
+   * Uses THREE.LineSegments in Crimson Pink (#FD6E8E) for main corner posts and
+   * Navy Blue (#072D59) / Seal Blue (#DBF2FC) for horizontal floor grid levels.
+   */
+  private acquireScaffolding(): THREE.Group {
+    const pooled = this.scaffoldingPool.pop();
+    if (pooled) {
+      this.setScaffoldingOpacity(pooled, 1.0);
+      return pooled;
+    }
+
+    if (!this.sharedCornerGeometry || !this.sharedGridGeometry) {
+      this.buildSharedScaffoldingGeometries();
+    }
+
+    const group = new THREE.Group();
+    group.name = 'ConstructionScaffolding';
+    group.userData = {
+      isScaffolding: true,
+      isConstructionEffect: true,
+      isAnimated: true,
+    };
+
+    const cornerMat = new THREE.LineBasicMaterial({
+      color: COLOR_CRIMSON_PINK,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    cornerMat.userData = { baseOpacity: 0.92 };
+
+    const gridMat = new THREE.LineBasicMaterial({
+      color: COLOR_NAVY_BLUE,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    gridMat.userData = { baseOpacity: 0.72 };
+
+    const braceMat = new THREE.LineBasicMaterial({
+      color: COLOR_SEAL_BLUE,
+      transparent: true,
+      opacity: 0.65,
+      depthWrite: false,
+    });
+    braceMat.userData = { baseOpacity: 0.65 };
+
+    const cornerLines = new THREE.LineSegments(this.sharedCornerGeometry!, cornerMat);
+    cornerLines.name = 'ScaffoldingCornerPosts';
+    cornerLines.userData = { isScaffolding: true, isConstructionEffect: true, isAnimated: true };
+
+    const gridLines = new THREE.LineSegments(this.sharedGridGeometry!, gridMat);
+    gridLines.name = 'ScaffoldingFloorGrid';
+    gridLines.userData = { isScaffolding: true, isConstructionEffect: true, isAnimated: true };
+
+    const braceLines = new THREE.LineSegments(this.sharedGridGeometry!, braceMat);
+    braceLines.name = 'ScaffoldingSealBraces';
+    braceLines.scale.set(1.01, 0.98, 1.01);
+    braceLines.userData = { isScaffolding: true, isConstructionEffect: true, isAnimated: true };
+
+    group.add(cornerLines, gridLines, braceLines);
+    return group;
+  }
+
+  private releaseScaffolding(scaffolding: THREE.Group): void {
+    scaffolding.visible = false;
+    scaffolding.position.set(0, 0, 0);
+    scaffolding.rotation.set(0, 0, 0);
+    scaffolding.scale.set(1, 1, 1);
+    this.scaffoldingPool.push(scaffolding);
+  }
+
+  private setScaffoldingOpacity(scaffolding: THREE.Group, alpha: number): void {
+    const clamped = clamp01(alpha);
+    scaffolding.traverse((child) => {
+      if ((child as THREE.LineSegments).isLineSegments) {
+        const mat = (child as THREE.LineSegments).material as THREE.LineBasicMaterial;
+        if (mat) {
+          const baseOp = mat.userData?.baseOpacity ?? 0.85;
+          mat.opacity = baseOp * clamped;
+        }
+      }
+    });
+  }
+
+  private buildSharedScaffoldingGeometries(): void {
+    // Unit cage [-0.5 .. 0.5] in X/Z, [0 .. 1.0] in Y
+    // 1. Corner posts + vertical mid-posts + top corner ticks (Crimson Pink #FD6E8E)
+    const cornerVerts: number[] = [];
+    const corners = [
+      [-0.5, -0.5],
+      [0.5, -0.5],
+      [0.5, 0.5],
+      [-0.5, 0.5],
+    ];
+    for (const [cx, cz] of corners) {
+      cornerVerts.push(cx, 0, cz, cx, 1.05, cz);
+      // Inner double-post CAD column detail
+      const ix = cx * 0.94;
+      const iz = cz * 0.94;
+      cornerVerts.push(ix, 0, iz, ix, 1.02, iz);
+    }
+    const cornerGeo = new THREE.BufferGeometry();
+    cornerGeo.setAttribute('position', new THREE.Float32BufferAttribute(cornerVerts, 3));
+    this.sharedCornerGeometry = cornerGeo;
+
+    // 2. Horizontal floor levels & X-bracing (Navy Blue #072D59 & Seal Blue #DBF2FC)
+    const gridVerts: number[] = [];
+    const levels = [0.02, 0.25, 0.5, 0.75, 1.0];
+    for (const y of levels) {
+      gridVerts.push(
+        -0.5, y, -0.5,  0.5, y, -0.5,
+         0.5, y, -0.5,  0.5, y,  0.5,
+         0.5, y,  0.5, -0.5, y,  0.5,
+        -0.5, y,  0.5, -0.5, y, -0.5
+      );
+    }
+    // Diagonal cross-braces on each elevation face
+    for (let i = 0; i < levels.length - 1; i++) {
+      const y0 = levels[i];
+      const y1 = levels[i + 1];
+      // Front & back diagonals
+      gridVerts.push(-0.5, y0, 0.5, 0.5, y1, 0.5);
+      gridVerts.push(0.5, y0, -0.5, -0.5, y1, -0.5);
+      // Left & right diagonals
+      gridVerts.push(-0.5, y0, -0.5, -0.5, y1, 0.5);
+      gridVerts.push(0.5, y0, 0.5, 0.5, y1, -0.5);
+    }
+    const gridGeo = new THREE.BufferGeometry();
+    gridGeo.setAttribute('position', new THREE.Float32BufferAttribute(gridVerts, 3));
+    this.sharedGridGeometry = gridGeo;
+  }
+
+  /**
+   * Acquires a reusable Pastel Ground Dust Ring (10 low-poly spheres in Seal Blue #DBF2FC & Cream #F8FAFC).
+   */
+  private acquireDustRing(): THREE.Group {
+    const pooled = this.dustRingPool.pop();
+    if (pooled) {
+      return pooled;
+    }
+
+    if (!this.sharedDustGeometry) {
+      this.sharedDustGeometry = new THREE.IcosahedronGeometry(0.38, 1);
+    }
+
+    const group = new THREE.Group();
+    group.name = 'ConstructionDustRing';
+    group.userData = {
+      isDustRing: true,
+      isConstructionEffect: true,
+      isAnimated: true,
+    };
+
+    const sealBlueMat = new THREE.MeshBasicMaterial({
+      color: COLOR_SEAL_BLUE,
+      transparent: true,
+      opacity: 0.85,
+    });
+    const creamMat = new THREE.MeshBasicMaterial({
+      color: COLOR_WARM_CREAM,
+      transparent: true,
+      opacity: 0.85,
+    });
+
+    for (let i = 0; i < DUST_PUFF_COUNT; i++) {
+      const puff = new THREE.Mesh(
+        this.sharedDustGeometry,
+        i % 2 === 0 ? sealBlueMat : creamMat
+      );
+      puff.name = `DustPuff_${i}`;
+      puff.userData = {
+        isDustPuff: true,
+        isConstructionEffect: true,
+        isAnimated: true,
+        puffIndex: i,
+      };
+      puff.matrixAutoUpdate = true;
+      group.add(puff);
+    }
+
+    return group;
+  }
+
+  private releaseDustRing(dustRing: THREE.Group): void {
+    dustRing.visible = false;
+    dustRing.position.set(0, 0, 0);
+    dustRing.scale.set(1, 1, 1);
+    this.dustRingPool.push(dustRing);
+  }
+
+  private positionDustRingPuffs(
+    dustRing: THREE.Group,
+    width: number,
+    length: number,
+    t1: number
+  ): void {
+    const halfW = width * 0.5;
+    const halfL = length * 0.5;
+    const spread = easeOutQuad(t1) * 1.65;
+    // Scale peaks around t1 = 0.35 then shrinks cleanly to 0 at t1 = 1.0
+    const puffScale =
+      t1 < 0.35
+        ? 0.25 + (t1 / 0.35) * 0.95
+        : Math.max(0.001, 1.2 * (1.0 - (t1 - 0.35) / 0.65));
+    const liftY = 0.16 + Math.sin(t1 * Math.PI) * 0.32;
+
+    const children = dustRing.children;
+    for (let i = 0; i < children.length; i++) {
+      const puff = children[i];
+      const angle = (i / children.length) * Math.PI * 2 + 0.25;
+      const cosA = Math.cos(angle);
+      const sinA = Math.sin(angle);
+      const px = cosA * (halfW + 0.25 + spread);
+      const pz = sinA * (halfL + 0.25 + spread);
+
+      puff.position.set(px, liftY, pz);
+      puff.scale.set(puffScale, puffScale * 0.72, puffScale);
+      puff.updateMatrix();
+    }
+  }
+}
+
+export const constructionAnimator = new ConstructionAnimator();

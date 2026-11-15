@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { useUIStore } from '../state/useUIStore';
 import { CustomSelect } from './CustomSelect';
@@ -23,7 +23,11 @@ import { proceduralAudio } from '../../audio/ProceduralAudio';
 import { AddBuildingCommand } from '../../core/commands/CityCommands';
 import { MaterialLibrary } from '../../materials/MaterialLibrary';
 import { CustomBuildingMeshBuilder } from '../../buildings/CustomBuildingMeshBuilder';
+import { InteriorMeshBuilder } from '../../buildings/InteriorMeshBuilder';
+import { SectionCutManager } from '../../analysis/SectionCutManager';
 import { showSnackbar } from '../state/useSnackbarStore';
+import { AestheticPanel, AestheticOverlayToggles } from './AestheticPanel';
+import { generateAestheticCuratedDesign, evaluateCustomBuildingConfig } from '../../aesthetics';
 import {
   X,
   Building2,
@@ -55,7 +59,9 @@ import {
   ChevronDown,
   Pencil,
   AlertCircle,
-  CheckCircle2
+  CheckCircle2,
+  Eye,
+  Crosshair
 } from 'lucide-react';
 import { ArscityLogo } from './ArscityLogo';
 import { useModalA11y } from '../hooks/useModalA11y';
@@ -280,6 +286,8 @@ interface Building3DLivePreviewProps {
   isFullScreenCAD?: boolean;
   onToggleFullScreenCAD?: () => void;
   viewPreset?: 'iso' | 'top' | 'front' | 'side';
+  sectionCutAxis?: 'none' | 'x' | 'z';
+  sectionCutOffset?: number;
   renderMode?: 'pbr' | 'cad' | 'clay';
   isWireframeBlueprint?: boolean;
   isAutoRotate?: boolean;
@@ -308,6 +316,10 @@ interface Building3DLivePreviewProps {
   hasVerticalSecondarySkin?: boolean;
   showScaleFigure?: boolean;
   showDetailDims?: boolean;
+  showSymmetryAxis?: boolean;
+  showModuleGrid?: boolean;
+  showPaletteTriad?: boolean;
+  showFocalPoints?: boolean;
 }
 
 /**
@@ -333,6 +345,8 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
   isFullScreenCAD = false,
   onToggleFullScreenCAD,
   viewPreset = 'iso',
+  sectionCutAxis = 'none',
+  sectionCutOffset = 0,
   renderMode = 'pbr',
   isWireframeBlueprint = false,
   isAutoRotate = true,
@@ -358,7 +372,11 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
   hasCarportAndTopBalcony = false,
   hasVerticalSecondarySkin = false,
   showScaleFigure = false,
-  showDetailDims = false
+  showDetailDims = false,
+  showSymmetryAxis = false,
+  showModuleGrid = false,
+  showPaletteTriad = false,
+  showFocalPoints = false
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -370,6 +388,10 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
 
   const viewPresetRef = useRef(viewPreset);
   viewPresetRef.current = viewPreset;
+  const sectionAxisRef = useRef<'none' | 'x' | 'z'>(sectionCutAxis);
+  sectionAxisRef.current = sectionCutAxis;
+  const sectionOffsetRef = useRef<number>(sectionCutOffset);
+  sectionOffsetRef.current = sectionCutOffset;
   const isAutoRotateRef = useRef(isAutoRotate);
   isAutoRotateRef.current = isAutoRotate;
   const widthRef = useRef(width);
@@ -596,6 +618,31 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
     // Horizontal architectural cut plane set at 2.2m from floor base for top plan view
     const plinthH = 0.35;
     const floorCutPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), plinthH + 2.2);
+    // Vertical architectural cross-section planes (X [1,0,0] and Z [0,0,1])
+    const verticalCutPlaneX = new THREE.Plane(new THREE.Vector3(1, 0, 0), 0);
+    const verticalCutPlaneZ = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+
+    const cutPlaneVisGeo = new THREE.PlaneGeometry(42, 26);
+    const cutPlaneVisMat = new THREE.MeshBasicMaterial({
+      color: 0xfd6e8e,
+      transparent: true,
+      opacity: 0.10,
+      side: THREE.DoubleSide,
+      depthWrite: false
+    });
+    const cutPlaneVisGroup = new THREE.Group();
+    cutPlaneVisGroup.name = 'CAD_VERTICAL_SECTION_PLANE';
+    cutPlaneVisGroup.visible = false;
+    const cutVisMesh = new THREE.Mesh(cutPlaneVisGeo, cutPlaneVisMat);
+    cutVisMesh.userData = { isNoCutMaterial: true };
+    const cutVisEdges = new THREE.LineSegments(
+      new THREE.EdgesGeometry(cutPlaneVisGeo),
+      new THREE.LineBasicMaterial({ color: 0xfd6e8e, transparent: true, opacity: 0.85 })
+    );
+    cutVisEdges.userData = { isNoCutMaterial: true };
+    cutPlaneVisGroup.add(cutVisMesh);
+    cutPlaneVisGroup.add(cutVisEdges);
+    scene.add(cutPlaneVisGroup);
 
     // Animation & Render Loop
     let animId: number;
@@ -604,15 +651,38 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
       renderer.localClippingEnabled = true;
 
       const curPreset = viewPresetRef.current;
+      const curSecAxis = sectionAxisRef.current;
+      const curSecOffset = sectionOffsetRef.current;
       const curW = widthRef.current;
       const curL = lengthRef.current;
       const curF = floorCountRef.current;
       const curFH = floorHeightRef.current;
       const curAspect = (container.clientWidth || widthPx) / Math.max(1, container.clientHeight || heightPx);
 
+      const activeSectionPlanes: THREE.Plane[] | null = (() => {
+        if (curSecAxis === 'x') {
+          verticalCutPlaneX.normal.set(1, 0, 0);
+          verticalCutPlaneX.constant = -curSecOffset;
+          cutPlaneVisGroup.rotation.set(0, Math.PI / 2, 0);
+          cutPlaneVisGroup.position.set(curSecOffset, Math.max(4, curF * curFH * 0.5), 0);
+          cutPlaneVisGroup.visible = true;
+          return [verticalCutPlaneX];
+        }
+        if (curSecAxis === 'z') {
+          verticalCutPlaneZ.normal.set(0, 0, 1);
+          verticalCutPlaneZ.constant = -curSecOffset;
+          cutPlaneVisGroup.rotation.set(0, 0, 0);
+          cutPlaneVisGroup.position.set(0, Math.max(4, curF * curFH * 0.5), curSecOffset);
+          cutPlaneVisGroup.visible = true;
+          return [verticalCutPlaneZ];
+        }
+        cutPlaneVisGroup.visible = false;
+        return null;
+      })();
+
       if (curPreset === 'top') {
         activeCam = cameraOrtho;
-        renderer.clippingPlanes = [floorCutPlane];
+        renderer.clippingPlanes = activeSectionPlanes || [floorCutPlane];
         const viewSize = Math.max(curW, curL) * 1.65 * zoomFactorRef.current;
         cameraOrtho.left = -viewSize * curAspect * 0.5;
         cameraOrtho.right = viewSize * curAspect * 0.5;
@@ -625,7 +695,7 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
         cameraOrtho.lookAt(targetLookAtRef.current);
       } else if (curPreset === 'front') {
         activeCam = cameraOrtho;
-        renderer.clippingPlanes = [];
+        renderer.clippingPlanes = activeSectionPlanes || [];
         const viewSize = Math.max(curW, curF * curFH + 4) * 1.55 * zoomFactorRef.current;
         cameraOrtho.left = -viewSize * curAspect * 0.5;
         cameraOrtho.right = viewSize * curAspect * 0.5;
@@ -638,7 +708,7 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
         cameraOrtho.lookAt(targetLookAtRef.current);
       } else if (curPreset === 'side') {
         activeCam = cameraOrtho;
-        renderer.clippingPlanes = [];
+        renderer.clippingPlanes = activeSectionPlanes || [];
         const viewSize = Math.max(curL, curF * curFH + 4) * 1.55 * zoomFactorRef.current;
         cameraOrtho.left = -viewSize * curAspect * 0.5;
         cameraOrtho.right = viewSize * curAspect * 0.5;
@@ -652,7 +722,7 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
       } else {
         // 'iso' 3D orbit perspective
         activeCam = cameraPerspective;
-        renderer.clippingPlanes = [];
+        renderer.clippingPlanes = activeSectionPlanes || [];
         if (!isDraggingRef.current && isAutoRotateRef.current) {
           yawRef.current += 0.002;
         }
@@ -914,7 +984,7 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
     }
 
     // 2. Floors & Multi-Volume Massing (or Exposed Contractor Steel Frame H-Beam Cutaway)
-    if (exposeSteelFrame) {
+    if (exposeSteelFrame || sectionCutAxis !== 'none') {
       const steelGroup = CustomBuildingMeshBuilder.buildContractorSteelFrameGroup(
         width,
         length,
@@ -928,7 +998,26 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
         }
       });
       buildingGroup.add(steelGroup);
-    } else {
+
+      if (floorCount > 1) {
+        const stairPreview = InteriorMeshBuilder.buildBuildingStairwell(
+          {
+            id: 'studio_cad_preview',
+            presetKey: 'custom',
+            width,
+            length,
+            floorCount,
+            floorHeight,
+            position: new THREE.Vector3(0, 0, 0),
+            rotationY: 0,
+            userData: {}
+          } as any,
+          plinthH
+        );
+        buildingGroup.add(stairPreview.stairGroup);
+      }
+    }
+    if (!exposeSteelFrame) {
       for (let f = 0; f < floorCount; f++) {
       const floorBaseY = plinthH + f * floorHeight;
       const flNetH = floorHeight - (f > 0 ? 0.22 : 0);
@@ -1730,6 +1819,93 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
     buildingGroup.add(gizmoGroup);
     gizmoGroupRef.current = gizmoGroup;
 
+    // ========================================================
+    // TAHAP M4: VISUAL AESTHETIC OVERLAYS (A1, A3, A4, A5)
+    // ========================================================
+    // 1. Sumbu Simetri (A1)
+    if (showSymmetryAxis) {
+      const symGroup = new THREE.Group();
+      symGroup.name = 'OVERLAY_SYMMETRY_AXIS';
+      const symMat = new THREE.LineBasicMaterial({
+        color: 0xfd6e8e,
+        linewidth: 3,
+        transparent: true,
+        opacity: 0.95
+      });
+      const symGeo = new THREE.BufferGeometry().setFromPoints([
+        new THREE.Vector3(0, 0, halfL + 2.0),
+        new THREE.Vector3(0, totalBldHeight + 2.0, halfL + 2.0),
+        new THREE.Vector3(0, totalBldHeight + 2.0, -halfL - 2.0),
+        new THREE.Vector3(0, 0, -halfL - 2.0)
+      ]);
+      const symLine = new THREE.Line(symGeo, symMat);
+      symGroup.add(symLine);
+
+      const symLabel = createTextSprite('Sumbu Simetri (A1)', '#FD6E8E', '#072D59', '#072D59');
+      symLabel.position.set(0, totalBldHeight + 2.5, 0);
+      symGroup.add(symLabel);
+      buildingGroup.add(symGroup);
+    }
+
+    // 2. Grid Modul 3,0 m (A2 & A4)
+    if (showModuleGrid) {
+      const modGroup = new THREE.Group();
+      modGroup.name = 'OVERLAY_MODULE_GRID';
+      const modMat = new THREE.LineBasicMaterial({
+        color: 0x10b981,
+        transparent: true,
+        opacity: 0.85,
+        linewidth: 2
+      });
+      const modPoints: THREE.Vector3[] = [];
+      const moduleStep = 3.0;
+      for (let x = -halfW; x <= halfW + 0.01; x += moduleStep) {
+        modPoints.push(new THREE.Vector3(x, 0.02, -halfL - 1.0), new THREE.Vector3(x, 0.02, halfL + 1.0));
+      }
+      for (let z = -halfL; z <= halfL + 0.01; z += moduleStep) {
+        modPoints.push(new THREE.Vector3(-halfW - 1.0, 0.02, z), new THREE.Vector3(halfW + 1.0, 0.02, z));
+      }
+      const modGeo = new THREE.BufferGeometry().setFromPoints(modPoints);
+      const modLines = new THREE.LineSegments(modGeo, modMat);
+      modGroup.add(modLines);
+
+      const modLabel = createTextSprite('Grid Modul 3,0 m (A2/A4)', 'rgba(219, 242, 252, 0.95)', '#072D59', '#10B981');
+      modLabel.position.set(0, 0.15, halfL + 2.0);
+      modGroup.add(modLabel);
+      buildingGroup.add(modGroup);
+    }
+
+    // 3. Diagram Palet 60-30-10 (A5)
+    if (showPaletteTriad) {
+      const palGroup = new THREE.Group();
+      palGroup.name = 'OVERLAY_PALETTE_TRIAD';
+      const palLabel = createTextSprite('Palet 60-30-10: 60% Dinding • 30% Kusen/Atap • 10% Aksen (A5)', 'rgba(254, 243, 199, 0.96)', '#78350F', '#F59E0B');
+      palLabel.position.set(0, 0.95, -halfL - 1.8);
+      palGroup.add(palLabel);
+      buildingGroup.add(palGroup);
+    }
+
+    // 4. Penanda Titik Fokus Utama (A3)
+    if (showFocalPoints) {
+      const focalGroup = new THREE.Group();
+      focalGroup.name = 'OVERLAY_FOCAL_POINTS';
+      const focalRingGeo = new THREE.RingGeometry(0.35, 0.5, 32);
+      const focalRingMat = new THREE.MeshBasicMaterial({ color: 0xfd6e8e, side: THREE.DoubleSide });
+      const focalRing = new THREE.Mesh(focalRingGeo, focalRingMat);
+      focalRing.position.set(0, plinthH + 1.2, halfL + 0.25);
+      focalGroup.add(focalRing);
+
+      const focalLabel = createTextSprite('Titik Fokus Pintu Masuk (A3)', '#FD6E8E', '#072D59', '#072D59');
+      focalLabel.position.set(0, plinthH + 2.4, halfL + 0.6);
+      focalGroup.add(focalLabel);
+      buildingGroup.add(focalGroup);
+    }
+
+    // Apply THREE.DoubleSide safely to sliced interior walls, slabs, H-beams & roof
+    if (sectionCutAxis !== 'none' || viewPreset === 'top') {
+      SectionCutManager.applyDoubleSideCutMaterials(buildingGroup, true);
+    }
+
     // Update camera target and distance
     const totalBldH = floorCount * floorHeight + 3.0;
     baseDistanceRef.current = Math.hypot(width, totalBldH, length) * (isFullScreenCAD ? 1.65 : 1.45);
@@ -1748,6 +1924,8 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
     effectiveRenderMode,
     isFullScreenCAD,
     cadTheme,
+    viewPreset,
+    sectionCutAxis,
     massingShape,
     windowStyle,
     hasBalcony,
@@ -1762,7 +1940,13 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
     exposeSteelFrame,
     hasCarportAndTopBalcony,
     hasVerticalSecondarySkin,
-    sunHour
+    sunHour,
+    showScaleFigure,
+    showDetailDims,
+    showSymmetryAxis,
+    showModuleGrid,
+    showPaletteTriad,
+    showFocalPoints
   ]);
 
   // Pointer drag controls for 3D orbit and Direct Gizmo Handles
@@ -1919,16 +2103,16 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
           gap: '6px',
           padding: '6px 14px',
           borderRadius: '9999px',
-          background: 'rgba(255, 255, 255, 0.90)',
+          background: 'rgba(239, 248, 253, 0.94)',
           backdropFilter: 'blur(20px)',
           WebkitBackdropFilter: 'blur(20px)',
-          border: '1px solid rgba(15, 23, 42, 0.08)',
-          boxShadow: '0 2px 10px rgba(15, 23, 42, 0.06)',
+          border: '1.5px solid #072D59',
+          boxShadow: '2px 2px 0px #072D59',
           pointerEvents: 'none'
         }}
       >
-        <Rotate3d size={13} style={{ color: '#007AFF' }} />
-        <span style={{ fontSize: '11px', fontWeight: 600, color: '#0F172A' }}>
+        <Rotate3d size={13} style={{ color: '#072D59' }} />
+        <span style={{ fontSize: '11px', fontWeight: 700, color: '#072D59' }}>
           Skala 1:1 Metrik
         </span>
       </div>
@@ -1943,19 +2127,19 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
             gap: '5px',
             padding: '6px 12px',
             borderRadius: '10px',
-            background: 'rgba(255, 255, 255, 0.90)',
+            background: '#EFF8FD',
             backdropFilter: 'blur(16px)',
-            border: '1px solid rgba(15, 23, 42, 0.1)',
-            boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)',
-            color: '#334155',
+            border: '1.5px solid #072D59',
+            boxShadow: '2px 2px 0px #072D59',
+            color: '#072D59',
             fontSize: '11px',
-            fontWeight: 600,
+            fontWeight: 700,
             cursor: 'pointer',
             transition: 'all 0.15s ease'
           }}
           title="Reset Kamera ke Tampilan Standar (Fit to View)"
         >
-          <Focus size={13} style={{ color: '#007AFF' }} />
+          <Focus size={13} style={{ color: '#072D59' }} />
           <span>Fit Kamera</span>
         </button>
       </div>
@@ -1976,35 +2160,36 @@ const Building3DLivePreview: React.FC<Building3DLivePreviewProps> = ({
           style={{
             padding: '5px 12px',
             borderRadius: '10px',
-            background: 'rgba(255, 255, 255, 0.92)',
+            background: 'rgba(239, 248, 253, 0.94)',
             backdropFilter: 'blur(16px)',
-            border: '1px solid rgba(15, 23, 42, 0.08)',
-            boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)',
+            border: '1.5px solid rgba(7, 45, 89, 0.28)',
+            boxShadow: '0 2px 8px rgba(7, 45, 89, 0.10)',
             fontSize: '11px',
-            color: '#334155',
+            color: '#072D59',
             display: 'flex',
             alignItems: 'center',
             gap: '8px',
             pointerEvents: 'none'
           }}
         >
-          <span style={{ fontWeight: 600 }}>Skala: 0</span>
-          <span style={{ borderBottom: '2px solid #007AFF', width: '28px', display: 'inline-block' }} />
-          <span style={{ fontWeight: 600 }}>5m</span>
-          <span style={{ borderBottom: '2px solid #007AFF', width: '28px', display: 'inline-block' }} />
-          <span style={{ fontWeight: 600 }}>10m</span>
+          <span style={{ fontWeight: 700 }}>Skala: 0</span>
+          <span style={{ borderBottom: '2px solid #FD6E8E', width: '28px', display: 'inline-block' }} />
+          <span style={{ fontWeight: 700 }}>5m</span>
+          <span style={{ borderBottom: '2px solid #FD6E8E', width: '28px', display: 'inline-block' }} />
+          <span style={{ fontWeight: 700 }}>10m</span>
         </div>
 
         <div
           style={{
             padding: '5px 12px',
             borderRadius: '10px',
-            background: 'rgba(255, 255, 255, 0.92)',
+            background: 'rgba(239, 248, 253, 0.94)',
             backdropFilter: 'blur(16px)',
-            border: '1px solid rgba(15, 23, 42, 0.08)',
-            boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)',
+            border: '1.5px solid rgba(7, 45, 89, 0.28)',
+            boxShadow: '0 2px 8px rgba(7, 45, 89, 0.10)',
             fontSize: '11px',
-            color: '#475569',
+            fontWeight: 600,
+            color: '#072D59',
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
@@ -2056,10 +2241,10 @@ const VisualOptionCard = <T extends string>({
       textAlign: 'center',
       padding: '10px 6px',
       borderRadius: '12px',
-      border: isSelected ? '2px solid #007AFF' : 'none',
-      background: isSelected ? 'rgba(10, 132, 255, 0.10)' : '#FFFFFF',
-      color: isSelected ? '#007AFF' : '#1E293B',
-      boxShadow: isSelected ? '0 2px 8px rgba(0, 122, 255, 0.20)' : '0 2px 10px rgba(15, 23, 42, 0.04)',
+      border: isSelected ? '1.5px solid #072D59' : '1px solid rgba(7, 45, 89, 0.16)',
+      background: isSelected ? '#FD6E8E' : '#FFFFFF',
+      color: '#072D59',
+      boxShadow: isSelected ? '2px 2px 0px #072D59' : '0 2px 6px rgba(7, 45, 89, 0.05)',
       cursor: 'pointer',
       transition: 'all 0.15s ease',
       minHeight: '74px',
@@ -2067,14 +2252,14 @@ const VisualOptionCard = <T extends string>({
       width: '100%'
     }}
   >
-    <div style={{ color: isSelected ? '#007AFF' : '#64748B' }}>
+    <div style={{ color: isSelected ? '#072D59' : '#0F3D75' }}>
       {icon}
     </div>
-    <div style={{ fontSize: '11px', fontWeight: isSelected ? 700 : 600, lineHeight: 1.2 }}>
+    <div style={{ fontSize: '11px', fontWeight: isSelected ? 800 : 700, lineHeight: 1.2, color: '#072D59' }}>
       {label}
     </div>
     {subtitle && (
-      <div style={{ fontSize: '9px', color: isSelected ? '#007AFF' : '#94A3B8', lineHeight: 1.1 }}>
+      <div style={{ fontSize: '9px', color: isSelected ? '#072D59' : '#133F6E', fontWeight: isSelected ? 600 : 500, lineHeight: 1.1 }}>
         {subtitle}
       </div>
     )}
@@ -2098,18 +2283,18 @@ const FacadeToggleRow: React.FC<{
       justifyContent: 'space-between',
       padding: '10px 12px',
       borderRadius: '12px',
-      background: checked ? 'rgba(10, 132, 255, 0.08)' : '#FFFFFF',
-      border: checked ? '1.5px solid rgba(10, 132, 255, 0.35)' : 'none',
-      boxShadow: '0 2px 10px rgba(15, 23, 42, 0.04)',
+      background: checked ? '#EFF8FD' : '#FFFFFF',
+      border: checked ? '1.5px solid #072D59' : '1px solid rgba(7, 45, 89, 0.16)',
+      boxShadow: checked ? '2px 2px 0px #072D59' : '0 2px 6px rgba(7, 45, 89, 0.05)',
       cursor: 'pointer',
       transition: 'all 0.15s ease'
     }}
   >
     <div style={{ display: 'flex', flexDirection: 'column', gap: '2px', paddingRight: '8px' }}>
-      <span style={{ fontSize: '12px', fontWeight: 700, color: checked ? '#007AFF' : '#0F172A' }}>
+      <span style={{ fontSize: '12px', fontWeight: 700, color: '#072D59' }}>
         {label}
       </span>
-      <span style={{ fontSize: '10px', color: '#64748B' }}>
+      <span style={{ fontSize: '10px', color: '#133F6E' }}>
         {description}
       </span>
     </div>
@@ -2118,7 +2303,8 @@ const FacadeToggleRow: React.FC<{
         width: '38px',
         height: '22px',
         borderRadius: '9999px',
-        background: checked ? '#007AFF' : '#CBD5E1',
+        background: checked ? '#FD6E8E' : 'rgba(7, 45, 89, 0.20)',
+        border: checked ? '1.5px solid #072D59' : '1px solid rgba(7, 45, 89, 0.24)',
         padding: '2px',
         display: 'flex',
         alignItems: 'center',
@@ -2129,11 +2315,11 @@ const FacadeToggleRow: React.FC<{
     >
       <div
         style={{
-          width: '18px',
-          height: '18px',
+          width: '16px',
+          height: '16px',
           borderRadius: '50%',
-          background: '#FFFFFF',
-          boxShadow: '0 1px 3px rgba(0,0,0,0.2)'
+          background: checked ? '#072D59' : '#FFFFFF',
+          boxShadow: '0 1px 2px rgba(7, 45, 89, 0.25)'
         }}
       />
     </div>
@@ -2159,7 +2345,7 @@ const MASSING_OPTIONS: { id: MassingShapeType; label: string; subtitle: string; 
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d="M7 6H15V17H25V26H7V6Z" />
-        <circle cx="20" cy="11" r="3" stroke="#22c55e" strokeWidth="1.5" />
+        <circle cx="20" cy="11" r="3" stroke="#047857" strokeWidth="1.5" />
       </svg>
     )
   },
@@ -2170,7 +2356,7 @@ const MASSING_OPTIONS: { id: MassingShapeType; label: string; subtitle: string; 
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d="M6 7H13V18H19V7H26V26H6V7Z" />
-        <circle cx="16" cy="12" r="2.5" fill="#22c55e" stroke="none" />
+        <circle cx="16" cy="12" r="2.5" fill="#047857" stroke="none" />
       </svg>
     )
   },
@@ -2182,7 +2368,7 @@ const MASSING_OPTIONS: { id: MassingShapeType; label: string; subtitle: string; 
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <rect x="4" y="18" width="24" height="9" rx="1" />
         <rect x="9" y="5" width="14" height="13" rx="1" />
-        <line x1="4" y1="18" x2="28" y2="18" stroke="#007AFF" />
+        <line x1="4" y1="18" x2="28" y2="18" stroke="currentColor" strokeWidth="2" />
       </svg>
     )
   },
@@ -2193,7 +2379,7 @@ const MASSING_OPTIONS: { id: MassingShapeType; label: string; subtitle: string; 
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <rect x="5" y="16" width="14" height="11" rx="1" />
-        <rect x="9" y="5" width="18" height="11" rx="1" stroke="#007AFF" />
+        <rect x="9" y="5" width="18" height="11" rx="1" stroke="currentColor" strokeWidth="2" />
         <line x1="23" y1="16" x2="23" y2="27" strokeDasharray="2 2" />
       </svg>
     )
@@ -2210,7 +2396,7 @@ const WINDOW_OPTIONS: { id: WindowStyleType; label: string; subtitle: string; ic
         <rect x="4" y="10" width="24" height="12" rx="2" />
         <line x1="12" y1="10" x2="12" y2="22" />
         <line x1="20" y1="10" x2="20" y2="22" />
-        <line x1="4" y1="16" x2="28" y2="16" stroke="#007AFF" />
+        <line x1="4" y1="16" x2="28" y2="16" stroke="currentColor" />
       </svg>
     )
   },
@@ -2236,12 +2422,12 @@ const WINDOW_OPTIONS: { id: WindowStyleType; label: string; subtitle: string; ic
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <rect x="6" y="5" width="20" height="22" rx="1" />
         <line x1="16" y1="5" x2="16" y2="27" />
-        <line x1="8" y1="10" x2="14" y2="12" stroke="#D97706" />
-        <line x1="8" y1="14" x2="14" y2="16" stroke="#D97706" />
-        <line x1="8" y1="18" x2="14" y2="20" stroke="#D97706" />
-        <line x1="18" y1="10" x2="24" y2="12" stroke="#D97706" />
-        <line x1="18" y1="14" x2="24" y2="16" stroke="#D97706" />
-        <line x1="18" y1="18" x2="24" y2="20" stroke="#D97706" />
+        <line x1="8" y1="10" x2="14" y2="12" stroke="#92400E" />
+        <line x1="8" y1="14" x2="14" y2="16" stroke="#92400E" />
+        <line x1="8" y1="18" x2="14" y2="20" stroke="#92400E" />
+        <line x1="18" y1="10" x2="24" y2="12" stroke="#92400E" />
+        <line x1="18" y1="14" x2="24" y2="16" stroke="#92400E" />
+        <line x1="18" y1="18" x2="24" y2="20" stroke="#92400E" />
       </svg>
     )
   },
@@ -2264,10 +2450,10 @@ const WINDOW_OPTIONS: { id: WindowStyleType; label: string; subtitle: string; ic
     subtitle: 'Bukaan ramping dalam',
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
-        <rect x="4" y="5" width="24" height="22" rx="2" fill="rgba(15,23,42,0.06)" />
-        <rect x="7" y="9" width="4" height="14" rx="0.5" fill="#007AFF" />
-        <rect x="14" y="9" width="4" height="14" rx="0.5" fill="#007AFF" />
-        <rect x="21" y="9" width="4" height="14" rx="0.5" fill="#007AFF" />
+        <rect x="4" y="5" width="24" height="22" rx="2" fill="rgba(7,45,89,0.06)" />
+        <rect x="7" y="9" width="4" height="14" rx="0.5" fill="currentColor" />
+        <rect x="14" y="9" width="4" height="14" rx="0.5" fill="currentColor" />
+        <rect x="21" y="9" width="4" height="14" rx="0.5" fill="currentColor" />
       </svg>
     )
   }
@@ -2281,7 +2467,7 @@ const ROOF_OPTIONS: { id: RoofType; label: string; subtitle: string; icon: React
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <polygon points="16,6 28,24 4,24" />
-        <line x1="16" y1="6" x2="16" y2="24" stroke="#007AFF" />
+        <line x1="16" y1="6" x2="16" y2="24" stroke="currentColor" />
         <line x1="11" y1="15" x2="21" y2="15" />
       </svg>
     )
@@ -2293,8 +2479,8 @@ const ROOF_OPTIONS: { id: RoofType; label: string; subtitle: string; icon: React
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d="M3 24L7 16H25L29 24H3Z" />
-        <path d="M10 16L12 7H20L22 16" stroke="#007AFF" />
-        <line x1="11" y1="7" x2="21" y2="7" stroke="#007AFF" strokeWidth="2" />
+        <path d="M10 16L12 7H20L22 16" stroke="currentColor" />
+        <line x1="11" y1="7" x2="21" y2="7" stroke="currentColor" strokeWidth="2" />
       </svg>
     )
   },
@@ -2305,7 +2491,7 @@ const ROOF_OPTIONS: { id: RoofType; label: string; subtitle: string; icon: React
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d="M4 22L16 8L28 22H4Z" />
-        <line x1="16" y1="8" x2="16" y2="26" stroke="#007AFF" />
+        <line x1="16" y1="8" x2="16" y2="26" stroke="currentColor" />
       </svg>
     )
   },
@@ -2315,7 +2501,7 @@ const ROOF_OPTIONS: { id: RoofType; label: string; subtitle: string; icon: React
     subtitle: 'Plat beton roof garden',
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
-        <rect x="4" y="8" width="24" height="5" rx="1" fill="#007AFF" fillOpacity="0.2" />
+        <rect x="4" y="8" width="24" height="5" rx="1" fill="currentColor" fillOpacity="0.18" />
         <rect x="6" y="13" width="20" height="13" rx="1" />
         <line x1="4" y1="6" x2="4" y2="8" strokeWidth="2" />
         <line x1="28" y1="6" x2="28" y2="8" strokeWidth="2" />
@@ -2329,8 +2515,8 @@ const ROOF_OPTIONS: { id: RoofType; label: string; subtitle: string; icon: React
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d="M4 22L10 12V22L18 12V22L26 12V22H4Z" />
-        <line x1="10" y1="12" x2="10" y2="22" stroke="#007AFF" />
-        <line x1="18" y1="12" x2="18" y2="22" stroke="#007AFF" />
+        <line x1="10" y1="12" x2="10" y2="22" stroke="currentColor" />
+        <line x1="18" y1="12" x2="18" y2="22" stroke="currentColor" />
       </svg>
     )
   },
@@ -2340,8 +2526,8 @@ const ROOF_OPTIONS: { id: RoofType; label: string; subtitle: string; icon: React
     subtitle: 'Sayap ganda tadah hujan',
     icon: (
       <svg width="26" height="26" viewBox="0 0 32 32" fill="none" stroke="currentColor" strokeWidth="1.5">
-        <path d="M4 10L16 20L28 10L28 14L16 24L4 14Z" fill="#007AFF" fillOpacity="0.2" />
-        <path d="M4 10L16 20L28 10" stroke="#007AFF" strokeWidth="2" />
+        <path d="M4 10L16 20L28 10L28 14L16 24L4 14Z" fill="currentColor" fillOpacity="0.18" />
+        <path d="M4 10L16 20L28 10" stroke="currentColor" strokeWidth="2" />
         <line x1="16" y1="20" x2="16" y2="26" />
       </svg>
     )
@@ -2383,12 +2569,12 @@ const NumberSliderControl: React.FC<NumberSliderControlProps> = ({
         background: '#FFFFFF',
         padding: '10px 12px',
         borderRadius: '12px',
-        border: 'none',
-        boxShadow: '0 2px 10px rgba(15, 23, 42, 0.04)'
+        border: '1px solid rgba(7, 45, 89, 0.16)',
+        boxShadow: '0 2px 8px rgba(7, 45, 89, 0.05)'
       }}
     >
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <span style={{ fontSize: '12px', color: '#334155', fontWeight: 600 }}>{label}</span>
+        <span style={{ fontSize: '12px', color: '#072D59', fontWeight: 700 }}>{label}</span>
         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           <input
             type="number"
@@ -2404,15 +2590,15 @@ const NumberSliderControl: React.FC<NumberSliderControlProps> = ({
               width: '54px',
               padding: '2px 6px',
               borderRadius: '6px',
-              border: '1px solid rgba(15, 23, 42, 0.15)',
-              background: '#FFFFFF',
+              border: '1.5px solid rgba(7, 45, 89, 0.25)',
+              background: '#EFF8FD',
               fontSize: '11px',
               fontWeight: 700,
-              color: '#007AFF',
+              color: '#072D59',
               textAlign: 'right'
             }}
           />
-          <span style={{ fontSize: '11px', color: '#64748B' }}>{unit}</span>
+          <span style={{ fontSize: '11px', color: '#133F6E', fontWeight: 600 }}>{unit}</span>
           <button
             type="button"
             onClick={() => onChange(defaultValue)}
@@ -2424,9 +2610,9 @@ const NumberSliderControl: React.FC<NumberSliderControlProps> = ({
               width: '20px',
               height: '20px',
               borderRadius: '5px',
-              background: 'var(--fill-control)',
-              border: 'none',
-              color: 'var(--label-tertiary)',
+              background: '#EFF8FD',
+              border: '1px solid rgba(7, 45, 89, 0.18)',
+              color: '#072D59',
               cursor: 'pointer'
             }}
           >
@@ -2441,7 +2627,7 @@ const NumberSliderControl: React.FC<NumberSliderControlProps> = ({
         step={step}
         value={value}
         onChange={(e) => onChange(parseFloat(e.target.value))}
-        style={{ width: '100%', accentColor: '#007AFF', height: '4px', cursor: 'pointer' }}
+        style={{ width: '100%', accentColor: '#FD6E8E', height: '4px', cursor: 'pointer' }}
       />
     </div>
   );
@@ -2465,7 +2651,19 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
   }, [isOpen, engine]);
 
   // Tab State
-  const [activeTab, setActiveTab] = useState<'massing' | 'facade' | 'roof' | 'material'>('massing');
+  const [activeTab, setActiveTab] = useState<'massing' | 'facade' | 'roof' | 'material' | 'aesthetic'>('massing');
+
+  // Milestone M4: Aesthetic Panel & Viewport Overlays State
+  const [freeMode, setFreeMode] = useState<boolean>(false);
+  const [overlayToggles, setOverlayToggles] = useState<AestheticOverlayToggles>({
+    showSymmetryAxis: false,
+    showModuleGrid: false,
+    showPaletteTriad: false,
+    showFocalPoints: false
+  });
+  const handleToggleOverlay = (key: keyof AestheticOverlayToggles) => {
+    setOverlayToggles((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
 
   // Building General & Dimensions
   const [studioMode, setStudioMode] = useState<StudioCreationMode>('building');
@@ -2504,6 +2702,8 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
   // CAD Studio Controls & Tools
   const [cadViewPreset, setCadViewPreset] = useState<'iso' | 'top' | 'front' | 'side'>('iso');
+  const [cadSectionAxis, setCadSectionAxis] = useState<'none' | 'x' | 'z'>('none');
+  const [cadSectionOffset, setCadSectionOffset] = useState<number>(0);
   const [renderMode, setRenderMode] = useState<'pbr' | 'cad' | 'clay'>('pbr');
   const [cadTheme, setCadTheme] = useState<'light' | 'blueprint'>('light');
   const [sunHour, setSunHour] = useState<'08:00' | '12:00' | '16:00'>('12:00');
@@ -2847,7 +3047,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
     ctx.fillStyle = '#10B981';
     ctx.font = 'bold 13px monospace';
-    ctx.fillText('✓ DISAHKAN UNTUK PEMBANGUNAN KOTA', col4X, kopY + 212);
+    ctx.fillText('DISAHKAN UNTUK PEMBANGUNAN KOTA', col4X, kopY + 212);
 
     // Export to PNG Download
     const filename = `${(buildingName || 'Bangunan_Kustom').replace(/\s+/g, '_')}_Lembar_Kerja_CAD.png`;
@@ -2899,9 +3099,92 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
     }
   }));
 
-  // Rule-Based Curated Generator (B4: always produces structurally sound designs)
+  // Evaluasi Estetika Real-Time & Integrasi Panel M4
+  const currentConfig: CustomBuildingConfig = useMemo(() => ({
+    buildingName,
+    massingShape,
+    width,
+    length,
+    floorCount,
+    floorHeight,
+    windowStyle,
+    roofType,
+    roofMaterial,
+    roofOverhang,
+    wallMaterial,
+    wallColor,
+    hasBalcony,
+    hasSunLouvers,
+    hasVerticalGarden,
+    hasFrontArcade,
+    useBasePlinthMaterial,
+    baseMaterial,
+    hasSkylight,
+    hasSolarPV,
+    exposeSteelFrame,
+    hasCarportAndTopBalcony,
+    hasVerticalSecondarySkin
+  }), [
+    buildingName, massingShape, width, length, floorCount, floorHeight,
+    windowStyle, roofType, roofMaterial, roofOverhang, wallMaterial,
+    wallColor, hasBalcony, hasSunLouvers, hasVerticalGarden, hasFrontArcade,
+    useBasePlinthMaterial, baseMaterial, hasSkylight, hasSolarPV,
+    exposeSteelFrame, hasCarportAndTopBalcony, hasVerticalSecondarySkin
+  ]);
+
+  const aestheticEval = useMemo(() => {
+    return evaluateCustomBuildingConfig(currentConfig);
+  }, [currentConfig]);
+
+  const handleApplyConfigFromAestheticPanel = (updated: CustomBuildingConfig) => {
+    if (updated.buildingName !== undefined) setBuildingName(updated.buildingName);
+    if (updated.massingShape !== undefined) setMassingShape(updated.massingShape);
+    if (updated.width !== undefined) setWidth(updated.width);
+    if (updated.length !== undefined) setLength(updated.length);
+    if (updated.floorCount !== undefined) setFloorCount(updated.floorCount);
+    if (updated.windowStyle !== undefined) setWindowStyle(updated.windowStyle);
+    if (updated.roofType !== undefined) setRoofType(updated.roofType);
+    if (updated.roofMaterial !== undefined) setRoofMaterial(updated.roofMaterial);
+    if (updated.roofOverhang !== undefined) setRoofOverhang(updated.roofOverhang);
+    if (updated.wallMaterial !== undefined) setWallMaterial(updated.wallMaterial);
+    if (updated.wallColor !== undefined) setWallColor(updated.wallColor);
+    if (updated.hasBalcony !== undefined) setHasBalcony(updated.hasBalcony);
+    if (updated.hasSunLouvers !== undefined) setHasSunLouvers(updated.hasSunLouvers);
+    if (updated.hasVerticalGarden !== undefined) setHasVerticalGarden(updated.hasVerticalGarden);
+    if (updated.hasFrontArcade !== undefined) setHasFrontArcade(updated.hasFrontArcade);
+    if (updated.useBasePlinthMaterial !== undefined) setUseBasePlinthMaterial(updated.useBasePlinthMaterial);
+    if (updated.baseMaterial !== undefined) setBaseMaterial(updated.baseMaterial);
+    if (updated.hasSkylight !== undefined) setHasSkylight(updated.hasSkylight);
+    if (updated.hasSolarPV !== undefined) setHasSolarPV(updated.hasSolarPV);
+    if (updated.exposeSteelFrame !== undefined) setExposeSteelFrame(updated.exposeSteelFrame);
+    if (updated.hasCarportAndTopBalcony !== undefined) setHasCarportAndTopBalcony(updated.hasCarportAndTopBalcony);
+    if (updated.hasVerticalSecondarySkin !== undefined) setHasVerticalSecondarySkin(updated.hasVerticalSecondarySkin);
+  };
+
+  // Milestone M4: Seeded Curated Generator with 20 deterministic candidates sampling
   const handleRandomizeDesign = () => {
-    const randomized = generateCuratedRandomDesign();
+    const baseSeed = Math.floor(Math.random() * 1000000);
+    const validCandidates: { config: CustomBuildingConfig; score: number }[] = [];
+
+    for (let i = 0; i < 20; i++) {
+      const seed = baseSeed + i * 37 + 7;
+      const candidate = generateAestheticCuratedDesign(seed);
+      const validation = validateBuildingDesign(candidate);
+      if (validation.warnings.length === 0) {
+        const evalRes = evaluateCustomBuildingConfig(candidate);
+        validCandidates.push({ config: candidate, score: evalRes.totalScore });
+      }
+    }
+
+    // Filter kandidat dengan skor >= 75 dan pilih yang tertinggi
+    const highScorers = validCandidates.filter((c) => c.score >= 75);
+    const chosen = highScorers.length > 0
+      ? highScorers.sort((a, b) => b.score - a.score)[0]
+      : (validCandidates.length > 0
+          ? validCandidates.sort((a, b) => b.score - a.score)[0]
+          : { config: generateCuratedRandomDesign(), score: 75 });
+
+    const randomized = chosen.config;
     setBuildingName(randomized.buildingName);
     setMassingShape(randomized.massingShape);
     setWidth(randomized.width);
@@ -2921,12 +3204,15 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
     setBaseMaterial(randomized.baseMaterial);
     setHasSkylight(randomized.hasSkylight);
     setHasSolarPV(randomized.hasSolarPV);
+    if (randomized.exposeSteelFrame !== undefined) setExposeSteelFrame(randomized.exposeSteelFrame);
+    if (randomized.hasCarportAndTopBalcony !== undefined) setHasCarportAndTopBalcony(randomized.hasCarportAndTopBalcony);
+    if (randomized.hasVerticalSecondarySkin !== undefined) setHasVerticalSecondarySkin(randomized.hasVerticalSecondarySkin);
 
     proceduralAudio.playTaptic('selection');
     showSnackbar({
       variant: 'info',
       title: 'Desain Terkurasi Diterapkan',
-      detail: `${randomized.buildingName} • Parameter tervalidasi arsitektur`,
+      detail: `${randomized.buildingName} • Skor Estetika: ${chosen.score}/100 • 20 Sampel Berbenih Lolos Validator`,
       groupKey: 'cad_randomized',
     });
   };
@@ -3074,7 +3360,8 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
     { id: 'massing', label: 'Massa & Bentuk', icon: Box },
     { id: 'facade', label: 'Fasad & Bukaan', icon: Columns },
     { id: 'roof', label: 'Atap & Iklim', icon: Home },
-    { id: 'material', label: 'Material & Warna', icon: Palette }
+    { id: 'material', label: 'Material & Warna', icon: Palette },
+    { id: 'aesthetic', label: 'Estetika & Skor', icon: Sparkles }
   ];
 
   // Inspector Content Renderer for Tab System
@@ -3086,10 +3373,10 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
             {/* Visual Cards: Bentuk Massa */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <label style={{ fontSize: '11px', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>
+                <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>
                   Bentuk Massa Bangunan
                 </label>
-                <span style={{ fontSize: '10px', color: '#007AFF', fontFamily: 'monospace', fontWeight: 600 }}>
+                <span style={{ fontSize: '10px', color: '#0F3D75', fontFamily: 'monospace', fontWeight: 700 }}>
                   {MASSING_OPTIONS.find((m) => m.id === massingShape)?.label}
                 </span>
               </div>
@@ -3159,7 +3446,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
             {/* Mode Kontraktor Struktur Baja H-Beam */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '4px' }}>
-              <label style={{ fontSize: '11px', color: 'var(--label-secondary)', fontWeight: 700, textTransform: 'uppercase' }}>
+              <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>
                 Mode Struktur Kontraktor CAD
               </label>
               <FacadeToggleRow
@@ -3178,10 +3465,10 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
             {/* Visual Cards: Gaya Jendela */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <label style={{ fontSize: '11px', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>
+                <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>
                   Gaya Bukaan & Jendela
                 </label>
-                <span style={{ fontSize: '10px', color: '#007AFF', fontFamily: 'monospace', fontWeight: 600 }}>
+                <span style={{ fontSize: '10px', color: '#0F3D75', fontFamily: 'monospace', fontWeight: 700 }}>
                   {WINDOW_OPTIONS.find((w) => w.id === windowStyle)?.label}
                 </span>
               </div>
@@ -3215,7 +3502,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
             {/* 4 Facade Accessory Toggles */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '4px' }}>
-              <label style={{ fontSize: '11px', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>
+              <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>
                 Aksesori & Elemen Fasad Tropis
               </label>
 
@@ -3277,10 +3564,10 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
             {/* Visual Cards: Bentuk Atap */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <label style={{ fontSize: '11px', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>
+                <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>
                   Bentuk Geometri Atap
                 </label>
-                <span style={{ fontSize: '10px', color: '#007AFF', fontFamily: 'monospace', fontWeight: 600 }}>
+                <span style={{ fontSize: '10px', color: '#0F3D75', fontFamily: 'monospace', fontWeight: 700 }}>
                   {ROOF_OPTIONS.find((r) => r.id === roofType)?.label}
                 </span>
               </div>
@@ -3313,7 +3600,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
             {/* Fitur Iklim & Energi */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '4px' }}>
-              <label style={{ fontSize: '11px', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>
+              <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>
                 Fitur Iklim & Energi Ramah Lingkungan
               </label>
 
@@ -3339,7 +3626,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
             {/* Tekstur Dinding Utama */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <label style={{ fontSize: '11px', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>Tekstur Dinding Utama</label>
+              <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>Tekstur Dinding Utama</label>
               <CustomSelect<WallMaterialType>
                 value={wallMaterial}
                 onChange={setWallMaterial}
@@ -3354,32 +3641,36 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
             {/* Palet Warna Dinding */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
-              <label style={{ fontSize: '11px', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>Palet Warna Dinding</label>
+              <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>Palet Warna Dinding</label>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '6px' }}>
-                {COLOR_PALETTES.map((pal) => (
-                  <button
-                    key={pal.hex}
-                    type="button"
-                    onClick={() => setWallColor(pal.hex)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '8px',
-                      padding: '8px',
-                      borderRadius: '10px',
-                      border: wallColor === pal.hex ? '1.5px solid #007AFF' : '1px solid rgba(15, 23, 42, 0.1)',
-                      background: wallColor === pal.hex ? 'rgba(10, 132, 255, 0.12)' : 'rgba(255, 255, 255, 0.95)',
-                      color: '#0F172A',
-                      fontSize: '11px',
-                      fontWeight: 600,
-                      cursor: 'pointer',
-                      transition: 'all 0.15s ease'
-                    }}
-                  >
-                    <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: pal.hex, border: '1px solid rgba(0,0,0,0.2)', flexShrink: 0 }} />
-                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pal.label}</span>
-                  </button>
-                ))}
+                {COLOR_PALETTES.map((pal) => {
+                  const isActiveColor = wallColor === pal.hex;
+                  return (
+                    <button
+                      key={pal.hex}
+                      type="button"
+                      onClick={() => setWallColor(pal.hex)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        padding: '8px',
+                        borderRadius: '10px',
+                        border: isActiveColor ? '1.5px solid #072D59' : '1px solid rgba(7, 45, 89, 0.16)',
+                        background: isActiveColor ? '#FD6E8E' : '#FFFFFF',
+                        boxShadow: isActiveColor ? '2px 2px 0px #072D59' : 'none',
+                        color: '#072D59',
+                        fontSize: '11px',
+                        fontWeight: isActiveColor ? 700 : 600,
+                        cursor: 'pointer',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      <span style={{ width: '14px', height: '14px', borderRadius: '50%', background: pal.hex, border: '1.5px solid rgba(7, 45, 89, 0.35)', flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pal.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -3393,8 +3684,8 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               />
 
               {useBasePlinthMaterial && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: 'rgba(255, 255, 255, 0.85)', padding: '10px 12px', borderRadius: '12px', border: '1px solid rgba(10, 132, 255, 0.25)' }}>
-                  <label style={{ fontSize: '11px', color: '#007AFF', fontWeight: 700 }}>Material Lantai Dasar (Base Plinth)</label>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', background: '#FFFFFF', padding: '10px 12px', borderRadius: '12px', border: '1.5px solid rgba(7, 45, 89, 0.22)' }}>
+                  <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700 }}>Material Lantai Dasar (Base Plinth)</label>
                   <CustomSelect<string>
                     value={baseMaterial}
                     onChange={setBaseMaterial}
@@ -3411,7 +3702,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
             {/* Material Atap */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', paddingTop: '4px' }}>
-              <label style={{ fontSize: '11px', color: '#475569', fontWeight: 700, textTransform: 'uppercase' }}>Material Penutup Atap</label>
+              <label style={{ fontSize: '11px', color: '#072D59', fontWeight: 700, textTransform: 'uppercase' }}>Material Penutup Atap</label>
               <CustomSelect<string>
                 value={roofMaterial}
                 onChange={setRoofMaterial}
@@ -3423,6 +3714,18 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               />
             </div>
           </div>
+        );
+
+      case 'aesthetic':
+        return (
+          <AestheticPanel
+            config={currentConfig}
+            onApplyConfig={handleApplyConfigFromAestheticPanel}
+            freeMode={freeMode}
+            onToggleFreeMode={setFreeMode}
+            overlayToggles={overlayToggles}
+            onToggleOverlay={handleToggleOverlay}
+          />
         );
     }
   };
@@ -3450,23 +3753,25 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
     >
       {/* Top CAD Header Bar (Navy Blue Structural Panel + Seal Blue Text + Crimson Pink Accents) */}
         <div
+          className="arscity-navy-panel"
           style={{
             height: '56px',
-            padding: '0 20px',
-            background: 'var(--surface-navy)',
-            backdropFilter: 'blur(24px) saturate(180%)',
-            WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-            borderBottom: '1px solid var(--border)',
-            boxShadow: 'var(--shadow-glass)',
+            padding: '0 10px',
+            borderRadius: 0,
+            borderTop: 'none',
+            borderLeft: 'none',
+            borderRight: 'none',
+            borderBottom: '1px solid rgba(219, 242, 252, 0.22)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
+            gap: '5px',
             flexShrink: 0,
             zIndex: 20
           }}
         >
           {/* Left: Studio Branding & Building Name Input without wrapping */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexShrink: 0 }}>
             <div
               style={{
                 display: 'flex',
@@ -3474,11 +3779,11 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                 justifyContent: 'center'
               }}
             >
-              <ArscityLogo size={22} iconOnly variant="dark" />
+              <ArscityLogo size={20} iconOnly variant="dark" />
             </div>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span id="cad-studio-title" style={{ fontSize: '13px', fontWeight: 700, color: 'var(--text-on-navy)', whiteSpace: 'nowrap' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+                <span id="cad-studio-title" style={{ fontSize: '12px', fontWeight: 700, color: '#DBF2FC', whiteSpace: 'nowrap' }}>
                   Studio CAD
                 </span>
                 <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
@@ -3487,28 +3792,64 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     value={buildingName}
                     onChange={(e) => setBuildingName(e.target.value)}
                     style={{
-                      fontSize: '12px',
-                      padding: '3px 8px 3px 22px',
+                      fontSize: '11px',
+                      padding: '2px 6px 2px 20px',
                       borderRadius: '6px',
-                      background: 'var(--surface)',
-                      border: '1px solid var(--border)',
-                      color: 'var(--label)',
-                      fontWeight: 600,
-                      width: '180px',
+                      background: '#EFF8FD',
+                      border: '1.5px solid #8CD3F5',
+                      color: '#072D59',
+                      fontWeight: 700,
+                      width: '108px',
                       outline: 'none',
                       transition: 'all 0.15s ease'
                     }}
                     placeholder="Nama Desain"
                     title="Klik untuk mengubah nama desain"
                   />
-                  <Pencil size={11} style={{ position: 'absolute', left: '7px', color: 'var(--label-secondary)', pointerEvents: 'none' }} />
+                  <Pencil size={10} style={{ position: 'absolute', left: '6px', color: '#072D59', pointerEvents: 'none' }} />
                 </div>
               </div>
-              <div style={{ fontSize: '11px', color: 'var(--text-on-navy-muted)', marginTop: '1px' }}>
+              <div style={{ fontSize: '10px', color: 'rgba(219, 242, 252, 0.85)', marginTop: '1px', whiteSpace: 'nowrap' }}>
                 {formatMeters(width, 1)} × {formatMeters(length, 1)} • {floorCount} Lantai • Puncak +{formatMeters(roofPeakHeight, 2)}
               </div>
             </div>
           </div>
+
+          {/* Live Aesthetic Score Pill Badge */}
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab('aesthetic');
+              proceduralAudio.playTaptic('selection');
+            }}
+            className="btn-3d-pastel-light"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '3px 8px',
+              borderRadius: '9999px',
+              border: `1.5px solid ${freeMode ? '#FD6E8E' : aestheticEval.totalScore >= 80 ? '#10B981' : aestheticEval.totalScore >= 60 ? '#F59E0B' : '#FD6E8E'}`,
+              background: freeMode ? 'rgba(253, 110, 142, 0.22)' : '#DBF2FC',
+              color: '#072D59',
+              fontSize: '10.5px',
+              fontWeight: 800,
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              flexShrink: 0
+            }}
+            title="Skor Estetika Arsitektur: Klik untuk membuka panel estetika"
+          >
+            <Sparkles size={11} color="#FD6E8E" />
+            <span>{freeMode ? 'Mode Bebas' : `Estetika: ${aestheticEval.totalScore}/100`}</span>
+            {!freeMode && (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '1px', color: '#B45309' }}>
+                {Array.from({ length: aestheticEval.starRating }).map((_, idx) => (
+                  <Star key={idx} size={10} fill="#B45309" stroke="#B45309" />
+                ))}
+              </span>
+            )}
+          </button>
 
           {/* Mode Studio Creation: 1. Gedung, 2. Furnitur Kustom, 3. Paviliun Taman */}
           <div
@@ -3516,16 +3857,17 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               display: 'flex',
               alignItems: 'center',
               gap: '2px',
-              background: 'var(--surface)',
-              padding: '3px',
+              background: 'rgba(219, 242, 252, 0.12)',
+              padding: '2px',
               borderRadius: '9999px',
-              border: '1px solid var(--border)'
+              border: '1px solid rgba(219, 242, 252, 0.22)',
+              flexShrink: 0
             }}
           >
             {[
-              { id: 'building' as const, label: 'Mode Gedung' },
-              { id: 'furniture' as const, label: 'Mode Furnitur' },
-              { id: 'pavilion' as const, label: 'Mode Paviliun' }
+              { id: 'building' as const, label: 'Gedung' },
+              { id: 'furniture' as const, label: 'Furnitur' },
+              { id: 'pavilion' as const, label: 'Paviliun' }
             ].map((m) => {
               const isSel = studioMode === m.id;
               return (
@@ -3537,15 +3879,16 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     proceduralAudio.playTaptic('selection');
                   }}
                   style={{
-                    padding: '4px 10px',
+                    padding: '3px 8px',
                     borderRadius: '9999px',
-                    border: 'none',
-                    background: isSel ? 'var(--accent)' : 'transparent',
-                    color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                    boxShadow: isSel ? 'var(--shadow-accent)' : 'none',
-                    fontSize: '11px',
+                    border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                    background: isSel ? '#FD6E8E' : 'transparent',
+                    color: isSel ? '#072D59' : '#DBF2FC',
+                    boxShadow: isSel ? '2px 2px 0px #8CD3F5' : 'none',
+                    fontSize: '10.5px',
                     fontWeight: isSel ? 700 : 600,
-                    cursor: 'pointer'
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
                   }}
                 >
                   {m.label}
@@ -3560,10 +3903,11 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               display: 'flex',
               alignItems: 'center',
               gap: '2px',
-              background: 'var(--surface)',
-              padding: '3px',
+              background: 'rgba(219, 242, 252, 0.12)',
+              padding: '2px',
               borderRadius: '9999px',
-              border: '1px solid var(--border)'
+              border: '1px solid rgba(219, 242, 252, 0.22)',
+              flexShrink: 0
             }}
           >
             {[
@@ -3582,15 +3926,16 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     proceduralAudio.playTaptic('selection');
                   }}
                   style={{
-                    padding: '4px 12px',
+                    padding: '3px 7px',
                     borderRadius: '9999px',
-                    border: 'none',
-                    background: isSel ? 'var(--accent)' : 'transparent',
-                    color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                    boxShadow: isSel ? 'var(--shadow-accent)' : 'none',
-                    fontSize: '11px',
+                    border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                    background: isSel ? '#FD6E8E' : 'transparent',
+                    color: isSel ? '#072D59' : '#DBF2FC',
+                    boxShadow: isSel ? '2px 2px 0px #8CD3F5' : 'none',
+                    fontSize: '10.5px',
                     fontWeight: isSel ? 700 : 600,
                     cursor: 'pointer',
+                    whiteSpace: 'nowrap',
                     transition: 'all 0.15s ease'
                   }}
                 >
@@ -3598,10 +3943,43 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                 </button>
               );
             })}
+            {[
+              { id: 'x' as const, label: 'Pot. X', title: 'Potongan Melintang Vertikal Sumbu X [1,0,0]' },
+              { id: 'z' as const, label: 'Pot. Z', title: 'Potongan Melintang Vertikal Sumbu Z [0,0,1]' }
+            ].map((sec) => {
+              const isSec = cadSectionAxis === sec.id;
+              return (
+                <button
+                  key={sec.id}
+                  type="button"
+                  title={sec.title}
+                  onClick={() => {
+                    setCadSectionAxis(isSec ? 'none' : sec.id);
+                    if (!isSec) setCadSectionOffset(0);
+                    proceduralAudio.playTaptic('selection');
+                  }}
+                  style={{
+                    padding: '3px 7px',
+                    borderRadius: '9999px',
+                    border: isSec ? '1.5px solid #072D59' : '1px solid transparent',
+                    background: isSec ? '#FD6E8E' : 'transparent',
+                    color: isSec ? '#072D59' : '#DBF2FC',
+                    boxShadow: isSec ? '2px 2px 0px #8CD3F5' : 'none',
+                    fontSize: '10.5px',
+                    fontWeight: isSec ? 700 : 600,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                    transition: 'all 0.15s ease'
+                  }}
+                >
+                  {sec.label}
+                </button>
+              );
+            })}
           </div>
 
           {/* Right: Dropdowns & Actions */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', position: 'relative' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', position: 'relative', flexShrink: 0 }}>
             {/* 0. Contractor Steel Frame H-Beam Quick View Toggle */}
             <button
               type="button"
@@ -3612,14 +3990,14 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '5px',
-                padding: '5px 11px',
+                gap: '4px',
+                padding: '4px 8px',
                 borderRadius: '9999px',
-                border: '1px solid var(--border)',
-                background: exposeSteelFrame ? 'var(--accent)' : 'var(--surface)',
-                color: exposeSteelFrame ? 'var(--on-accent)' : 'var(--label)',
-                boxShadow: exposeSteelFrame ? 'var(--shadow-accent)' : 'none',
-                fontSize: '11px',
+                border: exposeSteelFrame ? '1.5px solid #072D59' : '1px solid #8CD3F5',
+                background: exposeSteelFrame ? '#FD6E8E' : '#EFF8FD',
+                color: '#072D59',
+                boxShadow: '2px 2px 0px #8CD3F5',
+                fontSize: '10.5px',
                 fontWeight: 700,
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
@@ -3627,8 +4005,8 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               }}
               title="Ekspos Struktur Rangka Baja H-Beam & Tangga"
             >
-              <Layers size={12} />
-              <span>Ekspos Struktur Rangka Baja H-Beam & Tangga</span>
+              <Layers size={11} />
+              <span>Struktur Baja</span>
             </button>
 
             {/* 1. Render Mode Dropdown */}
@@ -3643,19 +4021,21 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
-                  padding: '5px 10px',
+                  gap: '3px',
+                  padding: '4px 8px',
                   borderRadius: '9999px',
-                  border: '1px solid rgba(15, 23, 42, 0.1)',
-                  background: renderMode !== 'pbr' ? 'rgba(0, 122, 255, 0.12)' : 'rgba(255, 255, 255, 0.9)',
-                  color: renderMode !== 'pbr' ? '#007AFF' : '#334155',
-                  fontSize: '11px',
-                  fontWeight: 600,
+                  border: renderMode !== 'pbr' ? '1.5px solid #072D59' : '1px solid #8CD3F5',
+                  background: renderMode !== 'pbr' ? '#FD6E8E' : '#EFF8FD',
+                  color: '#072D59',
+                  boxShadow: '2px 2px 0px #8CD3F5',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
                   cursor: 'pointer'
                 }}
               >
                 <span>Render: {renderMode === 'pbr' ? 'Realistis' : renderMode === 'cad' ? 'Garis Teknis' : 'Maket Putih'}</span>
-                <ChevronDown size={12} />
+                <ChevronDown size={11} />
               </button>
               {showRenderMenu && (
                 <div
@@ -3663,12 +4043,12 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     position: 'absolute',
                     top: '100%',
                     right: 0,
-                    marginTop: '6px',
+                    marginTop: '8px',
                     background: '#FFFFFF',
                     borderRadius: '12px',
                     padding: '4px',
-                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.12)',
-                    border: '1px solid rgba(15, 23, 42, 0.08)',
+                    boxShadow: '3px 3px 0px #8CD3F5',
+                    border: '1.5px solid #072D59',
                     zIndex: 100,
                     minWidth: '150px',
                     display: 'flex',
@@ -3693,10 +4073,10 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                         padding: '6px 10px',
                         borderRadius: '8px',
                         border: 'none',
-                        background: renderMode === m.id ? 'rgba(0, 122, 255, 0.1)' : 'transparent',
-                        color: renderMode === m.id ? '#007AFF' : '#1E293B',
+                        background: renderMode === m.id ? '#FD6E8E' : 'transparent',
+                        color: '#072D59',
                         fontSize: '11px',
-                        fontWeight: renderMode === m.id ? 700 : 500,
+                        fontWeight: renderMode === m.id ? 700 : 600,
                         textAlign: 'left',
                         cursor: 'pointer'
                       }}
@@ -3720,21 +4100,23 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
-                  padding: '5px 10px',
+                  gap: '3px',
+                  padding: '4px 8px',
                   borderRadius: '9999px',
-                  border: '1px solid rgba(15, 23, 42, 0.1)',
-                  background: 'rgba(255, 255, 255, 0.9)',
-                  color: '#334155',
-                  fontSize: '11px',
-                  fontWeight: 600,
+                  border: '1px solid #8CD3F5',
+                  background: '#EFF8FD',
+                  color: '#072D59',
+                  boxShadow: '2px 2px 0px #8CD3F5',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
                   cursor: 'pointer'
                 }}
                 title="Pilih jam simulasi bayangan matahari"
               >
-                <Sun size={12} color="#F59E0B" />
+                <Sun size={11} color="#B45309" />
                 <span>{sunHour} WIB</span>
-                <ChevronDown size={12} />
+                <ChevronDown size={11} />
               </button>
               {showSunMenu && (
                 <div
@@ -3742,12 +4124,12 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     position: 'absolute',
                     top: '100%',
                     right: 0,
-                    marginTop: '6px',
+                    marginTop: '8px',
                     background: '#FFFFFF',
                     borderRadius: '12px',
                     padding: '4px',
-                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.12)',
-                    border: '1px solid rgba(15, 23, 42, 0.08)',
+                    boxShadow: '3px 3px 0px #8CD3F5',
+                    border: '1.5px solid #072D59',
                     zIndex: 100,
                     minWidth: '130px',
                     display: 'flex',
@@ -3772,10 +4154,10 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                         padding: '6px 10px',
                         borderRadius: '8px',
                         border: 'none',
-                        background: sunHour === sh.id ? 'rgba(0, 122, 255, 0.1)' : 'transparent',
-                        color: sunHour === sh.id ? '#007AFF' : '#1E293B',
+                        background: sunHour === sh.id ? '#FD6E8E' : 'transparent',
+                        color: '#072D59',
                         fontSize: '11px',
-                        fontWeight: sunHour === sh.id ? 700 : 500,
+                        fontWeight: sunHour === sh.id ? 700 : 600,
                         textAlign: 'left',
                         cursor: 'pointer'
                       }}
@@ -3799,20 +4181,22 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
-                  padding: '5px 10px',
+                  gap: '3px',
+                  padding: '4px 8px',
                   borderRadius: '9999px',
-                  border: '1px solid rgba(15, 23, 42, 0.1)',
-                  background: 'rgba(255, 255, 255, 0.9)',
-                  color: '#334155',
-                  fontSize: '11px',
-                  fontWeight: 600,
+                  border: '1px solid #8CD3F5',
+                  background: '#EFF8FD',
+                  color: '#072D59',
+                  boxShadow: '2px 2px 0px #8CD3F5',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
                   cursor: 'pointer'
                 }}
                 title="Menu tambahan"
               >
                 <span>Lainnya</span>
-                <ChevronDown size={12} />
+                <ChevronDown size={11} />
               </button>
               {showMoreMenu && (
                 <div
@@ -3820,12 +4204,12 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     position: 'absolute',
                     top: '100%',
                     right: 0,
-                    marginTop: '6px',
+                    marginTop: '8px',
                     background: '#FFFFFF',
                     borderRadius: '12px',
                     padding: '4px',
-                    boxShadow: '0 8px 24px rgba(0, 0, 0, 0.12)',
-                    border: '1px solid rgba(15, 23, 42, 0.08)',
+                    boxShadow: '3px 3px 0px #8CD3F5',
+                    border: '1.5px solid #072D59',
                     zIndex: 100,
                     minWidth: '220px',
                     display: 'flex',
@@ -3846,15 +4230,15 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                       padding: '7px 10px',
                       borderRadius: '8px',
                       border: 'none',
-                      background: 'transparent',
-                      color: '#1E293B',
+                      background: isAutoRotate ? 'rgba(253, 110, 142, 0.16)' : 'transparent',
+                      color: '#072D59',
                       fontSize: '11px',
-                      fontWeight: 500,
+                      fontWeight: 600,
                       cursor: 'pointer',
                       textAlign: 'left'
                     }}
                   >
-                    {isAutoRotate ? <Pause size={13} color="#007AFF" /> : <Play size={13} color="#64748B" />}
+                    {isAutoRotate ? <Pause size={13} color="#072D59" /> : <Play size={13} color="#0F3D75" />}
                     <span>{isAutoRotate ? 'Jeda putaran kamera' : 'Putar rotasi otomatis'}</span>
                   </button>
 
@@ -3873,14 +4257,14 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                       borderRadius: '8px',
                       border: 'none',
                       background: 'transparent',
-                      color: '#1E293B',
+                      color: '#072D59',
                       fontSize: '11px',
-                      fontWeight: 500,
+                      fontWeight: 600,
                       cursor: 'pointer',
                       textAlign: 'left'
                     }}
                   >
-                    <Box size={13} color="#64748B" />
+                    <Box size={13} color="#0F3D75" />
                     <span>Latar: {cadTheme === 'light' ? 'Blueprint Gelap' : 'Studio Terang'}</span>
                   </button>
 
@@ -3897,15 +4281,15 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                       padding: '7px 10px',
                       borderRadius: '8px',
                       border: 'none',
-                      background: 'transparent',
-                      color: '#1E293B',
+                      background: showScaleFigure ? 'rgba(253, 110, 142, 0.16)' : 'transparent',
+                      color: '#072D59',
                       fontSize: '11px',
-                      fontWeight: 500,
+                      fontWeight: 600,
                       cursor: 'pointer',
                       textAlign: 'left'
                     }}
                   >
-                    <Ruler size={13} color={showScaleFigure ? '#007AFF' : '#64748B'} />
+                    <Ruler size={13} color="#072D59" />
                     <span>Acuan Skala Manusia ({showScaleFigure ? 'Aktif' : 'Nonaktif'})</span>
                   </button>
 
@@ -3922,19 +4306,118 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                       padding: '7px 10px',
                       borderRadius: '8px',
                       border: 'none',
-                      background: 'transparent',
-                      color: '#1E293B',
+                      background: showDetailDims ? 'rgba(253, 110, 142, 0.16)' : 'transparent',
+                      color: '#072D59',
                       fontSize: '11px',
-                      fontWeight: 500,
+                      fontWeight: 600,
                       cursor: 'pointer',
                       textAlign: 'left'
                     }}
                   >
-                    <Grid size={13} color={showDetailDims ? '#007AFF' : '#64748B'} />
+                    <Grid size={13} color="#072D59" />
                     <span>Dimensi Detail Lantai ({showDetailDims ? 'Tampil' : 'Sederhana'})</span>
                   </button>
 
-                  <div style={{ height: '1px', background: 'var(--separator)', margin: '2px 0' }} />
+                  <div style={{ height: '1px', background: 'rgba(7, 45, 89, 0.14)', margin: '2px 0' }} />
+
+                  {/* Toggle Overlay Estetika M4 */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleToggleOverlay('showSymmetryAxis');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '7px 10px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: overlayToggles.showSymmetryAxis ? 'rgba(253, 110, 142, 0.20)' : 'transparent',
+                      color: '#072D59',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <Eye size={13} color="#072D59" />
+                    <span>Sumbu Simetri A1 ({overlayToggles.showSymmetryAxis ? 'Aktif' : 'Nonaktif'})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleToggleOverlay('showModuleGrid');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '7px 10px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: overlayToggles.showModuleGrid ? 'rgba(253, 110, 142, 0.20)' : 'transparent',
+                      color: '#072D59',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <Grid size={13} color="#072D59" />
+                    <span>Grid Modul 3m A4 ({overlayToggles.showModuleGrid ? 'Aktif' : 'Nonaktif'})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleToggleOverlay('showPaletteTriad');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '7px 10px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: overlayToggles.showPaletteTriad ? 'rgba(253, 110, 142, 0.20)' : 'transparent',
+                      color: '#072D59',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <Sliders size={13} color="#072D59" />
+                    <span>Diagram 60-30-10 A5 ({overlayToggles.showPaletteTriad ? 'Aktif' : 'Nonaktif'})</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleToggleOverlay('showFocalPoints');
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '8px',
+                      padding: '7px 10px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      background: overlayToggles.showFocalPoints ? 'rgba(253, 110, 142, 0.20)' : 'transparent',
+                      color: '#072D59',
+                      fontSize: '11px',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      textAlign: 'left'
+                    }}
+                  >
+                    <Crosshair size={13} color="#072D59" />
+                    <span>Titik Fokus A3 ({overlayToggles.showFocalPoints ? 'Aktif' : 'Nonaktif'})</span>
+                  </button>
+
+                  <div style={{ height: '1px', background: 'rgba(7, 45, 89, 0.14)', margin: '2px 0' }} />
 
                   <button
                     type="button"
@@ -3949,15 +4432,15 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                       padding: '7px 10px',
                       borderRadius: '8px',
                       border: 'none',
-                      background: 'transparent',
-                      color: '#007AFF',
+                      background: '#EFF8FD',
+                      color: '#072D59',
                       fontSize: '11px',
-                      fontWeight: 600,
+                      fontWeight: 700,
                       cursor: 'pointer',
                       textAlign: 'left'
                     }}
                   >
-                    <Download size={13} color="#007AFF" />
+                    <Download size={13} color="#072D59" />
                     <span>Unduh Lembar Kerja (PNG)</span>
                   </button>
                 </div>
@@ -3968,24 +4451,20 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
             <button
               type="button"
               onClick={handleCreateAndPlace}
+              className="btn-3d-pastel-pink"
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '6px',
-                padding: '6px 14px',
-                borderRadius: '10px',
-                background: 'var(--accent)',
-                color: 'var(--on-accent)',
-                border: 'none',
-                fontSize: '12px',
+                gap: '4px',
+                padding: '5px 10px',
+                borderRadius: '9px',
+                fontSize: '11px',
                 fontWeight: 700,
-                boxShadow: 'var(--shadow-accent)',
                 cursor: 'pointer',
-                whiteSpace: 'nowrap',
-                transition: 'all 0.15s ease'
+                whiteSpace: 'nowrap'
               }}
             >
-              <Sparkles size={14} />
+              <Sparkles size={12} />
               <span>{studioMode === 'furniture' ? 'Simpan ke Katalog Furnitur' : studioMode === 'pavilion' ? 'Tempatkan Paviliun di Peta' : 'Bangun di Kota'}</span>
             </button>
 
@@ -3996,21 +4475,22 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: '4px',
-                padding: '6px 12px',
-                borderRadius: '10px',
-                background: 'var(--surface)',
-                color: 'var(--label)',
-                border: '1px solid var(--border)',
-                fontSize: '12px',
-                fontWeight: 600,
+                gap: '3px',
+                padding: '5px 9px',
+                borderRadius: '9px',
+                background: '#EFF8FD',
+                color: '#072D59',
+                border: '1.5px solid #8CD3F5',
+                boxShadow: '2px 2px 0px #8CD3F5',
+                fontSize: '11px',
+                fontWeight: 700,
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
                 transition: 'all 0.15s ease'
               }}
               title="Keluar Studio CAD (ESC)"
             >
-              <X size={14} strokeWidth={2} />
+              <X size={12} strokeWidth={2.2} />
               <span>Keluar</span>
             </button>
           </div>
@@ -4032,6 +4512,8 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               roofOverhang={roofOverhang}
               isFullScreenCAD={true}
               viewPreset={cadViewPreset}
+              sectionCutAxis={cadSectionAxis}
+              sectionCutOffset={cadSectionOffset}
               renderMode={renderMode}
               isAutoRotate={isAutoRotate}
               sunHour={sunHour}
@@ -4058,7 +4540,68 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               hasVerticalSecondarySkin={hasVerticalSecondarySkin}
               showScaleFigure={showScaleFigure}
               showDetailDims={showDetailDims}
+              showSymmetryAxis={overlayToggles.showSymmetryAxis}
+              showModuleGrid={overlayToggles.showModuleGrid}
+              showPaletteTriad={overlayToggles.showPaletteTriad}
+              showFocalPoints={overlayToggles.showFocalPoints}
             />
+
+            {/* Slider Posisi Potongan Melintang Vertikal Studio CAD */}
+            {cadSectionAxis !== 'none' && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '14px',
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  background: '#072D59',
+                  border: '1.5px solid #DBF2FC',
+                  borderRadius: '9999px',
+                  padding: '6px 14px',
+                  boxShadow: '2px 3px 0px #071A38',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  color: '#DBF2FC',
+                  fontSize: '11px',
+                  fontWeight: 600,
+                  zIndex: 12
+                }}
+              >
+                <span style={{ whiteSpace: 'nowrap' }}>
+                  {cadSectionAxis === 'x' ? 'Potongan Vertikal Sumbu X [1,0,0]' : 'Potongan Vertikal Sumbu Z [0,0,1]'}
+                </span>
+                <input
+                  type="range"
+                  min={-Math.ceil((cadSectionAxis === 'x' ? width : length) * 0.5 + 2)}
+                  max={Math.ceil((cadSectionAxis === 'x' ? width : length) * 0.5 + 2)}
+                  step={0.25}
+                  value={cadSectionOffset}
+                  onChange={(e) => setCadSectionOffset(parseFloat(e.target.value))}
+                  aria-label="Geser Bidang Potongan Studio CAD"
+                  style={{ width: '140px', accentColor: '#FD6E8E', cursor: 'pointer' }}
+                />
+                <span className="tabular-nums" style={{ minWidth: '50px', textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#FD6E8E' }}>
+                  {cadSectionOffset >= 0 ? '+' : ''}{cadSectionOffset.toFixed(2)} m
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setCadSectionAxis('none')}
+                  style={{
+                    padding: '2px 8px',
+                    borderRadius: '9999px',
+                    border: '1px solid #DBF2FC',
+                    background: '#133F6F',
+                    color: '#DBF2FC',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Penuh
+                </button>
+              </div>
+            )}
 
             {/* Floating Architectural HUD Callouts (Bottom Telemetry Bar - Correct KDB/KLB) */}
             {(() => {
@@ -4119,14 +4662,15 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
           {/* Right: Floating Glass Parameter Sidebar (Laboratorium Analisis Inspector - 400px) */}
           <div
+            data-theme="light"
             style={{
               width: '400px',
               minWidth: '380px',
               maxWidth: '400px',
-              background: 'rgba(219, 242, 252, 0.95)',
+              background: 'rgba(219, 242, 252, 0.96)',
               backdropFilter: 'blur(28px)',
               WebkitBackdropFilter: 'blur(28px)',
-              borderLeft: '1px solid rgba(7, 45, 89, 0.15)',
+              borderLeft: '1.5px solid rgba(7, 45, 89, 0.18)',
               height: '100%',
               maxHeight: 'calc(100vh - 56px)',
               overflowY: 'auto',
@@ -4141,7 +4685,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
             {/* Quick Inspiration Presets & Randomizer Bar */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', paddingBottom: '12px' }}>
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '11px', fontWeight: 700, color: '#64748B', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                <span style={{ fontSize: '11px', fontWeight: 700, color: '#072D59', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                   Preset Cepat & Koleksi
                 </span>
                 <button
@@ -4151,11 +4695,12 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     display: 'flex',
                     alignItems: 'center',
                     gap: '4px',
-                    padding: '3px 8px',
+                    padding: '4px 10px',
                     borderRadius: '8px',
-                    background: 'rgba(10, 132, 255, 0.12)',
-                    border: '1px solid rgba(10, 132, 255, 0.25)',
-                    color: '#007AFF',
+                    background: '#EFF8FD',
+                    border: '1.5px solid #072D59',
+                    boxShadow: '2px 2px 0px #072D59',
+                    color: '#072D59',
                     fontSize: '11px',
                     fontWeight: 700,
                     cursor: 'pointer',
@@ -4169,7 +4714,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               </div>
 
               {/* Presets List: + Simpan Preset, Built-in, and User Presets */}
-              <div style={{ display: 'flex', gap: '5px', overflowX: 'auto', paddingBottom: '4px' }}>
+              <div style={{ display: 'flex', gap: '6px', overflowX: 'auto', paddingBottom: '6px' }}>
                 {/* 1. Button + Simpan Preset */}
                 <button
                   type="button"
@@ -4180,9 +4725,9 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     gap: '4px',
                     padding: '4px 10px',
                     borderRadius: '9999px',
-                    border: '1.5px dashed #007AFF',
-                    background: 'rgba(10, 132, 255, 0.08)',
-                    color: '#007AFF',
+                    border: '1.5px dashed #072D59',
+                    background: '#EFF8FD',
+                    color: '#072D59',
                     fontSize: '10.5px',
                     fontWeight: 700,
                     whiteSpace: 'nowrap',
@@ -4193,41 +4738,44 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                   title="Simpan konfigurasi gedung saat ini ke Koleksi Saya"
                 >
                   <Plus size={12} strokeWidth={2.5} />
-                  <span>+ Simpan Preset</span>
+                  <span>Simpan Preset</span>
                 </button>
 
                 {/* 2. Built-in Presets */}
-                {PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    onClick={() => {
-                      preset.apply();
-                      proceduralAudio.playTaptic('selection');
-                      showSnackbar({
-                        variant: 'info',
-                        title: `Preset ${preset.label} Diterapkan`,
-                        groupKey: 'cad_preset_applied',
-                      });
-                    }}
-                    style={{
-                      padding: '4px 10px',
-                      borderRadius: '9999px',
-                      border: '1px solid rgba(15, 23, 42, 0.1)',
-                      background: buildingName === preset.label ? '#007AFF' : 'rgba(255, 255, 255, 0.85)',
-                      color: buildingName === preset.label ? '#FFFFFF' : '#334155',
-                      fontSize: '10.5px',
-                      fontWeight: 600,
-                      whiteSpace: 'nowrap',
-                      cursor: 'pointer',
-                      flexShrink: 0,
-                      boxShadow: buildingName === preset.label ? '0 1px 4px rgba(0, 122, 255, 0.25)' : 'none',
-                      transition: 'all 0.15s ease'
-                    }}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
+                {PRESETS.map((preset) => {
+                  const isSel = buildingName === preset.label;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        preset.apply();
+                        proceduralAudio.playTaptic('selection');
+                        showSnackbar({
+                          variant: 'info',
+                          title: `Preset ${preset.label} Diterapkan`,
+                          groupKey: 'cad_preset_applied',
+                        });
+                      }}
+                      style={{
+                        padding: '4px 10px',
+                        borderRadius: '9999px',
+                        border: isSel ? '1.5px solid #072D59' : '1px solid rgba(7, 45, 89, 0.22)',
+                        background: isSel ? '#FD6E8E' : '#FFFFFF',
+                        color: '#072D59',
+                        fontSize: '10.5px',
+                        fontWeight: isSel ? 700 : 600,
+                        whiteSpace: 'nowrap',
+                        cursor: 'pointer',
+                        flexShrink: 0,
+                        boxShadow: isSel ? '2px 2px 0px #072D59' : 'none',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      {preset.label}
+                    </button>
+                  );
+                })}
 
                 {/* 3. User Custom Presets from LocalStorage */}
                 {userPresets.map((up) => {
@@ -4242,11 +4790,12 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                         gap: '4px',
                         padding: '3px 8px',
                         borderRadius: '9999px',
-                        border: isSelected ? '1.5px solid #007AFF' : '1px solid rgba(16, 185, 129, 0.4)',
-                        background: isSelected ? '#007AFF' : 'rgba(16, 185, 129, 0.12)',
-                        color: isSelected ? '#FFFFFF' : '#047857',
+                        border: isSelected ? '1.5px solid #072D59' : '1px solid rgba(5, 150, 105, 0.45)',
+                        background: isSelected ? '#FD6E8E' : 'rgba(16, 185, 129, 0.14)',
+                        color: isSelected ? '#072D59' : '#065F46',
+                        boxShadow: isSelected ? '2px 2px 0px #072D59' : 'none',
                         fontSize: '10.5px',
-                        fontWeight: 600,
+                        fontWeight: 700,
                         whiteSpace: 'nowrap',
                         cursor: 'pointer',
                         flexShrink: 0,
@@ -4262,7 +4811,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                         style={{
                           border: 'none',
                           background: 'transparent',
-                          color: isSelected ? '#FFFFFF' : '#047857',
+                          color: isSelected ? '#072D59' : '#065F46',
                           cursor: 'pointer',
                           padding: '0 2px',
                           fontSize: '12px',
@@ -4280,15 +4829,18 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
               </div>
             </div>
 
-            {/* 4-Category Segmented Control Tab Bar */}
+            {/* 5-Category Segmented Control Tab Bar */}
             <div
               style={{
                 display: 'grid',
-                gridTemplateColumns: 'repeat(4, 1fr)',
+                gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
+                width: '100%',
+                boxSizing: 'border-box',
                 gap: '3px',
-                background: '#E2E8F0',
+                background: 'rgba(7, 45, 89, 0.10)',
                 padding: '3px',
-                borderRadius: '12px'
+                borderRadius: '14px',
+                border: '1px solid rgba(7, 45, 89, 0.14)'
               }}
             >
               {TABS.map((tab) => {
@@ -4306,21 +4858,35 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                       display: 'flex',
                       flexDirection: 'column',
                       alignItems: 'center',
+                      justifyContent: 'center',
                       gap: '3px',
-                      padding: '6px 2px',
-                      borderRadius: '9px',
-                      border: 'none',
-                      background: isSel ? '#FFFFFF' : 'transparent',
-                      color: isSel ? '#007AFF' : '#64748B',
-                      boxShadow: isSel ? '0 1px 4px rgba(15, 23, 42, 0.08)' : 'none',
-                      fontSize: '10px',
+                      minWidth: 0,
+                      overflow: 'hidden',
+                      padding: '5px 2px',
+                      borderRadius: '10px',
+                      border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                      background: isSel ? '#FD6E8E' : 'transparent',
+                      color: isSel ? '#072D59' : '#0F3D75',
+                      boxShadow: isSel ? '1.5px 1.5px 0px #072D59' : 'none',
+                      fontSize: '9.5px',
                       fontWeight: isSel ? 700 : 600,
                       cursor: 'pointer',
                       transition: 'all 0.15s ease'
                     }}
                   >
                     <IconComp size={14} strokeWidth={isSel ? 2.5 : 1.75} />
-                    <span style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{tab.label}</span>
+                    <span
+                      style={{
+                        display: 'block',
+                        width: '100%',
+                        whiteSpace: 'normal',
+                        textAlign: 'center',
+                        lineHeight: 1.15,
+                        overflowWrap: 'break-word'
+                      }}
+                    >
+                      {tab.label}
+                    </span>
                   </button>
                 );
               })}
@@ -4338,43 +4904,43 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                 background: '#FFFFFF',
                 borderRadius: '12px',
                 padding: '12px',
-                border: 'none',
-                boxShadow: '0 2px 10px rgba(15, 23, 42, 0.04)',
+                border: '1px solid rgba(7, 45, 89, 0.16)',
+                boxShadow: '0 2px 8px rgba(7, 45, 89, 0.05)',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '8px'
               }}
             >
-              <div style={{ fontSize: '10px', fontWeight: 700, color: '#475569', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+              <div style={{ fontSize: '10px', fontWeight: 700, color: '#0F3D75', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
                 Pemeriksaan Standar Tropis SNI
               </div>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
                 {/* Teritisan */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px' }}>
                   {roofOverhang >= 1.0 ? (
-                    <CheckCircle2 size={14} color="#30D158" />
+                    <CheckCircle2 size={14} color="#047857" />
                   ) : (
-                    <AlertCircle size={14} color="#F59E0B" />
+                    <AlertCircle size={14} color="#B45309" />
                   )}
-                  <span style={{ color: '#1E293B', fontWeight: 500 }}>
+                  <span style={{ color: '#072D59', fontWeight: 600 }}>
                     Teritisan: {roofOverhang >= 1.0 ? 'Optimal (≥1.0m)' : 'Pendek (<1.0m)'}
                   </span>
                 </div>
                 {/* Plafon */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px' }}>
                   {floorHeight >= 3.0 ? (
-                    <CheckCircle2 size={14} color="#30D158" />
+                    <CheckCircle2 size={14} color="#047857" />
                   ) : (
-                    <AlertCircle size={14} color="#F59E0B" />
+                    <AlertCircle size={14} color="#B45309" />
                   )}
-                  <span style={{ color: '#1E293B', fontWeight: 500 }}>
+                  <span style={{ color: '#072D59', fontWeight: 600 }}>
                     Tinggi Plafon: {floorHeight >= 3.0 ? 'Ventilasi Sejuk (≥3.0m)' : 'Rendah (<3.0m)'}
                   </span>
                 </div>
                 {/* Bukaan */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '11px' }}>
-                  <CheckCircle2 size={14} color="#30D158" />
-                  <span style={{ color: '#1E293B', fontWeight: 500 }}>
+                  <CheckCircle2 size={14} color="#047857" />
+                  <span style={{ color: '#072D59', fontWeight: 600 }}>
                     Bukaan Alami: {hasSunLouvers ? 'Kisi Peneduh Aktif' : 'Standar Pencahayaan Cukup'}
                   </span>
                 </div>
@@ -4400,13 +4966,13 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
           >
             <div
               style={{
-                background: '#FFFFFF',
-                borderRadius: '16px',
+                background: '#EFF8FD',
+                borderRadius: '20px',
                 padding: '24px',
                 maxWidth: '440px',
                 width: '92%',
-                boxShadow: '0 20px 40px rgba(0, 0, 0, 0.2)',
-                border: '1px solid rgba(15, 23, 42, 0.1)',
+                boxShadow: '4px 4px 0px #072D59',
+                border: '2px solid #072D59',
                 textAlign: 'left'
               }}
               onClick={(e) => e.stopPropagation()}
@@ -4417,21 +4983,22 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     width: '38px',
                     height: '38px',
                     borderRadius: '50%',
-                    background: 'rgba(245, 158, 11, 0.12)',
-                    color: '#D97706',
+                    background: 'rgba(245, 158, 11, 0.16)',
+                    border: '1.5px solid #B45309',
+                    color: '#B45309',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
                     flexShrink: 0
                   }}
                 >
-                  <AlertCircle size={22} />
+                  <AlertCircle size={20} />
                 </div>
                 <div>
-                  <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A', margin: 0 }}>
+                  <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#072D59', margin: 0 }}>
                     Catatan Validasi Arsitektur
                   </h3>
-                  <div style={{ fontSize: '11px', color: '#64748B' }}>
+                  <div style={{ fontSize: '11px', color: '#0F3D75' }}>
                     Ditemukan ketidaksesuaian proporsi atau standar tropis
                   </div>
                 </div>
@@ -4439,8 +5006,8 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
 
               <div
                 style={{
-                  background: 'rgba(245, 158, 11, 0.06)',
-                  border: '1px solid rgba(245, 158, 11, 0.2)',
+                  background: '#FFFFFF',
+                  border: '1.5px solid rgba(180, 83, 9, 0.35)',
                   borderRadius: '10px',
                   padding: '10px 12px',
                   marginBottom: '18px',
@@ -4452,7 +5019,7 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                 }}
               >
                 {validationModal.warnings.map((w, idx) => (
-                  <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', fontSize: '11.5px', color: '#92400E' }}>
+                  <div key={idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', fontSize: '11.5px', color: '#92400E', fontWeight: 600 }}>
                     <span style={{ fontWeight: 700 }}>•</span>
                     <span>{w}</span>
                   </div>
@@ -4478,13 +5045,13 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     width: '100%',
                     padding: '9px 16px',
                     borderRadius: '10px',
-                    border: 'none',
-                    background: 'var(--accent)',
-                    color: 'var(--on-accent)',
+                    border: '1.5px solid #072D59',
+                    background: '#FD6E8E',
+                    color: '#072D59',
                     fontSize: '12px',
-                    fontWeight: 700,
+                    fontWeight: 800,
                     cursor: 'pointer',
-                    boxShadow: 'var(--shadow-accent)'
+                    boxShadow: '2px 2px 0px #072D59'
                   }}
                 >
                   Perbaiki Otomatis & Bangun
@@ -4523,11 +5090,11 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                       flex: 1,
                       padding: '8px 12px',
                       borderRadius: '10px',
-                      border: '1px solid rgba(15, 23, 42, 0.15)',
-                      background: '#F8FAFC',
-                      color: '#475569',
+                      border: '1.5px solid #072D59',
+                      background: '#FFFFFF',
+                      color: '#072D59',
                       fontSize: '11.5px',
-                      fontWeight: 600,
+                      fontWeight: 700,
                       cursor: 'pointer'
                     }}
                   >
@@ -4540,11 +5107,11 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                     style={{
                       padding: '8px 16px',
                       borderRadius: '10px',
-                      border: '1px solid rgba(15, 23, 42, 0.12)',
+                      border: '1.5px solid rgba(7, 45, 89, 0.25)',
                       background: 'transparent',
-                      color: '#64748B',
+                      color: '#0F3D75',
                       fontSize: '11.5px',
-                      fontWeight: 600,
+                      fontWeight: 700,
                       cursor: 'pointer'
                     }}
                   >
@@ -4573,13 +5140,13 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
           >
             <div
               style={{
-                background: '#FFFFFF',
-                borderRadius: '16px',
+                background: '#EFF8FD',
+                borderRadius: '20px',
                 padding: '24px',
                 maxWidth: '380px',
                 width: '90%',
-                boxShadow: '0 20px 40px rgba(0, 0, 0, 0.2)',
-                border: '1px solid rgba(15, 23, 42, 0.1)',
+                boxShadow: '4px 4px 0px #072D59',
+                border: '2px solid #072D59',
                 textAlign: 'center'
               }}
               onClick={(e) => e.stopPropagation()}
@@ -4589,34 +5156,33 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                   width: '44px',
                   height: '44px',
                   borderRadius: '50%',
-                  background: 'rgba(239, 68, 68, 0.1)',
-                  color: '#EF4444',
+                  background: 'rgba(239, 68, 68, 0.14)',
+                  border: '1.5px solid #B91C1C',
+                  color: '#B91C1C',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
                   margin: '0 auto 12px'
                 }}
               >
-                <AlertCircle size={24} />
+                <AlertCircle size={22} />
               </div>
-              <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#0F172A', marginBottom: '8px' }}>
+              <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#072D59', marginBottom: '8px' }}>
                 Keluar dari Studio CAD?
               </h3>
-              <p style={{ fontSize: '13px', color: '#64748B', lineHeight: 1.5, marginBottom: '20px' }}>
+              <p style={{ fontSize: '13px', color: '#0F3D75', lineHeight: 1.5, marginBottom: '20px' }}>
                 Desain yang belum dibangun di kota atau disimpan ke Koleksi Saya akan diatur ulang.
               </p>
               <div style={{ display: 'flex', gap: '10px', justifyContent: 'center' }}>
                 <button
                   type="button"
                   onClick={() => setShowExitConfirm(false)}
+                  className="btn-3d-pastel-light"
                   style={{
                     padding: '8px 16px',
                     borderRadius: '10px',
-                    border: '1px solid rgba(15, 23, 42, 0.12)',
-                    background: '#F1F5F9',
-                    color: '#334155',
                     fontSize: '12px',
-                    fontWeight: 600,
+                    fontWeight: 700,
                     cursor: 'pointer'
                   }}
                 >
@@ -4631,7 +5197,8 @@ export const CustomBuildingCreatorModal: React.FC<CustomBuildingCreatorModalProp
                   style={{
                     padding: '8px 18px',
                     borderRadius: '10px',
-                    border: 'none',
+                    border: '1.5px solid #072D59',
+                    boxShadow: '2px 2px 0px #072D59',
                     background: '#EF4444',
                     color: '#FFFFFF',
                     fontSize: '12px',

@@ -1,32 +1,30 @@
-## 2026-10-29T12:27:54Z
-You are teamwork_explorer_survey_1.
-Your working directory: c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\
-Original request path: c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md
+# Task Assignment: Explorer 1 (UI & Snackbar Specialist)
 
-You MUST read c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md completely before starting work.
+## Instructions
+Read `ORIGINAL_REQUEST.md` at `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md`.
+Survey the codebase for Bagian A - FIX 1 (WorldHubModal folder cards & text) and FIX 3 (Snackbar positioning & single active instance).
+Investigate:
+1. `src/ui/components/WorldHubModal.tsx` and `src/app/index.css`.
+   - Inspect the current markup, glassmorphism styles, marble/wave background images, 3-dots ('...') buttons, plus ('+') buttons, text colors, and folder card hierarchy.
+   - Detail exact changes needed to achieve the Matte Pastel Solid folder look: Navy Blue (#072D59) or Crimson Pink (#FD6E8E) solid top tab; Seal Blue (#DBF2FC or #E6F5FC) solid body with 1.5px solid border, 16px radius, no blurred glass; removal of 3-dots and '+' corner buttons; Navy Blue #072D59 bold text for "Terakhir disunting:" and "DAFTAR KOTA TERSIMPAN"; removal of black corner shadows.
+2. `src/ui/components/Snackbar.tsx` and `src/app/App.tsx` (or where Undo notifications / snackbars are handled).
+   - Find where snackbars are rendered, how state is managed (is there a timeout, queue, or multiple active snackbars?), and how the Undo button is styled.
+   - Specify how to enforce single active snackbar, new position (`position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 1100;`), and color scheme (Navy Blue #072D59 solid surface, Seal Blue #DBF2FC border, Crimson Pink #FD6E8E Undo button without glow).
 
-TASK:
-Perform an in-depth survey of the codebase specifically focused on Tahap 1, Tahap 2, and Tahap 3:
-1. Tahap 1: Removal of Mission, Score, and Quiz features.
-   - Investigate src/ui/components/TopHeader.tsx (button Misi & Skor)
-   - Investigate src/ui/components/SideUtilityDock.tsx and Popover Quick Controls (section BELAJAR, buttons Misi Kota, Glosarium SNI, Kuis Arsitektur)
-   - Investigate src/app/App.tsx and src/ui/state/useUIStore.ts (unmounting MissionModal, QuizModal, CityScoreModal, and related state actions/properties)
-   - Identify all imports, usages, references, and dependencies that need cleanup.
+Write your comprehensive findings and recommendations in `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\analysis.md` and complete with `handoff.md`.
 
-2. Tahap 2: New Vector Logo (The Infinite Isometric Monolith) and 2-Font System.
-   - Inspect current logo usages in LoginPage.tsx, WorldHubModal.tsx, SideUtilityDock.tsx, Top Bar of Studio CAD (CustomBuildingCreatorModal.tsx), etc.
-   - Inspect index.html and src/app/index.css for typography, fonts, web font imports (Plus Jakarta Sans and JetBrains Mono), and ensure no 3rd font exists.
-   - Plan the exact geometry/SVG/vector representation for src/ui/components/ArscityLogo.tsx (perpaduan tiga bilah prisma isometrik yang saling mengunci membentuk siluet huruf A sekaligus gedung pencakar langit 3D di dalam heksagon gradasi biru safir #0066FF ke sian elektrik #00D4FF dengan kilau cahaya).
 
-3. Tahap 3: Apple VisionOS UI/UX Overhaul & Settings Bug Fix.
-   - Investigate src/ui/components/SettingsModal.tsx: locate the white-on-white text bug, find all heading and toggle row labels, inspect current styles.
-   - Inspect the theme switcher (Gelap | Terang | Sistem) in TopHeader or settings and find all theme-related code to remove, locking to Apple Spatial Frosted Glass (rgba(248, 250, 252, 0.88), blur(32px) saturate(200%), text #0F172A).
-   - Inspect graphics quality controls (Rendah, Sedang, Tinggi, Ultra 144Hz) and how to implement iOS-style spring segmented control.
-   - Inspect TopHeader.tsx, BottomToolbar.tsx (macOS Dock magnification, SPRING_TACTILE physics), SideUtilityDock.tsx, WorldHubModal.tsx.
-   - Inspect floating red warning badges above building roofs (KDB/GSB indicators) and how to hide them in normal view, only showing them when a building is selected or in Zone/Build tool mode.
+## 2026-11-09T15:30:30Z
+Sender: 6095ed43-d3b2-4257-bf4b-92eb856651fb
+Content:
+You are Explorer 1 (UI & Snackbar Specialist).
+Your working directory is c:\Projects\Arscity.
+Your state folder is c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\.
+Please read the mandatory user request at c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md and your task assignment in c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\DISPATCH.md.
 
-OUTPUT REQUIREMENTS:
-- Write your comprehensive findings to c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\analysis.md.
-- Write your final handoff report to c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\handoff.md.
-- Keep c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\progress.md updated with liveness timestamps.
-- Send a completion message via send_message when done.
+Perform a thorough read-only investigation of:
+1. `src/ui/components/WorldHubModal.tsx` and `src/app/index.css` for FIX 1 (removing glassmorphism, replacing with Matte Pastel Solid folder cards with Navy Blue/Crimson Pink tabs and Seal Blue bodies, removing 3-dots and plus buttons, fixing text contrast and removing black corner shadows).
+2. `src/ui/components/Snackbar.tsx` and `src/app/App.tsx` (or notification handlers) for FIX 3 (moving Snackbar to top center below TopHeader, Navy Blue solid with Seal Blue border and Crimson Pink Undo button, ensuring max 1 active snackbar).
+
+Write your detailed findings in `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\analysis.md` and your final report in `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_1\handoff.md`.
+Then send a completion message back to parent.

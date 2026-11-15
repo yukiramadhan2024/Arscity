@@ -250,12 +250,14 @@ export class AutoZoningService {
 
     const composite = new CompositeCommand(`Kembangkan Otomatis ${emptyLots.length} Kavling`);
 
+    let index = 0;
     for (const lot of emptyLots) {
       const dev = this.generateCompliantLotDevelopment(engine, lot);
       if (dev) {
-        composite.add(new AddBuildingCommand(engine, dev.building));
+        composite.add(new AddBuildingCommand(engine, dev.building, { delay: index * 0.06 }));
         composite.add(new AddLandscapeItemCommand(engine, dev.tree));
         composite.add(new AddLandscapeItemCommand(engine, dev.well));
+        index++;
       }
     }
 

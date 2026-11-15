@@ -36,12 +36,17 @@ export class ProceduralAudio {
   }
 
   private initContext(): AudioContext | null {
-    if (!this.enabled || typeof window === 'undefined') return null;
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      if (AudioCtx) {
-        this.ctx = new AudioCtx();
+    if (!this.enabled) return null;
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended' && typeof this.ctx.resume === 'function') {
+        this.ctx.resume();
       }
+      return this.ctx;
+    }
+    if (typeof window === 'undefined') return null;
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (AudioCtx) {
+      this.ctx = new AudioCtx();
     }
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume();
@@ -91,8 +96,147 @@ export class ProceduralAudio {
     osc.stop(ctx.currentTime + 0.12);
   }
 
+  public static readonly CONSTRUCTION_PENTATONIC_HZ: readonly number[] = [
+    261.63, // C4
+    293.66, // D4
+    329.63, // E4
+    392.00, // G4
+    440.00, // A4
+    523.25  // C5
+  ];
+
   public playPlaceBuilding(): void {
     this.playPlacementChord();
+  }
+
+  /**
+   * 4-Phase Musical Construction Audio Sequence (Web Audio API):
+   * 1. Foundation Rise (0.0s): Warm low bass thud (95 Hz sine/triangle).
+   * 2. Structural Floor Growth (0.15s - 0.65s): Ascending wood/marimba pentatonic arpeggio (C4 -> D4 -> E4 -> G4 -> A4 -> C5).
+   * 3. Roof Lock (0.75s): Crisp tectonic lock click followed by a soft harmonic completion chord.
+   */
+  public playConstructionSequence(floors: number = 1, category: string = 'residential'): number[] {
+    const scale = ProceduralAudio.CONSTRUCTION_PENTATONIC_HZ;
+    const clampedFloors = Math.max(1, Math.min(12, Math.round(Number.isFinite(floors) ? floors : 1)));
+    const scheduledFrequencies: number[] = [95];
+
+    const categoryPitchMultiplier =
+      category === 'commercial' ? 1.05 :
+      category === 'public' || category === 'cultural' ? 0.96 :
+      category === 'industrial' ? 0.90 : 1.0;
+
+    for (let i = 0; i < clampedFloors; i++) {
+      const noteFreq = scale[i % scale.length] * (i >= scale.length ? 2 : 1) * categoryPitchMultiplier;
+      scheduledFrequencies.push(Number(noteFreq.toFixed(2)));
+    }
+
+    const ctx = this.initContext();
+    if (!ctx) return scheduledFrequencies;
+
+    const now = ctx.currentTime;
+
+    // 1. Foundation Rise (0.0s): Warm low bass thud (95 Hz sine + triangle)
+    const bassOsc = ctx.createOscillator();
+    const bassSub = ctx.createOscillator();
+    const bassGain = ctx.createGain();
+
+    bassOsc.type = 'sine';
+    bassOsc.frequency.setValueAtTime(95, now);
+    bassOsc.frequency.exponentialRampToValueAtTime(48, now + 0.16);
+
+    bassSub.type = 'triangle';
+    bassSub.frequency.setValueAtTime(95, now);
+    bassSub.frequency.exponentialRampToValueAtTime(52, now + 0.14);
+
+    bassGain.gain.setValueAtTime(0.001, now);
+    bassGain.gain.linearRampToValueAtTime(0.28 * this.volume, now + 0.008);
+    bassGain.gain.exponentialRampToValueAtTime(0.001, now + 0.18);
+
+    bassOsc.connect(bassGain);
+    bassSub.connect(bassGain);
+    bassGain.connect(ctx.destination);
+
+    bassOsc.start(now);
+    bassOsc.stop(now + 0.19);
+    bassSub.start(now);
+    bassSub.stop(now + 0.16);
+
+    // 2. Vertical Floor Structure Growth (0.15s - 0.65s): Ascending wood/marimba pentatonic arpeggio
+    const spanDuration = 0.50; // 0.15s to 0.65s window
+    const stepDelay = clampedFloors > 1 ? spanDuration / clampedFloors : 0;
+
+    for (let i = 0; i < clampedFloors; i++) {
+      const noteTime = now + 0.15 + i * stepDelay;
+      const baseNote = scale[i % scale.length] * (i >= scale.length ? 2 : 1) * categoryPitchMultiplier;
+
+      const marimbaOsc = ctx.createOscillator();
+      const woodOvertone = ctx.createOscillator();
+      const noteGain = ctx.createGain();
+      const overtoneGain = ctx.createGain();
+
+      marimbaOsc.type = 'sine';
+      marimbaOsc.frequency.setValueAtTime(baseNote, noteTime);
+      marimbaOsc.frequency.exponentialRampToValueAtTime(baseNote * 0.995, noteTime + 0.14);
+
+      woodOvertone.type = 'triangle';
+      woodOvertone.frequency.setValueAtTime(baseNote * 3.0, noteTime);
+
+      noteGain.gain.setValueAtTime(0.001, noteTime);
+      noteGain.gain.linearRampToValueAtTime(0.18 * this.volume, noteTime + 0.004);
+      noteGain.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.15);
+
+      overtoneGain.gain.setValueAtTime(0.001, noteTime);
+      overtoneGain.gain.linearRampToValueAtTime(0.06 * this.volume, noteTime + 0.002);
+      overtoneGain.gain.exponentialRampToValueAtTime(0.001, noteTime + 0.04);
+
+      marimbaOsc.connect(noteGain);
+      noteGain.connect(ctx.destination);
+      woodOvertone.connect(overtoneGain);
+      overtoneGain.connect(ctx.destination);
+
+      marimbaOsc.start(noteTime);
+      marimbaOsc.stop(noteTime + 0.16);
+      woodOvertone.start(noteTime);
+      woodOvertone.stop(noteTime + 0.045);
+    }
+
+    // 3. Roof Lock (0.75s): Crisp tectonic lock click + soft harmonic completion chord
+    const lockTime = now + 0.75;
+    const clickOsc = ctx.createOscillator();
+    const clickGain = ctx.createGain();
+    clickOsc.type = 'triangle';
+    clickOsc.frequency.setValueAtTime(1850, lockTime);
+    clickOsc.frequency.exponentialRampToValueAtTime(620, lockTime + 0.018);
+
+    clickGain.gain.setValueAtTime(0.20 * this.volume, lockTime);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, lockTime + 0.02);
+
+    clickOsc.connect(clickGain);
+    clickGain.connect(ctx.destination);
+    clickOsc.start(lockTime);
+    clickOsc.stop(lockTime + 0.022);
+
+    // Soft harmonic completion chord right after lock click (C5 + E5 + G5)
+    const completionChord = [523.25, 659.25, 783.99];
+    completionChord.forEach((freq, idx) => {
+      const chordStart = lockTime + 0.025 + idx * 0.02;
+      const chordOsc = ctx.createOscillator();
+      const chordGain = ctx.createGain();
+
+      chordOsc.type = 'sine';
+      chordOsc.frequency.setValueAtTime(freq * categoryPitchMultiplier, chordStart);
+
+      chordGain.gain.setValueAtTime(0.001, chordStart);
+      chordGain.gain.linearRampToValueAtTime(0.14 * this.volume, chordStart + 0.01);
+      chordGain.gain.exponentialRampToValueAtTime(0.001, chordStart + 0.28);
+
+      chordOsc.connect(chordGain);
+      chordGain.connect(ctx.destination);
+      chordOsc.start(chordStart);
+      chordOsc.stop(chordStart + 0.29);
+    });
+
+    return scheduledFrequencies;
   }
 
   /**

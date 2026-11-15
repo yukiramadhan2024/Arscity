@@ -190,7 +190,7 @@ export const BuildingCatalogBar: React.FC = () => {
       >
         {/* Top Switcher: Prefab vs Desainer Kustom */}
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-          <div className="segmented-control" style={{ background: '#E2E8F0', padding: '2px', borderRadius: '9999px', border: '1px solid rgba(15, 23, 42, 0.06)' }}>
+          <div className="segmented-control" style={{ background: 'var(--fill-control)', padding: '2px', borderRadius: '9999px', border: '1px solid var(--border)' }}>
             <button
               onClick={() => {
                 setMode('prefab');
@@ -200,11 +200,11 @@ export const BuildingCatalogBar: React.FC = () => {
               style={{
                 borderRadius: '9999px',
                 padding: '4px 12px',
-                border: 'none',
-                background: mode === 'prefab' ? 'rgba(255, 255, 255, 0.95)' : 'transparent',
-                color: mode === 'prefab' ? '#007AFF' : '#475569',
-                boxShadow: mode === 'prefab' ? '0 1px 4px rgba(15, 23, 42, 0.12)' : 'none',
-                fontWeight: mode === 'prefab' ? 700 : 500,
+                border: mode === 'prefab' ? '1.5px solid #072D59' : '1.5px solid transparent',
+                background: mode === 'prefab' ? 'var(--accent)' : 'transparent',
+                color: mode === 'prefab' ? '#072D59' : 'var(--label)',
+                boxShadow: mode === 'prefab' ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                fontWeight: mode === 'prefab' ? 700 : 600,
                 fontSize: '11px',
                 cursor: 'pointer',
                 display: 'flex',
@@ -221,11 +221,11 @@ export const BuildingCatalogBar: React.FC = () => {
               style={{
                 borderRadius: '9999px',
                 padding: '4px 12px',
-                border: 'none',
-                background: mode === 'custom' ? 'rgba(255, 255, 255, 0.95)' : 'transparent',
-                color: mode === 'custom' ? '#007AFF' : '#475569',
-                boxShadow: mode === 'custom' ? '0 1px 4px rgba(15, 23, 42, 0.12)' : 'none',
-                fontWeight: mode === 'custom' ? 700 : 500,
+                border: mode === 'custom' ? '1.5px solid #072D59' : '1.5px solid transparent',
+                background: mode === 'custom' ? 'var(--accent)' : 'transparent',
+                color: mode === 'custom' ? '#072D59' : 'var(--label)',
+                boxShadow: mode === 'custom' ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                fontWeight: mode === 'custom' ? 700 : 600,
                 fontSize: '11px',
                 cursor: 'pointer',
                 display: 'flex',
@@ -248,10 +248,11 @@ export const BuildingCatalogBar: React.FC = () => {
               style={{
                 padding: '4px 12px',
                 fontSize: '12px',
-                fontWeight: 600,
-                background: 'rgba(10, 132, 255, 0.14)',
-                color: '#007AFF',
-                border: '1.5px solid rgba(10, 132, 255, 0.35)',
+                fontWeight: 700,
+                background: 'var(--accent)',
+                color: '#072D59',
+                border: '1.5px solid #072D59',
+                boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                 borderRadius: '9999px',
                 cursor: 'pointer'
               }}
@@ -267,10 +268,10 @@ export const BuildingCatalogBar: React.FC = () => {
                 style={{
                   padding: '4px 10px',
                   fontSize: '12px',
-                  fontWeight: 600,
-                  background: 'rgba(255, 255, 255, 0.85)',
-                  color: '#0F172A',
-                  border: '1px solid rgba(15, 23, 42, 0.1)',
+                  fontWeight: 700,
+                  background: 'var(--surface-raised)',
+                  color: 'var(--label)',
+                  border: '1px solid var(--border)',
                   borderRadius: '9999px',
                   cursor: 'pointer',
                   display: 'flex',
@@ -330,9 +331,10 @@ export const BuildingCatalogBar: React.FC = () => {
                         gap: '4px',
                         flexShrink: 0,
                         borderRadius: '9999px',
-                        border: isSel ? '1.5px solid rgba(10, 132, 255, 0.4)' : '1px solid rgba(15, 23, 42, 0.08)',
-                        background: isSel ? 'rgba(10, 132, 255, 0.14)' : 'rgba(255, 255, 255, 0.85)',
-                        color: isSel ? '#007AFF' : '#475569',
+                        border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
+                        background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
+                        color: isSel ? '#072D59' : 'var(--label)',
+                        boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
                         fontWeight: isSel ? 700 : 500,
                         cursor: 'pointer'
                       }}
@@ -360,7 +362,7 @@ export const BuildingCatalogBar: React.FC = () => {
                   style={{
                     position: 'absolute',
                     left: '8px',
-                    color: '#64748B',
+                    color: 'var(--label-secondary)',
                     pointerEvents: 'none'
                   }}
                 />
@@ -374,9 +376,9 @@ export const BuildingCatalogBar: React.FC = () => {
                     fontSize: '11px',
                     borderRadius: '8px',
                     width: '100%',
-                    background: '#FFFFFF',
-                    border: '1px solid #CBD5E1',
-                    color: '#0F172A',
+                    background: 'var(--surface-raised)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--label)',
                     outline: 'none'
                   }}
                 />
@@ -480,10 +482,10 @@ export const BuildingCatalogBar: React.FC = () => {
                         cursor: 'pointer',
                         textAlign: 'left',
                         borderRadius: '12px',
-                        border: isSel ? '1.5px solid #007AFF' : '1px solid rgba(15, 23, 42, 0.08)',
-                        background: isSel ? 'rgba(10, 132, 255, 0.12)' : 'rgba(255, 255, 255, 0.85)',
-                        boxShadow: isSel ? '0 2px 8px rgba(10, 132, 255, 0.15)' : 'none',
-                        color: '#0F172A',
+                        border: isSel ? '2px solid #072D59' : '1px solid var(--border)',
+                        background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
+                        boxShadow: isSel ? '2px 3px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                        color: isSel ? '#072D59' : 'var(--label)',
                         transition: 'all 120ms ease-out',
                         outline: 'none',
                         display: 'flex',
@@ -501,7 +503,7 @@ export const BuildingCatalogBar: React.FC = () => {
                       >
                         <span
                           style={{
-                            color: isSel ? '#007AFF' : '#64748B',
+                            color: isSel ? '#072D59' : 'var(--label-secondary)',
                             display: 'inline-flex',
                             flexShrink: 0
                           }}
@@ -512,7 +514,7 @@ export const BuildingCatalogBar: React.FC = () => {
                           style={{
                             fontSize: '12px',
                             fontWeight: 600,
-                            color: '#0F172A',
+                            color: isSel ? '#072D59' : 'var(--label)',
                             overflow: 'hidden',
                             textOverflow: 'ellipsis',
                             whiteSpace: 'nowrap'
@@ -525,7 +527,7 @@ export const BuildingCatalogBar: React.FC = () => {
                         className="tabular-nums"
                         style={{
                           fontSize: '11px',
-                          color: '#64748B',
+                          color: isSel ? 'rgba(7, 45, 89, 0.85)' : 'var(--label-secondary)',
                           paddingLeft: '19px',
                           fontWeight: 500
                         }}
@@ -558,7 +560,7 @@ export const BuildingCatalogBar: React.FC = () => {
                   <button
                     onClick={handleFinishFootprint}
                     className="ios-btn"
-                    style={{ background: 'var(--good)', color: '#ffffff' }}
+                    style={{ background: 'var(--good-subtle)', color: 'var(--good-ink)', border: '1px solid var(--good-border)' }}
                   >
                     <Check size={14} strokeWidth={2} />
                     <span>Selesai</span>

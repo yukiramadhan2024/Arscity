@@ -25,7 +25,9 @@ import {
   Wand2,
   Check,
   PackageOpen,
-  HelpCircle
+  HelpCircle,
+  Eye,
+  Hand
 } from 'lucide-react';
 import {
   FIRST_PERSON_FURNITURE_CATALOG,
@@ -37,8 +39,8 @@ import {
   getOutdoorHotbarItems
 } from '../../buildings/FirstPersonFurnitureCatalog';
 
-const FONT_SANS = "var(--font-sans, 'Space Grotesk', sans-serif)";
-const FONT_MONO = "var(--font-mono, 'Space Mono', monospace)";
+const FONT_SANS = "var(--font-sans, 'Plus Jakarta Sans', sans-serif)";
+const FONT_MONO = "var(--font-mono, 'JetBrains Mono', monospace)";
 
 export const FirstPersonHUD: React.FC = () => {
   const {
@@ -52,6 +54,8 @@ export const FirstPersonHUD: React.FC = () => {
     isRecordingVideo,
     recordingSeconds,
     stopVideoRecording,
+    fpHandsFreeMode,
+    fpGhostWalkXRay,
     engine
   } = useUIStore();
 
@@ -86,7 +90,14 @@ export const FirstPersonHUD: React.FC = () => {
     const prevPhotoToggle = fp?.onTogglePhotoMode;
 
     if (fp) {
-      fp.onStateChanged = () => {
+      fp.onStateChanged = (state) => {
+        const st = useUIStore.getState();
+        if (st.fpHandsFreeMode !== state.fpHandsFreeMode || st.fpGhostWalkXRay !== state.fpGhostWalkXRay) {
+          useUIStore.setState({
+            fpHandsFreeMode: state.fpHandsFreeMode,
+            fpGhostWalkXRay: state.fpGhostWalkXRay
+          });
+        }
         triggerRefresh();
       };
       fp.onTogglePhotoMode = (forceOpen?: boolean) => {
@@ -167,6 +178,9 @@ export const FirstPersonHUD: React.FC = () => {
   const roomMetrics = isInsideBuilding ? fp?.getCurrentRoomMetrics() : null;
   const isSeated = fp?.isSeated ?? false;
   const isFloorFading = fp?.isFloorFading ?? false;
+  const isHandsFree = fp?.fpHandsFreeMode ?? fpHandsFreeMode ?? true;
+  const isXRay = fp?.fpGhostWalkXRay ?? fpGhostWalkXRay ?? false;
+  const isXRayGhost = isXRay;
 
   const activeDockTab = fp?.activeDockTab ?? (isInsideBuilding ? 'furniture' : 'exterior');
   const selectedFurnitureId = fp?.selectedFurnitureId ?? 'sofa_l';
@@ -238,7 +252,11 @@ export const FirstPersonHUD: React.FC = () => {
     color: 'var(--accent)'
   };
 
-  const reticleHighlighted = isPlacementValid || activeTool !== 'pointer' || hasHoveredFurniture;
+  const hasInteractiveHover = Boolean(
+    fp?.hoveredDoor || fp?.hoveredLightTarget || (isHandsFree && (fp?.nearbySeat || isSeated))
+  );
+  const reticleHighlighted =
+    isPlacementValid || activeTool !== 'pointer' || hasHoveredFurniture || hasInteractiveHover;
 
   return (
     <div
@@ -266,10 +284,9 @@ export const FirstPersonHUD: React.FC = () => {
         />
       )}
 
-      {/* 1. Futuristic Keybinds Capsule (Top Center — Zero Divider Lines) */}
-      {isFirstPerson && !isPhotoMode && (
+      {/* 1. Matte Pastel Keybinds Capsule (Top Center — Hidden in Hands-Free Mode so only 1 bottom HUD renders) */}
+      {isFirstPerson && !isPhotoMode && !isHandsFree && (
         <div
-          className="glass-surface glass-capsule"
           style={{
             position: 'absolute',
             top: '18px',
@@ -279,11 +296,11 @@ export const FirstPersonHUD: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             gap: '6px',
-            background: 'var(--surface)',
-            backdropFilter: 'blur(24px) saturate(180%)',
-            boxShadow: 'var(--shadow-elevation-medium, 0 8px 24px rgba(15, 23, 42, 0.14))',
+            background: '#072D59',
+            border: '1.5px solid #DBF2FC',
+            boxShadow: '0 4px 0 #051E3D',
             fontSize: '11px',
-            color: 'var(--label)',
+            color: '#DBF2FC',
             fontWeight: 600,
             pointerEvents: 'auto',
             borderRadius: '9999px',
@@ -294,52 +311,128 @@ export const FirstPersonHUD: React.FC = () => {
           <button
             type="button"
             onClick={() => {
-              if (fp) fp.toggleDrawer();
+              if (fp) {
+                fp.toggleHandsFreeMode();
+              } else {
+                useUIStore.getState().toggleFpHandsFreeMode();
+              }
               triggerRefresh();
             }}
             style={{
               display: 'inline-flex',
               alignItems: 'center',
               gap: '5px',
-              background: 'var(--fill-control)',
-              border: 'none',
+              background: isHandsFree ? '#FD6E8E' : '#DBF2FC',
+              border: '1px solid #072D59',
               borderRadius: '9999px',
               cursor: 'pointer',
-              color: 'var(--accent)',
+              color: '#072D59',
               fontWeight: 700,
               fontSize: '10px',
-              padding: '3px 9px',
+              padding: '3px 10px',
               fontFamily: FONT_SANS
             }}
+            title="Alihkan Hands-Free / Mode Tata Perabot [H]"
+          >
+            <Hand size={12} strokeWidth={2.2} />
+            <span style={{ fontFamily: FONT_MONO }}>[H]</span>
+            <span>{isHandsFree ? 'Hands-Free Aktif' : 'Hands-Free'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (fp) {
+                if (fp.fpHandsFreeMode) {
+                  fp.setHandsFreeMode(false);
+                } else {
+                  fp.toggleDrawer();
+                }
+              } else {
+                useUIStore.getState().setFpHandsFreeMode(false);
+              }
+              triggerRefresh();
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              background: !isHandsFree ? '#FD6E8E' : '#0A3B73',
+              border: '1px solid rgba(219, 242, 252, 0.35)',
+              borderRadius: '9999px',
+              cursor: 'pointer',
+              color: !isHandsFree ? '#072D59' : '#DBF2FC',
+              fontWeight: 700,
+              fontSize: '10px',
+              padding: '3px 10px',
+              fontFamily: FONT_SANS
+            }}
+            title="Buka Mode Tata Perabot & Katalog [Tab]"
           >
             <PackageOpen size={12} strokeWidth={2.2} />
             <span style={{ fontFamily: FONT_MONO }}>[Tab]</span>
-            <span>Katalog</span>
+            <span>{isHandsFree ? 'Buka Mode Tata Perabot' : 'Katalog'}</span>
           </button>
 
-          <span style={keycapPillStyle}>
-            <span style={keycapCodeStyle}>[1-9]</span>
-            <span>Slot</span>
-          </span>
-          <span style={keycapPillStyle}>
-            <span style={keycapCodeStyle}>[G]</span>
-            <span>Geser</span>
-          </span>
-          <span style={keycapPillStyle}>
-            <span style={keycapCodeStyle}>[V]</span>
-            <span>Salin</span>
-          </span>
-          <span style={keycapPillStyle}>
-            <span style={keycapCodeStyle}>[R]</span>
-            <span>Putar</span>
-          </span>
+          <button
+            type="button"
+            onClick={() => {
+              if (fp) {
+                fp.toggleGhostWalkXRay();
+              } else {
+                useUIStore.getState().toggleFpGhostWalkXRay();
+              }
+              triggerRefresh();
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              background: isXRayGhost ? '#FD6E8E' : '#0A3B73',
+              border: '1px solid rgba(219, 242, 252, 0.35)',
+              borderRadius: '9999px',
+              cursor: 'pointer',
+              color: isXRayGhost ? '#072D59' : '#DBF2FC',
+              fontWeight: 700,
+              fontSize: '10px',
+              padding: '3px 10px',
+              fontFamily: FONT_SANS
+            }}
+            title="Mode Tembus Gedung & Tembus Pandang (X-Ray) [N]"
+          >
+            <Eye size={12} strokeWidth={2.2} />
+            <span style={{ fontFamily: FONT_MONO }}>[N]</span>
+            <span>{isXRayGhost ? 'X-Ray Aktif' : 'Tembus Gedung'}</span>
+          </button>
+
+          {!isHandsFree && (
+            <>
+              <span style={keycapPillStyle}>
+                <span style={keycapCodeStyle}>[1-9]</span>
+                <span>Slot</span>
+              </span>
+              <span style={keycapPillStyle}>
+                <span style={keycapCodeStyle}>[G]</span>
+                <span>Geser</span>
+              </span>
+              <span style={keycapPillStyle}>
+                <span style={keycapCodeStyle}>[V]</span>
+                <span>Salin</span>
+              </span>
+              <span style={keycapPillStyle}>
+                <span style={keycapCodeStyle}>[R]</span>
+                <span>Putar</span>
+              </span>
+              <span style={keycapPillStyle}>
+                <span style={keycapCodeStyle}>[X]</span>
+                <span>Hapus</span>
+              </span>
+            </>
+          )}
+
           <span style={keycapPillStyle}>
             <span style={keycapCodeStyle}>[F]</span>
             <span>Duduk</span>
-          </span>
-          <span style={keycapPillStyle}>
-            <span style={keycapCodeStyle}>[X]</span>
-            <span>Hapus</span>
           </span>
           <span style={keycapPillStyle}>
             <span style={keycapCodeStyle}>[P]</span>
@@ -394,11 +487,8 @@ export const FirstPersonHUD: React.FC = () => {
               height: '18px',
               borderRadius: '50%',
               border: reticleHighlighted
-                ? '2px solid var(--accent)'
-                : '1.5px solid var(--surface)',
-              boxShadow: reticleHighlighted
-                ? 'var(--shadow-accent)'
-                : 'var(--shadow-glass)',
+                ? '2px solid #FD6E8E'
+                : '1.5px solid #DBF2FC',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -410,7 +500,7 @@ export const FirstPersonHUD: React.FC = () => {
                 width: '4px',
                 height: '4px',
                 borderRadius: '50%',
-                backgroundColor: reticleHighlighted ? 'var(--accent)' : 'var(--on-accent)'
+                backgroundColor: reticleHighlighted ? '#FD6E8E' : '#DBF2FC'
               }}
             />
           </div>
@@ -419,23 +509,23 @@ export const FirstPersonHUD: React.FC = () => {
             <div
               style={{
                 padding: '5px 12px',
-                background: 'var(--surface)',
-                backdropFilter: 'blur(20px) saturate(180%)',
-                boxShadow: '0 6px 18px rgba(15, 23, 42, 0.18)',
+                background: '#072D59',
+                border: `1.5px solid ${reticleHighlighted ? '#FD6E8E' : '#DBF2FC'}`,
+                boxShadow: '0 3px 0 rgba(7, 45, 89, 0.35)',
                 borderRadius: '9999px',
                 fontSize: '11px',
                 fontWeight: 600,
                 fontFamily: FONT_SANS,
-                color: isPlacementValid || hasHoveredFurniture || activeTool !== 'pointer'
-                  ? 'var(--accent)'
-                  : 'var(--bad, #EF4444)',
+                color: isPlacementValid || hasHoveredFurniture || hasInteractiveHover || activeTool !== 'pointer'
+                  ? '#DBF2FC'
+                  : '#FD6E8E',
                 whiteSpace: 'nowrap',
                 display: 'flex',
                 alignItems: 'center',
                 gap: '6px'
               }}
             >
-              {isPlacementValid && <Check size={12} strokeWidth={2.5} />}
+              {(isPlacementValid || hasInteractiveHover) && <Check size={12} strokeWidth={2.5} color="#FD6E8E" />}
               <span>{reticleActionLabel}</span>
             </div>
           )}
@@ -1358,24 +1448,214 @@ export const FirstPersonHUD: React.FC = () => {
         </div>
       )}
 
-      {/* 6. Futuristic Minimal Hotbar (Bottom Screen — Zero Divider Lines, Unique Slot Labels) */}
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && (
+      {/* 6. Matte Pastel Status Capsule (Hands-Free Default) vs Builder Hotbar (Mode Tata Perabot) */}
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && isSeated && (
+        <button
+          type="button"
+          onClick={() => {
+            if (fp) {
+              fp.standUp();
+              fp.lockPointer();
+              triggerRefresh();
+            }
+          }}
+          style={{
+            position: 'absolute',
+            bottom: '76px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: '#072D59',
+            border: '1.5px solid #FD6E8E',
+            color: '#DBF2FC',
+            borderRadius: '9999px',
+            padding: '6px 14px',
+            fontSize: '11px',
+            fontWeight: 700,
+            fontFamily: FONT_SANS,
+            boxShadow: '0 3px 0 rgba(7, 45, 89, 0.35)',
+            cursor: 'pointer',
+            zIndex: 55,
+            pointerEvents: 'auto'
+          }}
+        >
+          <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E', marginRight: '6px' }}>[Spasi / F]</span>
+          Berdiri Kembali
+        </button>
+      )}
+
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && isHandsFree && (
         <div
-          className="glass-surface interactive"
+          style={{
+            position: 'absolute',
+            bottom: '20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '7px 14px',
+            borderRadius: '9999px',
+            background: '#072D59',
+            border: '1.5px solid #DBF2FC',
+            boxShadow: '0 4px 0 rgba(7, 45, 89, 0.35)',
+            color: '#DBF2FC',
+            fontSize: '11px',
+            fontWeight: 600,
+            fontFamily: FONT_SANS,
+            zIndex: 55,
+            pointerEvents: 'auto',
+            whiteSpace: 'nowrap'
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              if (fp) {
+                fp.toggleHandsFreeMode();
+                fp.lockPointer();
+              } else {
+                useUIStore.getState().toggleFpHandsFreeMode();
+              }
+              triggerRefresh();
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '6px',
+              background: 'transparent',
+              border: 'none',
+              padding: '2px 4px',
+              color: '#DBF2FC',
+              fontSize: '11px',
+              fontWeight: 700,
+              fontFamily: FONT_SANS,
+              cursor: 'pointer'
+            }}
+            title="Alihkan Hands-Free / Mode Tata Perabot [H]"
+          >
+            <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: '#FD6E8E' }} />
+            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[H]</span>
+            <span>Hands-Free Aktif</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (fp) {
+                fp.setHandsFreeMode(false);
+                fp.lockPointer();
+                triggerRefresh();
+              }
+            }}
+            style={{
+              background: '#DBF2FC',
+              color: '#072D59',
+              border: 'none',
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
+              fontWeight: 700,
+              fontFamily: FONT_SANS,
+              cursor: 'pointer'
+            }}
+          >
+            <span style={{ fontFamily: FONT_MONO }}>[Tab]</span> Buka Mode Tata Perabot
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (fp) {
+                fp.toggleGhostWalkXRay();
+                fp.lockPointer();
+                triggerRefresh();
+              }
+            }}
+            style={{
+              background: isXRay ? '#FD6E8E' : 'rgba(219, 242, 252, 0.14)',
+              color: isXRay ? '#072D59' : '#DBF2FC',
+              border: '1px solid rgba(219, 242, 252, 0.35)',
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
+              fontWeight: 700,
+              fontFamily: FONT_SANS,
+              cursor: 'pointer'
+            }}
+          >
+            <span style={{ fontFamily: FONT_MONO }}>[N]</span> Tembus Gedung (X-Ray)
+          </button>
+          {isInsideBuilding && totalFloors > 1 && (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', marginLeft: '2px' }}>
+              {Array.from({ length: totalFloors }, (_, i) => i + 1).map((fl) => (
+                <button
+                  key={fl}
+                  type="button"
+                  onClick={() => {
+                    fp?.goToFloor(fl);
+                    fp?.lockPointer();
+                    triggerRefresh();
+                  }}
+                  style={{
+                    background: fl === currentFloor ? '#FD6E8E' : 'rgba(219, 242, 252, 0.14)',
+                    color: fl === currentFloor ? '#072D59' : '#DBF2FC',
+                    border: 'none',
+                    borderRadius: '9999px',
+                    padding: '3px 7px',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    fontFamily: FONT_MONO,
+                    cursor: 'pointer'
+                  }}
+                >
+                  Lt.{fl}
+                </button>
+              ))}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              fp?.releasePointerLock();
+              setCameraMode('orbit');
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '4px',
+              background: 'rgba(219, 242, 252, 0.12)',
+              color: '#DBF2FC',
+              border: '1px solid rgba(219, 242, 252, 0.3)',
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
+              fontWeight: 700,
+              fontFamily: FONT_SANS,
+              cursor: 'pointer'
+            }}
+            title="Keluar ke Mode Orbit (ESC)"
+          >
+            <X size={12} strokeWidth={2.2} />
+            <span>Orbit</span>
+          </button>
+        </div>
+      )}
+
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isHandsFree && (
+        <div
           style={{
             position: 'absolute',
             bottom: '22px',
             left: '50%',
             transform: 'translateX(-50%)',
             height: '64px',
-            background: 'var(--surface)',
-            backdropFilter: 'blur(28px) saturate(190%)',
-            boxShadow: 'var(--shadow-elevation-medium, 0 12px 36px rgba(0, 0, 0, 0.25))',
+            background: '#072D59',
+            border: '1.5px solid #DBF2FC',
+            boxShadow: '0 4px 0 rgba(7, 45, 89, 0.35)',
             borderRadius: '20px',
             padding: '7px 12px',
             display: 'flex',
             alignItems: 'center',
             gap: '10px',
+            zIndex: 55,
             pointerEvents: 'auto',
             fontFamily: FONT_SANS
           }}
@@ -1392,10 +1672,10 @@ export const FirstPersonHUD: React.FC = () => {
               alignItems: 'center',
               gap: '6px',
               padding: '8px 12px',
-              background: 'var(--fill-control)',
+              background: '#DBF2FC',
               border: 'none',
               borderRadius: '12px',
-              color: 'var(--accent)',
+              color: '#072D59',
               fontSize: '11px',
               fontWeight: 700,
               fontFamily: FONT_SANS,
@@ -1679,6 +1959,68 @@ export const FirstPersonHUD: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                if (fp) {
+                  fp.toggleHandsFreeMode();
+                } else {
+                  useUIStore.getState().toggleFpHandsFreeMode();
+                }
+                triggerRefresh();
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '8px 11px',
+                background: '#0A3B73',
+                border: '1px solid rgba(219, 242, 252, 0.35)',
+                borderRadius: '10px',
+                color: '#DBF2FC',
+                fontSize: '11px',
+                fontWeight: 700,
+                fontFamily: FONT_SANS,
+                cursor: 'pointer'
+              }}
+              title="Kembali ke Hands-Free Mode (Jelajah Murni) [H]"
+            >
+              <Hand size={13} strokeWidth={2} />
+              <span style={{ fontFamily: FONT_MONO }}>[H]</span>
+              <span>Hands-Free</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (fp) {
+                  fp.toggleGhostWalkXRay();
+                } else {
+                  useUIStore.getState().toggleFpGhostWalkXRay();
+                }
+                triggerRefresh();
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '8px 11px',
+                background: isXRayGhost ? '#FD6E8E' : '#0A3B73',
+                border: '1px solid rgba(219, 242, 252, 0.35)',
+                borderRadius: '10px',
+                color: isXRayGhost ? '#072D59' : '#DBF2FC',
+                fontSize: '11px',
+                fontWeight: 700,
+                fontFamily: FONT_SANS,
+                cursor: 'pointer'
+              }}
+              title="Toggle Mode Tembus Gedung & X-Ray [N]"
+            >
+              <Eye size={13} strokeWidth={2} />
+              <span style={{ fontFamily: FONT_MONO }}>[N]</span>
+              <span>X-Ray</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
                 fp?.releasePointerLock();
                 setCameraMode('orbit');
               }}
@@ -1687,12 +2029,12 @@ export const FirstPersonHUD: React.FC = () => {
                 alignItems: 'center',
                 gap: '4px',
                 padding: '8px 12px',
-                background: 'var(--surface-raised)',
-                border: 'none',
+                background: '#DBF2FC',
+                border: '1px solid #072D59',
                 borderRadius: '10px',
-                color: 'var(--label)',
+                color: '#072D59',
                 fontSize: '11px',
-                fontWeight: 600,
+                fontWeight: 700,
                 fontFamily: FONT_SANS,
                 cursor: 'pointer'
               }}
@@ -1903,13 +2245,13 @@ export const FirstPersonHUD: React.FC = () => {
         >
           <div
             style={{
-              background: 'var(--surface)',
-              backdropFilter: 'blur(28px)',
+              background: '#072D59',
+              border: '2px solid #DBF2FC',
               borderRadius: '20px',
               padding: '24px 32px',
-              boxShadow: '0 20px 48px rgba(15, 23, 42, 0.24)',
+              boxShadow: '0 6px 0 #051E3D',
               textAlign: 'center',
-              maxWidth: '380px',
+              maxWidth: '390px',
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'center',
@@ -1930,20 +2272,21 @@ export const FirstPersonHUD: React.FC = () => {
                 width: '44px',
                 height: '44px',
                 borderRadius: '50%',
-                background: 'var(--fill-control)',
-                color: 'var(--accent)',
+                background: '#DBF2FC',
+                color: '#072D59',
+                border: '1.5px solid #FD6E8E',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center'
               }}
             >
-              <Footprints size={22} strokeWidth={1.75} />
+              <Footprints size={22} strokeWidth={1.9} />
             </div>
             <div>
-              <h3 style={{ fontSize: '15px', fontWeight: 700, color: 'var(--label)', margin: '0 0 4px' }}>
+              <h3 style={{ fontSize: '15px', fontWeight: 700, color: '#DBF2FC', margin: '0 0 4px' }}>
                 Navigasi Dijeda
               </h3>
-              <p style={{ fontSize: '12px', color: 'var(--label-secondary)', lineHeight: 1.45, margin: 0 }}>
+              <p style={{ fontSize: '12px', color: 'rgba(219, 242, 252, 0.84)', lineHeight: 1.45, margin: 0 }}>
                 Kursor dilepas. Klik untuk mengunci kursor dan melanjutkan eksplorasi.
               </p>
             </div>
@@ -1960,9 +2303,9 @@ export const FirstPersonHUD: React.FC = () => {
                 style={{
                   padding: '8px 18px',
                   borderRadius: '10px',
-                  background: 'var(--accent)',
-                  color: '#FFFFFF',
-                  border: 'none',
+                  background: '#FD6E8E',
+                  color: '#072D59',
+                  border: '1.5px solid #072D59',
                   fontSize: '12px',
                   fontWeight: 700,
                   fontFamily: FONT_SANS,
@@ -1980,9 +2323,9 @@ export const FirstPersonHUD: React.FC = () => {
                 style={{
                   padding: '8px 14px',
                   borderRadius: '10px',
-                  background: 'var(--surface-raised)',
-                  color: 'var(--label)',
-                  border: 'none',
+                  background: '#DBF2FC',
+                  color: '#072D59',
+                  border: '1.5px solid #072D59',
                   fontSize: '12px',
                   fontWeight: 600,
                   fontFamily: FONT_SANS,

@@ -47,6 +47,11 @@ export class SolarAnalyzer {
   public isHeatmapActive: boolean = false;
   private heatmapOverlayGroup: THREE.Group;
 
+  // Tahap 1: Amortized solar heatmap building queue (max 5 lots/buildings per frame)
+  private pendingHeatmapBuildingIds: string[] = [];
+  private pendingHeatmapHour: number = 14.0;
+  private pendingHeatmapDay: number = 172;
+
   constructor(buildingManager: BuildingManager, scene: THREE.Scene) {
     this.buildingManager = buildingManager;
     this.scene = scene;
@@ -170,7 +175,10 @@ export class SolarAnalyzer {
       });
     }
 
-    if (!visible) return;
+    if (!visible) {
+      this.pendingHeatmapBuildingIds = [];
+      return;
+    }
 
     // 1. Build 3D Sun-Path Arc around focal center
     let focalCenter = new THREE.Vector3(0, 0, 0);
@@ -187,10 +195,40 @@ export class SolarAnalyzer {
     }
     this.buildSunPathArc(focalCenter, currentHour, dayOfYear);
 
-    // 2. Build Facade Heat Indicators & Real Shadow Direction
-    for (const bld of this.buildingManager.buildings.values()) {
+    // 2. Build Facade Heat Indicators & Real Shadow Direction (amortized max 5 per frame)
+    this.pendingHeatmapHour = currentHour;
+    this.pendingHeatmapDay = dayOfYear;
+    this.pendingHeatmapBuildingIds = Array.from(this.buildingManager.buildings.keys());
+    this.processAmortizedStep(5);
+  }
+
+  /**
+   * Amortized building solar heatmap generation: max `maxItemsPerFrame` (default 5) per frame.
+   */
+  public processAmortizedStep(maxItemsPerFrame: number = 5): number {
+    if (!this.isHeatmapActive || this.pendingHeatmapBuildingIds.length === 0) {
+      return 0;
+    }
+
+    const limit = Math.max(1, Math.min(maxItemsPerFrame, this.pendingHeatmapBuildingIds.length));
+    let processed = 0;
+    const currentHour = this.pendingHeatmapHour;
+    const dayOfYear = this.pendingHeatmapDay;
+
+    while (processed < limit && this.pendingHeatmapBuildingIds.length > 0) {
+      const bldId = this.pendingHeatmapBuildingIds.shift()!;
+      const bld = this.buildingManager.buildings.get(bldId);
+      if (bld) {
+        this.buildBuildingHeatmapMesh(bld, currentHour, dayOfYear);
+      }
+      processed++;
+    }
+    return processed;
+  }
+
+  private buildBuildingHeatmapMesh(bld: BuildingInstance, currentHour: number, dayOfYear: number): void {
       const data = this.analyzeBuilding(bld.id, currentHour, dayOfYear);
-      if (!data) continue;
+      if (!data) return;
 
       const group = new THREE.Group();
       group.position.copy(bld.position);
@@ -252,7 +290,6 @@ export class SolarAnalyzer {
       }
 
       this.heatmapOverlayGroup.add(group);
-    }
   }
 
   /**

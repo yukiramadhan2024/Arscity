@@ -1,19 +1,21 @@
-## 2026-11-02T12:15:07Z
-You are `teamwork_challenger_m2_2` operating in working directory `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m2_2\`.
-Parent orchestrator conversation ID: `aafb2a0a-5e3b-45ab-a54f-5592069d1b2d`.
+# Task Assignment: Challenger 2 (Road, Lot & 2D Clipping Challenger)
 
-MANDATORY FIRST STEP:
-Read `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md` (specifically Section 5: TAHAP 2: RENDER JARAK BERTINGKAT (3 ZONA LOD), tasks T2.4 and T2.5).
+## Instructions
+Read `ORIGINAL_REQUEST.md` at `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md`.
+Empirically verify Road/Lot elevation conformance and 2D clipping plane behavior for FIX 2:
+1. Road & Lot Conformance: Test road cross-sections and lot quad meshes across undulating hill profiles. Verify that vertices maintain continuous elevation conforming to `terrain.getHeightAt(x, z) + 0.06m` (no sinking or clipping into hills).
+2. 2D Denah Clipping Plane: Test terrain shader behavior when `renderer.clippingPlanes` has a horizontal plane at `Y = 2.4m` or `1.2m`. Verify that terrain mesh is completely immune to clipping plane discard.
+3. Production Build:
+   `npm run build`
+   `npx vitest run tests/terrain_and_physics_geometry.test.ts`
 
-TASK:
-Empirically challenge Raycast filtering (T2.4) and Matrix Freezing (T2.5):
-- Read Worker handoff: `c:\Projects\Arscity\.agents\teamwork\teamwork_worker_tahap2_1\handoff.md`.
-- Author empirical tests (e.g. in `tests/adversarial_raycast_matrix.test.ts`):
-  1. Raycast hierarchy test: Create nested Three.js hierarchy where a parent is marked `.visible = false` while child has `.visible = true`. Confirm that `isObjectHierarchyVisible` correctly filters out raycast hits on `RaycastManager` and `FirstPersonController`.
-  2. Matrix freezing test: Verify that static meshes produced by builders have `matrixAutoUpdate === false` and valid world matrices.
-  3. Dynamic exemption test: Verify that animated objects (doors, fan blades) retain `matrixAutoUpdate === true` and can update their matrices dynamically.
-  4. Edit update test: Verify that editing/moving a building or furniture correctly triggers matrix updates.
-- Run tests: `npx vitest run tests/adversarial_raycast_matrix.test.ts`.
-- Ensure 0 tsc errors and clean test runs.
-- Write your challenge report and verdict (`APPROVE` or `REQUEST_CHANGES`) to `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m2_2\handoff.md`.
-- Send completion message to parent orchestrator with your verdict.
+Write your confirmation report and verdict (APPROVE or REQUEST_CHANGES) in `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m2_2\handoff.md` and send a message to parent.
+
+
+## 2026-11-09T16:55:30Z
+You are Challenger 2 for Milestone M2 (Terrain & Geometry).
+Your working directory is c:\Projects\Arscity.
+Your state folder is c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m2_2\.
+Please read ORIGINAL_REQUEST.md at c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md and your task assignment in c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m2_2\DISPATCH.md.
+
+Empirically verify road and lot elevation conformance (+0.06m) and 2D clipping plane immunity on terrain mesh. Write your verdict (APPROVE or REQUEST_CHANGES) in handoff.md, and send a message back to parent.

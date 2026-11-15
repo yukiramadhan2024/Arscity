@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { freezeStaticHierarchy } from '../core/engine/MatrixOptimizer';
 import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
 import { LotParcel } from '../zones/ZoneTypes';
 import { applyFoliageSubsurfaceShader } from '../materials/WindShader';
@@ -62,6 +63,7 @@ export interface LandscapeItem {
 }
 
 import { springAnimator } from '../core/engine/SpringAnimator';
+import { constructionAnimator } from '../core/ConstructionAnimator';
 
 export class LandscapeManager {
   private static activeManagers: Set<LandscapeManager> = new Set();
@@ -80,6 +82,7 @@ export class LandscapeManager {
 
   public is2DSymbolMode: boolean = false;
   public onLandscapeUpdated?: () => void;
+  private orbitFullDetailApplied: boolean = false;
 
   public set2DSymbolMode(enabled: boolean): void {
     this.is2DSymbolMode = enabled;
@@ -97,28 +100,29 @@ export class LandscapeManager {
     LandscapeManager.activeManagers.add(this);
   }
 
-  public addItem(item: LandscapeItem): LandscapeItem {
+  public addItem(
+    item: LandscapeItem,
+    options?: { skipAnimation?: boolean; duration?: number }
+  ): LandscapeItem {
     this.items.set(item.id, item);
 
     const group = this.buildMeshForItem(item);
 
-    // Tahap 2 (T2.5): Freeze static matrix for landscape items
-    group.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        if (!child.userData?.isAnimated && !child.userData?.isDynamic) {
-          child.matrixAutoUpdate = false;
-          child.updateMatrix();
-        }
-      }
-    });
-    group.updateMatrix();
-    group.updateMatrixWorld(true);
+    // Tahap 2 (T2.5): Freeze static matrix hierarchy for landscape items
+    freezeStaticHierarchy(group);
 
     this.masterGroup.add(group);
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.itemGroups.set(item.id, group);
+    this.orbitFullDetailApplied = false;
 
-    // Tactile placement spring animation
-    springAnimator.triggerPlacementSpring(group);
+    if (!options?.skipAnimation) {
+      constructionAnimator.animateLandscapePlacement(group, {
+        duration: options?.duration,
+      });
+    } else {
+      group.matrixAutoUpdate = false;
+    }
 
     if (this.onLandscapeUpdated) this.onLandscapeUpdated();
     return item;
@@ -168,6 +172,8 @@ export class LandscapeManager {
     const group = this.itemGroups.get(id);
     if (group) {
       group.position.copy(newPos);
+      group.userData._cachedBoundingSphere = undefined;
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
       group.updateMatrix();
       group.updateMatrixWorld(true);
     }
@@ -284,10 +290,12 @@ export class LandscapeManager {
 
     const group = this.itemGroups.get(id);
     if (group) {
+      constructionAnimator.cancelAnimation(group);
       this.masterGroup.remove(group);
       this.disposeGroup(group);
       this.itemGroups.delete(id);
     }
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
 
     this.items.delete(id);
     if (this.onLandscapeUpdated) this.onLandscapeUpdated();
@@ -376,7 +384,11 @@ export class LandscapeManager {
         b3.rotateY(-2.0);
         b3.translate(-0.25 * scaleFactor, 2.3 * scaleFactor, -0.35 * scaleFactor);
 
-        const mergedTrunk = mergeGeometries([baseTrunk, b1, b2, b3], false);
+        const trunkParts = [baseTrunk, b1, b2, b3];
+        const mergedTrunk = mergeGeometries(trunkParts, false);
+        if (mergedTrunk) {
+          trunkParts.forEach((g) => g.dispose());
+        }
         const trunkMat = matLib.getMaterial('wood', { color: 0x452e1e, roughness: 0.92 });
         const trunkMesh = new THREE.Mesh(mergedTrunk || baseTrunk, trunkMat);
         trunkMesh.castShadow = true;
@@ -402,13 +414,20 @@ export class LandscapeManager {
         const dome5 = new THREE.DodecahedronGeometry(rad * 0.55, 1);
         dome5.translate(rad * 0.4, 3.2 * scaleFactor, rad * 0.4);
 
-        const mergedCanopy = mergeGeometries([domeCenter, dome1, dome2, dome3, dome4, dome5], false);
-        const canopyMat = new THREE.MeshStandardMaterial({
-          color: 0x2e4f1e,
-          roughness: 0.76,
-          metalness: 0.02,
+        const canopyParts = [domeCenter, dome1, dome2, dome3, dome4, dome5];
+        const mergedCanopy = mergeGeometries(canopyParts, false);
+        if (mergedCanopy) {
+          canopyParts.forEach((g) => g.dispose());
+        }
+        const canopyMat = matLib.getPooledStandardMaterial('landscape_shade_tree_canopy', () => {
+          const mat = new THREE.MeshStandardMaterial({
+            color: 0x2e4f1e,
+            roughness: 0.76,
+            metalness: 0.02,
+          });
+          applyFoliageSubsurfaceShader(mat);
+          return mat;
         });
-        applyFoliageSubsurfaceShader(canopyMat);
 
         const canopyMesh = new THREE.Mesh(mergedCanopy || domeCenter, canopyMat);
         canopyMesh.castShadow = true;
@@ -426,16 +445,23 @@ export class LandscapeManager {
         const s3 = new THREE.DodecahedronGeometry(0.6, 1);
         s3.translate(-0.45, 0.32, -0.2);
 
-        const mergedShrub = mergeGeometries([s1, s2, s3], false);
-        const shrubMat = new THREE.MeshStandardMaterial({
-          color: 0x3d7025,
-          roughness: 0.8,
-          metalness: 0.02,
+        const shrubParts = [s1, s2, s3];
+        const mergedShrub = mergeGeometries(shrubParts, false);
+        if (mergedShrub) {
+          shrubParts.forEach((g) => g.dispose());
+        }
+        const shrubMat = matLib.getPooledStandardMaterial('landscape_shrub_mat', () => {
+          const mat = new THREE.MeshStandardMaterial({
+            color: 0x3d7025,
+            roughness: 0.8,
+            metalness: 0.02,
+          });
+          applyFoliageSubsurfaceShader(mat);
+          return mat;
         });
-        applyFoliageSubsurfaceShader(shrubMat);
 
         const shrubMesh = new THREE.Mesh(mergedShrub || s1, shrubMat);
-        shrubMesh.castShadow = true;
+        shrubMesh.castShadow = false;
         shrubMesh.receiveShadow = true;
         group.add(shrubMesh);
         break;
@@ -447,6 +473,7 @@ export class LandscapeManager {
         const stoneGeom = new THREE.CylinderGeometry(0.42, 0.45, 0.06, 8);
         const stoneMesh = new THREE.Mesh(stoneGeom, stoneMat);
         stoneMesh.position.y = 0.03;
+        stoneMesh.castShadow = false;
         stoneMesh.receiveShadow = true;
         group.add(stoneMesh);
         break;
@@ -459,6 +486,7 @@ export class LandscapeManager {
         const wellMat = matLib.getMaterial('concrete');
         const wellMesh = new THREE.Mesh(wellGeom, wellMat);
         wellMesh.position.y = 0.2;
+        wellMesh.castShadow = false;
         group.add(wellMesh);
 
         // Subterranean concrete percolation well shaft down to -3.0m
@@ -466,19 +494,21 @@ export class LandscapeManager {
         const shaftMat = matLib.getMaterial('concrete');
         const shaftMesh = new THREE.Mesh(shaftGeom, shaftMat);
         shaftMesh.position.y = -1.5;
+        shaftMesh.castShadow = false;
         shaftMesh.userData = { isSubsurface: true };
         group.add(shaftMesh);
 
         // Cyan water infiltration diffusion sphere at bottom of well (-3.0m)
         const bubbleGeom = new THREE.SphereGeometry(r * 2.2, 16, 16);
-        const bubbleMat = new THREE.MeshBasicMaterial({
+        const bubbleMat = matLib.getPooledBasicMaterial('landscape_well_bubble', () => new THREE.MeshBasicMaterial({
           color: 0x00e5ff,
           transparent: true,
           opacity: 0.45,
           wireframe: false
-        });
+        }));
         const bubbleMesh = new THREE.Mesh(bubbleGeom, bubbleMat);
         bubbleMesh.position.y = -3.0;
+        bubbleMesh.castShadow = false;
         bubbleMesh.userData = { isSubsurface: true };
         group.add(bubbleMesh);
         break;
@@ -491,6 +521,7 @@ export class LandscapeManager {
         const bioMat = matLib.getMaterial('dark_metal');
         const bioMesh = new THREE.Mesh(bioGeom, bioMat);
         bioMesh.position.y = 0.05;
+        bioMesh.castShadow = false;
         group.add(bioMesh);
 
         // Subterranean pipe shaft down to -1.2m
@@ -498,19 +529,21 @@ export class LandscapeManager {
         const pipeMat = matLib.getMaterial('concrete');
         const pipeMesh = new THREE.Mesh(pipeGeom, pipeMat);
         pipeMesh.position.y = -0.6;
+        pipeMesh.castShadow = false;
         pipeMesh.userData = { isSubsurface: true };
         group.add(pipeMesh);
 
         // Cyan soil moisture dispersion sphere at bottom (-1.2m)
         const moistGeom = new THREE.SphereGeometry(0.65, 12, 12);
-        const moistMat = new THREE.MeshBasicMaterial({
+        const moistMat = matLib.getPooledBasicMaterial('landscape_biopore_moist', () => new THREE.MeshBasicMaterial({
           color: 0x00b4d8,
           transparent: true,
           opacity: 0.4,
           wireframe: false
-        });
+        }));
         const moistMesh = new THREE.Mesh(moistGeom, moistMat);
         moistMesh.position.y = -1.2;
+        moistMesh.castShadow = false;
         moistMesh.userData = { isSubsurface: true };
         group.add(moistMesh);
         break;
@@ -596,34 +629,26 @@ export class LandscapeManager {
         waterMesh.position.y = 0.04;
         group.add(waterMesh);
 
-        // Stone plinth border coping
+        // Stone plinth border coping (consolidated into single draw call)
         const copingMat = matLib.getMaterial('stone_plinth');
+        const northG = new THREE.BoxGeometry(w, 0.45, 0.8);
+        northG.translate(0, 0.22, -l / 2 + 0.4);
+        const southG = new THREE.BoxGeometry(w, 0.45, 0.8);
+        southG.translate(0, 0.22, l / 2 - 0.4);
+        const westG = new THREE.BoxGeometry(0.8, 0.45, l - 1.6);
+        westG.translate(-w / 2 + 0.4, 0.22, 0);
+        const eastG = new THREE.BoxGeometry(0.8, 0.45, l - 1.6);
+        eastG.translate(w / 2 - 0.4, 0.22, 0);
 
-        const horizGeom = new THREE.BoxGeometry(w, 0.45, 0.8);
-        const northCoping = new THREE.Mesh(horizGeom, copingMat);
-        northCoping.position.set(0, 0.22, -l / 2 + 0.4);
-        northCoping.castShadow = true;
-        northCoping.receiveShadow = true;
-        group.add(northCoping);
-
-        const southCoping = new THREE.Mesh(horizGeom, copingMat);
-        southCoping.position.set(0, 0.22, l / 2 - 0.4);
-        southCoping.castShadow = true;
-        southCoping.receiveShadow = true;
-        group.add(southCoping);
-
-        const vertGeom = new THREE.BoxGeometry(0.8, 0.45, l - 1.6);
-        const westCoping = new THREE.Mesh(vertGeom, copingMat);
-        westCoping.position.set(-w / 2 + 0.4, 0.22, 0);
-        westCoping.castShadow = true;
-        westCoping.receiveShadow = true;
-        group.add(westCoping);
-
-        const eastCoping = new THREE.Mesh(vertGeom, copingMat);
-        eastCoping.position.set(w / 2 - 0.4, 0.22, 0);
-        eastCoping.castShadow = true;
-        eastCoping.receiveShadow = true;
-        group.add(eastCoping);
+        const copingParts = [northG, southG, westG, eastG];
+        const mergedCoping = mergeGeometries(copingParts, false);
+        if (mergedCoping) {
+          copingParts.forEach((g) => g.dispose());
+        }
+        const copingMesh = new THREE.Mesh(mergedCoping || northG, copingMat);
+        copingMesh.castShadow = true;
+        copingMesh.receiveShadow = true;
+        group.add(copingMesh);
         break;
       }
 
@@ -739,6 +764,7 @@ export class LandscapeManager {
 
   public rebuildAll(): void {
     for (const grp of this.itemGroups.values()) {
+      constructionAnimator.cancelAnimation(grp);
       this.masterGroup.remove(grp);
       this.disposeGroup(grp);
     }
@@ -746,20 +772,25 @@ export class LandscapeManager {
 
     for (const item of this.items.values()) {
       const group = this.buildMeshForItem(item);
+      freezeStaticHierarchy(group);
       this.masterGroup.add(group);
       this.itemGroups.set(item.id, group);
     }
+    this.orbitFullDetailApplied = false;
     if (this.onLandscapeUpdated) this.onLandscapeUpdated();
   }
 
   public clearAll(): void {
     for (const grp of this.itemGroups.values()) {
+      constructionAnimator.cancelAnimation(grp);
       this.masterGroup.remove(grp);
       this.disposeGroup(grp);
     }
     this.items.clear();
     this.itemGroups.clear();
     this.itemZones.clear();
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
+    this.orbitFullDetailApplied = false;
     if (this.onLandscapeUpdated) this.onLandscapeUpdated();
   }
 
@@ -775,6 +806,7 @@ export class LandscapeManager {
    * Ensures trees, canopies, and details never pop or disappear at any distance in Orbit.
    */
   public setOrbitFullDetailMode(): void {
+    if (this.orbitFullDetailApplied) return;
     for (const [id] of this.items.entries()) {
       const grp = this.itemGroups.get(id);
       if (!grp) continue;
@@ -785,6 +817,7 @@ export class LandscapeManager {
         child.visible = true;
       });
     }
+    this.orbitFullDetailApplied = true;
   }
 
   /**
@@ -812,88 +845,43 @@ export class LandscapeManager {
 
   /**
    * Updates spatial LOD across all landscape items:
-   * - Disabled in Orbit / Drone mode: renders 100% full tree foliage & canopies stably at any distance.
-   * - In First-Person Mode:
-   *   * Zone 0 (< 24m / 27m): Full tree foliage (canopy clusters + fallen petal carpets / micro-twigs).
-   *   * Zone 1 (27m - 65m, hysteresis 62m/68m): Trunk + main canopy clusters visible; micro-petals & twigs hidden.
-   *   * Zone 2 (> 65m): Trunk + simplified canopy silhouette; accessories hidden.
-   *   * Indoor focus: if player is inside building, small landscape props located > 35m from host building are hidden.
+   * - Disabled in Orbit, Drone, AND First-Person mode: renders 100% full tree foliage, petals, canopies, and landscape props stably at any distance.
    */
   public updateSpatialLOD(
-    cameraPosition: THREE.Vector3,
-    currentIndoorBuildingId: string | null = null,
-    hostBuildingPos: THREE.Vector3 | null = null,
+    _cameraPosition: THREE.Vector3,
+    _currentIndoorBuildingId: string | null = null,
+    _hostBuildingPos: THREE.Vector3 | null = null,
     cameraMode: string = 'first_person'
   ): void {
     if (cameraMode !== 'first_person') {
       this.setOrbitFullDetailMode();
       return;
     }
+    this.orbitFullDetailApplied = false;
 
-    for (const [id, item] of this.items.entries()) {
+    for (const [id] of this.items.entries()) {
       const grp = this.itemGroups.get(id);
       if (!grp) continue;
 
-      // 1. Indoor Room Focus check (T2.3):
-      if (currentIndoorBuildingId !== null && hostBuildingPos) {
-        const isSmallProp =
-          item.type.startsWith('street_') ||
-          item.type.startsWith('flora_') ||
-          item.type === 'biopore' ||
-          item.type === 'well' ||
-          item.type === 'shrub' ||
-          item.type === 'stepping_stones';
-
-        if (isSmallProp) {
-          const distToHost = item.position.distanceTo(hostBuildingPos);
-          if (distToHost > 35.0) {
-            grp.visible = false;
-            continue;
-          }
-        }
-      }
-
-      // 2. Standard 3-Zone distance calculation
-      const dist = item.position.distanceTo(cameraPosition);
-      const prevZone = this.itemZones.get(id) ?? (dist < 24.0 ? 0 : dist > 65.0 ? 2 : 1);
-      const zone = this.computeLODZoneWithHysteresis(prevZone, dist);
-      this.itemZones.set(id, zone);
-      grp.userData.currentZone = zone;
+      this.itemZones.set(id, 0);
+      grp.userData.currentZone = 0;
       grp.visible = true;
-
-      // 3. Foliage micro-culling for trees
-      const isTree =
-        item.type === 'tree' ||
-        item.type === 'shade_tree' ||
-        item.type.startsWith('tree_');
-
-      if (isTree) {
-        grp.traverse((child) => {
-          if (child === grp) return;
-          const isDetail =
-            child.name === 'PetalMesh' ||
-            child.name.includes('Petal') ||
-            child.name.includes('Detail') ||
-            child.userData?.isDetail;
-
-          if (isDetail) {
-            child.visible = zone === 0;
-          } else {
-            child.visible = true;
-          }
-        });
-      }
+      grp.traverse((child) => {
+        child.visible = true;
+      });
     }
   }
 
   public dispose(): void {
     LandscapeManager.activeManagers.delete(this);
     for (const grp of this.itemGroups.values()) {
+      constructionAnimator.cancelAnimation(grp);
       this.disposeGroup(grp);
     }
     this.items.clear();
     this.itemGroups.clear();
     this.itemZones.clear();
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.scene.remove(this.masterGroup);
   }
 }

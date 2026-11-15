@@ -199,7 +199,8 @@ export class InteriorInteractiveSystem {
     playerPos: THREE.Vector3,
     isFirstPerson: boolean,
     isCeilingLightOn?: boolean,
-    activeBuildingId?: string | null
+    activeBuildingId?: string | null,
+    manualDoorMode: boolean = false
   ): void {
     const dt = Math.min(deltaTime, 0.1);
     const effectiveLightOn = isCeilingLightOn !== undefined ? isCeilingLightOn : this.ceilingLightMasterEnabled;
@@ -209,43 +210,47 @@ export class InteriorInteractiveSystem {
     const buildingRatios: Record<string, { sum: number; count: number }> = {};
 
     for (const door of this.doors.values()) {
-      // Re-evaluate world position if group matrix changed
+      // Re-evaluate world position using true door panel center if attached to scene graph
       if (door.group.parent) {
-        door.group.getWorldPosition(door.worldPosition);
+        door.group.updateMatrixWorld(true);
+        if (door.doorCenterLocal) {
+          door.worldPosition.copy(door.doorCenterLocal).applyMatrix4(door.group.matrixWorld);
+        } else {
+          door.group.getWorldPosition(door.worldPosition);
+        }
       }
 
       if (isFirstPerson) {
-        // Vertical distance check (same floor, +/- 2.2m)
-        const dY = Math.abs(playerPos.y - door.worldPosition.y);
-        const dHorizontal = Math.hypot(playerPos.x - door.worldPosition.x, playerPos.z - door.worldPosition.z);
+        if (!manualDoorMode) {
+          // Vertical distance check (same floor, +/- 2.2m)
+          const dY = Math.abs(playerPos.y - door.worldPosition.y);
+          const dHorizontal = Math.hypot(playerPos.x - door.worldPosition.x, playerPos.z - door.worldPosition.z);
 
-        if (dY < 2.2) {
-          if (dHorizontal < 2.2) {
-            // T3.3: Two-way swing door: dot product of (player pos - door pos) against door normal
-            if (door.targetRatio === 0) {
-              const doorNormal = new THREE.Vector3(0, 0, 1);
-              if (door.group) {
-                const q = new THREE.Quaternion();
-                door.group.getWorldQuaternion(q);
-                doorNormal.applyQuaternion(q).normalize();
+          if (dY < 2.2) {
+            if (dHorizontal < 2.2) {
+              // T3.3: Two-way swing door: dot product of (player pos - door pos) against door normal
+              if (door.targetRatio === 0) {
+                const doorNormal = new THREE.Vector3(0, 0, 1);
+                if (door.group) {
+                  const q = new THREE.Quaternion();
+                  door.group.getWorldQuaternion(q);
+                  doorNormal.applyQuaternion(q).normalize();
+                }
+                const toPlayerX = playerPos.x - door.worldPosition.x;
+                const toPlayerZ = playerPos.z - door.worldPosition.z;
+                const dot = toPlayerX * doorNormal.x + toPlayerZ * doorNormal.z;
+                door.swingDirection = dot >= 0 ? -1 : 1;
               }
-              const toPlayerX = playerPos.x - door.worldPosition.x;
-              const toPlayerZ = playerPos.z - door.worldPosition.z;
-              const dot = toPlayerX * doorNormal.x + toPlayerZ * doorNormal.z;
-              // Swings AWAY from player around edge hinge axis:
-              // If dot >= 0 (player in front / along normal), swing backwards (-1)
-              // If dot < 0 (player behind / opposite normal), swing forwards (+1)
-              door.swingDirection = dot >= 0 ? -1 : 1;
+              door.targetRatio = 1.0;
+            } else {
+              const closeDist = door.closeDistance ?? (door.swingAngle && Math.abs(door.swingAngle) > 1.65 ? 3.2 : 2.8);
+              if (dHorizontal > closeDist) {
+                door.targetRatio = 0.0;
+              }
             }
-            door.targetRatio = 1.0;
           } else {
-            const closeDist = door.closeDistance ?? (door.swingAngle && Math.abs(door.swingAngle) > 1.65 ? 3.2 : 2.8);
-            if (dHorizontal > closeDist) {
-              door.targetRatio = 0.0;
-            }
+            door.targetRatio = 0.0;
           }
-        } else {
-          door.targetRatio = 0.0;
         }
       } else {
         door.targetRatio = 0.0;
@@ -335,15 +340,15 @@ export class InteriorInteractiveSystem {
   }
 
   /**
-   * Finds the nearest seat within interaction radius (< 1.4m horizontal, < 1.0m vertical)
+   * Finds the nearest seat within interaction radius (default < 2.8m horizontal, < 1.8m vertical)
    */
-  public getNearestSeat(playerPos: THREE.Vector3): InteractiveSeat | null {
+  public getNearestSeat(playerPos: THREE.Vector3, maxDistance: number = 2.8): InteractiveSeat | null {
     let nearest: InteractiveSeat | null = null;
-    let minDist = 1.4;
+    let minDist = maxDistance;
 
     for (const seat of this.seats.values()) {
       const dY = Math.abs(playerPos.y - seat.worldPosition.y);
-      if (dY > 1.2) continue;
+      if (dY > 1.8) continue;
 
       const dH = Math.hypot(playerPos.x - seat.worldPosition.x, playerPos.z - seat.worldPosition.z);
       if (dH < minDist) {
@@ -353,6 +358,107 @@ export class InteriorInteractiveSystem {
     }
 
     return nearest;
+  }
+
+  /**
+   * Finds the door currently aimed at by the reticle ray within maxDistance (default 3.0m).
+   */
+  public findTargetDoor(
+    rayOrigin: THREE.Vector3,
+    rayDir: THREE.Vector3,
+    maxDistance: number = 3.0
+  ): { door: InteractiveDoor; distance: number } | null {
+    if (this.doors.size === 0) return null;
+
+    const dirNorm = rayDir.clone().normalize();
+    const ray = new THREE.Ray(rayOrigin, dirNorm);
+    const caster = new THREE.Raycaster(rayOrigin, dirNorm, 0.05, maxDistance);
+
+    let bestDoor: InteractiveDoor | null = null;
+    let bestDist = Infinity;
+
+    for (const door of this.doors.values()) {
+      if (!door.group) continue;
+      let ancestor: THREE.Object3D | null = door.group;
+      let visible = true;
+      while (ancestor) {
+        if (!ancestor.visible) {
+          visible = false;
+          break;
+        }
+        ancestor = ancestor.parent;
+      }
+      if (!visible) continue;
+
+      if (door.group.parent) {
+        door.group.updateMatrixWorld(true);
+        if (door.doorCenterLocal) {
+          door.worldPosition.copy(door.doorCenterLocal).applyMatrix4(door.group.matrixWorld);
+        } else {
+          door.group.getWorldPosition(door.worldPosition);
+        }
+      }
+
+      if (Math.abs(door.worldPosition.y - rayOrigin.y) > 2.2) continue;
+
+      const leafTargets: THREE.Object3D[] = [];
+      if (door.leftLeafMesh) leafTargets.push(door.leftLeafMesh);
+      if (door.rightLeafMesh) leafTargets.push(door.rightLeafMesh);
+
+      if (leafTargets.length > 0) {
+        const hits = caster.intersectObjects(leafTargets, true);
+        if (hits.length > 0 && hits[0].distance < bestDist) {
+          bestDist = hits[0].distance;
+          bestDoor = door;
+          continue;
+        }
+      }
+
+      // Analytical doorway corridor fallback (allows closing already-open doors cleanly)
+      const toDoor = door.worldPosition.clone().sub(rayOrigin);
+      const forwardDist = toDoor.dot(dirNorm);
+      if (forwardDist > 0.05 && forwardDist <= maxDistance) {
+        const perpDist = ray.distanceToPoint(door.worldPosition);
+        const hitRadius = Math.max(0.55, (door.doorWidth || 0.95) * 0.65);
+        if (perpDist <= hitRadius && forwardDist < bestDist) {
+          bestDist = forwardDist;
+          bestDoor = door;
+        }
+      }
+    }
+
+    return bestDoor ? { door: bestDoor, distance: bestDist } : null;
+  }
+
+  /**
+   * Manually toggles an interactive door open/closed and triggers wood/glass latch sound.
+   */
+  public toggleDoor(doorId: string, playerPos?: THREE.Vector3): boolean {
+    const door = this.doors.get(doorId);
+    if (!door) return false;
+
+    const willOpen = door.targetRatio < 0.5;
+    door.targetRatio = willOpen ? 1.0 : 0.0;
+    door.isOpen = willOpen;
+
+    if (willOpen && playerPos && door.group) {
+      const doorNormal = new THREE.Vector3(0, 0, 1);
+      const q = new THREE.Quaternion();
+      door.group.getWorldQuaternion(q);
+      doorNormal.applyQuaternion(q).normalize();
+      const dot = (playerPos.x - door.worldPosition.x) * doorNormal.x + (playerPos.z - door.worldPosition.z) * doorNormal.z;
+      door.swingDirection = dot >= 0 ? -1 : 1;
+    }
+
+    try {
+      if (willOpen) {
+        proceduralAudio.playDoorOpen(door.type);
+      } else {
+        proceduralAudio.playDoorClose(door.type);
+      }
+    } catch { }
+
+    return willOpen;
   }
 
   /**

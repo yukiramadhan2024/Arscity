@@ -141,8 +141,8 @@ describe('First-Person Interactive Interior & Ergonomic Seating Suite', () => {
     // Sit down on sofa
     controller.sitDown(seat);
     expect(controller.isSeated).toBe(true);
-    // Seated eye height must be around 0.45m - 0.50m (approx 0.93m above ground for a 0.45m seat)
-    expect(controller.position.y).toBeCloseTo(0.45 + 0.48, 1);
+    // Seated eye height matches ergonomic seated viewpoint (1.12m above ground = seat.y + 0.67m)
+    expect(controller.position.y).toBeCloseTo(0.45 + 0.67, 1);
     expect(controller.position.x).toBe(5);
     expect(controller.position.z).toBe(5);
 

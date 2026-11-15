@@ -36,19 +36,19 @@ Arscity dirancang untuk memperkenalkan konsep arsitektur, regulasi tata ruang (K
 - **Atmosfer Kota Hidup Tanpa NPC (Night Glow & Solar Physics)**:
   - Simulasi posisi matahari astronomis Yogyakarta (-7.8° LS, 110.37° BT vs meridian WIB 105° BT) dengan koreksi bujur dan *Equation of Time* (tengah hari surya riil berkisar 11:20–11:55 WIB).
   - Pendaran otomatis cahaya jendela interior (`emissive` hangat 2700K `#FFE4B5`) dan lampu jalan saat simulasi waktu memasuki senja hingga fajar (17:45–05:30 WIB), menghadirkan pemandangan kota malam (*blue hour*) yang estetis tanpa membutuhkan karakter NPC.
-- **Antarmuka iOS 27 Liquid Glass Refined**:
-  - Material kaca tembus pandang (*frosted glass blur*), komponen kapsul super-elips, dan transisi spring dinamis.
-  - Palet warna sistem diredam (*desaturated Apple system tokens*): `--good` (#34C759), `--warn` (#FF9500), `--bad` (#FF3B30), dan `--accent` (#007AFF).
-  - Dock toolbar bawah, panel inspektor di sisi kanan, pengendali waktu & cuaca di kanan atas, serta minimap interaktif.
-- **Performa Nyata & Uji Beban Terverifikasi**:
-  - Penggabungan geometri statis per material (*BufferGeometry merge*) dan *Geometry Cache* terbagi.
-  - *InstancedMesh* untuk seluruh pohon koridor jalan dan tiang penerangan (hanya 4 draw call untuk 3 km jalan).
-  - Kamera bayangan adaptif yang mengikuti titik fokus pemain secara tajam tanpa memerlukan shadow map 400m yang kabur.
-  - Alat dev **Uji Beban**: menghasilkan 300 bangunan dan 3.0 km jalan secara otomatis dengan telemetri WebGL live (622 draw call, 154k segitiga, 60 FPS pada preset High).
-- **Penyimpanan Tahan Banting & 100% Offline**:
-  - Penyimpanan persisten IndexedDB (`ArscityDB`) dengan skema v2.0.0, migrasi sekuensial, dan deserialisasi atomik anti-korupsi data (localStorage sebagai fallback).
-  - Font Inter (SIL OFL) dibundel lokal dalam format WOFF2; nol request ke domain eksternal.
-  - 13 paket tekstur PBR 1K asli berlisensi CC0 dari ambientCG & Three.js terdaftar di `manifest.json`.
+- **Antarmuka Visionary Intelligence Matte Pastel (v4.0) — Lihat [DESIGN.md](./DESIGN.md)**:
+  - Mengusung palet **Matte Pastel 50:50** antara **Seal Blue** (`#DBF2FC` / `#D3EFFA`) dan **Navy Blue** (`#072D59` / `#0A2E5B`) dengan **10% Crimson Pink** (`#FD6E8E` / `#FC8296`) sebagai sorotan fokus utama, bayangan 3D taktil **Seal Blue (`#8CD3F5`)** di atas panel Navy, serta **Kebijakan Nir-Glow** & **Nol-Emoji**.
+  - Sistem Desain terdokumentasi penuh di [`DESIGN.md`](./DESIGN.md): 8-Color Token System (`src/app/index.css`), kartu folder *Matte Pastel Solid* tanpa efek blur glassmorphism di `WorldHubModal`, sistem ketat **2 Font** (**Plus Jakarta Sans** & **JetBrains Mono**), serta HUD bebas tabrakan (`TopHeader`, `SideUtilityDock` terpusat vertikal kiri, `BottomToolbar`, dan notifikasi `SnackbarHost` di tengah atas).
+- **Aesthetic Logic Engine (A1–A10) & Perbukitan Anti-Tenggelam**:
+  - Mesin skor estetika arsitektur tropis (`src/aesthetics/`) berbasis riset & **SNI** (`A1`–`A10`, bobot total `100`, tanpa rasio emas `1,618`, *event-driven <= 5 ms*) lengkap dengan saran perbaikan 1-klik di Studio CAD, modal glosarium **"Kenapa?"**, **Mode Bebas**, serta analisis **Estetika Koridor Jalan** di kota (`InspectorPanel` & lensa `Estetika`).
+  - Kontur terain *Perbukitan* & *Lembah Sungai* menjaga elevasi dasar daratan `>= 0.30 m` di atas muka air (`-0.45 m`) dengan *auto-terracing* pondasi gedung, penyesuaian kontur jalan, dan jembatan otomatis.
+- **Performa Nyata & Autosave Tanpa Duplikat**:
+  - Penggabungan geometri pohon (`mergeGeometries`), pembekuan matriks statis (`matrixAutoUpdate = false`), pooling material terpusat (`MaterialLibrary`), serta `logarithmicDepthBuffer: true`.
+  - Penyimpanan otomatis berbasis identitas kota tetap **`activeCityId`** & penanda **`hasUnsavedChanges`** agar tidak menggandakan berkas kota di `IndexedDBStorage`.
+- **Penyimpanan Tahan Banting & Audit Data**:
+  - Penyimpanan persisten IndexedDB (`ArscityDB`) dengan skema v2.0.0, migrasi sekuensial, dan deserialisasi atomik anti-korupsi data (`localStorage` sebagai fallback), dilengkapi standar validasi akademik di [`VALIDASI.md`](./VALIDASI.md).
+  - Tipografi **Plus Jakarta Sans** & **JetBrains Mono** sesuai spesifikasi [`DESIGN.md`](./DESIGN.md).
+  - Paket tekstur PBR 1K asli berlisensi CC0 terdaftar di `manifest.json`.
   - Riwayat Undo/Redo menyeluruh (hingga 200 riwayat) berbasis *Delta Command Pattern* dan command grouping.
 
 ---
@@ -62,7 +62,7 @@ Arscity dirancang untuk memperkenalkan konsep arsitektur, regulasi tata ruang (K
 - **Penyimpanan**: IndexedDB API murni dengan fallback localStorage
 - **Komputasi Geometri**: [earcut](https://github.com/mapbox/earcut) (ISC) untuk triangulasi poligon
 - **Ikonografi**: [Lucide React](https://lucide.dev/) (ISC)
-- **Tipografi**: Inter WOFF2 lokal (SIL Open Font License 1.1)
+- **Tipografi**: Plus Jakarta Sans & JetBrains Mono ([DESIGN.md](./DESIGN.md))
 
 ---
 

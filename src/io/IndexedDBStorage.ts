@@ -417,7 +417,7 @@ export class IndexedDBStorage {
     }
   }
 
-  private static addKnownMapId(id: string): void {
+  public static addKnownMapId(id: string): void {
     const list = this.getKnownMapIds();
     if (!list.includes(id)) {
       list.push(id);

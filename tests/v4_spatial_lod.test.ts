@@ -110,7 +110,7 @@ describe('Tahap 2: Render Jarak Bertingkat (3-Zone Spatial LOD) - T2.1 Verificat
       const glassMeshes = bldGroup.userData.windowGlassMeshes as THREE.Mesh[];
       expect(glassMeshes.length).toBeGreaterThan(0);
       expect(glassMeshes[0].material).toBe(MaterialLibrary.getInstance().kacaDekat);
-      expect((glassMeshes[0].material as THREE.MeshPhysicalMaterial).opacity).toBeCloseTo(0.32, 2);
+      expect((glassMeshes[0].material as THREE.MeshPhysicalMaterial).opacity).toBeCloseTo(0.34, 2);
 
       // 2. Move to distance = 25m (between 24m and 27m). Hysteresis ensures it STAYS in Zone 0!
       // X = 5 + 25 = 30m.
@@ -192,20 +192,20 @@ describe('Tahap 2: Render Jarak Bertingkat (3-Zone Spatial LOD) - T2.1 Verificat
       expect(treeGroup.userData.currentZone).toBe(0);
       expect(petalMesh.visible, 'Petal carpet visible in Zone 0').toBe(true);
 
-      // 2. Camera mid distance (35m) -> Zone 1: petals culled
+      // 2. Camera mid distance (35m) in First-Person -> LOD culling disabled, petals remain visible
       landscapeManager.updateSpatialLOD(new THREE.Vector3(35, 2, 0));
-      expect(treeGroup.userData.currentZone).toBe(1);
-      expect(petalMesh.visible, 'Petal carpet culled in Zone 1').toBe(false);
+      expect(treeGroup.userData.currentZone).toBe(0);
+      expect(petalMesh.visible, 'Petal carpet stays visible at 35m in First-Person').toBe(true);
 
-      // 3. Camera far distance (80m) -> Zone 2: petals culled
+      // 3. Camera far distance (80m) in First-Person -> LOD culling disabled, petals remain visible
       landscapeManager.updateSpatialLOD(new THREE.Vector3(80, 2, 0));
-      expect(treeGroup.userData.currentZone).toBe(2);
-      expect(petalMesh.visible, 'Petal carpet culled in Zone 2').toBe(false);
+      expect(treeGroup.userData.currentZone).toBe(0);
+      expect(petalMesh.visible, 'Petal carpet stays visible at 80m in First-Person').toBe(true);
 
-      // 4. Return to close distance (15m) -> Zone 0: petals restored
+      // 4. Return to close distance (15m) -> Zone 0: petals visible
       landscapeManager.updateSpatialLOD(new THREE.Vector3(15, 2, 0));
       expect(treeGroup.userData.currentZone).toBe(0);
-      expect(petalMesh.visible, 'Petal carpet restored in Zone 0').toBe(true);
+      expect(petalMesh.visible, 'Petal carpet visible at 15m').toBe(true);
 
       landscapeManager.dispose();
     });
@@ -255,22 +255,21 @@ describe('Tahap 2: Render Jarak Bertingkat (3-Zone Spatial LOD) - T2.1 Verificat
       // Camera is at (0, 1.6, 0) inside host building.
       buildingManager.updateSpatialLOD(new THREE.Vector3(0, 1.6, 0), true, 'bld_lod_test', true);
 
-      // Host building MUST remain Zone 0 with full interior and furniture
+      // Host & neighbor remain Zone 0 and 100% visible in First-Person Mode (no culling)
       expect(buildingManager.buildingZones.get('bld_lod_test')).toBe(0);
       expect(hostInterior.visible, 'Host interior MUST be visible while inside').toBe(true);
       expect(hostFurniture.visible, 'Host furniture MUST be visible while inside').toBe(true);
 
-      // Other building is only 18m away (Zone 0 distance), BUT indoor focus MUST hide its interior and furniture!
-      expect(otherInterior.visible, 'Neighbor interior MUST be hidden during indoor room focus').toBe(false);
-      expect(otherFurniture.visible, 'Neighbor furniture MUST be hidden during indoor room focus').toBe(false);
+      expect(otherInterior.visible, 'Neighbor interior remains visible in First-Person Mode').toBe(true);
+      expect(otherFurniture.visible, 'Neighbor furniture remains visible in First-Person Mode').toBe(true);
 
       // 3. Player exits host building: insideBuildingId = null
       buildingManager.updateSpatialLOD(new THREE.Vector3(10, 2, 0), false, null, true);
-      expect(otherInterior.visible, 'Neighbor interior restored upon exit').toBe(true);
-      expect(otherFurniture.visible, 'Neighbor furniture restored upon exit').toBe(true);
+      expect(otherInterior.visible, 'Neighbor interior visible upon exit').toBe(true);
+      expect(otherFurniture.visible, 'Neighbor furniture visible upon exit').toBe(true);
     });
 
-    it('hides small landscape props located > 35m from host building when indoors and restores on exit', () => {
+    it('keeps all landscape props visible in First-Person without >35m distance culling', () => {
       const landscapeManager = new LandscapeManager(scene);
 
       // Prop 1: Close prop 12m from host building
@@ -295,15 +294,15 @@ describe('Tahap 2: Render Jarak Bertingkat (3-Zone Spatial LOD) - T2.1 Verificat
       expect(closeGroup.visible).toBe(true);
       expect(farGroup.visible).toBe(true);
 
-      // 2. Inside host building at (0, 0, 0):
-      landscapeManager.updateSpatialLOD(new THREE.Vector3(0, 1.6, 0), 'bld_lod_test', new THREE.Vector3(0, 0, 0));
+      // 2. Inside host building at (0, 0, 0) in First-Person: all props remain visible
+      landscapeManager.updateSpatialLOD(new THREE.Vector3(0, 1.6, 0), 'bld_lod_test', new THREE.Vector3(0, 0, 0), 'first_person');
       expect(closeGroup.visible, 'Prop <= 35m from host remains visible').toBe(true);
-      expect(farGroup.visible, 'Prop > 35m from host MUST be hidden').toBe(false);
+      expect(farGroup.visible, 'Prop > 35m from host stays visible in First-Person (no culling)').toBe(true);
 
       // 3. Exit building:
-      landscapeManager.updateSpatialLOD(new THREE.Vector3(10, 2, 0), null, null);
+      landscapeManager.updateSpatialLOD(new THREE.Vector3(10, 2, 0), null, null, 'orbit');
       expect(closeGroup.visible, 'Close prop visible on exit').toBe(true);
-      expect(farGroup.visible, 'Distant prop restored on exit').toBe(true);
+      expect(farGroup.visible, 'Distant prop visible on exit').toBe(true);
 
       landscapeManager.dispose();
     });
@@ -323,15 +322,15 @@ describe('Tahap 2: Render Jarak Bertingkat (3-Zone Spatial LOD) - T2.1 Verificat
       expect(bld.userData?.placedFurniture.length).toBe(1);
       expect(bld.userData?.placedFurniture[0].id).toBe('fur_test_sofa');
 
-      // Cycle LOD through Zone 0, Zone 1, Zone 2, and indoor focus
-      buildingManager.updateSpatialLOD(new THREE.Vector3(10, 2, 0), false, null, true); // Zone 0
-      buildingManager.updateSpatialLOD(new THREE.Vector3(35, 2, 0), false, null, true); // Zone 1
-      buildingManager.updateSpatialLOD(new THREE.Vector3(80, 2, 0), false, null, true); // Zone 2
-      buildingManager.updateSpatialLOD(new THREE.Vector3(0, 2, 0), true, 'bld_other_neighbor', true); // Inside neighbor (hides host)
-
-      // Verify furniture mesh visibility toggled
+      // Cycle LOD through First-Person (stays visible) and non-FP Zone 0, Zone 1, Zone 2 (toggles furniture visibility off)
+      buildingManager.updateSpatialLOD(new THREE.Vector3(130, 2, 0), true, null, true); // First-Person keeps furniture visible at 130m
       const hostGroup = buildingManager.getBuildingGroup('bld_lod_test')!;
       const dynamicFur = hostGroup.getObjectByName('DynamicFurnitureGroup')!;
+      expect(dynamicFur.visible).toBe(true);
+
+      buildingManager.updateSpatialLOD(new THREE.Vector3(10, 2, 0), false, null, true); // Zone 0
+      buildingManager.updateSpatialLOD(new THREE.Vector3(35, 2, 0), false, null, true); // Zone 1
+      buildingManager.updateSpatialLOD(new THREE.Vector3(80, 2, 0), false, null, true); // Zone 2 (>30m non-FP hides furniture)
       expect(dynamicFur.visible).toBe(false);
 
       // G6 Check: Underlying data MUST remain 100% intact
@@ -480,7 +479,7 @@ describe('Tahap 2: Render Jarak Bertingkat (3-Zone Spatial LOD) - T2.1 Verificat
       }
     });
 
-    it('freezes attached placed furniture while keeping matrixWorld updated', () => {
+    it('keeps attached placed furniture matrices active while synchronizing matrixWorld', () => {
       buildingManager.attachFurniture('bld_lod_test', {
         id: 'fur_matrix_chair',
         type: 'dining_chair',
@@ -497,7 +496,7 @@ describe('Tahap 2: Render Jarak Bertingkat (3-Zone Spatial LOD) - T2.1 Verificat
 
       chairGroup.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
-          expect(child.matrixAutoUpdate, 'Placed furniture mesh must have matrixAutoUpdate === false').toBe(false);
+          expect(child.matrixAutoUpdate, 'Placed furniture mesh must have matrixAutoUpdate === true').toBe(true);
         }
       });
 

@@ -1,12 +1,21 @@
 import * as THREE from 'three';
 import { BuildingCatalogRegistry } from '../buildings/BuildingCatalogRegistry';
 
+export interface BuildingThumbnailProvider {
+  getCached(id: string): string | null;
+  enqueue(ids: string[], priority?: boolean): void;
+}
+
 export interface Material3DPackage {
   albedo: THREE.CanvasTexture;
   normal: THREE.CanvasTexture;
   roughness: THREE.CanvasTexture;
   ao: THREE.CanvasTexture;
   height: THREE.CanvasTexture;
+  map: THREE.CanvasTexture;
+  normalMap: THREE.CanvasTexture;
+  roughnessMap: THREE.CanvasTexture;
+  bumpMap: THREE.CanvasTexture;
 }
 
 /**
@@ -18,11 +27,32 @@ export interface Material3DPackage {
 export class ProceduralTextureGen {
   private static cache: Map<string, THREE.Texture> = new Map();
   private static packageCache: Map<string, Material3DPackage> = new Map();
+  private static thumbnailRenderer: BuildingThumbnailProvider | null = null;
+
+  public static registerThumbnailRenderer(renderer: BuildingThumbnailProvider): void {
+    this.thumbnailRenderer = renderer;
+  }
+
+  /**
+   * Configures a THREE.CanvasTexture with HD mipmaps, repeat wrapping, and 16x anisotropic filtering.
+   */
+  public static configureHDTexture(tex: THREE.CanvasTexture, isSRGB: boolean = false): THREE.CanvasTexture {
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 16;
+    tex.colorSpace = isSRGB ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
 
   /**
    * Safe mock canvas creator for headless / Node / Vitest environments
    */
   private static createMockCanvas(width: number, height: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D } {
+    let storedData: Uint8ClampedArray | null = null;
     const mockCanvas: any = {
       width,
       height,
@@ -36,29 +66,42 @@ export class ProceduralTextureGen {
       textAlign: '',
       textBaseline: '',
       letterSpacing: '',
-      getImageData: () => ({ data: new Uint8ClampedArray(width * height * 4) }),
-      createImageData: () => ({ data: new Uint8ClampedArray(width * height * 4) }),
-      createLinearGradient: () => ({ addColorStop: () => {} }),
-      createRadialGradient: () => ({ addColorStop: () => {} }),
-      putImageData: () => {},
-      fillRect: () => {},
-      clearRect: () => {},
-      beginPath: () => {},
-      closePath: () => {},
-      moveTo: () => {},
-      lineTo: () => {},
-      stroke: () => {},
-      fill: () => {},
-      arc: () => {},
-      ellipse: () => {},
-      fillText: () => {},
-      bezierCurveTo: () => {}
+      getImageData: () => ({
+        data: storedData ? new Uint8ClampedArray(storedData) : new Uint8ClampedArray(width * height * 4),
+        width,
+        height
+      }),
+      createImageData: (w?: number, h?: number) => ({
+        data: new Uint8ClampedArray((w || width) * (h || height) * 4),
+        width: w || width,
+        height: h || height
+      }),
+      createLinearGradient: () => ({ addColorStop: () => { } }),
+      createRadialGradient: () => ({ addColorStop: () => { } }),
+      putImageData: (imgData: { data?: Uint8ClampedArray }) => {
+        if (imgData && imgData.data) {
+          storedData = imgData.data;
+        }
+      },
+      fillRect: () => { },
+      clearRect: () => { },
+      beginPath: () => { },
+      closePath: () => { },
+      moveTo: () => { },
+      lineTo: () => { },
+      stroke: () => { },
+      fill: () => { },
+      arc: () => { },
+      ellipse: () => { },
+      fillText: () => { },
+      bezierCurveTo: () => { }
     }, {
       get(target, prop) {
         if (prop in target) return (target as any)[prop];
-        return () => {};
+        return () => { };
       }
     });
+    mockCanvas.getContext = () => mockCtx;
     return { canvas: mockCanvas, ctx: mockCtx };
   }
 
@@ -82,6 +125,238 @@ export class ProceduralTextureGen {
   }
 
   /**
+   * Two-pass periodic 3x3 Gaussian blur on a heightfield array to eliminate micro-step
+   * normal aliasing and white specular glitter fireflies on flat faces.
+   */
+  private static smoothHeightField(
+    field: Float32Array,
+    width: number,
+    height: number,
+    passes: number = 2
+  ): Float32Array {
+    let src = new Float32Array(field);
+    let dst = new Float32Array(width * height);
+    const isPow2W = (width & (width - 1)) === 0;
+    const isPow2H = (height & (height - 1)) === 0;
+    const maskW = width - 1;
+    const maskH = height - 1;
+
+    for (let pass = 0; pass < passes; pass++) {
+      for (let y = 0; y < height; y++) {
+        const yPrev = (isPow2H ? ((y - 1) & maskH) : ((y - 1 + height) % height)) * width;
+        const yCurr = y * width;
+        const yNext = (isPow2H ? ((y + 1) & maskH) : ((y + 1) % height)) * width;
+
+        for (let x = 0; x < width; x++) {
+          const xPrev = isPow2W ? ((x - 1) & maskW) : ((x - 1 + width) % width);
+          const xNext = isPow2W ? ((x + 1) & maskW) : ((x + 1) % width);
+
+          const sum =
+            src[yPrev + xPrev] + 2.0 * src[yPrev + x] + src[yPrev + xNext] +
+            2.0 * src[yCurr + xPrev] + 4.0 * src[yCurr + x] + 2.0 * src[yCurr + xNext] +
+            src[yNext + xPrev] + 2.0 * src[yNext + x] + src[yNext + xNext];
+          dst[yCurr + x] = sum * (1.0 / 16.0);
+        }
+      }
+      const tmp = src;
+      src = dst;
+      dst = tmp;
+    }
+
+    return src;
+  }
+
+  /**
+   * Converts a heightfield array (0..255 or 0..1) or height canvas (512x512 or 1024x1024)
+   * into a Tangent-Space Normal Map using a 3x3 Sobel filter with modular wrapping,
+   * and returns the complete cached PBR texture package { map, normalMap, roughnessMap, bumpMap }.
+   */
+  public static generateNormalMapFromHeight(
+    heightInput: Uint8Array | Uint8ClampedArray | Float32Array | number[] | HTMLCanvasElement | string,
+    sizeOrStrength: number = 512,
+    strengthParam: number = 3.2,
+    cacheKeyParam?: string
+  ): Material3DPackage {
+    if (typeof heightInput === 'string') {
+      return this.getMaterialPackage(heightInput, sizeOrStrength >= 64 ? sizeOrStrength : 512);
+    }
+
+    let size = 512;
+    let strength = strengthParam;
+    let hBytes: Float32Array;
+
+    if (
+      typeof HTMLCanvasElement !== 'undefined' && heightInput instanceof HTMLCanvasElement ||
+      (heightInput && typeof (heightInput as any).getContext === 'function')
+    ) {
+      const cnv = heightInput as HTMLCanvasElement;
+      size = cnv.width || 512;
+      strength = sizeOrStrength <= 32 ? sizeOrStrength : strengthParam;
+      const ctx = cnv.getContext('2d');
+      const imgData = ctx ? ctx.getImageData(0, 0, size, size).data : new Uint8ClampedArray(size * size * 4);
+      hBytes = new Float32Array(size * size);
+      for (let i = 0; i < size * size; i++) {
+        hBytes[i] = imgData[i * 4];
+      }
+    } else {
+      const arr = heightInput as Uint8Array | Uint8ClampedArray | Float32Array | number[];
+      const len = arr.length;
+      if (sizeOrStrength >= 16 && sizeOrStrength * sizeOrStrength === len) {
+        size = sizeOrStrength;
+        strength = strengthParam;
+      } else if (sizeOrStrength >= 16 && sizeOrStrength * sizeOrStrength * 4 === len) {
+        size = sizeOrStrength;
+        strength = strengthParam;
+      } else {
+        const sq = Math.round(Math.sqrt(len));
+        if (sq * sq === len) {
+          size = sq;
+        } else {
+          const sq4 = Math.round(Math.sqrt(len / 4));
+          size = sq4 > 0 ? sq4 : 512;
+        }
+        strength = sizeOrStrength <= 32 ? sizeOrStrength : strengthParam;
+      }
+
+      hBytes = new Float32Array(size * size);
+      const isRGBA = len === size * size * 4;
+      let maxVal = 0;
+      const sampleCount = Math.min(len, 256);
+      for (let i = 0; i < sampleCount; i++) {
+        if (arr[i] > maxVal) maxVal = arr[i];
+      }
+      const scale = maxVal > 0 && maxVal <= 1.0 ? 255.0 : 1.0;
+
+      for (let i = 0; i < size * size; i++) {
+        const raw = isRGBA ? arr[i * 4] : (arr[i] ?? 0);
+        hBytes[i] = THREE.MathUtils.clamp(raw * scale, 0, 255);
+      }
+    }
+
+    const cacheKey = cacheKeyParam || `sobel_height_${size}_${strength.toFixed(2)}_${hBytes[0]?.toFixed(1)}_${hBytes[(size * size) >> 1]?.toFixed(1)}`;
+    if (this.packageCache.has(cacheKey)) {
+      return this.packageCache.get(cacheKey)!;
+    }
+
+    const { canvas: albedoCanvas, ctx: albedoCtx } = this.createCanvas(size, size);
+    const { canvas: normalCanvas, ctx: normalCtx } = this.createCanvas(size, size);
+    const { canvas: roughCanvas, ctx: roughCtx } = this.createCanvas(size, size);
+    const { canvas: aoCanvas, ctx: aoCtx } = this.createCanvas(size, size);
+    const { canvas: heightCanvas, ctx: heightCtx } = this.createCanvas(size, size);
+
+    const albedoImg = albedoCtx.createImageData(size, size);
+    const normalImg = normalCtx.createImageData(size, size);
+    const roughImg = roughCtx.createImageData(size, size);
+    const aoImg = aoCtx.createImageData(size, size);
+    const heightImg = heightCtx.createImageData(size, size);
+
+    const aData = albedoImg.data;
+    const nData = normalImg.data;
+    const rData = roughImg.data;
+    const aoData = aoImg.data;
+    const hData = heightImg.data;
+
+    const isPow2 = (size & (size - 1)) === 0;
+    const mask = size - 1;
+    const smoothedH = this.smoothHeightField(hBytes, size, size, 2);
+    const nz = (255.0 * 3.0) / Math.max(0.25, strength);
+
+    for (let y = 0; y < size; y++) {
+      const ym1 = (isPow2 ? ((y - 1) & mask) : ((y - 1 + size) % size)) * size;
+      const y0 = y * size;
+      const yp1 = (isPow2 ? ((y + 1) & mask) : ((y + 1) % size)) * size;
+
+      for (let x = 0; x < size; x++) {
+        const xm1 = isPow2 ? ((x - 1) & mask) : ((x - 1 + size) % size);
+        const xp1 = isPow2 ? ((x + 1) & mask) : ((x + 1) % size);
+
+        const tl = smoothedH[ym1 + xm1];
+        const t = smoothedH[ym1 + x];
+        const tr = smoothedH[ym1 + xp1];
+
+        const l = smoothedH[y0 + xm1];
+        const c = smoothedH[y0 + x];
+        const r = smoothedH[y0 + xp1];
+
+        const bl = smoothedH[yp1 + xm1];
+        const b = smoothedH[yp1 + x];
+        const br = smoothedH[yp1 + xp1];
+
+        // Sobel 3x3 gradient operator
+        const dX = (tr + 2 * r + br) - (tl + 2 * l + bl);
+        const dY = (bl + 2 * b + br) - (tl + 2 * t + tr);
+
+        let nx = -dX;
+        let ny = -dY;
+        let nZ = nz;
+        const invLen = 1.0 / (Math.sqrt(nx * nx + ny * ny + nZ * nZ) || 1.0);
+        nx *= invLen;
+        ny *= invLen;
+        nZ *= invLen;
+
+        const pIdx = (y0 + x) * 4;
+        nData[pIdx] = Math.round((nx * 0.5 + 0.5) * 255);
+        nData[pIdx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+        nData[pIdx + 2] = Math.round((nZ * 0.5 + 0.5) * 255);
+        nData[pIdx + 3] = 255;
+
+        const hByte = Math.round(c);
+        hData[pIdx] = hByte;
+        hData[pIdx + 1] = hByte;
+        hData[pIdx + 2] = hByte;
+        hData[pIdx + 3] = 255;
+
+        const normH = c / 255.0;
+        const roughByte = Math.round(THREE.MathUtils.lerp(0.90, 0.40, normH) * 255);
+        rData[pIdx] = roughByte;
+        rData[pIdx + 1] = roughByte;
+        rData[pIdx + 2] = roughByte;
+        rData[pIdx + 3] = 255;
+
+        const aoByte = Math.round(THREE.MathUtils.clamp(0.35 + normH * 0.65, 0.2, 1.0) * 255);
+        aoData[pIdx] = aoByte;
+        aoData[pIdx + 1] = aoByte;
+        aoData[pIdx + 2] = aoByte;
+        aoData[pIdx + 3] = 255;
+
+        aData[pIdx] = hByte;
+        aData[pIdx + 1] = hByte;
+        aData[pIdx + 2] = hByte;
+        aData[pIdx + 3] = 255;
+      }
+    }
+
+    albedoCtx.putImageData(albedoImg, 0, 0);
+    normalCtx.putImageData(normalImg, 0, 0);
+    roughCtx.putImageData(roughImg, 0, 0);
+    aoCtx.putImageData(aoImg, 0, 0);
+    heightCtx.putImageData(heightImg, 0, 0);
+
+    const albedoTex = this.configureHDTexture(new THREE.CanvasTexture(albedoCanvas), true);
+    const normalTex = this.configureHDTexture(new THREE.CanvasTexture(normalCanvas), false);
+    const roughnessTex = this.configureHDTexture(new THREE.CanvasTexture(roughCanvas), false);
+    const aoTex = this.configureHDTexture(new THREE.CanvasTexture(aoCanvas), false);
+    const heightTex = this.configureHDTexture(new THREE.CanvasTexture(heightCanvas), false);
+
+    const pkg: Material3DPackage = {
+      albedo: albedoTex,
+      normal: normalTex,
+      roughness: roughnessTex,
+      ao: aoTex,
+      height: heightTex,
+      map: albedoTex,
+      normalMap: normalTex,
+      roughnessMap: roughnessTex,
+      bumpMap: heightTex
+    };
+
+    if (cacheKeyParam) {
+      this.packageCache.set(cacheKey, pkg);
+    }
+    return pkg;
+  }
+
+  /**
    * Tahap 1: Core Mathematical Heightfield & Sobel Normal Map Pipeline
    * Generates synchronized 1024x1024 Albedo, Tangent Normal, Roughness, Cavity AO, and Bump Height maps.
    */
@@ -91,7 +366,8 @@ export class ProceduralTextureGen {
     colorFn: (u: number, v: number, height: number, x: number, y: number) => [number, number, number],
     width: number = 1024,
     height: number = 1024,
-    normalStrength: number = 3.2
+    normalStrength: number = 3.2,
+    roughnessFn?: (u: number, v: number, height: number, x: number, y: number) => number
   ): Material3DPackage {
     const cacheKey = `${name}_${width}x${height}_${normalStrength.toFixed(1)}`;
     if (this.packageCache.has(cacheKey)) {
@@ -110,6 +386,9 @@ export class ProceduralTextureGen {
         heightField[rowOffset + x] = hVal;
       }
     }
+
+    // Step 1b: Two-pass 3x3 Gaussian blur eliminates high-frequency step glitter before Sobel
+    const smoothedHeight = this.smoothHeightField(heightField, width, height, 2);
 
     // Prepare HTML5 Canvases for 5 PBR texture channels
     const { canvas: albedoCanvas, ctx: albedoCtx } = this.createCanvas(width, height);
@@ -132,42 +411,45 @@ export class ProceduralTextureGen {
 
     // Step 2: Sobel 3x3 Gradient Filter for Tangent-Space Normal Vector
     // Step 3: Cavity Darkening & Micro-Roughness Mapping
-    const inv8 = 1.0 / 8.0;
+    const isPow2W = (width & (width - 1)) === 0;
+    const isPow2H = (height & (height - 1)) === 0;
+    const maskW = width - 1;
+    const maskH = height - 1;
+    const nzBase = (255.0 * 3.0) / Math.max(0.25, normalStrength);
 
     for (let y = 0; y < height; y++) {
       const v = y / height;
-      const yPrev = ((y - 1 + height) % height) * width;
+      const yPrev = (isPow2H ? ((y - 1) & maskH) : ((y - 1 + height) % height)) * width;
       const yCurr = y * width;
-      const yNext = ((y + 1) % height) * width;
+      const yNext = (isPow2H ? ((y + 1) & maskH) : ((y + 1) % height)) * width;
 
       for (let x = 0; x < width; x++) {
         const u = x / width;
-        const xPrev = (x - 1 + width) % width;
-        const xNext = (x + 1) % width;
+        const xPrev = isPow2W ? ((x - 1) & maskW) : ((x - 1 + width) % width);
+        const xNext = isPow2W ? ((x + 1) & maskW) : ((x + 1) % width);
 
-        // 3x3 Neighborhood (periodic wrap-around coordinates for seamless tiling)
-        const tl = heightField[yPrev + xPrev];
-        const tc = heightField[yPrev + x];
-        const tr = heightField[yPrev + xNext];
+        // 3x3 Neighborhood on smoothed heightfield for calm, artifact-free tangent normals
+        const tl = smoothedHeight[yPrev + xPrev] * 255.0;
+        const t = smoothedHeight[yPrev + x] * 255.0;
+        const tr = smoothedHeight[yPrev + xNext] * 255.0;
 
-        const ml = heightField[yCurr + xPrev];
-        const mc = heightField[yCurr + x];
-        const mr = heightField[yCurr + xNext];
+        const l = smoothedHeight[yCurr + xPrev] * 255.0;
+        const mc = smoothedHeight[yCurr + x];
+        const rawH = heightField[yCurr + x];
+        const r = smoothedHeight[yCurr + xNext] * 255.0;
 
-        const bl = heightField[yNext + xPrev];
-        const bc = heightField[yNext + x];
-        const br = heightField[yNext + xNext];
+        const bl = smoothedHeight[yNext + xPrev] * 255.0;
+        const b = smoothedHeight[yNext + x] * 255.0;
+        const br = smoothedHeight[yNext + xNext] * 255.0;
 
-        // Sobel horizontal gradient (dz/dx)
-        const dx = (tr + 2.0 * mr + br - (tl + 2.0 * ml + bl)) * inv8;
-        // Sobel vertical gradient (dz/dy)
-        const dy = (bl + 2.0 * bc + br - (tl + 2.0 * tc + tr)) * inv8;
+        // Sobel 3x3 horizontal & vertical gradients
+        const dX = (tr + 2.0 * r + br) - (tl + 2.0 * l + bl);
+        const dY = (bl + 2.0 * b + br) - (tl + 2.0 * t + tr);
 
-        // Tangent Normal: (-dx * strength, -dy * strength, 1.0)
-        let nx = -dx * normalStrength;
-        let ny = -dy * normalStrength;
-        let nz = 1.0;
-        const invLen = 1.0 / Math.sqrt(nx * nx + ny * ny + nz * nz);
+        let nx = -dX;
+        let ny = -dY;
+        let nz = nzBase;
+        const invLen = 1.0 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1.0);
         nx *= invLen;
         ny *= invLen;
         nz *= invLen;
@@ -188,8 +470,9 @@ export class ProceduralTextureGen {
         hData[pIdx + 3] = 255;
 
         // Cavity & Ambient Occlusion (AO):
-        // Recessed grooves and steep slopes receive natural ambient occlusion shadows
-        const slopeMag = dx * dx + dy * dy;
+        const dxNorm = dX / (255.0 * 8.0);
+        const dyNorm = dY / (255.0 * 8.0);
+        const slopeMag = dxNorm * dxNorm + dyNorm * dyNorm;
         const depthOcclusion = THREE.MathUtils.clamp(mc / 0.40, 0.20, 1.0);
         const creviceOcclusion = THREE.MathUtils.clamp(1.0 - slopeMag * 2.0, 0.35, 1.0);
         const aoFactor = depthOcclusion * creviceOcclusion;
@@ -201,9 +484,9 @@ export class ProceduralTextureGen {
         aoData[pIdx + 3] = 255;
 
         // Micro-Roughness:
-        // Deep recesses/grout (mc < 0.3) -> rough (0.95), raised ridges (mc > 0.7) -> smooth / highlight (0.45 - 0.65)
-        const smoothH = THREE.MathUtils.smoothstep(mc, 0.2, 0.82);
-        const roughFactor = THREE.MathUtils.lerp(0.95, 0.50, smoothH);
+        const roughFactor = roughnessFn
+          ? THREE.MathUtils.clamp(roughnessFn(u, v, rawH, x, y), 0.05, 1.0)
+          : THREE.MathUtils.lerp(0.95, 0.42, THREE.MathUtils.smoothstep(mc, 0.2, 0.82));
         const rByte = Math.round(roughFactor * 255);
         rData[pIdx] = rByte;
         rData[pIdx + 1] = rByte;
@@ -211,7 +494,7 @@ export class ProceduralTextureGen {
         rData[pIdx + 3] = 255;
 
         // Albedo: Base color modulated with Cavity Darkening
-        const [baseR, baseG, baseB] = colorFn(u, v, mc, x, y);
+        const [baseR, baseG, baseB] = colorFn(u, v, rawH, x, y);
         const cavityMod = 0.30 + 0.70 * aoFactor;
         aData[pIdx] = Math.round(THREE.MathUtils.clamp(baseR * cavityMod, 0, 255));
         aData[pIdx + 1] = Math.round(THREE.MathUtils.clamp(baseG * cavityMod, 0, 255));
@@ -226,33 +509,22 @@ export class ProceduralTextureGen {
     aoCtx.putImageData(aoImg, 0, 0);
     heightCtx.putImageData(heightImg, 0, 0);
 
-    const albedoTex = new THREE.CanvasTexture(albedoCanvas);
-    albedoTex.wrapS = THREE.RepeatWrapping;
-    albedoTex.wrapT = THREE.RepeatWrapping;
-    albedoTex.colorSpace = THREE.SRGBColorSpace;
-
-    const normalTex = new THREE.CanvasTexture(normalCanvas);
-    normalTex.wrapS = THREE.RepeatWrapping;
-    normalTex.wrapT = THREE.RepeatWrapping;
-
-    const roughnessTex = new THREE.CanvasTexture(roughCanvas);
-    roughnessTex.wrapS = THREE.RepeatWrapping;
-    roughnessTex.wrapT = THREE.RepeatWrapping;
-
-    const aoTex = new THREE.CanvasTexture(aoCanvas);
-    aoTex.wrapS = THREE.RepeatWrapping;
-    aoTex.wrapT = THREE.RepeatWrapping;
-
-    const heightTex = new THREE.CanvasTexture(heightCanvas);
-    heightTex.wrapS = THREE.RepeatWrapping;
-    heightTex.wrapT = THREE.RepeatWrapping;
+    const albedoTex = this.configureHDTexture(new THREE.CanvasTexture(albedoCanvas), true);
+    const normalTex = this.configureHDTexture(new THREE.CanvasTexture(normalCanvas), false);
+    const roughnessTex = this.configureHDTexture(new THREE.CanvasTexture(roughCanvas), false);
+    const aoTex = this.configureHDTexture(new THREE.CanvasTexture(aoCanvas), false);
+    const heightTex = this.configureHDTexture(new THREE.CanvasTexture(heightCanvas), false);
 
     const pkg: Material3DPackage = {
       albedo: albedoTex,
       normal: normalTex,
       roughness: roughnessTex,
       ao: aoTex,
-      height: heightTex
+      height: heightTex,
+      map: albedoTex,
+      normalMap: normalTex,
+      roughnessMap: roughnessTex,
+      bumpMap: heightTex
     };
 
     this.packageCache.set(cacheKey, pkg);
@@ -271,345 +543,278 @@ export class ProceduralTextureGen {
     return this.generate3DMaterialMaps(
       'terracotta_tiles',
       (u, v) => {
-        const tilesX = 8;
-        const tilesY = 12;
+        const tilesX = 6;
+        const tilesY = 8;
         const row = Math.floor(v * tilesY);
         const uOffset = (row % 2) * 0.5;
 
         const tu = ((u * tilesX + uOffset) % 1 + 1) % 1;
         const tv = (v * tilesY) % 1;
 
-        // Curved S-profile cross-section (curved trough and raised interlocking lip)
-        const sProfile = Math.sin(tu * Math.PI * 2.0 - 0.4) * 0.42 + 0.58;
+        // Smooth curved S-profile cross-section without noisy pixel grain
+        const sProfile = Math.sin(tu * Math.PI * 2.0 - 0.4) * 0.32 + 0.68;
+        const stepOverlap = tv < 0.88
+          ? 0.45 + 0.55 * (tv / 0.88)
+          : Math.max(0.18, 1.0 - (tv - 0.88) / 0.12 * 0.82);
 
-        // Stepped tile rows with sharp overlap drop at bottom lip
-        const stepOverlap = tv < 0.90
-          ? 0.35 + 0.65 * (tv / 0.90)
-          : Math.max(0.08, 1.0 - (tv - 0.90) / 0.10 * 0.92);
-
-        // Micro clay porous grain
-        const grain = (Math.sin(u * 200) * Math.cos(v * 200)) * 0.03;
-        return sProfile * stepOverlap + grain;
+        return THREE.MathUtils.clamp(sProfile * stepOverlap, 0.12, 1.0);
       },
       (u, v, h) => {
-        const tilesY = 12;
+        const tilesY = 8;
         const tv = (v * tilesY) % 1;
 
-        // Warm traditional terracotta tones (#be5735, #963f23, #692b17)
-        const kilnTone = Math.sin(u * 24 + v * 18) * 12;
-        let r = 188 + kilnTone;
-        let g = 82 + kilnTone * 0.5;
-        let b = 48 + kilnTone * 0.3;
+        // Calm warm traditional terracotta tones (#b6593b, #96452b)
+        const kilnTone = Math.sin(u * Math.PI * 4.0 + v * Math.PI * 2.0) * 8;
+        let r = 182 + kilnTone;
+        let g = 84 + kilnTone * 0.5;
+        let b = 52 + kilnTone * 0.3;
 
-        // Shadow under the overlapping tile lip
         if (tv > 0.88) {
-          r *= 0.55;
-          g *= 0.50;
-          b *= 0.45;
-        }
-
-        // Highlight along the crest of the S-curve
-        if (h > 0.82) {
-          r = Math.min(255, r * 1.15);
-          g = Math.min(255, g * 1.12);
-        }
-
-        return [r, g, b];
-      },
-      size,
-      size,
-      3.6
-    );
-  }
-
-  /**
-   * 2. Bata Merah Ekspos (exposed_brick)
-   * Precise stretcher bond with deep recessed mortar joints (height = 0.08), smooth beveled edges,
-   * and porous volcanic clay grains.
-   */
-  public static getBrickPackage(size: number = 1024): Material3DPackage {
-    return this.generate3DMaterialMaps(
-      'exposed_brick',
-      (u, v) => {
-        const rows = 16;
-        const cols = 8;
-        const row = Math.floor(v * rows);
-        const uOffset = (row % 2) * 0.5;
-
-        const bu = ((u * cols + uOffset) % 1 + 1) % 1;
-        const bv = (v * rows) % 1;
-
-        const mortarX = 0.07;
-        const mortarY = 0.12;
-
-        // Recessed mortar joints
-        if (bu < mortarX || bu > 1 - mortarX || bv < mortarY || bv > 1 - mortarY) {
-          const sand = (Math.sin(u * 320) + Math.cos(v * 320)) * 0.02;
-          return 0.08 + sand;
-        }
-
-        // Beveled brick edge
-        const distToEdge = Math.min(bu - mortarX, 1 - mortarX - bu, bv - mortarY, 1 - mortarY - bv) / 0.07;
-        const bevel = THREE.MathUtils.smoothstep(distToEdge, 0, 1);
-
-        // Porous clay relief
-        const poreNoise = (Math.sin(u * 150) * Math.sin(v * 150)) * 0.05;
-        return 0.72 + bevel * 0.22 + poreNoise;
-      },
-      (u, v, h) => {
-        const rows = 16;
-        const cols = 8;
-        const row = Math.floor(v * rows);
-        const uOffset = (row % 2) * 0.5;
-
-        const bu = ((u * cols + uOffset) % 1 + 1) % 1;
-        const bv = (v * rows) % 1;
-
-        const mortarX = 0.07;
-        const mortarY = 0.12;
-
-        // Mortar color (grey Portland cement with sand specks)
-        if (bu < mortarX || bu > 1 - mortarX || bv < mortarY || bv > 1 - mortarY) {
-          return [195, 202, 212];
-        }
-
-        // Fired clay terracotta palette (#a33d26, #b94a2f, #872e1c)
-        const brickSeed = Math.sin(Math.floor(v * rows) * 31.7 + Math.floor((u * cols + uOffset)) * 13.3);
-        const variation = brickSeed * 18;
-        const r = 182 + variation;
-        const g = 68 + variation * 0.45;
-        const b = 46 + variation * 0.3;
-
-        return [r, g, b];
-      },
-      size,
-      size,
-      3.4
-    );
-  }
-
-  /**
-   * 3. Batu Candi Andesit Yogyakarta (stone_candi / stone_plinth)
-   * Ashlar volcanic stone blocks with chiseled rock faces, basalt pores, and deep mortar joints.
-   */
-  public static getStoneCandiPackage(size: number = 1024): Material3DPackage {
-    return this.generate3DMaterialMaps(
-      'stone_candi',
-      (u, v) => {
-        const rows = 8;
-        const r = Math.floor(v * rows);
-        const uOffset = (r % 2) * 0.35 + Math.sin(r * 4.7) * 0.15;
-
-        const cols = 4;
-        const su = ((u * cols + uOffset) % 1 + 1) % 1;
-        const sv = (v * rows) % 1;
-
-        const joint = 0.05;
-        if (su < joint || su > 1 - joint || sv < joint || sv > 1 - joint) {
-          return 0.09;
-        }
-
-        // Chiseled rock face with natural volcanic andesite facets
-        const chisel1 = Math.sin(u * 38 + Math.cos(v * 25) * 2.0) * 0.14;
-        const chisel2 = Math.cos(v * 45 + Math.sin(u * 28) * 1.5) * 0.12;
-        const pores = (Math.sin(u * 180) * Math.cos(v * 180)) * 0.06;
-
-        return 0.65 + chisel1 + chisel2 + pores;
-      },
-      (u, v, h) => {
-        // Dark volcanic charcoal andesite (#383d45, #2b2f36, #4a505b)
-        const mineral = Math.sin(u * 60 + v * 80) * 14;
-        let r = 58 + mineral;
-        let g = 62 + mineral;
-        let b = 68 + mineral;
-
-        if (h < 0.2) {
-          r *= 0.55;
-          g *= 0.55;
+          r *= 0.65;
+          g *= 0.60;
           b *= 0.55;
-        }
-        return [r, g, b];
-      },
-      size,
-      size,
-      3.8
-    );
-  }
-
-  /**
-   * 4. Kayu Jati Arsitektural (teak_wood)
-   * Planks with bevel seams, longitudinal organic grain curves, and tactile teak pores.
-   */
-  public static getTeakWoodPackage(size: number = 1024): Material3DPackage {
-    return this.generate3DMaterialMaps(
-      'teak_wood',
-      (u, v) => {
-        const planks = 8;
-        const pu = (u * planks) % 1;
-        const seamW = 0.04;
-
-        if (pu < seamW || pu > 1 - seamW) {
-          return 0.12; // Recessed plank shadow gap
+        } else if (h > 0.85) {
+          r = Math.min(240, r * 1.08);
+          g = Math.min(230, g * 1.06);
         }
 
-        // Bevel from gap
-        const dist = Math.min(pu - seamW, 1 - seamW - pu) / 0.08;
-        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
-
-        // Flowing longitudinal grain waves
-        const grainWave = Math.sin(v * 48 + Math.sin(u * 12) * 3.5) * 0.10;
-        // Fine teak micro-furrow pores along plank length
-        const teakPores = Math.sin(u * 280) > 0.75 ? -0.06 : 0.02;
-
-        return 0.68 + bevel * 0.20 + grainWave + teakPores;
-      },
-      (u, v, h) => {
-        const planks = 8;
-        const pIdx = Math.floor(u * planks);
-        const plankVariation = Math.sin(pIdx * 5.3) * 16;
-
-        // Indonesian golden-brown teak palette (#9a5925, #7d4319, #b86d33)
-        const grain = Math.sin(v * 48 + Math.sin(u * 12) * 3.5) * 18;
-        let r = 158 + plankVariation + grain;
-        let g = 96 + plankVariation * 0.65 + grain * 0.6;
-        let b = 48 + plankVariation * 0.35 + grain * 0.3;
-
-        if (h < 0.25) {
-          r *= 0.45;
-          g *= 0.40;
-          b *= 0.35;
-        }
-        return [r, g, b];
-      },
-      size,
-      size,
-      2.8
-    );
-  }
-
-  /**
-   * 5. Dinding Plester Halus (plaster_wall / concrete)
-   * Pure clean smooth mineral micro stucco sand texture without stripes or grooves.
-   */
-  public static getPlasterPackage(size: number = 512, _baseColor: string = '#ffffff'): Material3DPackage {
-    // Generate unified neutral white plaster maps; architectural color tinting is applied via material.color
-    const cr = 255;
-    const cg = 255;
-    const cb = 255;
-
-    return this.generate3DMaterialMaps(
-      'plaster_neutral',
-      (u, v) => {
-        // Pure smooth stucco mineral sand grain
-        const grain = (Math.sin(u * 420) * Math.cos(v * 420)) * 0.04;
-        return 0.85 + grain;
-      },
-      (u, v) => {
-        const grainNoise = (Math.sin(u * 320) + Math.cos(v * 320)) * 3;
-        const r = Math.min(255, Math.max(0, cr + grainNoise));
-        const g = Math.min(255, Math.max(0, cg + grainNoise));
-        const b = Math.min(255, Math.max(0, cb + grainNoise));
-        return [r, g, b];
-      },
-      size,
-      size,
-      2.6
-    );
-  }
-
-  /**
-   * 6. Aspal Hotmix (road_asphalt)
-   * Sharp mineral stone aggregates protruding from dark bitumen matrix.
-   */
-  public static getAsphaltPackage(size: number = 1024): Material3DPackage {
-    return this.generate3DMaterialMaps(
-      'road_asphalt',
-      (u, v, x, y) => {
-        // Bitumen matrix base
-        const bitumen = 0.40;
-
-        // Sharp aggregate stone pebbles (pseudo-random grid clusters)
-        const grid = 64;
-        const gx = Math.floor(u * grid);
-        const gy = Math.floor(v * grid);
-        const cellHash = Math.sin(gx * 12.9898 + gy * 78.233) * 43758.5453;
-        const hasPebble = (cellHash - Math.floor(cellHash)) > 0.38;
-
-        if (hasPebble) {
-          const fx = (u * grid) % 1 - 0.5;
-          const fy = (v * grid) % 1 - 0.5;
-          const distSq = fx * fx + fy * fy;
-          if (distSq < 0.18) {
-            const h = 0.88 - distSq * 2.0;
-            return THREE.MathUtils.clamp(h, 0.40, 0.98);
-          }
-        }
-
-        // Fine mineral noise
-        const micro = (Math.sin(x * 1.5) * Math.cos(y * 1.5)) * 0.06;
-        return bitumen + micro;
-      },
-      (u, v, h) => {
-        // Bitumen dark neutral charcoal base (#222324, zero cool-blue bias)
-        if (h < 0.55) {
-          const bitNoise = (Math.sin(u * 250) + Math.cos(v * 250)) * 3;
-          return [36 + bitNoise, 36 + bitNoise, 35 + bitNoise];
-        }
-
-        // Aggregate stones: neutral volcanic andesite (#464645) & quartz specks
-        const isSilica = Math.sin(u * 120 + v * 90) > 0.6;
-        if (isSilica) {
-          return [88, 88, 86];
-        }
-        return [64, 64, 62];
-      },
-      size,
-      size,
-      3.2
-    );
-  }
-
-  /**
-   * 7. Paving Trotoar (sidewalk_paving)
-   * Modular paving blocks with beveled perimeter seams and textured stone crowns.
-   */
-  public static getPavingPackage(size: number = 1024): Material3DPackage {
-    return this.generate3DMaterialMaps(
-      'sidewalk_paving',
-      (u, v) => {
-        const grid = 8;
-        const pu = (u * grid) % 1;
-        const pv = (v * grid) % 1;
-
-        const joint = 0.06;
-        if (pu < joint || pu > 1 - joint || pv < joint || pv > 1 - joint) {
-          return 0.15; // Sunken sand joint
-        }
-
-        // Rounded chamfer along perimeter of each paver block
-        const dist = Math.min(pu - joint, 1 - joint - pu, pv - joint, 1 - joint - pv) / 0.10;
-        const chamfer = THREE.MathUtils.smoothstep(dist, 0, 1);
-
-        const stoneGrain = (Math.sin(u * 160) + Math.cos(v * 160)) * 0.04;
-        return 0.72 + chamfer * 0.22 + stoneGrain;
-      },
-      (u, v, h) => {
-        // Warm neutral concrete tone without lavender/purple color cast
-        const grain = (Math.sin(u * 200) * Math.sin(v * 200)) * 6;
-        let r = 172 + grain;
-        let g = 172 + grain;
-        let b = 170 + grain;
-
-        if (h < 0.25) {
-          r = 88;
-          g = 88;
-          b = 86;
-        }
         return [r, g, b];
       },
       size,
       size,
       2.2
+    );
+  }
+
+  /**
+   * 2. Bata Merah Ekspos (exposed_brick)
+   * Clean stretcher bond with recessed matte mortar joints and smooth beveled bricks.
+   */
+  public static getBrickPackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'exposed_brick',
+      (u, v) => {
+        const rows = 8;
+        const cols = 4;
+        const row = Math.floor(v * rows);
+        const uOffset = (row % 2) * 0.5;
+
+        const bu = ((u * cols + uOffset) % 1 + 1) % 1;
+        const bv = (v * rows) % 1;
+
+        const mortarX = 0.055;
+        const mortarY = 0.09;
+
+        if (bu < mortarX || bu > 1 - mortarX || bv < mortarY || bv > 1 - mortarY) {
+          return 0.12;
+        }
+
+        const distToEdge = Math.min(bu - mortarX, 1 - mortarX - bu, bv - mortarY, 1 - mortarY - bv) / 0.08;
+        const bevel = THREE.MathUtils.smoothstep(distToEdge, 0, 1);
+
+        return 0.78 + bevel * 0.18;
+      },
+      (u, v) => {
+        const rows = 8;
+        const cols = 4;
+        const row = Math.floor(v * rows);
+        const uOffset = (row % 2) * 0.5;
+
+        const bu = ((u * cols + uOffset) % 1 + 1) % 1;
+        const bv = (v * rows) % 1;
+
+        const mortarX = 0.055;
+        const mortarY = 0.09;
+
+        if (bu < mortarX || bu > 1 - mortarX || bv < mortarY || bv > 1 - mortarY) {
+          return [176, 180, 186];
+        }
+
+        const brickSeed = Math.sin(row * 31.7 + Math.floor((u * cols + uOffset)) * 13.3);
+        const variation = brickSeed * 12;
+        return [
+          176 + variation,
+          72 + variation * 0.45,
+          50 + variation * 0.3
+        ];
+      },
+      size,
+      size,
+      1.8
+    );
+  }
+
+  /**
+   * 3. Batu Candi Andesit Yogyakarta (stone_candi / stone_plinth)
+   * Large architectural ashlar stone blocks (<= 4x4 per canvas) in calm natural grey with matte mortar seams.
+   */
+  public static getStoneCandiPackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'stone_candi',
+      (u, v) => {
+        const rows = 4;
+        const cols = 4;
+        const r = Math.floor(v * rows);
+        const uOffset = (r % 2) * 0.5;
+
+        const su = ((u * cols + uOffset) % 1 + 1) % 1;
+        const sv = (v * rows) % 1;
+
+        const joint = 0.045;
+        if (su < joint || su > 1 - joint || sv < joint || sv > 1 - joint) {
+          return 0.08; // Recessed matte mortar joint
+        }
+
+        const dist = Math.min(su - joint, 1 - joint - su, sv - joint, 1 - joint - sv) / 0.08;
+        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
+
+        // Smooth natural architectural stone face (flat calm interior, gentle bevel at seam)
+        return THREE.MathUtils.clamp(0.76 + bevel * 0.18, 0.74, 0.96);
+      },
+      (u, v, h) => {
+        if (h < 0.15) {
+          return [46, 50, 56]; // Matte dark mortar joint
+        }
+        const rows = 4;
+        const cols = 4;
+        const rIdx = Math.floor(v * rows);
+        const uOffset = (rIdx % 2) * 0.5;
+        const cIdx = Math.floor(u * cols + uOffset) % cols;
+        // Subtle per-block natural candi/andesite grey variation, zero crystal speckles
+        const blockTone = Math.sin((rIdx + 1) * 11.3 + (cIdx + 1) * 23.7) * 7;
+        return [
+          THREE.MathUtils.clamp(80 + blockTone, 64, 98),
+          THREE.MathUtils.clamp(84 + blockTone, 68, 102),
+          THREE.MathUtils.clamp(90 + blockTone, 74, 108)
+        ];
+      },
+      size,
+      size,
+      1.8
+    );
+  }
+
+  /**
+   * 4. Kayu Jati Arsitektural (teak_wood / wood)
+   * Clean smooth teak planks with soft longitudinal waves and calm matte finish.
+   */
+  public static getTeakWoodPackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'teak_wood',
+      (u, v) => {
+        const planks = 6;
+        const pu = (u * planks) % 1;
+        const seamW = 0.03;
+
+        if (pu < seamW || pu > 1 - seamW) {
+          return 0.16;
+        }
+
+        const dist = Math.min(pu - seamW, 1 - seamW - pu) / 0.08;
+        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
+        const grainWave = Math.sin(v * Math.PI * 6.0 + Math.sin(u * Math.PI * 4.0) * 1.4) * 0.03;
+
+        return THREE.MathUtils.clamp(0.78 + bevel * 0.14 + grainWave, 0.16, 0.96);
+      },
+      (u, v, h) => {
+        if (h < 0.25) {
+          return [68, 42, 22];
+        }
+        const planks = 6;
+        const pIdx = Math.floor(u * planks);
+        const plankVariation = Math.sin(pIdx * 5.3) * 10;
+        const grain = Math.sin(v * Math.PI * 6.0 + Math.sin(u * Math.PI * 4.0) * 1.4) * 10;
+        return [
+          156 + plankVariation + grain,
+          96 + plankVariation * 0.65 + grain * 0.6,
+          50 + plankVariation * 0.35 + grain * 0.3
+        ];
+      },
+      size,
+      size,
+      1.5
+    );
+  }
+
+  /**
+   * 5. Dinding Plester Halus (plaster_wall / concrete)
+   * Ultra-clean smooth architectural plaster without high-frequency grain or sparkle noise.
+   */
+  public static getPlasterPackage(size: number = 512, _baseColor: string = '#ffffff'): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'plaster_neutral',
+      (u, v) => {
+        const gentleWave = Math.sin(u * Math.PI * 4.0) * Math.cos(v * Math.PI * 4.0) * 0.008;
+        return 0.88 + gentleWave;
+      },
+      (u, v) => {
+        const softVar = Math.sin(u * Math.PI * 2.0 + v * Math.PI * 2.0) * 2;
+        const c = Math.min(255, Math.max(245, 252 + softVar));
+        return [c, c, c];
+      },
+      size,
+      size,
+      1.0
+    );
+  }
+
+  /**
+   * 6. Aspal Hotmix (road_asphalt)
+   * Matte low-contrast asphalt surface without sparkling pixel dots.
+   */
+  public static getAsphaltPackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'road_asphalt',
+      (u, v) => {
+        const broad = Math.sin(u * Math.PI * 6.0) * Math.cos(v * Math.PI * 6.0) * 0.02;
+        const gentle = Math.sin((u + v) * Math.PI * 10.0) * 0.015;
+        return THREE.MathUtils.clamp(0.75 + broad + gentle, 0.65, 0.85);
+      },
+      (u, v) => {
+        const tone = Math.sin(u * Math.PI * 8.0) * Math.cos(v * Math.PI * 8.0) * 6;
+        return [234 + tone, 238 + tone, 244 + tone];
+      },
+      size,
+      size,
+      1.2
+    );
+  }
+
+  /**
+   * 7. Paving Trotoar (sidewalk_paving)
+   * Clean modular paving blocks (4x4) with beveled perimeter seams and calm concrete tones.
+   */
+  public static getPavingPackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'sidewalk_paving',
+      (u, v) => {
+        const grid = 4;
+        const pu = (u * grid) % 1;
+        const pv = (v * grid) % 1;
+
+        const joint = 0.045;
+        if (pu < joint || pu > 1 - joint || pv < joint || pv > 1 - joint) {
+          return 0.16;
+        }
+
+        const dist = Math.min(pu - joint, 1 - joint - pu, pv - joint, 1 - joint - pv) / 0.09;
+        const chamfer = THREE.MathUtils.smoothstep(dist, 0, 1);
+
+        return 0.78 + chamfer * 0.16;
+      },
+      (u, v, h) => {
+        if (h < 0.25) {
+          return [142, 146, 154];
+        }
+        const grid = 4;
+        const bx = Math.floor(u * grid);
+        const by = Math.floor(v * grid);
+        const blockTint = Math.sin((bx + 1) * 7.3 + (by + 1) * 13.7) * 8;
+        return [230 + blockTint, 234 + blockTint, 238 + blockTint];
+      },
+      size,
+      size,
+      1.6
     );
   }
 
@@ -662,35 +867,32 @@ export class ProceduralTextureGen {
     return this.generate3DMaterialMaps(
       'terrain_grass',
       (u, v) => {
-        // High-frequency subtle grass tufts preventing repetitive macro blotches
-        const clump1 = Math.sin(u * 90 + Math.sin(v * 70) * 1.2) * 0.12;
-        const clump2 = Math.cos(v * 110 + Math.cos(u * 60) * 1.2) * 0.10;
-        const blade = (Math.sin(u * 400) * Math.sin(v * 400)) * 0.08;
-        return 0.65 + clump1 + clump2 + blade;
+        // Broad smooth organic grass undulations without noisy pixel-level specular aliasing
+        const clump1 = Math.sin(u * Math.PI * 10.0 + Math.sin(v * Math.PI * 8.0) * 1.1) * 0.05;
+        const clump2 = Math.cos(v * Math.PI * 12.0 + Math.cos(u * Math.PI * 6.0) * 1.1) * 0.04;
+        return THREE.MathUtils.clamp(0.75 + clump1 + clump2, 0.55, 0.92);
       },
       (u, v, h) => {
         // Natural equatorial tropical grass palette (#3d7c2e to #549a3c)
-        const tone = Math.sin(u * 64 + v * 90) * 12;
-        let r = 58 + tone * 0.4;
-        let g = 126 + tone * 1.0;
-        let b = 44 + tone * 0.3;
+        const tone = Math.sin(u * Math.PI * 12.0 + v * Math.PI * 14.0) * 10;
+        let r = 60 + tone * 0.4;
+        let g = 128 + tone * 0.9;
+        let b = 46 + tone * 0.3;
 
-        // Soft shadowing in hollows without reddish-brown mud cuts
-        if (h < 0.50) {
-          r = Math.max(38, r * 0.85);
-          g = Math.max(88, g * 0.85);
-          b = Math.max(30, b * 0.85);
-        } else if (h > 0.78) {
-          // Sunlit blades
-          r = Math.min(255, r * 1.15);
-          g = Math.min(255, g * 1.18);
-          b = Math.min(255, b * 1.10);
+        if (h < 0.72) {
+          r = Math.max(46, r * 0.92);
+          g = Math.max(104, g * 0.92);
+          b = Math.max(36, b * 0.92);
+        } else if (h > 0.80) {
+          r = Math.min(180, r * 1.08);
+          g = Math.min(200, g * 1.08);
+          b = Math.min(150, b * 1.05);
         }
         return [r, g, b];
       },
       size,
       size,
-      0.40
+      1.2
     );
   }
 
@@ -764,83 +966,15 @@ export class ProceduralTextureGen {
     return this.generate3DMaterialMaps(
       'concrete_board',
       (u, v) => {
-        const planks = 8;
+        const planks = 6;
         const pv = (v * planks) % 1;
-        if (pv > 0.95) return 0.2; // Formwork plank seam
-        const grain = (Math.sin(u * 120) * Math.cos(v * 40)) * 0.05;
-        return 0.75 + grain;
+        if (pv > 0.95) return 0.25;
+        const soft = Math.sin(u * Math.PI * 4.0) * 0.015;
+        return 0.78 + soft;
       },
       (u, v, h) => {
-        if (h < 0.3) return [60, 65, 75];
+        if (h < 0.35) return [64, 69, 78];
         return [142, 151, 164];
-      },
-      size,
-      size,
-      2.8
-    );
-  }
-
-  /**
-   * 13. Weathered Corten Steel Package
-   * Rich oxidized rust patina with microscopic pitting and warm amber-orange mineral tones.
-   */
-  public static getCortenSteelPackage(size: number = 512): Material3DPackage {
-    return this.generate3DMaterialMaps(
-      'corten_steel',
-      (u, v) => {
-        const rust1 = Math.sin(u * 28 + Math.cos(v * 24) * 2.0) * 0.12;
-        const rust2 = Math.cos(v * 36 + Math.sin(u * 32) * 1.5) * 0.10;
-        const pitting = (Math.sin(u * 140) * Math.cos(v * 140)) * 0.08;
-        return 0.65 + rust1 + rust2 + pitting;
-      },
-      (u, v, h) => {
-        const variation = Math.sin(u * 40 + v * 50) * 18;
-        // Weathered reddish-orange corten rust (#a34c1b, #8a3a12, #c25e24)
-        let r = 168 + variation;
-        let g = 78 + variation * 0.45;
-        let b = 32 + variation * 0.2;
-        if (h < 0.3) {
-          r *= 0.6;
-          g *= 0.55;
-          b *= 0.5;
-        }
-        return [r, g, b];
-      },
-      size,
-      size,
-      3.2
-    );
-  }
-
-  /**
-   * 14. Terrazzo Stone Package (Malioboro Bollards & Pavement)
-   * Polished smooth matrix with embedded contrasting marble chips and mineral flecks.
-   */
-  public static getTerrazzoPackage(size: number = 512): Material3DPackage {
-    return this.generate3DMaterialMaps(
-      'terrazzo_stone',
-      (u, v) => {
-        const fleck = Math.sin(u * 90) * Math.cos(v * 90);
-        return 0.85 + (fleck > 0.6 ? 0.08 : fleck < -0.6 ? -0.05 : 0.0);
-      },
-      (u, v) => {
-        const chip1 = Math.sin(u * 75 + Math.cos(v * 65) * 1.8);
-        const chip2 = Math.cos(u * 110 - v * 95);
-        if (chip1 > 0.82) {
-          // Terracotta quartz chip
-          return [180, 95, 60];
-        }
-        if (chip2 > 0.85) {
-          // Dark charcoal andesite chip
-          return [45, 50, 58];
-        }
-        if (chip1 < -0.82) {
-          // Pure white marble fleck
-          return [245, 245, 250];
-        }
-        // Warm light grey cementitious matrix (#d8dde6)
-        const n = Math.sin(u * 180 + v * 180) * 6;
-        return [216 + n, 221 + n, 230 + n];
       },
       size,
       size,
@@ -849,61 +983,125 @@ export class ProceduralTextureGen {
   }
 
   /**
-   * 15. Polished Granite & Dark Marble Package
-   * Deep black/charcoal stone with crystalline inclusions.
+   * 13. Weathered Corten Steel Package
+   * Calm oxidized rust patina without sharp pitting specular fireflies.
    */
-  public static getGranitePackage(size: number = 512): Material3DPackage {
+  public static getCortenSteelPackage(size: number = 512): Material3DPackage {
     return this.generate3DMaterialMaps(
-      'granite_stone',
+      'corten_steel',
       (u, v) => {
-        const grain = (Math.sin(u * 60) * Math.cos(v * 60)) * 0.06;
-        return 0.90 + grain;
-      },
-      (u, v) => {
-        const sparkle = Math.sin(u * 120 + v * 140);
-        const fleck = Math.cos(u * 80 - v * 70);
-        if (sparkle > 0.88) {
-          return [160, 168, 180]; // Silver quartz sparkle
-        }
-        if (fleck > 0.75) {
-          return [55, 62, 72];
-        }
-        return [24, 28, 36]; // Deep charcoal nero assoluto
-      },
-      size,
-      size,
-      2.0
-    );
-  }
-
-  /**
-   * 16. Organic Tree Bark Package
-   * Deep vertical longitudinal furrows and rough fibrous tree trunk ridges.
-   */
-  public static getBarkPackage(size: number = 512): Material3DPackage {
-    return this.generate3DMaterialMaps(
-      'tree_bark',
-      (u, v) => {
-        const furrow = Math.sin(u * 32 + Math.sin(v * 16) * 1.5) * 0.22;
-        const micro = (Math.sin(u * 120) * Math.cos(v * 80)) * 0.08;
-        return 0.65 + furrow + micro;
+        const rust1 = Math.sin(u * Math.PI * 6.0 + Math.cos(v * Math.PI * 4.0) * 1.4) * 0.04;
+        const rust2 = Math.cos(v * Math.PI * 8.0 + Math.sin(u * Math.PI * 6.0) * 1.2) * 0.03;
+        return THREE.MathUtils.clamp(0.75 + rust1 + rust2, 0.55, 0.92);
       },
       (u, v, h) => {
-        const variation = Math.sin(u * 16 + v * 8) * 12;
-        // Warm weathered dark timber bark (#3d2618)
-        let r = 68 + variation;
-        let g = 45 + variation * 0.7;
-        let b = 28 + variation * 0.4;
-        if (h < 0.35) {
-          r *= 0.5;
-          g *= 0.5;
-          b *= 0.5;
+        const variation = Math.sin(u * Math.PI * 6.0 + v * Math.PI * 8.0) * 14;
+        let r = 166 + variation;
+        let g = 78 + variation * 0.45;
+        let b = 34 + variation * 0.2;
+        if (h < 0.65) {
+          r *= 0.85;
+          g *= 0.80;
+          b *= 0.78;
         }
         return [r, g, b];
       },
       size,
       size,
-      3.8
+      1.6
+    );
+  }
+
+  /**
+   * 14. Terrazzo Stone Package (Malioboro Bollards & Pavement)
+   * Smooth matrix with clean tile bevel joints and calm architectural terrazzo aggregates.
+   */
+  public static getTerrazzoPackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'terrazzo_stone',
+      (u, v) => {
+        const tiles = 4;
+        const tu = (u * tiles) % 1;
+        const tv = (v * tiles) % 1;
+        const joint = 0.025;
+        if (tu < joint || tu > 1 - joint || tv < joint || tv > 1 - joint) {
+          return 0.14;
+        }
+        const dist = Math.min(tu - joint, 1 - joint - tu, tv - joint, 1 - joint - tv) / 0.04;
+        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
+        return 0.78 + bevel * 0.16;
+      },
+      (u, v, h) => {
+        if (h < 0.25) {
+          return [102, 108, 116];
+        }
+        const chip1 = Math.sin(u * Math.PI * 16.0 + Math.cos(v * Math.PI * 14.0) * 1.4);
+        const chip2 = Math.cos(u * Math.PI * 20.0 - v * Math.PI * 18.0);
+        if (chip1 > 0.82) {
+          return [180, 104, 74];
+        }
+        if (chip2 > 0.84) {
+          return [64, 70, 78];
+        }
+        return [216, 220, 228];
+      },
+      size,
+      size,
+      1.4,
+      (_u, _v, h) => (h < 0.25 ? 0.92 : 0.48)
+    );
+  }
+
+  /**
+   * 15. Granite & Dark Stone Package
+   * Deep charcoal architectural stone without bright crystalline sparkle pixels.
+   */
+  public static getGranitePackage(size: number = 512): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'granite_stone',
+      (u, v) => {
+        const broad = Math.sin(u * Math.PI * 6.0) * Math.cos(v * Math.PI * 6.0) * 0.015;
+        return 0.88 + broad;
+      },
+      (u, v) => {
+        const fleck = Math.cos(u * Math.PI * 12.0 - v * Math.PI * 10.0);
+        if (fleck > 0.72) {
+          return [52, 58, 68];
+        }
+        return [32, 36, 44];
+      },
+      size,
+      size,
+      1.0
+    );
+  }
+
+  /**
+   * 16. Organic Tree Bark Package
+   * Vertical bark ridges without noisy pixel grain.
+   */
+  public static getBarkPackage(size: number = 512): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'tree_bark',
+      (u, v) => {
+        const furrow = Math.sin(u * Math.PI * 10.0 + Math.sin(v * Math.PI * 4.0) * 1.2) * 0.14;
+        return THREE.MathUtils.clamp(0.70 + furrow, 0.35, 0.92);
+      },
+      (u, v, h) => {
+        const variation = Math.sin(u * Math.PI * 6.0 + v * Math.PI * 2.0) * 10;
+        let r = 68 + variation;
+        let g = 45 + variation * 0.7;
+        let b = 28 + variation * 0.4;
+        if (h < 0.50) {
+          r *= 0.72;
+          g *= 0.72;
+          b *= 0.72;
+        }
+        return [r, g, b];
+      },
+      size,
+      size,
+      1.8
     );
   }
 
@@ -914,25 +1112,23 @@ export class ProceduralTextureGen {
     return this.generate3DMaterialMaps(
       'roof_gravel',
       (u, v) => {
-        const p1 = Math.sin(u * 96) * Math.cos(v * 96);
-        const p2 = Math.sin(u * 144 + 1.2) * Math.cos(v * 144 + 0.8);
-        const p3 = Math.sin((u + v) * 80) * 0.5;
-        const pebble = Math.max(0, p1 * 0.5 + p2 * 0.35 + p3 * 0.25);
-        return 0.35 + pebble * 0.6;
+        const p1 = Math.sin(u * Math.PI * 14.0) * Math.cos(v * Math.PI * 14.0);
+        const p2 = Math.sin((u + v) * Math.PI * 18.0) * 0.5;
+        return THREE.MathUtils.clamp(0.72 + (p1 * 0.5 + p2 * 0.3) * 0.08, 0.55, 0.88);
       },
       (u, v, h) => {
-        const tint = (Math.sin(u * 48 + v * 32) + 1) * 0.5;
-        const baseR = 125 + tint * 20;
-        const baseG = 125 + tint * 18;
-        const baseB = 120 + tint * 15;
-        if (h < 0.4) {
-          return [baseR * 0.45, baseG * 0.45, baseB * 0.45];
+        const tint = (Math.sin(u * Math.PI * 10.0 + v * Math.PI * 8.0) + 1) * 0.5;
+        const baseR = 122 + tint * 14;
+        const baseG = 122 + tint * 12;
+        const baseB = 118 + tint * 10;
+        if (h < 0.65) {
+          return [baseR * 0.75, baseG * 0.75, baseB * 0.75];
         }
         return [baseR, baseG, baseB];
       },
       size,
       size,
-      3.5
+      1.2
     );
   }
 
@@ -942,18 +1138,17 @@ export class ProceduralTextureGen {
   public static getRoofMembranePackage(size: number = 512): Material3DPackage {
     return this.generate3DMaterialMaps(
       'roof_membrane',
-      (u, v) => {
-        const seam = ((v * 2) % 1) < 0.04 ? 0.9 : 0.6;
-        const micro = (Math.sin(u * 180) * Math.cos(v * 180)) * 0.04;
-        return seam + micro;
+      (_u, v) => {
+        const seam = ((v * 2) % 1) < 0.04 ? 0.85 : 0.65;
+        return seam;
       },
-      (u, v, h) => {
-        if (h > 0.85) return [50, 52, 56];
-        return [36, 38, 41];
+      (_u, _v, h) => {
+        if (h > 0.78) return [52, 54, 58];
+        return [40, 42, 46];
       },
       size,
       size,
-      2.2
+      1.2
     );
   }
 
@@ -966,22 +1161,22 @@ export class ProceduralTextureGen {
       (u) => {
         const su = (u * 8) % 1;
         if (su < 0.3) {
-          return 0.95;
+          return 0.90;
         } else if (su < 0.4) {
-          return 0.95 - (su - 0.3) * 6.5;
+          return 0.90 - (su - 0.3) * 5.0;
         } else if (su < 0.9) {
-          return 0.30;
+          return 0.40;
         } else {
-          return 0.30 + (su - 0.9) * 6.5;
+          return 0.40 + (su - 0.9) * 5.0;
         }
       },
-      (u, v, h) => {
-        if (h > 0.8) return [145, 155, 165];
-        return [95, 105, 115];
+      (_u, _v, h) => {
+        if (h > 0.78) return [138, 148, 158];
+        return [96, 106, 116];
       },
       size,
       size,
-      4.0
+      2.0
     );
   }
 
@@ -991,19 +1186,18 @@ export class ProceduralTextureGen {
   public static getMetalTilePackage(size: number = 512): Material3DPackage {
     return this.generate3DMaterialMaps(
       'roof_metal_tile',
-      (u, v) => {
-        const sv = (v * 16) % 1;
-        const stepped = sv < 0.15 ? 0.95 : 0.45 + (1.0 - sv) * 0.4;
-        const grain = (Math.sin(u * 200) * Math.cos(v * 200)) * 0.08;
-        return stepped + grain;
+      (_u, v) => {
+        const sv = (v * 10) % 1;
+        const stepped = sv < 0.14 ? 0.90 : 0.55 + (1.0 - sv) * 0.30;
+        return THREE.MathUtils.clamp(stepped, 0.45, 0.94);
       },
-      (u, v, h) => {
-        if (h > 0.85) return [70, 75, 82];
-        return [42, 45, 50];
+      (_u, _v, h) => {
+        if (h > 0.82) return [68, 73, 80];
+        return [46, 49, 54];
       },
       size,
       size,
-      3.4
+      1.8
     );
   }
 
@@ -1017,15 +1211,15 @@ export class ProceduralTextureGen {
         const gu = (u * 4) % 1;
         const gv = (v * 2) % 1;
         const isJoint = gu < 0.04 || gv < 0.04;
-        return isJoint ? 0.15 : 0.85;
+        return isJoint ? 0.25 : 0.85;
       },
-      (u, v, h) => {
-        if (h < 0.3) return [20, 24, 30];
-        return [220, 225, 232];
+      (_u, _v, h) => {
+        if (h < 0.35) return [28, 32, 38];
+        return [218, 223, 230];
       },
       size,
       size,
-      3.0
+      1.6
     );
   }
 
@@ -1036,18 +1230,17 @@ export class ProceduralTextureGen {
     return this.generate3DMaterialMaps(
       'stucco_rough',
       (u, v) => {
-        const n1 = Math.sin(u * 120 + Math.sin(v * 60) * 2.0);
-        const n2 = Math.cos(v * 120 + Math.cos(u * 60) * 2.0);
-        const n3 = Math.sin(u * 240) * Math.cos(v * 240) * 0.5;
-        return 0.5 + (n1 * 0.25 + n2 * 0.25 + n3 * 0.1);
+        const n1 = Math.sin(u * Math.PI * 10.0 + Math.sin(v * Math.PI * 6.0) * 1.4);
+        const n2 = Math.cos(v * Math.PI * 10.0 + Math.cos(u * Math.PI * 6.0) * 1.4);
+        return THREE.MathUtils.clamp(0.80 + (n1 + n2) * 0.03, 0.70, 0.90);
       },
-      (u, v, h) => {
-        const tint = 225 + h * 25;
-        return [tint, tint * 0.98, tint * 0.95];
+      (_u, _v, h) => {
+        const tint = 226 + h * 16;
+        return [tint, tint * 0.98, tint * 0.96];
       },
       size,
       size,
-      2.8
+      1.2
     );
   }
 
@@ -1193,7 +1386,7 @@ export class ProceduralTextureGen {
         const n2 = Math.sin(u * 64 + 1.2) * Math.sin(v * 64 + 0.8) * 0.15;
         return 0.5 + n1 + n2;
       },
-      (u, v, h) => {
+      (u, v, _h) => {
         const patch = (Math.sin(u * 12) + Math.cos(v * 12)) * 0.5;
         if (patch > 0.4) {
           // Russet/terracotta sedum flowering tip
@@ -1210,6 +1403,541 @@ export class ProceduralTextureGen {
       size,
       2.5
     );
+  }
+
+  /**
+   * 30a. Batu Alam & Dinding Batu Berfaset (stone_wall)
+   * Irregular Voronoi/ashlar faceted stone blocks with deep mortar joints (height = 0)
+   * and protruding stone facets (height = 180..255 -> 0.71..1.0).
+   */
+  public static getStoneWallPackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'stone_wall',
+      (u, v) => {
+        const rows = 4;
+        const cols = 4;
+        const r = Math.floor(v * rows);
+        const uOffset = (r % 2) * 0.45;
+        const su = ((u * cols + uOffset) % 1 + 1) % 1;
+        const sv = (v * rows) % 1;
+
+        const mortar = 0.045;
+        if (su < mortar || su > 1 - mortar || sv < mortar || sv > 1 - mortar) {
+          return 0.08; // Matte mortar joint
+        }
+
+        const dist = Math.min(su - mortar, 1 - mortar - su, sv - mortar, 1 - mortar - sv) / 0.08;
+        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
+
+        // Large calm architectural stone block face without jagged high-freq facets
+        return THREE.MathUtils.clamp(0.76 + bevel * 0.18, 0.74, 0.96);
+      },
+      (u, v, h) => {
+        if (h < 0.15) {
+          return [48, 52, 58]; // Matte mortar seam
+        }
+        const rows = 4;
+        const cols = 4;
+        const r = Math.floor(v * rows);
+        const uOffset = (r % 2) * 0.45;
+        const c = Math.floor(u * cols + uOffset) % cols;
+        const blockTint = Math.sin((r + 1) * 19.1 + (c + 1) * 31.7) * 8;
+        return [
+          THREE.MathUtils.clamp(88 + blockTint, 70, 108),
+          THREE.MathUtils.clamp(92 + blockTint, 74, 112),
+          THREE.MathUtils.clamp(98 + blockTint, 80, 118)
+        ];
+      },
+      size,
+      size,
+      1.8
+    );
+  }
+
+  /**
+   * 30b. Batu Andesit Bakar & Pahat (andesite)
+   */
+  public static getAndesitePackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'andesite',
+      (u, v) => {
+        const rows = 4;
+        const cols = 4;
+        const r = Math.floor(v * rows);
+        const uOffset = (r % 2) * 0.5;
+        const su = ((u * cols + uOffset) % 1 + 1) % 1;
+        const sv = (v * rows) % 1;
+        const mortar = 0.045;
+        if (su < mortar || su > 1 - mortar || sv < mortar || sv > 1 - mortar) {
+          return 0.08;
+        }
+        const dist = Math.min(su - mortar, 1 - mortar - su, sv - mortar, 1 - mortar - sv) / 0.07;
+        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
+        return THREE.MathUtils.clamp(0.78 + bevel * 0.16, 0.76, 0.96);
+      },
+      (u, v, h) => {
+        if (h < 0.15) return [44, 48, 54];
+        const rows = 4;
+        const cols = 4;
+        const r = Math.floor(v * rows);
+        const uOffset = (r % 2) * 0.5;
+        const c = Math.floor(u * cols + uOffset) % cols;
+        const tone = Math.sin((r + 1) * 13.7 + (c + 1) * 29.3) * 6;
+        return [72 + tone, 76 + tone, 82 + tone];
+      },
+      size,
+      size,
+      1.6
+    );
+  }
+
+  /**
+   * 30c. Batu Kali / Cobblestone Voronoi (cobble)
+   * Large smooth rounded river stones (4x4 Voronoi) with calm matte mortar joints.
+   */
+  public static getCobblePackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'cobble',
+      (u, v) => {
+        const grid = 4;
+        const gx = u * grid;
+        const gy = v * grid;
+        const ix = Math.floor(gx);
+        const iy = Math.floor(gy);
+
+        let minDist1 = 10.0;
+        let minDist2 = 10.0;
+
+        for (let dy = -1; dy <= 1; dy++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const cx = ((ix + dx) % grid + grid) % grid;
+            const cy = ((iy + dy) % grid + grid) % grid;
+            const h1 = Math.sin(cx * 127.1 + cy * 311.7) * 43758.5453;
+            const h2 = Math.sin(cx * 269.5 + cy * 183.3) * 43758.5453;
+            const ox = (h1 - Math.floor(h1)) * 0.65 + 0.175;
+            const oy = (h2 - Math.floor(h2)) * 0.65 + 0.175;
+            const px = ix + dx + ox - gx;
+            const py = iy + dy + oy - gy;
+            const d = Math.sqrt(px * px + py * py);
+            if (d < minDist1) {
+              minDist2 = minDist1;
+              minDist1 = d;
+            } else if (d < minDist2) {
+              minDist2 = d;
+            }
+          }
+        }
+
+        const edgeDist = minDist2 - minDist1;
+        if (edgeDist < 0.075) {
+          return 0.10; // Matte mortar joint between large river stones
+        }
+
+        const crown = THREE.MathUtils.smoothstep(edgeDist, 0.075, 0.24) * 0.20;
+        return THREE.MathUtils.clamp(0.74 + crown, 0.72, 0.96);
+      },
+      (u, v, h) => {
+        if (h < 0.16) return [52, 54, 58];
+        const tone = Math.sin(u * Math.PI * 8.0 + v * Math.PI * 8.0) * 8;
+        return [92 + tone, 92 + tone, 90 + tone];
+      },
+      size,
+      size,
+      1.8
+    );
+  }
+
+  /**
+   * 30d. Kayu Ulin / Dark Wood (dark_wood)
+   * Clean smooth dark ironwood planks without high-frequency pore spikes.
+   */
+  public static getDarkWoodPackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'dark_wood',
+      (u, v) => {
+        const planks = 6;
+        const pu = (u * planks) % 1;
+        const seamW = 0.03;
+        if (pu < seamW || pu > 1 - seamW) {
+          return 0.14;
+        }
+        const dist = Math.min(pu - seamW, 1 - seamW - pu) / 0.07;
+        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
+        const grainWave = Math.sin(v * Math.PI * 6.0 + Math.sin(u * Math.PI * 4.0) * 1.2) * 0.025;
+        return THREE.MathUtils.clamp(0.76 + bevel * 0.16 + grainWave, 0.14, 0.96);
+      },
+      (u, v, h) => {
+        if (h < 0.25) return [42, 28, 18];
+        const planks = 6;
+        const pIdx = Math.floor(u * planks);
+        const varTone = Math.sin(pIdx * 7.1) * 6;
+        const grain = Math.sin(v * Math.PI * 6.0 + Math.sin(u * Math.PI * 4.0) * 1.2) * 8;
+        return [
+          72 + varTone + grain,
+          48 + varTone * 0.7 + grain * 0.6,
+          32 + varTone * 0.4 + grain * 0.3
+        ];
+      },
+      size,
+      size,
+      1.5
+    );
+  }
+
+  /**
+   * 30e. Keramik & Homogenous Tile (tile)
+   * Clean beveled tile grout joints with calm satin interior ceramic finish.
+   */
+  public static getTilePackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'tile',
+      (u, v) => {
+        const grid = 4;
+        const tu = (u * grid) % 1;
+        const tv = (v * grid) % 1;
+        const joint = 0.022;
+        if (tu < joint || tu > 1 - joint || tv < joint || tv > 1 - joint) {
+          return 0.12;
+        }
+        const dist = Math.min(tu - joint, 1 - joint - tu, tv - joint, 1 - joint - tv) / 0.04;
+        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
+        const microVein = Math.sin(u * Math.PI * 4.0 + Math.cos(v * Math.PI * 4.0) * 1.2) * 0.012;
+        return 0.80 + bevel * 0.15 + microVein;
+      },
+      (u, v, h) => {
+        if (h < 0.25) {
+          return [154, 160, 168];
+        }
+        const vein = Math.sin(u * Math.PI * 4.0 + Math.sin(v * Math.PI * 4.0) * 1.2) * 5;
+        return [236 + vein, 234 + vein, 229 + vein];
+      },
+      size,
+      size,
+      1.4,
+      (_u, _v, h) => (h < 0.25 ? 0.92 : 0.48)
+    );
+  }
+
+  /**
+   * 30f. Batu Plaza & Granit Bakar (plaza_stone)
+   * Large-format architectural granite slabs without high-frequency speckles.
+   */
+  public static getPlazaStonePackage(size: number = 1024): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'plaza_stone',
+      (u, v) => {
+        const rows = 4;
+        const cols = 2;
+        const r = Math.floor(v * rows);
+        const uOffset = (r % 2) * 0.5;
+        const su = ((u * cols + uOffset) % 1 + 1) % 1;
+        const sv = (v * rows) % 1;
+        const joint = 0.025;
+        if (su < joint || su > 1 - joint || sv < joint || sv > 1 - joint) {
+          return 0.12;
+        }
+        const dist = Math.min(su - joint, 1 - joint - su, sv - joint, 1 - joint - sv) / 0.05;
+        const bevel = THREE.MathUtils.smoothstep(dist, 0, 1);
+        return 0.78 + bevel * 0.16;
+      },
+      (u, v, h) => {
+        if (h < 0.20) return [64, 68, 74];
+        const rows = 4;
+        const cols = 2;
+        const r = Math.floor(v * rows);
+        const uOffset = (r % 2) * 0.5;
+        const c = Math.floor(u * cols + uOffset) % cols;
+        const slabTone = Math.sin((r + 1) * 9.7 + (c + 1) * 17.3) * 5;
+        return [164 + slabTone, 166 + slabTone, 168 + slabTone];
+      },
+      size,
+      size,
+      1.6
+    );
+  }
+
+  public static getTerracottaTilePackage(size: number = 1024): Material3DPackage {
+    return this.getTerracottaPackage(size);
+  }
+
+  public static getConcretePackage(size: number = 1024): Material3DPackage {
+    return this.getBoardFormedConcretePackage(size);
+  }
+
+  /**
+   * 30g. Permukaan Air Sungai & Kolam (water_normal)
+   * Tileable 512x512 directional wave + ripple interference heightfield converted via Sobel 3x3 to tangent-space Normal Map.
+   */
+  public static getWaterNormalPackage(size: number = 512): Material3DPackage {
+    return this.generate3DMaterialMaps(
+      'water_normal',
+      (u, v) => {
+        const tau = Math.PI * 2;
+        const w1 = Math.sin(u * tau * 4.0 + v * tau * 2.0) * 0.22;
+        const w2 = Math.cos(u * tau * 7.0 - v * tau * 5.0) * 0.16;
+        const w3 = Math.sin((u + v) * tau * 11.0 + Math.cos(u * tau * 6.0) * 1.2) * 0.11;
+        const w4 = Math.cos(u * tau * 16.0 + v * tau * 14.0) * 0.07;
+        return THREE.MathUtils.clamp(0.5 + w1 + w2 + w3 + w4, 0.0, 1.0);
+      },
+      (_u, _v, h) => {
+        const c = Math.round(THREE.MathUtils.lerp(12, 68, h));
+        return [c, Math.min(255, c + 115), Math.min(255, c + 175)];
+      },
+      size,
+      size,
+      3.4,
+      (_u, _v, h) => THREE.MathUtils.lerp(0.06, 0.14, h)
+    );
+  }
+
+  public static getWaterNormalTexture(size: number = 512): THREE.CanvasTexture {
+    return this.getWaterNormalPackage(size).normalMap;
+  }
+
+  /**
+   * 30h. Micro-Normal Map untuk Kaca Jendela & Curtain Wall
+   * Subtly distorts environment reflections across large architectural glass panes.
+   */
+  public static getGlassMicroNormalTexture(size: number = 256): THREE.CanvasTexture {
+    const pkg = this.generate3DMaterialMaps(
+      'glass_micro_normal',
+      (u, v) => {
+        const tau = Math.PI * 2;
+        const swellX = Math.sin(u * tau * 2.0 + Math.cos(v * tau * 1.0) * 0.5) * 0.12;
+        const swellY = Math.cos(v * tau * 2.0 + Math.sin(u * tau * 1.0) * 0.5) * 0.12;
+        return THREE.MathUtils.clamp(0.5 + swellX + swellY, 0.0, 1.0);
+      },
+      () => [219, 234, 254],
+      size,
+      size,
+      1.2,
+      () => 0.08
+    );
+    return pkg.normalMap;
+  }
+
+  /**
+   * 30i. Generator Environment Map (Sky-Horizon-Ground Dome) Berbasis Fase Waktu Matahari
+   * Cached HD 1024x512 Equirectangular reflection map for 'day', 'golden_hour', 'night', and 'overcast'.
+   */
+  private static envMapCache: Map<string, THREE.CanvasTexture> = new Map();
+
+  public static getEnvMapTexture(
+    phase: 'day' | 'golden_hour' | 'night' | 'overcast' = 'day',
+    width: number = 1024,
+    height: number = 512
+  ): THREE.CanvasTexture {
+    const cacheKey = `env_dome_${phase}_${width}x${height}`;
+    if (this.envMapCache.has(cacheKey)) {
+      return this.envMapCache.get(cacheKey)!;
+    }
+
+    const { canvas, ctx } = this.createCanvas(width, height);
+    const imgData = ctx.createImageData(width, height);
+    const data = imgData.data;
+
+    // Color palettes per phase (RGB 0..255)
+    const palettes = {
+      day: {
+        zenith: [186, 230, 253],   // #BAE6FD clear tropical sky
+        horizon: [219, 242, 252],  // #DBF2FC Seal Blue horizon
+        sun: [255, 252, 235],      // High specular sun disc
+        silhouette: [30, 58, 95],  // Soft urban & tree silhouette
+        groundTop: [203, 213, 225],// #CBD5E1 warm ground bounce
+        groundBot: [148, 163, 184] // #94A3B8
+      },
+      golden_hour: {
+        zenith: [253, 186, 116],   // #FDBA74 warm amber zenith
+        horizon: [253, 110, 142],  // #FD6E8E Crimson Pink horizon glow
+        sun: [255, 237, 213],      // Golden sunset disc
+        silhouette: [23, 37, 68],  // Navy architectural silhouette
+        groundTop: [180, 168, 176],
+        groundBot: [100, 116, 139]
+      },
+      night: {
+        zenith: [7, 26, 56],       // #071A38 deep night zenith
+        horizon: [7, 45, 89],      // #072D59 Navy Blue horizon
+        sun: [226, 232, 240],      // Soft moonlight glow
+        silhouette: [5, 16, 34],   // Dark skyline silhouette
+        groundTop: [15, 23, 42],
+        groundBot: [7, 17, 32]
+      },
+      overcast: {
+        zenith: [203, 213, 225],   // #CBD5E1
+        horizon: [226, 232, 240],  // #E2E8F0
+        sun: [241, 245, 249],
+        silhouette: [71, 85, 105],
+        groundTop: [203, 213, 225],
+        groundBot: [148, 163, 184]
+      }
+    };
+
+    const pal = palettes[phase] || palettes.day;
+    const sunU = phase === 'golden_hour' ? 0.72 : 0.28;
+    const sunV = phase === 'golden_hour' ? 0.41 : phase === 'night' ? 0.22 : 0.20;
+
+    for (let y = 0; y < height; y++) {
+      const v = y / height;
+      const rowOffset = y * width;
+
+      for (let x = 0; x < width; x++) {
+        const u = x / width;
+        let r = 0;
+        let g = 0;
+        let b = 0;
+
+        if (v <= 0.50) {
+          // Upper Hemisphere: Zenith & Sky Dome (v = 0..0.50)
+          const skyT = Math.pow(THREE.MathUtils.clamp(v / 0.50, 0, 1), 0.85);
+          r = THREE.MathUtils.lerp(pal.zenith[0], pal.horizon[0], skyT);
+          g = THREE.MathUtils.lerp(pal.zenith[1], pal.horizon[1], skyT);
+          b = THREE.MathUtils.lerp(pal.zenith[2], pal.horizon[2], skyT);
+
+          // Soft tropical cloud bands without HDR sun/moon hotspot discs
+          const cloudWave =
+            Math.sin(u * Math.PI * 6.0 + Math.cos(v * Math.PI * 8.0) * 0.8) *
+            Math.sin(v * Math.PI * 5.0);
+          if (cloudWave > 0.15 && v > 0.12 && v < 0.46) {
+            const cloudAlpha = (cloudWave - 0.15) * (phase === 'night' ? 0.10 : 0.22);
+            r = THREE.MathUtils.lerp(r, pal.horizon[0], cloudAlpha);
+            g = THREE.MathUtils.lerp(g, pal.horizon[1], cloudAlpha);
+            b = THREE.MathUtils.lerp(b, pal.horizon[2], cloudAlpha);
+          }
+        } else {
+          // Lower Hemisphere: Ground Bounce (v = 0.50..1.0)
+          const groundT = THREE.MathUtils.clamp((v - 0.50) / 0.50, 0, 1);
+          r = THREE.MathUtils.lerp(pal.groundTop[0], pal.groundBot[0], groundT);
+          g = THREE.MathUtils.lerp(pal.groundTop[1], pal.groundBot[1], groundT);
+          b = THREE.MathUtils.lerp(pal.groundTop[2], pal.groundBot[2], groundT);
+        }
+
+        // Architectural Horizon Belt (y ≈ 0.46..0.54): Soft silhouette of urban buildings & tree canopies
+        if (v >= 0.45 && v <= 0.54) {
+          const buildingBlock =
+            Math.floor(u * 36) % 3 === 0
+              ? 0.038
+              : Math.floor(u * 52) % 2 === 0
+              ? 0.024
+              : 0.012;
+          const treeCanopy = Math.max(0, Math.sin(u * Math.PI * 44.0) * 0.018);
+          const skylineTop = 0.51 - Math.max(buildingBlock, treeCanopy);
+
+          if (v >= skylineTop && v <= 0.525) {
+            const edgeSoftness = THREE.MathUtils.smoothstep(v, skylineTop, skylineTop + 0.008);
+            const blend = edgeSoftness * 0.65;
+            r = THREE.MathUtils.lerp(r, pal.silhouette[0], blend);
+            g = THREE.MathUtils.lerp(g, pal.silhouette[1], blend);
+            b = THREE.MathUtils.lerp(b, pal.silhouette[2], blend);
+          }
+        }
+
+        const pIdx = (rowOffset + x) * 4;
+        data[pIdx] = Math.round(THREE.MathUtils.clamp(r, 0, 255));
+        data[pIdx + 1] = Math.round(THREE.MathUtils.clamp(g, 0, 255));
+        data[pIdx + 2] = Math.round(THREE.MathUtils.clamp(b, 0, 255));
+        data[pIdx + 3] = 255;
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.userData = { envPhase: phase, isEnvMap: true, width, height };
+    tex.needsUpdate = true;
+
+    this.envMapCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  /**
+   * Unified HD PBR Material Package Resolver
+   */
+  public static getMaterialPackage(type: string, size: number = 512): Material3DPackage {
+    const key = type.toLowerCase().trim();
+    switch (key) {
+      case 'stone_wall':
+        return this.getStoneWallPackage(size);
+      case 'andesite':
+        return this.getAndesitePackage(size);
+      case 'cobble':
+        return this.getCobblePackage(size);
+      case 'stone_candi':
+      case 'stone_plinth':
+      case 'stone':
+      case 'batu_alam':
+        return this.getStoneCandiPackage(size);
+      case 'brick':
+      case 'bata_merah':
+      case 'exposed_brick':
+        return this.getBrickPackage(size);
+      case 'terracotta_tile':
+      case 'terracotta_tiles':
+      case 'roof_tile':
+      case 'clay_tile':
+      case 'genteng':
+        return this.getTerracottaPackage(size);
+      case 'wood':
+      case 'wood_slat':
+      case 'door_wood':
+      case 'teak_wood':
+        return this.getTeakWoodPackage(size);
+      case 'dark_wood':
+        return this.getDarkWoodPackage(size);
+      case 'tile':
+      case 'ceramic_grid':
+      case 'marble_floor':
+      case 'polished_concrete':
+        return this.getTilePackage(size);
+      case 'water':
+      case 'water_normal':
+      case 'air':
+        return this.getWaterNormalPackage(size);
+      case 'plaza_stone':
+        return this.getPlazaStonePackage(size);
+      case 'terrazzo':
+      case 'teraso':
+        return this.getTerrazzoPackage(size);
+      case 'granite':
+      case 'keramik_granit':
+        return this.getGranitePackage(size);
+      case 'asphalt':
+      case 'road_asphalt':
+      case 'cycle':
+      case 'cycle_track':
+      case 'alley':
+      case 'road_alley':
+        return this.getAsphaltPackage(size);
+      case 'concrete':
+      case 'concrete_board':
+        return this.getBoardFormedConcretePackage(size);
+      case 'paving':
+      case 'sidewalk_paving':
+      case 'trotoar':
+      case 'sidewalk':
+        return this.getPavingPackage(size);
+      case 'curb':
+        return this.getCurbPackage(size);
+      case 'grass':
+      case 'lawn':
+      case 'terrain_grass':
+        return this.getGrassPackage(size);
+      case 'plaster':
+      case 'wall':
+      case 'plester':
+        return this.getPlasterPackage(size);
+      case 'stucco':
+      case 'plester_kasar':
+        return this.getStuccoPackage(size);
+      default:
+        return this.getPlasterPackage(size);
+    }
   }
 
   /**
@@ -1244,21 +1972,86 @@ export class ProceduralTextureGen {
   }
 
   /**
+   * 30b. Streetlight Warm Radial Light Pool Decal Generator
+   * Soft warm 2700K golden-amber radial pool (#FDE68A) for night road & sidewalk illumination.
+   */
+  private static streetlightPoolCache: Map<string, THREE.CanvasTexture> = new Map();
+
+  public static getStreetlightPoolTexture(size: number = 256): THREE.CanvasTexture {
+    const cacheKey = `streetlight_pool_${size}`;
+    if (this.streetlightPoolCache.has(cacheKey)) {
+      return this.streetlightPoolCache.get(cacheKey)!;
+    }
+
+    const { canvas, ctx } = this.createCanvas(size, size);
+    const half = size * 0.5;
+
+    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+    grad.addColorStop(0.0, 'rgba(253, 230, 138, 1.0)');
+    grad.addColorStop(0.25, 'rgba(253, 230, 138, 0.72)');
+    grad.addColorStop(0.55, 'rgba(253, 230, 138, 0.28)');
+    grad.addColorStop(0.85, 'rgba(253, 230, 138, 0.06)');
+    grad.addColorStop(1.0, 'rgba(253, 230, 138, 0.0)');
+
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, size, size);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    this.streetlightPoolCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  private static streetlightConeCache: Map<string, THREE.CanvasTexture> = new Map();
+
+  public static getStreetlightConeTexture(width: number = 128, height: number = 256): THREE.CanvasTexture {
+    const cacheKey = `streetlight_cone_${width}x${height}`;
+    if (this.streetlightConeCache.has(cacheKey)) {
+      return this.streetlightConeCache.get(cacheKey)!;
+    }
+
+    const { canvas, ctx } = this.createCanvas(width, height);
+    ctx.clearRect(0, 0, width, height);
+
+    // ConeGeometry maps v=1 (canvas top y=0) to apex under lantern and v=0 (canvas bottom y=height) to lower skirt.
+    // Smoothly peak just beneath the bulb and feather out to zero before reaching the skirt so no hard triangle edge appears.
+    const vGrad = ctx.createLinearGradient(0, 0, 0, height);
+    vGrad.addColorStop(0.0, 'rgba(255, 224, 153, 0.0)');
+    vGrad.addColorStop(0.08, 'rgba(255, 224, 153, 0.85)');
+    vGrad.addColorStop(0.28, 'rgba(255, 224, 153, 0.48)');
+    vGrad.addColorStop(0.55, 'rgba(255, 224, 153, 0.16)');
+    vGrad.addColorStop(0.82, 'rgba(255, 224, 153, 0.03)');
+    vGrad.addColorStop(1.0, 'rgba(255, 224, 153, 0.0)');
+
+    ctx.fillStyle = vGrad;
+    ctx.fillRect(0, 0, width, height);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    this.streetlightConeCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  /**
    * 26. Storefront Commercial Signage Banner Generator
-   * Generates high-contrast Indonesian generic storefront signs with OFL typography.
+   * Generates high-contrast Indonesian generic storefront signs with warm architectural signage tones (no neon cyan).
    */
   private static signboardCache: Map<string, THREE.CanvasTexture> = new Map();
 
   public static getStoreSignboardTexture(indexOrSeed: number = 0, width: number = 512, height: number = 128): THREE.CanvasTexture {
     const BUSINESS_NAMES = [
-      { title: 'TOKO BERKAH', sub: 'Sembako & Kebutuhan Pokok', bg: '#064e3b', text: '#fde047', border: '#10b981' },
+      { title: 'TOKO BERKAH', sub: 'Sembako & Kebutuhan Pokok', bg: '#1c1917', text: '#fde68a', border: '#d97706' },
       { title: 'WARUNG SEDAP', sub: 'Masakan Khas & Minuman Segar', bg: '#7c2d12', text: '#ffedd5', border: '#ea580c' },
-      { title: 'APOTEK SEHAT', sub: 'Resep Dokter & Obat 24 Jam', bg: '#0369a1', text: '#ffffff', border: '#38bdf8' },
-      { title: 'KAFE SUDUT', sub: 'Kopi Nusantara & Roti Bakar', bg: '#1c1917', text: '#fbbf24', border: '#78350f' },
-      { title: 'BENGKEL MOTOR', sub: 'Servis Injeksi & Sparepart', bg: '#1e293b', text: '#38bdf8', border: '#64748b' },
-      { title: 'TOKO ELEKTRONIK', sub: 'Peralatan Listrik & Rumah', bg: '#312e81', text: '#c7d2fe', border: '#6366f1' },
-      { title: 'KANTOR NOTARIS', sub: 'Pejabat Pembuat Akta Tanah', bg: '#1e1b4b', text: '#ffffff', border: '#4338ca' },
-      { title: 'LAUNDRY KILAT', sub: 'Cuci Bersih & Setrika Uap', bg: '#0f766e', text: '#ccfbf1', border: '#14b8a6' }
+      { title: 'APOTEK SEHAT', sub: 'Resep Dokter & Obat 24 Jam', bg: '#1e293b', text: '#fef3c7', border: '#f59e0b' },
+      { title: 'KAFE SUDUT', sub: 'Kopi Nusantara & Roti Bakar', bg: '#27201a', text: '#fbbf24', border: '#92400e' },
+      { title: 'BENGKEL MOTOR', sub: 'Servis Injeksi & Sparepart', bg: '#1e293b', text: '#fed7aa', border: '#b45309' },
+      { title: 'TOKO ELEKTRONIK', sub: 'Peralatan Listrik & Rumah', bg: '#292524', text: '#fde68a', border: '#d97706' },
+      { title: 'KANTOR NOTARIS', sub: 'Pejabat Pembuat Akta Tanah', bg: '#1e293b', text: '#fef3c7', border: '#b45309' },
+      { title: 'LAUNDRY KILAT', sub: 'Cuci Bersih & Setrika Uap', bg: '#312e2b', text: '#fff0c2', border: '#f59e0b' }
     ];
 
     const idx = Math.abs(Math.floor(indexOrSeed)) % BUSINESS_NAMES.length;
@@ -1885,363 +2678,98 @@ export class ProceduralTextureGen {
   }
 
   /**
-   * Procedural 2.5D Architectural Isometric Thumbnail for Building Catalog items
+   * Real-3D WebGL Building Catalog Thumbnail provider with lightweight wireframe placeholder
+   * while offscreen WebGL queue renders PrefabMeshBuilder geometry.
    */
-  public static getBuildingThumbnail(id: string, category: string, _name: string): string {
-    const cacheKey = `bld_thumb_${id}`;
-    if (this.thumbnailDataUrlCache.has(cacheKey)) {
-      return this.thumbnailDataUrlCache.get(cacheKey)!;
+  public static getBuildingThumbnail(id: string, _category: string, _name: string): string {
+    const rendered3D = this.thumbnailRenderer?.getCached(id) ?? null;
+    if (rendered3D) {
+      return rendered3D;
     }
 
-    const { canvas, ctx } = this.createCanvas(160, 100);
-    const w = 160;
-    const h = 100;
+    this.thumbnailRenderer?.enqueue([id]);
+
+    const placeholderKey = `bld_placeholder_${id}`;
+    if (this.thumbnailDataUrlCache.has(placeholderKey)) {
+      return this.thumbnailDataUrlCache.get(placeholderKey)!;
+    }
+
+    const { canvas, ctx } = this.createCanvas(256, 168);
+    const w = 256;
+    const h = 168;
 
     const item = BuildingCatalogRegistry.getBuilding(id);
-    const floors = item?.defaultFloors || (category === 'industri_logistik' ? 1 : 2);
+    const floors = item?.defaultFloors || 1;
     const widthM = item?.defaultWidth || 12;
     const depthM = item?.defaultDepth || 14;
-    const roofStyle = item?.roofStyle || (category === 'hunian' ? 'joglo' : 'hip');
-    const archetype: string = item?.archetype || 'standard';
 
-    // 1. Studio Blueprint Background (Navy Blue to rich Deep Navy gradient)
+    // Soft Seal Blue drafting backdrop while real 3D mesh renders
     const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
-    bgGrad.addColorStop(0, '#072D59');
-    bgGrad.addColorStop(1, '#0A3A6E');
+    bgGrad.addColorStop(0, '#F0F9FE');
+    bgGrad.addColorStop(1, '#DDF2FC');
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, w, h);
 
-    // 2. Subtle Isometric Blueprint Grid on Floor
-    ctx.strokeStyle = 'rgba(219, 242, 252, 0.14)';
-    ctx.lineWidth = 0.8;
-    for (let gx = 10; gx <= 160; gx += 20) {
+    // Subtle orthogonal blueprint guide lines
+    ctx.strokeStyle = 'rgba(7, 45, 89, 0.08)';
+    ctx.lineWidth = 1;
+    for (let x = 24; x < w; x += 24) {
       ctx.beginPath();
-      ctx.moveTo(gx, 60);
-      ctx.lineTo(gx + 35, 95);
+      ctx.moveTo(x, 0);
+      ctx.lineTo(x, h);
       ctx.stroke();
-
+    }
+    for (let y = 24; y < h; y += 24) {
       ctx.beginPath();
-      ctx.moveTo(gx, 95);
-      ctx.lineTo(gx + 35, 60);
+      ctx.moveTo(0, y);
+      ctx.lineTo(w, y);
       ctx.stroke();
     }
 
-    // 3. Isometric Projection Geometry
+    // Minimal geometric massing wireframe proportioned from actual catalog dimensions
     const cos30 = 0.866;
     const sin30 = 0.5;
+    const hw = Math.min(54, Math.max(24, widthM * 2.1));
+    const hd = Math.min(46, Math.max(20, depthM * 2.1));
+    const hh = Math.min(68, Math.max(22, floors * 14));
+    const cx = w * 0.5;
+    const cy = h * 0.72;
 
-    let hw: number;
-    let hd: number;
-    let hh: number;
-    let cx = 80;
-    let cy = 78;
-
-    if (floors >= 6) {
-      hw = Math.min(38, Math.max(20, widthM * 1.15));
-      hd = Math.min(32, Math.max(16, depthM * 1.15));
-      hh = Math.min(54, Math.max(38, floors * 3.6 + 20));
-      cy = 84;
-    } else {
-      hw = Math.min(46, Math.max(24, widthM * 1.7));
-      hd = Math.min(38, Math.max(20, depthM * 1.7));
-      hh = Math.min(42, Math.max(18, floors * 13));
-      cy = 78;
-    }
-
-    // Base coordinates
     const gF = { x: cx, y: cy };
     const gR = { x: cx + hw * cos30, y: cy - hw * sin30 };
     const gB = { x: cx + (hw - hd) * cos30, y: cy - (hw + hd) * sin30 };
     const gL = { x: cx - hd * cos30, y: cy - hd * sin30 };
 
-    // Concrete Plinth Base
-    ctx.fillStyle = '#051833';
-    ctx.beginPath();
-    ctx.moveTo(gL.x, gL.y + 3);
-    ctx.lineTo(gF.x, gF.y + 3);
-    ctx.lineTo(gR.x, gR.y + 3);
-    ctx.lineTo(gB.x, gB.y + 3);
-    ctx.closePath();
-    ctx.fill();
-
-    // Wall top vertices
     const tF = { x: gF.x, y: gF.y - hh };
     const tR = { x: gR.x, y: gR.y - hh };
     const tB = { x: gB.x, y: gB.y - hh };
     const tL = { x: gL.x, y: gL.y - hh };
 
-    // Left Wall (Shaded Face)
-    ctx.fillStyle = category === 'budaya_hotel' ? '#A16207' : '#94A3B8';
-    ctx.strokeStyle = '#334155';
-    ctx.lineWidth = 1.0;
+    ctx.fillStyle = 'rgba(7, 45, 89, 0.06)';
+    ctx.strokeStyle = 'rgba(7, 45, 89, 0.28)';
+    ctx.lineWidth = 1.4;
+
     ctx.beginPath();
     ctx.moveTo(gL.x, gL.y);
     ctx.lineTo(gF.x, gF.y);
-    ctx.lineTo(tF.x, tF.y);
+    ctx.lineTo(gR.x, gR.y);
+    ctx.lineTo(tR.x, tR.y);
+    ctx.lineTo(tB.x, tB.y);
     ctx.lineTo(tL.x, tL.y);
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
 
-    // Right Wall (Lit Face)
-    ctx.fillStyle = category === 'budaya_hotel' ? '#CA8A04' : '#E2E8F0';
-    ctx.strokeStyle = '#64748B';
     ctx.beginPath();
-    ctx.moveTo(gF.x, gF.y);
-    ctx.lineTo(gR.x, gR.y);
-    ctx.lineTo(tR.x, tR.y);
+    ctx.moveTo(tL.x, tL.y);
     ctx.lineTo(tF.x, tF.y);
-    ctx.closePath();
-    ctx.fill();
+    ctx.lineTo(tR.x, tR.y);
+    ctx.moveTo(tF.x, tF.y);
+    ctx.lineTo(gF.x, gF.y);
     ctx.stroke();
-
-    // 4. Windows / Facade Treatment
-    const numF = Math.min(7, floors);
-    const winColor = (archetype === 'podium_tower' || category === 'mall_ritel' || category === 'perdagangan_jasa') ? '#38BDF8' : '#FDE047';
-    ctx.fillStyle = winColor;
-
-    for (let f = 0; f < numF; f++) {
-      const fy = tF.y + (f + 0.22) * (hh / numF);
-      const hWin = (hh / numF) * 0.55;
-
-      // Left face windows
-      const pLfL = { x: gL.x * 0.75 + gF.x * 0.25, y: fy + (gL.y - gF.y) * 0.75 };
-      const pLfR = { x: gL.x * 0.2 + gF.x * 0.8, y: fy + (gL.y - gF.y) * 0.2 };
-      ctx.beginPath();
-      ctx.moveTo(pLfL.x, pLfL.y);
-      ctx.lineTo(pLfR.x, pLfR.y);
-      ctx.lineTo(pLfR.x, pLfR.y + hWin);
-      ctx.lineTo(pLfL.x, pLfL.y + hWin);
-      ctx.closePath();
-      ctx.fill();
-
-      // Right face windows
-      const pRfL = { x: gF.x * 0.8 + gR.x * 0.2, y: fy + (gR.y - gF.y) * 0.2 };
-      const pRfR = { x: gF.x * 0.25 + gR.x * 0.75, y: fy + (gR.y - gF.y) * 0.75 };
-      ctx.beginPath();
-      ctx.moveTo(pRfL.x, pRfL.y);
-      ctx.lineTo(pRfR.x, pRfR.y);
-      ctx.lineTo(pRfR.x, pRfR.y + hWin);
-      ctx.lineTo(pRfL.x, pRfL.y + hWin);
-      ctx.closePath();
-      ctx.fill();
-    }
-
-    // 5. Roof Architecture
-    if (roofStyle === 'joglo') {
-      // Joglo tiered overhang eaves
-      const eF = { x: tF.x, y: tF.y - 4 };
-      const eR = { x: tR.x + 5 * cos30, y: tR.y - 5 * sin30 };
-      const eB = { x: tB.x, y: tB.y - 4 };
-      const eL = { x: tL.x - 5 * cos30, y: tL.y - 5 * sin30 };
-
-      ctx.fillStyle = '#9A3412';
-      ctx.strokeStyle = '#7C2D12';
-      ctx.beginPath();
-      ctx.moveTo(eL.x, eL.y);
-      ctx.lineTo(eF.x, eF.y);
-      ctx.lineTo(eR.x, eR.y);
-      ctx.lineTo(eB.x, eB.y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Steep center pyramidal crown (Soko Guru)
-      const mF = { x: eF.x * 0.65 + eB.x * 0.35, y: eF.y * 0.65 + eB.y * 0.35 - 3 };
-      const mR = { x: eR.x * 0.65 + eL.x * 0.35, y: eR.y * 0.65 + eL.y * 0.35 - 3 };
-      const mL = { x: eL.x * 0.65 + eR.x * 0.35, y: eL.y * 0.65 + eR.y * 0.35 - 3 };
-      const apex = { x: tB.x * 0.5 + tF.x * 0.5, y: tF.y - 22 };
-
-      ctx.fillStyle = '#B45309';
-      ctx.beginPath();
-      ctx.moveTo(mL.x, mL.y);
-      ctx.lineTo(mF.x, mF.y);
-      ctx.lineTo(apex.x, apex.y);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = '#EA580C';
-      ctx.beginPath();
-      ctx.moveTo(mF.x, mF.y);
-      ctx.lineTo(mR.x, mR.y);
-      ctx.lineTo(apex.x, apex.y);
-      ctx.closePath();
-      ctx.fill();
-    } else if (roofStyle === 'hip') {
-      const ridgeL = { x: tL.x * 0.55 + tB.x * 0.45, y: tL.y - 14 };
-      const ridgeR = { x: tF.x * 0.45 + tR.x * 0.55, y: tR.y - 14 };
-
-      ctx.fillStyle = '#9A3412';
-      ctx.beginPath();
-      ctx.moveTo(tL.x, tL.y);
-      ctx.lineTo(tF.x, tF.y);
-      ctx.lineTo(ridgeR.x, ridgeR.y);
-      ctx.lineTo(ridgeL.x, ridgeL.y);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = '#EA580C';
-      ctx.beginPath();
-      ctx.moveTo(tF.x, tF.y);
-      ctx.lineTo(tR.x, tR.y);
-      ctx.lineTo(ridgeR.x, ridgeR.y);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = '#7C2D12';
-      ctx.beginPath();
-      ctx.moveTo(tL.x, tL.y);
-      ctx.lineTo(ridgeL.x, ridgeL.y);
-      ctx.lineTo(tB.x, tB.y);
-      ctx.closePath();
-      ctx.fill();
-    } else if (roofStyle === 'gable') {
-      // Pelana / Gable Roof: Triangular gable face facing front-left, sloped roof plane facing front-right
-      const ridgeL = { x: (tL.x + tB.x) * 0.5, y: (tL.y + tB.y) * 0.5 - 15 };
-      const ridgeR = { x: (tF.x + tR.x) * 0.5, y: (tF.y + tR.y) * 0.5 - 15 };
-
-      // Front-Right Slope (Lit)
-      ctx.fillStyle = '#EA580C';
-      ctx.beginPath();
-      ctx.moveTo(tF.x, tF.y);
-      ctx.lineTo(tR.x, tR.y);
-      ctx.lineTo(ridgeR.x, ridgeR.y);
-      ctx.lineTo(ridgeL.x, ridgeL.y);
-      ctx.closePath();
-      ctx.fill();
-
-      // Front Gable Pediment (Shaded Triangular Face)
-      ctx.fillStyle = '#9A3412';
-      ctx.beginPath();
-      ctx.moveTo(tL.x, tL.y);
-      ctx.lineTo(tF.x, tF.y);
-      ctx.lineTo(ridgeL.x, ridgeL.y);
-      ctx.closePath();
-      ctx.fill();
-
-      // Roof Trim Lines
-      ctx.strokeStyle = '#7C2D12';
-      ctx.lineWidth = 1.0;
-      ctx.beginPath();
-      ctx.moveTo(tL.x, tL.y);
-      ctx.lineTo(ridgeL.x, ridgeL.y);
-      ctx.lineTo(tF.x, tF.y);
-      ctx.lineTo(tR.x, tR.y);
-      ctx.stroke();
-    } else if (roofStyle === 'shed_industrial') {
-      // Mono-pitch industrial shed roof: high at back-left, sloping down to front-right
-      const sL = { x: tL.x, y: tL.y - 12 };
-      const sB = { x: tB.x, y: tB.y - 12 };
-
-      // Main Sloped Roof
-      ctx.fillStyle = '#64748B';
-      ctx.beginPath();
-      ctx.moveTo(tF.x, tF.y);
-      ctx.lineTo(tR.x, tR.y);
-      ctx.lineTo(sB.x, sB.y);
-      ctx.lineTo(sL.x, sL.y);
-      ctx.closePath();
-      ctx.fill();
-
-      // Corrugated roof lines
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 0.8;
-      for (let step = 0.2; step <= 0.8; step += 0.2) {
-        ctx.beginPath();
-        ctx.moveTo(tF.x * (1 - step) + sL.x * step, tF.y * (1 - step) + sL.y * step);
-        ctx.lineTo(tR.x * (1 - step) + sB.x * step, tR.y * (1 - step) + sB.y * step);
-        ctx.stroke();
-      }
-    } else if (roofStyle === 'sawtooth') {
-      // Sawtooth industrial double peak
-      const p1Apex = { x: tL.x * 0.7 + tF.x * 0.3, y: tF.y - 14 };
-      const p2Apex = { x: tL.x * 0.2 + tF.x * 0.8, y: tF.y - 14 };
-      const b1Apex = { x: tB.x * 0.7 + tR.x * 0.3, y: tR.y - 14 };
-      const b2Apex = { x: tB.x * 0.2 + tR.x * 0.8, y: tR.y - 14 };
-
-      ctx.fillStyle = '#64748B';
-      ctx.beginPath();
-      ctx.moveTo(tL.x, tL.y);
-      ctx.lineTo(p1Apex.x, p1Apex.y);
-      ctx.lineTo(b1Apex.x, b1Apex.y);
-      ctx.lineTo(tB.x, tB.y);
-      ctx.closePath();
-      ctx.fill();
-
-      ctx.fillStyle = '#94A3B8';
-      ctx.beginPath();
-      ctx.moveTo(tF.x * 0.5 + tL.x * 0.5, tF.y * 0.5 + tL.y * 0.5);
-      ctx.lineTo(p2Apex.x, p2Apex.y);
-      ctx.lineTo(b2Apex.x, b2Apex.y);
-      ctx.lineTo(tR.x * 0.5 + tB.x * 0.5, tR.y * 0.5 + tB.y * 0.5);
-      ctx.closePath();
-      ctx.fill();
-    } else if (roofStyle === 'arched_vault') {
-      // Arched Barrel Vault
-      const apexF = { x: (tL.x + tF.x) * 0.5, y: (tL.y + tF.y) * 0.5 - 12 };
-      const apexR = { x: (tB.x + tR.x) * 0.5, y: (tB.y + tR.y) * 0.5 - 12 };
-
-      ctx.fillStyle = '#38BDF8';
-      ctx.beginPath();
-      ctx.moveTo(tL.x, tL.y);
-      ctx.quadraticCurveTo(apexF.x, apexF.y, tF.x, tF.y);
-      ctx.lineTo(tR.x, tR.y);
-      ctx.quadraticCurveTo(apexR.x, apexR.y, tB.x, tB.y);
-      ctx.closePath();
-      ctx.fill();
-    } else if (id.includes('masjid') || id.includes('kubah') || archetype === 'sacred_temple') {
-      ctx.fillStyle = '#64748B';
-      ctx.beginPath();
-      ctx.moveTo(tL.x, tL.y);
-      ctx.lineTo(tF.x, tF.y);
-      ctx.lineTo(tR.x, tR.y);
-      ctx.lineTo(tB.x, tB.y);
-      ctx.closePath();
-      ctx.fill();
-
-      const domeC = { x: tB.x * 0.5 + tF.x * 0.5, y: tF.y - 10 };
-      ctx.fillStyle = '#0284C7';
-      ctx.strokeStyle = '#FDE047';
-      ctx.lineWidth = 1.5;
-      ctx.beginPath();
-      ctx.ellipse(domeC.x, domeC.y, 16, 13, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
-    } else {
-      // Flat deck parapet
-      ctx.fillStyle = '#475569';
-      ctx.strokeStyle = '#334155';
-      ctx.lineWidth = 1.0;
-      ctx.beginPath();
-      ctx.moveTo(tL.x, tL.y);
-      ctx.lineTo(tF.x, tF.y);
-      ctx.lineTo(tR.x, tR.y);
-      ctx.lineTo(tB.x, tB.y);
-      ctx.closePath();
-      ctx.fill();
-      ctx.stroke();
-
-      // Rooftop HVAC unit
-      const eqF = { x: tF.x * 0.35 + tB.x * 0.65, y: tF.y - 6 };
-      ctx.fillStyle = '#94A3B8';
-      ctx.fillRect(eqF.x - 5, eqF.y - 5, 10, 5);
-    }
-
-    // 6. Floor Badge Pill at Top-Right
-    ctx.fillStyle = 'rgba(11, 59, 115, 0.88)';
-    ctx.strokeStyle = '#38BDF8';
-    ctx.lineWidth = 1.0;
-    ctx.beginPath();
-    ctx.roundRect(114, 5, 42, 14, 5);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#DBF2FC';
-    ctx.font = 'bold 9px system-ui, sans-serif';
-    ctx.fillText(`${floors} Lt`, 122, 15);
 
     const dataUrl = canvas.toDataURL('image/png');
-    this.thumbnailDataUrlCache.set(cacheKey, dataUrl);
+    this.thumbnailDataUrlCache.set(placeholderKey, dataUrl);
     return dataUrl;
   }
 }

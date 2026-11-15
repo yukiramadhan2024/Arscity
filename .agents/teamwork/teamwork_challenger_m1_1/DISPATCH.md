@@ -1,18 +1,22 @@
-## 2026-11-02T07:52:08Z
-You are teamwork_challenger_m1_1, an adversarial code-executing verification subagent for Tahap 1: Perbaikan 9 Bug Kritis.
-Your working directory is: c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\
+# Task Assignment: Challenger 1 (UI & Snackbar Empirical Verifier)
 
-MANDATORY FIRST STEP:
-Read c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md before starting work.
-Also read the worker handoff report at:
-c:\Projects\Arscity\.agents\teamwork\teamwork_worker_tahap1_1\handoff.md
+## Instructions
+Read `ORIGINAL_REQUEST.md` at `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md`.
+Empirically challenge the implementation of FIX 1 and FIX 3:
+1. WorldHubModal folder cards: Verify no liquid canvas rendering occurs when modal is opened, verify CSS overrides enforce solid colors (#072D59, #FD6E8E, #DBF2FC) and no backdrop-filter blur.
+2. Snackbar: Empirically test queue constraint under burst/stress notifications (e.g. triggering 5 snackbars in rapid succession; verify store always has length <= 1, previous timer is cleared, and latest message is displayed).
+3. Verify coordinates/styles: check CSS attributes for `top: 76px`, `left: 50%`, `transform: translateX(-50%)`, `z-index: 1100`.
+4. Run:
+   `npx vitest run tests/snackbar_feedback_system.test.ts`
+   `npx tsc --noEmit`
 
-YOUR TASK:
-Adversarially challenge and stress-test the implementations of Tahap 1 (especially T1.1, T1.2, T1.3):
-1. Run and verify `npx vitest run tests/malioboro_no_overlap.test.ts`. Test edge conditions (e.g. check if any building corners approach roads closer than 0.1m).
-2. Inspect `src/buildings/InteriorInteractiveSystem.ts` and `src/core/engine/LightingSystem.ts` to confirm there is no path where dynamic PointLights can be instantiated or added to the scene.
-3. Test star dome parameters in `src/core/engine/LightingSystem.ts` and verify that star points maintain fixed pixel size (`sizeAttenuation: false`) and camera tracking is executed every frame in `Engine.ts`.
-4. Run `npm run build` to empirically verify production bundle integrity.
-5. Write your findings to c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\analysis.md
-6. Write c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\handoff.md with your verdict: APPROVE or REJECT.
-7. Send a message to your caller with your findings and verdict.
+Write your confirmation report and verdict (APPROVE or REQUEST_CHANGES) in `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\handoff.md` and send a message to parent.
+
+
+## 2026-11-09T16:00:28Z
+You are Challenger 1 for Milestone M1 (UI & Snackbar).
+Your working directory is c:\Projects\Arscity.
+Your state folder is c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\.
+Please read ORIGINAL_REQUEST.md at c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md and your task assignment in c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\DISPATCH.md.
+
+Empirically challenge the single-snackbar queue behavior and WorldHub folder rendering. Write your verdict (APPROVE or REQUEST_CHANGES) in handoff.md, and send a message back to parent.

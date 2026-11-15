@@ -1,23 +1,25 @@
-## 2026-11-02T12:14:54Z
+# Task Assignment: Reviewer 2 (Terrain & Physics Geometry Reviewer)
 
-You are `teamwork_reviewer_m2_2` operating in working directory `c:\Projects\Arscity\.agents\teamwork\teamwork_reviewer_m2_2\`.
-Parent orchestrator conversation ID: `aafb2a0a-5e3b-45ab-a54f-5592069d1b2d`.
+## Instructions
+Read `ORIGINAL_REQUEST.md` at `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md`.
+Read `PROJECT.md` at `c:\Projects\Arscity\.agents\teamwork\orchestrator_1\PROJECT.md`.
+Read Worker M2's handoff report at `c:\Projects\Arscity\.agents\teamwork\teamwork_worker_m2\handoff.md`.
 
-MANDATORY FIRST STEP:
-Read `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md` (specifically Section 5: TAHAP 2: RENDER JARAK BERTINGKAT (3 ZONA LOD), tasks T2.1 to T2.6).
+Review code quality, mathematical precision, regression risks, and architectural conformance for FIX 2:
+- Inspect `src/world/Terrain.ts`, `src/core/engine/Engine.ts`, `src/buildings/PrefabMeshBuilder.ts`, `src/roads/RoadGeometryBuilder.ts`, and `src/zones/LotManager.ts`.
+- Verify absence of floating buildings or subterranean lot polygons.
+- Run tests:
+  `npx tsc --noEmit`
+  `npx vitest run tests/terrain_and_physics_geometry.test.ts tests/simcity_build_mode_and_rivers.test.ts tests/v4_city_adaptation.test.ts`
+  `npm run build`
 
-TASK:
-Perform a comprehensive integration, UI, and performance review of Tahap 2:
-- Read Worker handoff: `c:\Projects\Arscity\.agents\teamwork\teamwork_worker_tahap2_1\handoff.md`.
-- Inspect UI and telemetry integration:
-  1. `src/ui/state/useUIStore.ts`, `src/ui/components/SettingsModal.tsx`, `src/ui/components/TopHeader.tsx`.
-  2. Verify T2.6 telemetry overlay display: frosted glass pill with zone counts, toggle in developer mode.
-  3. Verify interaction safety with raycaster hierarchy visibility (T2.4) in `FirstPersonController.ts` and `RaycastManager.ts`.
-  4. Verify matrix auto update freezing and unfreezing hooks (T2.5) during CAD and building editing.
-  5. Check Global Rules: G3 (no literal colors, no !important), G6 (data is truth, visibility never affects data).
-- Run verification commands:
-  - `npx tsc --noEmit`
-  - `npx vitest run`
-  - `npm run build`
-- Write your structured review report and verdict (`APPROVE` or `REQUEST_CHANGES`) to `c:\Projects\Arscity\.agents\teamwork\teamwork_reviewer_m2_2\handoff.md`.
-- Send completion message to parent orchestrator with your verdict.
+Write your review verdict (APPROVE or REQUEST_CHANGES) in `c:\Projects\Arscity\.agents\teamwork\teamwork_reviewer_m2_2\handoff.md` and send a completion message to parent.
+
+
+## 2026-11-09T16:55:12Z
+You are Reviewer 2 for Milestone M2 (Terrain & Geometry).
+Your working directory is c:\Projects\Arscity.
+Your state folder is c:\Projects\Arscity\.agents\teamwork\teamwork_reviewer_m2_2\.
+Please read ORIGINAL_REQUEST.md at c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md and your task assignment in c:\Projects\Arscity\.agents\teamwork\teamwork_reviewer_m2_2\DISPATCH.md.
+
+Review code quality, regression checks, and architectural integrity for FIX 2. Write your verdict (APPROVE or REQUEST_CHANGES) in handoff.md, and send a message back to parent.

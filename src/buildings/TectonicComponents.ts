@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 
 /**
@@ -18,7 +19,9 @@ import { MaterialLibrary } from '../materials/MaterialLibrary';
  * - Complete Permanent Interior Furniture Sets per Archetype
  */
 export class TectonicComponents {
-  private static matLib = MaterialLibrary.getInstance();
+  private static get matLib(): MaterialLibrary {
+    return MaterialLibrary.getInstance();
+  }
 
   private static signMatCache: Map<string, THREE.MeshStandardMaterial> = new Map();
 
@@ -30,7 +33,7 @@ export class TectonicComponents {
       return this.matLib.getMaterial('gold_leaf', { color: '#f59e0b', roughness: 0.25, metalness: 0.85 });
     }
     if (type === 'brand_red') {
-      return this.matLib.getMaterial('plaster', { color: '#dc2626', roughness: 0.35, metalness: 0.1 });
+      return this.matLib.getMaterial('plaster', { color: '#dc2626', roughness: 0.92, metalness: 0.0 });
     }
     if (type === 'dark_aluminum') {
       return this.matLib.getMaterial('frame', { color: '#18181b' });
@@ -52,7 +55,8 @@ export class TectonicComponents {
     rows: number = 3,
     frameDepth: number = 0.14,
     frameMat?: THREE.Material,
-    glassMat?: THREE.Material
+    glassMat?: THREE.Material,
+    seedOffset: number = 0
   ): THREE.Group {
     const group = new THREE.Group();
     const frame = frameMat || this.getMaterial('dark_aluminum');
@@ -70,7 +74,7 @@ export class TectonicComponents {
       const geom = new THREE.BoxGeometry(mullionWidth, height, Math.min(0.08, frameDepth));
       const mesh = new THREE.Mesh(geom, frame);
       mesh.position.set(x, height * 0.5, frameZ);
-      mesh.castShadow = true;
+      mesh.castShadow = false;
       group.add(mesh);
     }
 
@@ -80,21 +84,61 @@ export class TectonicComponents {
       const geom = new THREE.BoxGeometry(width, mullionWidth, Math.min(0.07, frameDepth * 0.85));
       const mesh = new THREE.Mesh(geom, frame);
       mesh.position.set(0, y, frameZ);
-      mesh.castShadow = true;
+      mesh.castShadow = false;
       group.add(mesh);
     }
 
-    // Glass Panes (>= 0.06m offset from backing wall)
-    const glassGeom = new THREE.BoxGeometry(
-      Math.max(0.1, width - mullionWidth),
-      Math.max(0.1, height - mullionWidth),
-      0.02
-    );
-    const glassMesh = new THREE.Mesh(glassGeom, glass);
-    glassMesh.name = 'WindowGlass';
-    glassMesh.userData.isWindowGlass = true;
-    glassMesh.position.set(0, height * 0.5, glassZ);
-    group.add(glassMesh);
+    // Glass Panes split by bay so multi-bay curtain walls & storefronts exhibit 50% 2700K / 25% 3200K / 25% dim night variation
+    const safeCols = Math.max(1, cols);
+    const paneW = Math.max(0.1, colW - mullionWidth);
+    const paneH = Math.max(0.1, height - mullionWidth);
+    const useSeededGlass = !glassMat || ((glass as any).name === 'glass');
+
+    if (useSeededGlass && safeCols >= 2) {
+      for (let c = 0; c < safeCols; c++) {
+        const cx = -width * 0.5 + (c + 0.5) * colW;
+        const rawSeed =
+          ((c + 1) * 73856093) ^
+          (safeCols * 19349663) ^
+          (Math.round(height * 10) * 83492791) ^
+          ((seedOffset | 0) * 2654435761);
+        const mixed = Math.imul(rawSeed ^ (rawSeed >>> 16), 0x45d9f3b);
+        const bucket = ((mixed ^ (mixed >>> 15)) >>> 0) % 4;
+        const variant: 'glass_lit' | 'glass_lit_soft' | 'glass_dark' =
+          bucket <= 1 ? 'glass_lit' : bucket === 2 ? 'glass_lit_soft' : 'glass_dark';
+        const dayKey = bucket <= 1 ? 'glass_lit' : bucket === 2 ? 'glass' : 'glass_dark';
+        const bayGlassMat = this.getMaterial(dayKey);
+        const bayGeom = new THREE.BoxGeometry(paneW, paneH, 0.02);
+        const bayMesh = new THREE.Mesh(bayGeom, bayGlassMat);
+        bayMesh.name = 'WindowGlass';
+        bayMesh.userData.isWindowGlass = true;
+        bayMesh.userData.nightGlassVariant = variant;
+        bayMesh.position.set(cx, height * 0.5, glassZ);
+        group.add(bayMesh);
+      }
+    } else {
+      let chosenGlass = glass;
+      let nightVariant: 'glass_lit' | 'glass_lit_soft' | 'glass_dark' = 'glass_lit';
+      if (useSeededGlass && seedOffset !== 0) {
+        const rawSeed = (Math.round(height * 10) * 83492791) ^ ((seedOffset | 0) * 2654435761);
+        const mixed = Math.imul(rawSeed ^ (rawSeed >>> 16), 0x45d9f3b);
+        const bucket = ((mixed ^ (mixed >>> 15)) >>> 0) % 4;
+        nightVariant = bucket <= 1 ? 'glass_lit' : bucket === 2 ? 'glass_lit_soft' : 'glass_dark';
+        const dayKey = bucket <= 1 ? 'glass_lit' : bucket === 2 ? 'glass' : 'glass_dark';
+        chosenGlass = this.getMaterial(dayKey);
+      }
+      const glassGeom = new THREE.BoxGeometry(
+        Math.max(0.1, width - mullionWidth),
+        paneH,
+        0.02
+      );
+      const glassMesh = new THREE.Mesh(glassGeom, chosenGlass);
+      glassMesh.name = 'WindowGlass';
+      glassMesh.userData.isWindowGlass = true;
+      glassMesh.userData.nightGlassVariant = nightVariant;
+      glassMesh.position.set(0, height * 0.5, glassZ);
+      group.add(glassMesh);
+    }
 
     return group;
   }
@@ -136,7 +180,7 @@ export class TectonicComponents {
         const finMesh = new THREE.Mesh(finGeo, mat);
         finMesh.position.set(x, height * 0.5, screenOffsetZ);
         finMesh.rotation.y = angle;
-        finMesh.castShadow = true;
+        finMesh.castShadow = false;
         group.add(finMesh);
       }
     } else {
@@ -147,7 +191,7 @@ export class TectonicComponents {
         const finMesh = new THREE.Mesh(finGeo, mat);
         finMesh.position.set(0, y, screenOffsetZ);
         finMesh.rotation.x = angle;
-        finMesh.castShadow = true;
+        finMesh.castShadow = false;
         group.add(finMesh);
       }
     }
@@ -192,7 +236,7 @@ export class TectonicComponents {
         const diamond = new THREE.Mesh(new THREE.BoxGeometry(blockW * 0.35, blockH * 0.35, thickness * 0.7), mat);
         diamond.position.set(x, y, 0);
         diamond.rotation.z = Math.PI * 0.25;
-        diamond.castShadow = true;
+        diamond.castShadow = false;
         group.add(diamond);
       }
     }
@@ -242,6 +286,14 @@ export class TectonicComponents {
     ledRight.position.set(width * 0.5 - 0.1, -0.03, depth * 0.5);
     group.add(ledRight);
 
+    // Warm recessed ceiling diffuser panel under veranda/arcade soffit
+    const soffitPanel = new THREE.Mesh(
+      new THREE.BoxGeometry(Math.max(0.6, width * 0.52), 0.015, Math.max(0.35, depth * 0.4)),
+      this.getMaterial('warm_light')
+    );
+    soffitPanel.position.set(0, -0.032, depth * 0.5);
+    group.add(soffitPanel);
+
     return group;
   }
 
@@ -258,7 +310,7 @@ export class TectonicComponents {
   ): THREE.Group {
     const group = new THREE.Group();
     const frame = frameMat || this.getMaterial('dark_aluminum');
-    const glass = glassMat || this.getMaterial('glass');
+    const glass = glassMat || this.getMaterial('balcony_glass');
     const concrete = this.getMaterial('concrete', '#94a3b8');
     const foliage = foliageMat || this.getMaterial('foliage');
 
@@ -295,13 +347,13 @@ export class TectonicComponents {
     const planterD = 0.4;
     const planterMesh = new THREE.Mesh(new THREE.BoxGeometry(planterW, planterH, planterD), concrete);
     planterMesh.position.set(0, -planterH * 0.4, depth + planterD * 0.5);
-    planterMesh.castShadow = true;
+    planterMesh.castShadow = false;
     group.add(planterMesh);
 
     // Cascading Lush Foliage (Tropical Ferns & Vines)
     const folMesh = new THREE.Mesh(new THREE.BoxGeometry(planterW + 0.1, 0.35, planterD + 0.15), foliage);
     folMesh.position.set(0, planterH * 0.1, depth + planterD * 0.5);
-    folMesh.castShadow = true;
+    folMesh.castShadow = false;
     group.add(folMesh);
 
     return group;
@@ -671,7 +723,7 @@ export class TectonicComponents {
         // Left Communal Table (Solid Teak with Black Steel Frame)
         const tLeft = new THREE.Mesh(new THREE.BoxGeometry(width * 0.35, 0.75, 1.1), wood);
         tLeft.position.set(-width * 0.25, 0.375, tz);
-        tLeft.castShadow = true;
+        tLeft.castShadow = false;
         group.add(tLeft);
 
         // Benches along table
@@ -685,7 +737,7 @@ export class TectonicComponents {
         // Right Communal Table
         const tRight = new THREE.Mesh(new THREE.BoxGeometry(width * 0.35, 0.75, 1.1), wood);
         tRight.position.set(width * 0.25, 0.375, tz);
-        tRight.castShadow = true;
+        tRight.castShadow = false;
         group.add(tRight);
 
         const bR1 = new THREE.Mesh(new THREE.BoxGeometry(width * 0.35, 0.45, 0.35), darkWood);
@@ -700,7 +752,7 @@ export class TectonicComponents {
       const counterW = width * 0.75;
       const counter = new THREE.Mesh(new THREE.BoxGeometry(counterW, 1.1, 1.2), stainless);
       counter.position.set(0, 0.55, -depth * 0.38);
-      counter.castShadow = true;
+      counter.castShadow = false;
       group.add(counter);
 
       // Order Display Screen Panels
@@ -734,7 +786,7 @@ export class TectonicComponents {
       // Burger Ordering & Pick-up Counter
       const burgerCounter = new THREE.Mesh(new THREE.BoxGeometry(width * 0.5, 1.05, 1.0), stainless);
       burgerCounter.position.set(width * 0.18, 0.525, 0);
-      burgerCounter.castShadow = true;
+      burgerCounter.castShadow = false;
       group.add(burgerCounter);
     }
     // C. CAFES: Central barista coffee bar, espresso machine, pastry case, floating staircase
@@ -744,7 +796,7 @@ export class TectonicComponents {
       const barD = 2.0;
       const barCounter = new THREE.Mesh(new THREE.BoxGeometry(barW, 1.05, barD), darkWood);
       barCounter.position.set(0, 0.525, 0);
-      barCounter.castShadow = true;
+      barCounter.castShadow = false;
       group.add(barCounter);
 
       // Espresso Machine (Stainless steel block)
@@ -847,14 +899,14 @@ export class TectonicComponents {
         // Stone Umpak Pedestal
         const umpak = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.45, 0.65), this.getMaterial('stone_plinth'));
         umpak.position.set(sx, 0.225, sz);
-        umpak.castShadow = true;
+        umpak.castShadow = false;
         group.add(umpak);
 
         // Saka Guru Solid Teak Column (Polished dark wood)
         const colH = floorHeight + 1.2;
         const col = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, colH, 16), darkWood);
         col.position.set(sx, 0.45 + colH * 0.5, sz);
-        col.castShadow = true;
+        col.castShadow = false;
         group.add(col);
       }
 
@@ -928,7 +980,7 @@ export class TectonicComponents {
         // Double workstation desk
         const desk = new THREE.Mesh(new THREE.BoxGeometry(3.2, 0.75, 1.4), this.getMaterial('plaster', '#f1f5f9'));
         desk.position.set(width * 0.15, 0.375, wz);
-        desk.castShadow = true;
+        desk.castShadow = false;
         group.add(desk);
 
         // Privacy acoustic screen partition in center
@@ -1040,7 +1092,7 @@ export class TectonicComponents {
       const sofaW = 2.4;
       const sofaSeat = new THREE.Mesh(new THREE.BoxGeometry(sofaW, 0.42, 0.9), fabricGray);
       sofaSeat.position.set(0, 0.21, depth * 0.22);
-      sofaSeat.castShadow = true;
+      sofaSeat.castShadow = false;
       group.add(sofaSeat);
 
       // Backrest
@@ -1069,7 +1121,7 @@ export class TectonicComponents {
 
       const coffeeTbl = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.42, 0.7), wood);
       coffeeTbl.position.set(0, 0.21, depth * 0.22 + 1.2);
-      coffeeTbl.castShadow = true;
+      coffeeTbl.castShadow = false;
       group.add(coffeeTbl);
 
       // TV Credenza Cabinet & Flat-Screen TV
@@ -1086,7 +1138,7 @@ export class TectonicComponents {
       const bedZ = -depth * 0.22;
       const bed = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.5, 2.2), darkWood);
       bed.position.set(bedX, 0.25, bedZ);
-      bed.castShadow = true;
+      bed.castShadow = false;
       group.add(bed);
 
       const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.22, 2.1), fabricGray);
@@ -1113,7 +1165,7 @@ export class TectonicComponents {
       const dinZ = -depth * 0.15;
       const dinTbl = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.75, 1.0), wood);
       dinTbl.position.set(dinX, 0.375, dinZ);
-      dinTbl.castShadow = true;
+      dinTbl.castShadow = false;
       group.add(dinTbl);
 
       // 4 Dining Chairs
@@ -1229,7 +1281,7 @@ export class TectonicComponents {
 
     const boxGeom = new THREE.BoxGeometry(width, height, depth);
     const mesh = new THREE.Mesh(boxGeom, signMat);
-    mesh.castShadow = true;
+    mesh.castShadow = false;
     group.add(mesh);
     return group;
   }
@@ -1335,7 +1387,7 @@ export class TectonicComponents {
       const z = (i + 0.5) * treadD;
       const tread = new THREE.Mesh(new THREE.BoxGeometry(width, 0.05, treadD * 1.1), darkSteel);
       tread.position.set(0, y, z);
-      tread.castShadow = true;
+      tread.castShadow = false;
       group.add(tread);
     }
 
@@ -1368,15 +1420,171 @@ export class TectonicComponents {
 
     const planterMesh = new THREE.Mesh(new THREE.BoxGeometry(width, height, depth), concrete);
     planterMesh.position.set(0, height * 0.5, 0);
-    planterMesh.castShadow = true;
+    planterMesh.castShadow = false;
     group.add(planterMesh);
 
     // Cascading hanging shrubs and vines
     const shrub = new THREE.Mesh(new THREE.BoxGeometry(width + 0.15, height * 0.7, depth + 0.2), foliage);
     shrub.position.set(0, height * 0.85, 0);
-    shrub.castShadow = true;
+    shrub.castShadow = false;
     group.add(shrub);
 
     return group;
   }
+
+  /**
+   * 16. True 3D Protruding Ashlar / Rusticated Stone Relief Geometry & Wall Builder
+   * Merges a solid structural core with faceted 3D stone courses protruding 3 cm to 7 cm (0.03m - 0.07m)
+   * outward from the base wall plane into a single BufferGeometry (1 draw call).
+   */
+  public static build3DStoneReliefGeometry(
+    width: number,
+    height: number,
+    depth: number = 0.24,
+    thicknessProtrusion: number = 0.032
+  ): THREE.BufferGeometry {
+    const safeW = Math.max(0.15, width);
+    const safeH = Math.max(0.15, height);
+    const safeD = Math.max(0.10, depth);
+    const baseProtrusion = THREE.MathUtils.clamp(thicknessProtrusion, 0.025, 0.04);
+
+    const geometries: THREE.BufferGeometry[] = [];
+    const coreGeom = new THREE.BoxGeometry(safeW, safeH, safeD).toNonIndexed();
+    geometries.push(coreGeom);
+
+    // Large, neat architectural cut-stone blocks (~0.40m tall, ~1.0m wide, calm flat outer faces)
+    const rows = Math.min(16, Math.max(1, Math.round(safeH / 0.40)));
+    const rowH = safeH / rows;
+    const mortar = Math.min(0.018, rowH * 0.08);
+    const stoneH = Math.max(0.08, rowH - mortar);
+
+    const addCourseAlongZ = (zSign: number) => {
+      const cols = Math.min(16, Math.max(1, Math.round(safeW / 1.0)));
+      const baseColW = safeW / cols;
+      for (let r = 0; r < rows; r++) {
+        const yCenter = -safeH * 0.5 + (r + 0.5) * rowH;
+        const stagger = (r % 2) * 0.5;
+        let xCursor = -safeW * 0.5 + mortar * 0.5;
+        let cIdx = 0;
+        while (xCursor < safeW * 0.5 - mortar) {
+          const targetW = cIdx === 0 && stagger > 0 ? baseColW * 0.5 : baseColW;
+          const availW = safeW * 0.5 - mortar * 0.5 - xCursor;
+          const blockW = Math.min(availW, Math.max(0.16, targetW - mortar));
+          if (blockW >= 0.12) {
+            const prot = THREE.MathUtils.clamp(baseProtrusion, 0.025, 0.04);
+            const blockGeom = new THREE.BoxGeometry(blockW, stoneH, prot).toNonIndexed();
+            const posAttr = blockGeom.attributes.position;
+            const halfP = prot * 0.5;
+            const bevelX = Math.min(0.010, blockW * 0.06);
+            const bevelY = Math.min(0.008, stoneH * 0.06);
+            for (let i = 0; i < posAttr.count; i++) {
+              const vx = posAttr.getX(i);
+              const vy = posAttr.getY(i);
+              const vz = posAttr.getZ(i);
+              if (vz * zSign > 0) {
+                const nx = vx > 0 ? vx - bevelX : vx + bevelX;
+                const ny = vy > 0 ? vy - bevelY : vy + bevelY;
+                posAttr.setXYZ(i, nx, ny, vz);
+              }
+            }
+            const xCenter = xCursor + blockW * 0.5;
+            const zCenter = zSign * (safeD * 0.5 + halfP);
+            blockGeom.translate(xCenter, yCenter, zCenter);
+            geometries.push(blockGeom);
+          }
+          xCursor += blockW + mortar;
+          cIdx++;
+        }
+      }
+    };
+
+    const addCourseAlongX = (xSign: number) => {
+      const cols = Math.min(16, Math.max(1, Math.round(safeD / 1.0)));
+      const baseColD = safeD / cols;
+      for (let r = 0; r < rows; r++) {
+        const yCenter = -safeH * 0.5 + (r + 0.5) * rowH;
+        const stagger = (r % 2) * 0.5;
+        let zCursor = -safeD * 0.5 + mortar * 0.5;
+        let cIdx = 0;
+        while (zCursor < safeD * 0.5 - mortar) {
+          const targetD = cIdx === 0 && stagger > 0 ? baseColD * 0.5 : baseColD;
+          const availD = safeD * 0.5 - mortar * 0.5 - zCursor;
+          const blockD = Math.min(availD, Math.max(0.16, targetD - mortar));
+          if (blockD >= 0.12) {
+            const prot = THREE.MathUtils.clamp(baseProtrusion, 0.025, 0.04);
+            const blockGeom = new THREE.BoxGeometry(prot, stoneH, blockD).toNonIndexed();
+            const posAttr = blockGeom.attributes.position;
+            const halfP = prot * 0.5;
+            const bevelZ = Math.min(0.010, blockD * 0.06);
+            const bevelY = Math.min(0.008, stoneH * 0.06);
+            for (let i = 0; i < posAttr.count; i++) {
+              const vx = posAttr.getX(i);
+              const vy = posAttr.getY(i);
+              const vz = posAttr.getZ(i);
+              if (vx * xSign > 0) {
+                const ny = vy > 0 ? vy - bevelY : vy + bevelY;
+                const nz = vz > 0 ? vz - bevelZ : vz + bevelZ;
+                posAttr.setXYZ(i, vx, ny, nz);
+              }
+            }
+            const zCenter = zCursor + blockD * 0.5;
+            const xCenter = xSign * (safeW * 0.5 + halfP);
+            blockGeom.translate(xCenter, yCenter, zCenter);
+            geometries.push(blockGeom);
+          }
+          zCursor += blockD + mortar;
+          cIdx++;
+        }
+      }
+    };
+
+    // Always relief on +Z and -Z faces; if depth >= 0.32m (plinths, pillars, umpak), also relief on +X and -X
+    if (safeW >= safeD * 0.5) {
+      addCourseAlongZ(1);
+      addCourseAlongZ(-1);
+    }
+    if (safeD >= 0.32) {
+      addCourseAlongX(1);
+      addCourseAlongX(-1);
+    }
+
+    const merged = mergeGeometries(geometries, false) || coreGeom;
+    for (const g of geometries) {
+      if (g !== merged) g.dispose();
+    }
+
+    merged.computeVertexNormals();
+    MaterialLibrary.applyWorldScaleUVs(merged, 3.0);
+    merged.computeBoundingBox();
+    return merged;
+  }
+
+  public static build3DStoneReliefWall(
+    width: number,
+    height: number,
+    depth: number = 0.24,
+    thicknessProtrusion: number = 0.05,
+    material?: THREE.Material | string
+  ): THREE.Mesh {
+    const geom = this.build3DStoneReliefGeometry(width, height, depth, thicknessProtrusion);
+    const mat = typeof material === 'string'
+      ? this.getMaterial(material)
+      : (material || this.getMaterial('stone_wall'));
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    (mesh as any).attributes = geom.attributes;
+    (mesh as any).boundingBox = geom.boundingBox;
+    return mesh;
+  }
+}
+
+export function build3DStoneReliefWall(
+  width: number,
+  height: number,
+  depth: number = 0.24,
+  thicknessProtrusion: number = 0.05,
+  material?: THREE.Material | string
+): THREE.Mesh {
+  return TectonicComponents.build3DStoneReliefWall(width, height, depth, thicknessProtrusion, material);
 }

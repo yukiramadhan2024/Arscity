@@ -1,26 +1,23 @@
-## 2026-11-02T07:52:16Z
-Sender: aafb2a0a-5e3b-45ab-a54f-5592069d1b2d
-Priority: MESSAGE_PRIORITY_HIGH
+# Task Assignment: Challenger 2 (UI & Contrast Verifier)
 
-You are teamwork_challenger_m1_2, an adversarial code-executing verification subagent for Tahap 1: Perbaikan 9 Bug Kritis.
-Your working directory is: c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_2\
+## Instructions
+Read `ORIGINAL_REQUEST.md` at `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md`.
+Empirically verify UI contrast, corner shadows, and layout integrity for FIX 1 and FIX 3:
+1. Verify saved cities list items in `WorldHubModal.tsx`: check that `boxShadow` is explicitly `'none'`, preventing any black corner halos or dark artifacts. Verify title and section header text color is `#072D59` with bold 700 font-weight.
+2. Verify Snackbar Undo button: check color `#FD6E8E` background, `#072D59` bold text, no glow, no shadow.
+3. Check compatibility: ensure `src/ui/components/Snackbar.tsx` exports both named and default exports.
+4. Run:
+   `npx vitest run tests/v4_11_contrast_3d_thumbnails.test.ts`
+   `npx vitest run tests/glass_folder_cards_and_world_hub.test.ts`
+   `npm run build`
 
-MANDATORY FIRST STEP:
-Read c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md before starting work.
-Also read the worker handoff report at:
-c:\Projects\Arscity\.agents\teamwork\teamwork_worker_tahap1_1\handoff.md
+Write your confirmation report and verdict (APPROVE or REQUEST_CHANGES) in `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_2\handoff.md` and send a message to parent.
 
-YOUR TASK:
-Adversarially challenge and stress-test the UI, accessibility, and component implementations of Tahap 1 (T1.4 through T1.9):
-1. Run all UI unit tests:
-   - `npx vitest run tests/batch3_theme_contrast.test.ts`
-   - `npx vitest run tests/top_header_layout_and_contrast.test.ts`
-   - `npx vitest run tests/segmented_control_contrast.test.ts`
-   - `npx vitest run tests/photo_mode_unified.test.ts`
-   - `npx vitest run tests/world_hub_menu_autoflip.test.ts`
-2. Adversarially verify TopHeader responsive collapse logic in `src/ui/components/TopHeader.tsx` for 1366x768 and 1920x1080 screens.
-3. Verify that `SettingsModal.tsx` does not display Dark or System theme options and enforces light glass appearance.
-4. Verify that WorldHubModal 3-dots dropdown auto-flips when clearance is < 160px and does not overflow container.
-5. Write your findings to c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_2\analysis.md
-6. Write c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_2\handoff.md with your verdict: APPROVE or REJECT.
-7. Send a message to your caller with your findings and verdict.
+
+## 2026-11-09T16:00:35Z
+You are Challenger 2 for Milestone M1 (UI & Snackbar).
+Your working directory is c:\Projects\Arscity.
+Your state folder is c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_2\.
+Please read ORIGINAL_REQUEST.md at c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md and your task assignment in c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_2\DISPATCH.md.
+
+Empirically verify UI contrast, elimination of dark corner shadows, and production build. Write your verdict (APPROVE or REQUEST_CHANGES) in handoff.md, and send a message back to parent.

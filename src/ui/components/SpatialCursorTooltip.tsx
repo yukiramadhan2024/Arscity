@@ -77,17 +77,17 @@ export const SpatialCursorTooltip: React.FC = () => {
     zIndex: 150,
     padding: '5px 12px',
     borderRadius: '9999px',
-    background: 'rgba(244, 247, 251, 0.92)',
+    background: 'var(--surface)',
     backdropFilter: 'blur(20px) saturate(180%)',
     WebkitBackdropFilter: 'blur(20px) saturate(180%)',
-    border: '1px solid rgba(255, 255, 255, 0.9)',
-    boxShadow: '0 4px 16px rgba(15, 23, 42, 0.12)',
+    border: '1px solid var(--border-glass)',
+    boxShadow: 'var(--shadow-card)',
     display: 'flex',
     alignItems: 'center',
     gap: '6px',
     whiteSpace: 'nowrap',
     userSelect: 'none',
-    color: '#0F172A',
+    color: 'var(--label)',
     fontSize: '11px',
     fontWeight: 600
   };
@@ -107,12 +107,12 @@ export const SpatialCursorTooltip: React.FC = () => {
               width: '7px',
               height: '7px',
               borderRadius: '50%',
-              backgroundColor: isValid ? '#007AFF' : '#FF3B30',
-              boxShadow: isValid ? '0 0 6px rgba(0, 122, 255, 0.6)' : '0 0 6px rgba(255, 59, 48, 0.6)',
+              backgroundColor: isValid ? 'var(--good-ink)' : 'var(--bad-ink)',
+              boxShadow: 'none',
               flexShrink: 0
             }}
           />
-          <Route size={12} strokeWidth={2} style={{ color: isValid ? '#007AFF' : '#FF3B30' }} />
+          <Route size={12} strokeWidth={2} style={{ color: isValid ? 'var(--good-ink)' : 'var(--bad-ink)' }} />
           <span>Panjang: {lengthM.toFixed(1)}m</span>
         </div>
       );
@@ -137,12 +137,12 @@ export const SpatialCursorTooltip: React.FC = () => {
               width: '7px',
               height: '7px',
               borderRadius: '50%',
-              backgroundColor: isValid ? '#007AFF' : '#FF3B30',
-              boxShadow: isValid ? '0 0 6px rgba(0, 122, 255, 0.6)' : '0 0 6px rgba(255, 59, 48, 0.6)',
+              backgroundColor: isValid ? 'var(--good-ink)' : 'var(--bad-ink)',
+              boxShadow: 'none',
               flexShrink: 0
             }}
           />
-          <Building size={12} strokeWidth={2} style={{ color: isValid ? '#007AFF' : '#FF3B30' }} />
+          <Building size={12} strokeWidth={2} style={{ color: isValid ? 'var(--good-ink)' : 'var(--bad-ink)' }} />
           <span>{name} ({width}×{length}m)</span>
         </div>
       );

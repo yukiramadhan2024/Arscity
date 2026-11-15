@@ -36,31 +36,9 @@ export class DemolishTool {
   }
 
   public update(): void {
-    // 1. Raycast for potential targets (buildings, roads, landscape, rivers)
-    const buildingMeshes: THREE.Object3D[] = [];
-    this.engine.buildingManager.masterGroup.traverse((c) => {
-      if ((c as THREE.Mesh).isMesh) buildingMeshes.push(c);
-    });
-
-    const roadMeshes: THREE.Object3D[] = [];
-    this.engine.roadManager.masterGroup.traverse((c) => {
-      if ((c as THREE.Mesh).isMesh) roadMeshes.push(c);
-    });
-
-    const landscapeMeshes: THREE.Object3D[] = [];
-    this.engine.landscapeManager.masterGroup.traverse((c) => {
-      if ((c as THREE.Mesh).isMesh) landscapeMeshes.push(c);
-    });
-
-    const riverMeshes: THREE.Object3D[] = [];
-    if (this.engine.riverManager) {
-      this.engine.riverManager.masterGroup.traverse((c) => {
-        if ((c as THREE.Mesh).isMesh) riverMeshes.push(c);
-      });
-    }
-
+    // 1. Raycast for potential targets (buildings, roads, landscape, rivers) using spatial/bounding-sphere culling
     // Check buildings first
-    const bldHits = this.raycastManager.raycastObjects(buildingMeshes);
+    const bldHits = this.raycastManager.raycastObjects([this.engine.buildingManager.masterGroup]);
     if (bldHits.length > 0) {
       let curr: THREE.Object3D | null = bldHits[0].object;
       let bldId: string | null = null;
@@ -78,7 +56,7 @@ export class DemolishTool {
     }
 
     // Check roads
-    const roadHits = this.raycastManager.raycastObjects(roadMeshes);
+    const roadHits = this.raycastManager.raycastObjects([this.engine.roadManager.masterGroup]);
     if (roadHits.length > 0) {
       let curr: THREE.Object3D | null = roadHits[0].object;
       let edgeId: string | null = null;
@@ -96,13 +74,13 @@ export class DemolishTool {
     }
 
     // Check landscape items
-    const landHits = this.raycastManager.raycastObjects(landscapeMeshes);
+    const landHits = this.raycastManager.raycastObjects([this.engine.landscapeManager.masterGroup]);
     if (landHits.length > 0) {
       let curr: THREE.Object3D | null = landHits[0].object;
       let itemId: string | null = null;
       while (curr && curr !== this.engine.landscapeManager.masterGroup) {
-        if (curr.userData && curr.userData.itemId) {
-          itemId = curr.userData.itemId;
+        if (curr.userData && (curr.userData.itemId || curr.userData.landscapeId)) {
+          itemId = curr.userData.itemId || curr.userData.landscapeId;
           break;
         }
         curr = curr.parent;
@@ -114,20 +92,22 @@ export class DemolishTool {
     }
 
     // Check rivers
-    const riverHits = this.raycastManager.raycastObjects(riverMeshes);
-    if (riverHits.length > 0) {
-      let curr: THREE.Object3D | null = riverHits[0].object;
-      let riverId: string | null = null;
-      while (curr && curr !== this.engine.riverManager?.masterGroup) {
-        if (curr?.name.startsWith('RiverSegment_')) {
-          riverId = curr.name.replace('RiverSegment_', '');
-          break;
+    if (this.engine.riverManager) {
+      const riverHits = this.raycastManager.raycastObjects([this.engine.riverManager.masterGroup]);
+      if (riverHits.length > 0) {
+        let curr: THREE.Object3D | null = riverHits[0].object;
+        let riverId: string | null = null;
+        while (curr && curr !== this.engine.riverManager.masterGroup) {
+          if (curr?.name.startsWith('RiverSegment_')) {
+            riverId = curr.name.replace('RiverSegment_', '');
+            break;
+          }
+          curr = curr ? curr.parent : null;
         }
-        curr = curr ? curr.parent : null;
-      }
-      if (riverId) {
-        this.setHoveredTarget('river', riverId, curr || riverHits[0].object);
-        return;
+        if (riverId) {
+          this.setHoveredTarget('river', riverId, curr || riverHits[0].object);
+          return;
+        }
       }
     }
 

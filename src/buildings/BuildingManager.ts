@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BuildingInstance, BuildingSubPartDimensions, BuildingSubPartType } from './PrefabTypes';
 import { PrefabMeshBuilder } from './PrefabMeshBuilder';
+import { LotContextBuilder } from './builders/LotContextBuilder';
 import { CustomBuildingMeshBuilder } from './CustomBuildingMeshBuilder';
 import { CustomBuilding, generateFloorsForMassingShape, calculateBuildingAreas } from './CustomBuildingModel';
 import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
@@ -8,10 +9,16 @@ import type { RaycastManager } from '../core/engine/RaycastManager';
 import type { BBox2D } from '../core/engine/SpatialHashGrid';
 
 import { springAnimator } from '../core/engine/SpringAnimator';
+import { constructionAnimator } from '../core/ConstructionAnimator';
+import { proceduralAudio } from '../audio/ProceduralAudio';
 import { InteriorInteractiveSystem } from './InteriorInteractiveSystem';
+import { InteriorMeshBuilder } from './InteriorMeshBuilder';
+import type { StairZone } from './PrefabTypes';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { freezeStaticHierarchy } from '../core/engine/MatrixOptimizer';
 import { FirstPersonFurnitureBuilder, FIRST_PERSON_FURNITURE_CATALOG } from './FirstPersonFurnitureCatalog';
 import type { PlacedFurnitureData } from '../core/commands/CityCommands';
+import type { Terrain } from '../world/Terrain';
 
 export class BuildingManager {
   public buildings: Map<string, BuildingInstance> = new Map();
@@ -21,6 +28,7 @@ export class BuildingManager {
   private buildingGroups: Map<string, THREE.Group> = new Map();
   public selectedBuildingId: string | null = null;
   public selectedSubPart: BuildingSubPartType | null = null;
+  public onBuildingCollidersRebuilt?: (buildingId: string) => void;
   private highlightMesh: THREE.BoxHelper | null = null;
   private subPartGlowMesh: THREE.Mesh | null = null;
 
@@ -52,6 +60,13 @@ export class BuildingManager {
   public arcadeMasterGroup: THREE.Group;
   public roadManager?: any;
   public lotManager?: any;
+  public terrain?: Terrain;
+
+  // Mode Tembus Pandang (First-Person X-Ray Phasing, isolated non-shared material clones)
+  private isXRayModeActive: boolean = false;
+  private xrayOriginalMaterials: WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]> = new WeakMap();
+  private xrayAppliedMeshes: Set<THREE.Mesh> = new Set();
+  private xrayMaterialPool: Map<string, THREE.Material> = new Map();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -104,8 +119,11 @@ export class BuildingManager {
   }
 
   public computeAABB(bld: BuildingInstance): BBox2D {
-    const hw = (bld.width || 10) / 2 + 1;
-    const hl = (bld.length || 10) / 2 + 1;
+    const eff = PrefabMeshBuilder.getEffectiveSubParts(bld);
+    const spanW = Math.max(bld.width || 10, eff.main_tower.partWidth, eff.podium_base.partWidth, eff.main_tower.partWidth + eff.side_wing.partWidth * 1.15);
+    const spanL = Math.max(bld.length || 10, eff.main_tower.partDepth, eff.podium_base.partDepth, eff.side_wing.partDepth);
+    const hw = spanW / 2 + 1;
+    const hl = spanL / 2 + 1;
     const rad = Math.sqrt(hw * hw + hl * hl);
     return {
       minX: bld.position.x - rad,
@@ -115,7 +133,285 @@ export class BuildingManager {
     };
   }
 
+  public getBuildingGroundElevations(
+    building: BuildingInstance
+  ): { minY: number; maxY: number; deltaY: number; centerY: number } {
+    if (!this.terrain) {
+      const cy = building.position?.y ?? 0;
+      return { minY: cy, maxY: cy, deltaY: 0, centerY: cy };
+    }
+    const center = building.position || new THREE.Vector3();
+    const w = building.width || 10;
+    const l = building.length || 10;
+    const rot = building.rotationY || 0;
+    const halfW = w / 2;
+    const halfL = l / 2;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+
+    const cornerOffsets = [
+      { x: -halfW, z: -halfL },
+      { x: halfW, z: -halfL },
+      { x: halfW, z: halfL },
+      { x: -halfW, z: halfL },
+    ];
+
+    const centerY = this.terrain.getHeightAt(center.x, center.z);
+    let minY = centerY;
+    let maxY = centerY;
+
+    for (const off of cornerOffsets) {
+      const wx = center.x + off.x * cosR - off.z * sinR;
+      const wz = center.z + off.x * sinR + off.z * cosR;
+      const gy = this.terrain.getHeightAt(wx, wz);
+      if (gy < minY) minY = gy;
+      if (gy > maxY) maxY = gy;
+    }
+
+    return { minY, maxY, deltaY: maxY - minY, centerY };
+  }
+
+  /**
+   * Computes extended lot local bounds including side_wing, podium_base, and front forecourt apron.
+   */
+  public getLotExtendedBounds(
+    building: BuildingInstance
+  ): { minLocalX: number; maxLocalX: number; minLocalZ: number; maxLocalZ: number } {
+    const w = building.width || 10;
+    const l = building.length || 10;
+    let minLocalX = -w * 0.5;
+    let maxLocalX = w * 0.5;
+    let minLocalZ = -l * 0.5;
+    let maxLocalZ = l * 0.5;
+
+    const eff = PrefabMeshBuilder.getEffectiveSubParts(building);
+    if (eff.podium_base && eff.podium_base.partWidth > 0 && eff.podium_base.partDepth > 0) {
+      minLocalX = Math.min(minLocalX, -eff.podium_base.partWidth * 0.5);
+      maxLocalX = Math.max(maxLocalX, eff.podium_base.partWidth * 0.5);
+      minLocalZ = Math.min(minLocalZ, -eff.podium_base.partDepth * 0.5);
+      maxLocalZ = Math.max(maxLocalZ, eff.podium_base.partDepth * 0.5);
+    }
+
+    if (eff.side_wing && eff.side_wing.partWidth > 0 && eff.side_wing.partDepth > 0) {
+      const ox = eff.side_wing.offsetX ?? 0;
+      const oz = eff.side_wing.offsetZ ?? 0;
+      minLocalX = Math.min(minLocalX, ox - eff.side_wing.partWidth * 0.5);
+      maxLocalX = Math.max(maxLocalX, ox + eff.side_wing.partWidth * 0.5);
+      minLocalZ = Math.min(minLocalZ, oz - eff.side_wing.partDepth * 0.5);
+      maxLocalZ = Math.max(maxLocalZ, oz + eff.side_wing.partDepth * 0.5);
+    }
+
+    const forecourt = LotContextBuilder.getForecourtDimensions(building);
+    if (forecourt.depth > 0) {
+      minLocalX = Math.min(minLocalX, -forecourt.outerWidth * 0.5);
+      maxLocalX = Math.max(maxLocalX, forecourt.outerWidth * 0.5);
+      maxLocalZ = Math.max(maxLocalZ, forecourt.frontEdgeZ);
+    }
+
+    return { minLocalX, maxLocalX, minLocalZ, maxLocalZ };
+  }
+
+  /**
+   * Samples ground elevations across the extended lot footprint and its 2.5m outer skirt perimeter
+   * using exact Three.js rotation.y kinematics.
+   */
+  public getLotExtendedElevations(
+    building: BuildingInstance
+  ): { minY: number; maxY: number; deltaY: number; centerY: number; frontEdgeY: number } {
+    if (!this.terrain) {
+      return { minY: 0, maxY: 0, deltaY: 0, centerY: 0, frontEdgeY: 0 };
+    }
+
+    const bounds = this.getLotExtendedBounds(building);
+    const cx = building.position?.x || 0;
+    const cz = building.position?.z || 0;
+    const rot = building.rotationY || 0;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+
+    const toWorld = (lx: number, lz: number): [number, number] => [
+      cx + lx * cosR + lz * sinR,
+      cz - lx * sinR + lz * cosR,
+    ];
+
+    // Sample extended lot + 2.5m outer ring so retaining skirts reach natural hillside slopes cleanly
+    const outerMargin = 2.5;
+    const sx0 = bounds.minLocalX - outerMargin;
+    const sx1 = bounds.maxLocalX + outerMargin;
+    const sz0 = bounds.minLocalZ - outerMargin;
+    const sz1 = bounds.maxLocalZ + outerMargin;
+
+    let minY = Infinity;
+    let maxY = -Infinity;
+    const steps = 4;
+    for (let ix = 0; ix <= steps; ix++) {
+      const lx = sx0 + (sx1 - sx0) * (ix / steps);
+      for (let iz = 0; iz <= steps; iz++) {
+        const lz = sz0 + (sz1 - sz0) * (iz / steps);
+        const [wx, wz] = toWorld(lx, lz);
+        const h = this.terrain.getHeightAt(wx, wz);
+        if (h < minY) minY = h;
+        if (h > maxY) maxY = h;
+      }
+    }
+
+    // Sample front apron outer edge at maxLocalZ + 0.6m to measure step drop onto front road/ground
+    const frontSamples = [-0.5, 0, 0.5];
+    let frontSum = 0;
+    for (const frac of frontSamples) {
+      const lx = bounds.minLocalX + (bounds.maxLocalX - bounds.minLocalX) * (0.5 + frac * 0.45);
+      const [wx, wz] = toWorld(lx, bounds.maxLocalZ + 0.6);
+      frontSum += this.terrain.getHeightAt(wx, wz);
+    }
+    const frontEdgeY = frontSum / frontSamples.length;
+    const centerY = this.terrain.getHeightAt(cx, cz);
+
+    return {
+      minY,
+      maxY,
+      deltaY: maxY - minY,
+      centerY,
+      frontEdgeY,
+    };
+  }
+
+  /**
+   * Computes an optimal cut-and-fill terrace target elevation that ties smoothly
+   * into adjacent street elevations while preventing hillside excavationextremes.
+   */
+  public computeTerraceTargetY(
+    pos: THREE.Vector3,
+    width: number,
+    length: number,
+    rotationY: number,
+    bounds?: { minLocalX: number; maxLocalX: number; minLocalZ: number; maxLocalZ: number }
+  ): number {
+    if (!this.terrain) return 0;
+
+    const hw = (width || 10) * 0.5;
+    const hl = (length || 10) * 0.5;
+    const cosR = Math.cos(rotationY || 0);
+    const sinR = Math.sin(rotationY || 0);
+    const cx = pos.x || 0;
+    const cz = pos.z || 0;
+
+    const toWorld = (lx: number, lz: number): [number, number] => [
+      cx + lx * cosR + lz * sinR,
+      cz - lx * sinR + lz * cosR,
+    ];
+
+    const getSurfaceY = (wx: number, wz: number): number =>
+      typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
+        ? (this.terrain as any).getDesignSurfaceHeightAt(wx, wz)
+        : this.terrain!.getHeightAt(wx, wz);
+
+    let minCoreY = Infinity;
+    let maxCoreY = -Infinity;
+    for (const lx of [-hw, 0, hw]) {
+      for (const lz of [-hl, 0, hl]) {
+        const [wx, wz] = toWorld(lx, lz);
+        const h = getSurfaceY(wx, wz);
+        if (h < minCoreY) minCoreY = h;
+        if (h > maxCoreY) maxCoreY = h;
+      }
+    }
+    const centerY = getSurfaceY(cx, cz);
+    const cutFillY = ((minCoreY + maxCoreY) * 0.5) * 0.6 + centerY * 0.4;
+
+    let targetY = cutFillY;
+    const frontLocalZ = (bounds?.maxLocalZ ?? hl) + 0.5;
+    const [frontX, frontZ] = toWorld(0, frontLocalZ);
+
+    if (this.roadManager?.getNearestRoadSample) {
+      const sample = this.roadManager.getNearestRoadSample(new THREE.Vector2(frontX, frontZ));
+      if (sample && sample.distance <= sample.corridorHalfWidth + 12.0) {
+        const roadY = getSurfaceY(sample.closestPoint.x, sample.closestPoint.y);
+        const weight = 1 - Math.max(0, sample.distance - sample.corridorHalfWidth) / 12.0;
+        const clampedCutFill = THREE.MathUtils.clamp(cutFillY, roadY - 0.35, roadY + 1.8);
+        targetY = THREE.MathUtils.lerp(clampedCutFill, roadY + 0.22, 0.68 * weight);
+      } else {
+        targetY = minCoreY + (maxCoreY - minCoreY) * 0.58;
+      }
+    } else {
+      targetY = minCoreY + (maxCoreY - minCoreY) * 0.58;
+    }
+
+    if (maxCoreY > -0.1) {
+      targetY = Math.max(targetY, -0.05);
+    }
+
+    return targetY;
+  }
+
+  /**
+   * Executes cut-and-fill lot terracing in Terrain with protected road corridors.
+   */
+  public gradeTerrainForBuilding(
+    building: BuildingInstance,
+    shoulderWidth = 4.2
+  ): { indices: number[]; previousHeights: number[]; modifiedCount: number; targetY: number } {
+    if (!this.terrain) {
+      return { indices: [], previousHeights: [], modifiedCount: 0, targetY: building.position?.y || 0 };
+    }
+
+    const bounds = this.getLotExtendedBounds(building);
+    const targetY =
+      building.userData?.terraceTargetY !== undefined
+        ? Number(building.userData.terraceTargetY)
+        : this.computeTerraceTargetY(
+            building.position,
+            building.width || 10,
+            building.length || 10,
+            building.rotationY || 0,
+            bounds
+          );
+
+    const isProtected = (wx: number, wz: number): boolean => {
+      if (!this.roadManager?.getNearestRoadSample) return false;
+      const sample = this.roadManager.getNearestRoadSample(new THREE.Vector2(wx, wz));
+      return !!(sample && sample.distance <= sample.corridorHalfWidth + 0.45);
+    };
+
+    const res = this.terrain.gradeLotPad(
+      building.position.x,
+      building.position.z,
+      building.rotationY || 0,
+      bounds.minLocalX,
+      bounds.maxLocalX,
+      bounds.minLocalZ,
+      bounds.maxLocalZ,
+      targetY,
+      shoulderWidth,
+      isProtected
+    );
+
+    return { ...res, targetY };
+  }
+
   private buildMeshForInstance(building: BuildingInstance): THREE.Group {
+    if (this.terrain) {
+      const elevs = this.getBuildingGroundElevations(building);
+      if (building.position && building.position.y < elevs.maxY) {
+        building.position.y = elevs.maxY;
+      }
+      const lotElevs = this.getLotExtendedElevations(building);
+      const basePosY = building.position?.y ?? elevs.maxY;
+      building.userData = building.userData || {};
+      building.userData.forecourtSkirtDepth = Math.max(1.5, basePosY - lotElevs.minY + 0.85);
+      building.userData.frontDropM = Math.max(0, basePosY - lotElevs.frontEdgeY);
+
+      if (building.foundationSkirtDepth === undefined || building.foundationSkirtDepth === null) {
+        if (building.userData.gradedTerrace) {
+          building.foundationSkirtDepth = Math.max(
+            1.5,
+            Math.max(elevs.deltaY + 0.65, basePosY - lotElevs.minY + 0.75)
+          );
+        } else {
+          building.foundationSkirtDepth = Math.max(1.5, elevs.deltaY + 0.65);
+        }
+      }
+    }
+
     if (
       building.isCustom ||
       building.presetKey === 'custom_designer' ||
@@ -160,25 +456,50 @@ export class BuildingManager {
       (customModel as any).exposeSteelFrame = building.exposeSteelFrame;
       (customModel as any).hasCarportAndTopBalcony = building.hasCarportAndTopBalcony;
       (customModel as any).hasVerticalSecondarySkin = building.hasVerticalSecondarySkin;
+      (customModel as any).foundationSkirtDepth = building.foundationSkirtDepth;
       (customModel as any).userData = building.userData;
       const grp = CustomBuildingMeshBuilder.buildCustomBuilding(customModel);
       grp.userData = { ...grp.userData, buildingId: building.id, type: 'building' };
+      grp.name = `Building_${building.id}`;
       return grp;
     }
-    return PrefabMeshBuilder.buildBuildingGroup(building);
+    return PrefabMeshBuilder.buildBuildingGroup(building, {
+      roadManager: this.roadManager,
+    });
   }
 
-  public addBuilding(building: BuildingInstance): BuildingInstance {
+  public addBuilding(
+    building: BuildingInstance,
+    options?: { skipAnimation?: boolean; delay?: number; duration?: number; onComplete?: () => void }
+  ): BuildingInstance {
     this.buildings.set(building.id, building);
 
     const group = this.buildMeshForInstance(building);
-    group.updateMatrix();
-    group.updateMatrixWorld(true);
+    freezeStaticHierarchy(group);
     this.masterGroup.add(group);
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.buildingGroups.set(building.id, group);
 
-    // Tactile placement spring animation (Townscaper / Sims feel)
-    springAnimator.triggerPlacementSpring(group);
+    const matLibAdd = MaterialLibrary.getInstance();
+    if (matLibAdd.getNightGlowFactor() > 0.01) {
+      this.applyBuildingZoneVisibility(group, 0, null, false, matLibAdd.kacaDekat, matLibAdd.kacaJauh);
+    }
+
+    if (options?.skipAnimation) {
+      group.matrixAutoUpdate = false;
+    } else {
+      // 4-phase architectural construction choreography + musical sequence
+      constructionAnimator.animateBuildingConstruction(group, {
+        delay: options?.delay,
+        duration: options?.duration,
+        onComplete: options?.onComplete,
+      });
+      if (!options?.delay || options.delay <= 0) {
+        try {
+          proceduralAudio.playConstructionSequence(building.floorCount || 1, building.category || 'residential');
+        } catch {}
+      }
+    }
 
     // Register into Spatial Hash Grid for fast raycasting
     if (this.raycastManager) {
@@ -233,10 +554,12 @@ export class BuildingManager {
 
     const group = this.buildingGroups.get(id);
     if (group) {
+      constructionAnimator.cancelAnimation(group);
       this.masterGroup.remove(group);
       this.disposeGroup(group);
       this.buildingGroups.delete(id);
     }
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
 
     if (this.raycastManager) {
       this.raycastManager.unregisterSpatialObject(id);
@@ -269,24 +592,29 @@ export class BuildingManager {
     // Clean up interactive doors and seats before rebuild
     InteriorInteractiveSystem.getInstance().clearBuilding(building.id);
 
+    // Invalidate stale interior layout cache when dimensions/sub-parts differ
+    building.interiorLayouts = undefined;
+    building.stairZones = undefined;
+    if (building.userData) {
+      delete building.userData.stairZones;
+      delete building.userData.interiorWallColliders;
+    }
+
     this.buildings.set(building.id, building);
 
     // Rebuild mesh
     const oldGroup = this.buildingGroups.get(building.id);
     if (oldGroup) {
+      constructionAnimator.cancelAnimation(oldGroup);
       this.masterGroup.remove(oldGroup);
       this.disposeGroup(oldGroup);
     }
 
     const newGroup = this.buildMeshForInstance(building);
-    newGroup.updateMatrix();
-    newGroup.updateMatrixWorld(true);
+    freezeStaticHierarchy(newGroup);
     this.masterGroup.add(newGroup);
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.buildingGroups.set(building.id, newGroup);
-
-    if (this.raycastManager) {
-      this.raycastManager.updateSpatialObject(building.id, this.computeAABB(building), newGroup);
-    }
 
     const chunkKey = BuildingManager.getChunkKey(building.position);
     this.markChunkDirty(chunkKey);
@@ -297,14 +625,96 @@ export class BuildingManager {
 
     this.updateEntranceWalkway(building.id);
     this.updateArcadeCanopies();
+    this.rebuildInteriorCollidersAndStairZones(building.id);
     this.notifyStatsChanged();
+  }
+
+  /**
+   * Rebuilds fresh interior partition colliders, StairZone trigger bounds,
+   * bounding spheres, and SpatialHash AABB entries whenever a building's footprint,
+   * floor count, or sub-parts (main_tower / side_wing) are stretched/resized.
+   */
+  public rebuildInteriorCollidersAndStairZones(buildingId: string): {
+    wallColliderCount: number;
+    stairZones: StairZone[];
+  } {
+    const bld = this.buildings.get(buildingId);
+    const group = this.buildingGroups.get(buildingId);
+    if (!bld || !group) {
+      return { wallColliderCount: 0, stairZones: [] };
+    }
+
+    group.updateMatrixWorld(true);
+    if (group.userData) {
+      delete group.userData._cachedBoundingSphere;
+    }
+    group.traverse((child) => {
+      if (child.userData) {
+        delete child.userData._cachedBoundingSphere;
+      }
+      const mesh = child as THREE.Mesh;
+      if (mesh.isMesh && mesh.geometry) {
+        if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+        if (!mesh.geometry.boundingSphere) mesh.geometry.computeBoundingSphere();
+      }
+    });
+    delete this.masterGroup.userData._cachedBoundingSphere;
+
+    const eff = PrefabMeshBuilder.getEffectiveSubParts(bld);
+    const effBld: BuildingInstance = {
+      ...bld,
+      width: bld.subParts?.main_tower ? eff.main_tower.partWidth : bld.width,
+      length: bld.subParts?.main_tower ? eff.main_tower.partDepth : bld.length,
+      floorCount: bld.subParts?.main_tower ? eff.main_tower.partFloors : bld.floorCount,
+      floorHeight: bld.floorHeight || 3.2
+    };
+
+    const plinthH = bld.plinthHeight ?? 0.35;
+    const stairZones = InteriorMeshBuilder.computeStairZones(effBld, plinthH);
+    group.userData.stairZones = stairZones;
+    bld.userData = bld.userData || {};
+    bld.userData.stairZones = stairZones;
+    bld.stairZones = stairZones;
+
+    // Collect local 2D interior partition colliders from regenerated interiorLayouts
+    const wallColliders: Array<{ minX: number; maxX: number; minZ: number; maxZ: number; floorIndex: number }> = [];
+    if (bld.interiorLayouts) {
+      for (const layout of bld.interiorLayouts) {
+        for (const wall of layout.walls || []) {
+          const halfT = (wall.thickness || 0.15) * 0.5;
+          wallColliders.push({
+            minX: Math.min(wall.start.x, wall.end.x) - halfT,
+            maxX: Math.max(wall.start.x, wall.end.x) + halfT,
+            minZ: Math.min(wall.start.y, wall.end.y) - halfT,
+            maxZ: Math.max(wall.start.y, wall.end.y) + halfT,
+            floorIndex: layout.floorIndex
+          });
+        }
+      }
+    }
+    bld.userData.interiorWallColliders = wallColliders;
+    group.userData.interiorWallColliders = wallColliders;
+
+    if (this.raycastManager) {
+      this.raycastManager.updateSpatialObject(bld.id, this.computeAABB(bld), group);
+    }
+
+    if (this.onBuildingCollidersRebuilt) {
+      this.onBuildingCollidersRebuilt(buildingId);
+    }
+
+    return { wallColliderCount: wallColliders.length, stairZones };
   }
 
   /**
    * B2: Dynamically attaches placed furniture directly into the building's DynamicFurnitureGroup
    * without rebuilding the whole building group or invalidating caches.
    */
-  public attachFurniture(buildingId: string, furData: PlacedFurnitureData): THREE.Group | null {
+  public attachFurniture(
+    buildingId: string,
+    furData: PlacedFurnitureData,
+    options?: { skipAnimation?: boolean; animateDrop?: boolean }
+  ): THREE.Group | null {
     const bld = this.buildings.get(buildingId);
     const grp = this.buildingGroups.get(buildingId);
     if (!bld || !grp) return null;
@@ -335,15 +745,21 @@ export class BuildingManager {
     // Remove old mesh with same id if already present
     const existing = dynamicGroup.children.find((c) => c.userData?.furnitureId === furData.id);
     if (existing) {
+      constructionAnimator.cancelAnimation(existing as THREE.Group);
       dynamicGroup.remove(existing);
     }
 
     const furMesh = FirstPersonFurnitureBuilder.buildFurniture(furData.type);
     const plinthHeight = bld.plinthHeight ?? 0.35;
     const baseFloorElevation = furData.position[1];
-    const accurateY = baseFloorElevation + plinthHeight + 0.01;
-    furMesh.position.set(furData.position[0], accurateY, furData.position[2]);
-    furMesh.rotation.y = furData.rotationY || 0;
+    const accurateY = furData.isGroupLocalY
+      ? baseFloorElevation
+      : baseFloorElevation + plinthHeight + 0.01;
+    const targetLocalPos = new THREE.Vector3(furData.position[0], accurateY, furData.position[2]);
+    furMesh.name = `PlacedFurniture_${furData.id}`;
+    furMesh.position.copy(targetLocalPos);
+    furMesh.rotation.set(0, furData.rotationY || 0, 0);
+    furMesh.scale.set(1, 1, 1);
     furMesh.visible = true;
     furMesh.frustumCulled = false;
     furMesh.matrixAutoUpdate = true;
@@ -353,16 +769,32 @@ export class BuildingManager {
       buildingId: bld.id,
       slot: furData.slot || 'floor',
       parentId: furData.parentId,
+      floorIndex: Math.max(0, (furData.floorIndex || 1) - 1),
       isDynamic: true
     };
     furMesh.traverse((child) => {
       child.visible = true;
       child.frustumCulled = false;
+      child.matrixAutoUpdate = true;
       if ((child as THREE.Mesh).isMesh) {
-        child.updateMatrix();
-        child.matrixAutoUpdate = false;
-      } else {
-        child.matrixAutoUpdate = true;
+        const m = child as THREE.Mesh;
+        m.castShadow = false;
+        m.receiveShadow = true;
+        if (Array.isArray(m.material)) {
+          m.material.forEach((mat) => {
+            if (!mat) return;
+            mat.transparent = false;
+            mat.opacity = 1.0;
+            mat.depthWrite = true;
+            mat.needsUpdate = true;
+          });
+        } else if (m.material) {
+          m.material.transparent = false;
+          m.material.opacity = 1.0;
+          m.material.depthWrite = true;
+          m.material.needsUpdate = true;
+        }
+        m.updateMatrix();
       }
       child.userData = {
         ...child.userData,
@@ -372,7 +804,7 @@ export class BuildingManager {
         type: furData.type,
         buildingId: bld.id,
         isSharedGeometry: true,
-        isSharedMaterial: true,
+        isSharedMaterial: child.userData?.isSharedMaterial ?? true,
         slot: furData.slot || 'floor',
         parentId: furData.parentId
       };
@@ -380,30 +812,37 @@ export class BuildingManager {
 
     dynamicGroup.add(furMesh);
     grp.visible = true;
+    grp.userData._cachedBoundingSphere = undefined;
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
+    furMesh.updateMatrix();
+    dynamicGroup.updateMatrix();
     grp.updateMatrix();
     grp.updateMatrixWorld(true);
 
-    // Register interactive seats if applicable
+    // Register interactive seats if applicable using exact Three.js local-to-world transform
     const furItem = FIRST_PERSON_FURNITURE_CATALOG.find((f) => f.id === furData.type);
     if (furItem?.isSeat) {
       const rot = bld.rotationY || 0;
-      const bldPos = bld.position || new THREE.Vector3();
-      const worldX = bldPos.x + (furData.position[0] * Math.cos(rot) - furData.position[2] * Math.sin(rot));
-      const worldZ = bldPos.z + (furData.position[0] * Math.sin(rot) + furData.position[2] * Math.cos(rot));
-      const worldY = bldPos.y + accurateY;
+      const seatWorldPos = new THREE.Vector3();
+      grp.localToWorld(seatWorldPos.copy(targetLocalPos));
 
       InteriorInteractiveSystem.getInstance().registerSeat({
         id: `seat_${furData.id}`,
         type: (furData.type.includes('sofa') ? 'sofa' : 'chair') as any,
         buildingId: bld.id,
         label: furItem.name,
-        worldPosition: new THREE.Vector3(worldX, worldY, worldZ),
+        worldPosition: seatWorldPos,
         facingAngle: (furData.rotationY || 0) + rot,
         floorIndex: furData.floorIndex || 1
       });
     }
 
-    springAnimator.triggerLocalFurnitureSpring(furMesh, false, 200);
+    if (!options?.skipAnimation) {
+      if (options?.animateDrop) {
+        constructionAnimator.animateFurnitureDrop(furMesh, targetLocalPos, { duration: 0.35 });
+      }
+      springAnimator.triggerLocalFurnitureSpring(furMesh, false, 200);
+    }
     return furMesh;
   }
 
@@ -425,10 +864,13 @@ export class BuildingManager {
     if (dynamicGroup) {
       const child = dynamicGroup.children.find((c) => c.userData?.furnitureId === furnitureId);
       if (child) {
+        constructionAnimator.cancelAnimation(child as THREE.Group);
         dynamicGroup.remove(child);
       }
     }
 
+    grp.userData._cachedBoundingSphere = undefined;
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     grp.updateMatrix();
     grp.updateMatrixWorld(true);
 
@@ -540,12 +982,15 @@ export class BuildingManager {
       bld.floorCount = updated.partFloors;
     }
 
+    // Force interior layout & stairwell collider regeneration on sub-part stretch
+    bld.interiorLayouts = undefined;
+    bld.stairZones = undefined;
     this.updateBuilding(bld);
 
     if (triggerSpring) {
       const grp = this.buildingGroups.get(buildingId);
       if (grp) {
-        springAnimator.triggerPlacementSpring(grp);
+        constructionAnimator.animateBuildingConstruction(grp);
       }
     }
 
@@ -562,7 +1007,10 @@ export class BuildingManager {
     if (this.subPartGlowMesh) {
       this.scene.remove(this.subPartGlowMesh);
       this.subPartGlowMesh.geometry.dispose();
-      (this.subPartGlowMesh.material as THREE.Material).dispose();
+      const glowMat = this.subPartGlowMesh.material as THREE.Material;
+      if (glowMat && !glowMat.userData?.isSharedMaterial) {
+        glowMat.dispose();
+      }
       this.subPartGlowMesh = null;
     }
 
@@ -599,13 +1047,15 @@ export class BuildingManager {
         Math.max(0.5, size.y + 0.18),
         Math.max(0.5, size.z + 0.18)
       );
-      const glowMat = new THREE.MeshBasicMaterial({
-        color: 0xfd6e8e,
-        transparent: true,
-        opacity: 0.16,
-        depthWrite: false,
-        depthTest: true
-      });
+      const glowMat = MaterialLibrary.getInstance().getPooledBasicMaterial('subpart_crimson_glow', () =>
+        new THREE.MeshBasicMaterial({
+          color: 0xfd6e8e,
+          transparent: true,
+          opacity: 0.16,
+          depthWrite: false,
+          depthTest: true
+        })
+      );
       this.subPartGlowMesh = new THREE.Mesh(glowGeo, glowMat);
       this.subPartGlowMesh.name = 'SelectedSubPartCrimsonGlow';
       this.subPartGlowMesh.position.copy(center);
@@ -763,8 +1213,10 @@ export class BuildingManager {
   }
 
   public rebuildAll(): void {
+    this.restoreXRayMaterials();
     PrefabMeshBuilder.clearCache();
     for (const group of this.buildingGroups.values()) {
+      constructionAnimator.cancelAnimation(group);
       this.masterGroup.remove(group);
       this.disposeGroup(group);
     }
@@ -775,9 +1227,11 @@ export class BuildingManager {
     if (this.raycastManager) {
       this.raycastManager.clearSpatialGrid();
     }
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
 
     for (const building of this.buildings.values()) {
       const group = this.buildMeshForInstance(building);
+      freezeStaticHierarchy(group);
       this.masterGroup.add(group);
       this.buildingGroups.set(building.id, group);
 
@@ -841,7 +1295,7 @@ export class BuildingManager {
     // Door world position (front is +Z in local coordinates: (0, 0, length * 0.5))
     const halfL = (building.length || 10) * 0.5;
     const rot = building.rotationY || 0;
-    const doorWorldX = building.position.x - Math.sin(rot) * halfL;
+    const doorWorldX = building.position.x + Math.sin(rot) * halfL;
     const doorWorldZ = building.position.z + Math.cos(rot) * halfL;
     const doorWorldY = building.position.y || 0;
 
@@ -890,12 +1344,21 @@ export class BuildingManager {
       }
     }
 
-    // Build 1.2m stone paving path
+    // Build 1.2m stone paving path pitched along slope
     const walkwayWidth = 1.2;
     const thickness = 0.04;
-    const geom = new THREE.BoxGeometry(walkwayWidth, thickness, dist);
+    const swY = this.terrain
+      ? (typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
+          ? (this.terrain as any).getDesignSurfaceHeightAt(swX, swZ)
+          : this.terrain.getHeightAt(swX, swZ))
+      : doorWorldY;
+    const dy = swY - doorWorldY;
+    const slopeLen = Math.hypot(dist, dy);
+    const geom = new THREE.BoxGeometry(walkwayWidth, thickness, slopeLen);
     const mat = MaterialLibrary.getInstance().getMaterial('paving') ||
-      new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
+      MaterialLibrary.getInstance().getPooledStandardMaterial('walkway_fallback', () =>
+        new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 })
+      );
 
     const mesh = new THREE.Mesh(geom, mat);
     mesh.name = `Walkway_${buildingId}`;
@@ -905,11 +1368,26 @@ export class BuildingManager {
     // Midpoint between door and sidewalk
     const midX = (doorWorldX + swX) * 0.5;
     const midZ = (doorWorldZ + swZ) * 0.5;
-    mesh.position.set(midX, doorWorldY + thickness * 0.5 + 0.005, midZ);
+    const midY = (doorWorldY + swY) * 0.5;
+    mesh.position.set(midX, midY + thickness * 0.5 + 0.005, midZ);
 
-    // Orientation along vector from door to sidewalk
+    // Orientation along vector from door to sidewalk (pitched along slope)
     const angle = Math.atan2(swX - doorWorldX, swZ - doorWorldZ);
+    mesh.rotation.order = 'YXZ';
     mesh.rotation.y = angle;
+    mesh.rotation.x = -Math.atan2(dy, Math.max(0.01, dist));
+
+    if (Math.abs(dy) > 0.15) {
+      const skirtDepth = Math.abs(dy) + 1.2;
+      const skirtGeom = new THREE.BoxGeometry(walkwayWidth + 0.12, skirtDepth, Math.max(0.4, slopeLen * 0.96));
+      const skirtMat = MaterialLibrary.getInstance().getMaterial('concrete', { color: '#64748b' });
+      const skirtMesh = new THREE.Mesh(skirtGeom, skirtMat);
+      skirtMesh.name = `WalkwaySkirt_${buildingId}`;
+      skirtMesh.position.set(0, -skirtDepth * 0.5 - thickness * 0.5, 0);
+      skirtMesh.castShadow = true;
+      skirtMesh.receiveShadow = true;
+      mesh.add(skirtMesh);
+    }
 
     mesh.userData = {
       type: 'walkway',
@@ -1051,9 +1529,13 @@ export class BuildingManager {
         const flH = Math.min(bldA.floorHeight || 3.5, bldB.floorHeight || 3.5);
 
         const canopyMat = MaterialLibrary.getInstance().getMaterial('concrete') ||
-          new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.8 });
+          MaterialLibrary.getInstance().getPooledStandardMaterial('arcade_canopy_fallback', () =>
+            new THREE.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.8 })
+          );
         const columnMat = MaterialLibrary.getInstance().getMaterial('concrete_board') ||
-          new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.7 });
+          MaterialLibrary.getInstance().getPooledStandardMaterial('arcade_column_fallback', () =>
+            new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.7 })
+          );
 
         // 1. Canopy Slab bridging across the gap
         const slabGeom = new THREE.BoxGeometry(gapWidth, canopyThick, canopyDepth);
@@ -1090,7 +1572,9 @@ export class BuildingManager {
           sideGap,
         };
 
+        freezeStaticHierarchy(bridgeGroup);
         this.arcadeMasterGroup.add(bridgeGroup);
+        this.masterGroup.userData._cachedBoundingSphere = undefined;
       }
     }
   }
@@ -1127,6 +1611,7 @@ export class BuildingManager {
     this.selectedBuildingId = null;
 
     for (const group of this.buildingGroups.values()) {
+      constructionAnimator.cancelAnimation(group);
       this.masterGroup.remove(group);
       this.disposeGroup(group);
     }
@@ -1136,6 +1621,10 @@ export class BuildingManager {
         b.dispose();
       }
     }
+    if (this.raycastManager) {
+      this.raycastManager.clearSpatialGrid();
+    }
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.batchedMeshChunks.clear();
     this.buildings.clear();
     this.buildingGroups.clear();
@@ -1169,6 +1658,24 @@ export class BuildingManager {
     }
   }
 
+  private static isOpenWallBuilding(bld: BuildingInstance | undefined, grp: THREE.Group): boolean {
+    if (grp.userData?.isOpenWallStructure || grp.userData?.isOpenWall) return true;
+    if (!bld) return false;
+    const pk = (bld.presetKey || '').toLowerCase();
+    const name = (bld.name || '').toLowerCase();
+    return (
+      pk === 'joglo' ||
+      pk === 'pendopo_open' ||
+      pk === 'community_hall' ||
+      pk === 'gazebo' ||
+      pk.includes('pendopo') ||
+      pk.includes('gazebo') ||
+      name.includes('pendopo') ||
+      Boolean(bld.userData?.isOpenWallStructure) ||
+      Boolean(bld.userData?.isOpenWall)
+    );
+  }
+
   /**
    * Applies layer visibility and shared glass material references per building zone.
    * G6 invariant: Visibility only alters rendering, never deletes data or changes collision.
@@ -1180,12 +1687,20 @@ export class BuildingManager {
     isIndoorHost: boolean = false,
     kacaDekat?: THREE.Material,
     kacaJauh?: THREE.Material,
-    footprintDistance: number = zone === 0 ? 0 : zone === 1 ? 35 : 80
+    footprintDistance: number = zone === 0 ? 0 : zone === 1 ? 35 : 80,
+    isFirstPerson: boolean = false
   ): void {
     const isSelected = grp.userData?.buildingId === this.selectedBuildingId;
-    const forceFullDetail = isSelected || isIndoorHost;
+    const forceFullDetail = isSelected || isIndoorHost || isFirstPerson;
+    const bld = grp.userData?.buildingId ? this.buildings.get(grp.userData.buildingId) : undefined;
+    const isOpenWall = BuildingManager.isOpenWallBuilding(bld, grp);
 
-    // 1. LOD2 Massing Check (> 250m)
+    if (isFirstPerson) {
+      grp.visible = true;
+      grp.userData.fpOuterVisible = true;
+    }
+
+    // 1. LOD2 Massing Check (> 250m, never active in First-Person Mode)
     const lod2Massing = grp.getObjectByName('LOD2MassingGroup') || grp.userData?.lod2MassingGroup;
     const isLOD2Far = !forceFullDetail && zone === 2;
 
@@ -1193,21 +1708,23 @@ export class BuildingManager {
       lod2Massing.visible = isLOD2Far;
     }
 
-    // Exterior shell visible in Zone 0, 1, or if LOD2 massing is not active
+    // Exterior shell visible in Zone 0, 1, First-Person, or if LOD2 massing is not active
     const ext = grp.getObjectByName('ExteriorShell') || grp.userData?.exteriorShell;
     if (ext) {
-      ext.visible = !isLOD2Far || !lod2Massing;
+      ext.visible = isFirstPerson || !isLOD2Far || !lod2Massing;
     }
 
-    // Detail props (window frames, balcony railings, equipment): visible in Zone 0 and 1
+    const isAnimatingNow = constructionAnimator.isActivelyStepping(grp);
+
+    // Detail props (window frames, balcony railings, equipment): visible in Zone 0, 1, and 100% in First-Person
     const details = grp.getObjectByName('DetailPropsGroup') || grp.userData?.detailPropsGroup;
-    if (details) {
+    if (details && !isAnimatingNow) {
       details.visible = forceFullDetail || zone === 0 || zone === 1;
     }
 
-    // Lot Ground Context: base visible in Zone 0 and 1, micro-props only in Zone 0
+    // Lot Ground Context: 100% visible in First-Person and Zone 0
     const lotContext = grp.getObjectByName('LotGroundContextGroup') || grp.userData?.lotGroundContext;
-    if (lotContext) {
+    if (lotContext && !isAnimatingNow) {
       lotContext.visible = forceFullDetail || zone !== 2;
       const lotDetails = lotContext.getObjectByName('LotDetailProps') || lotContext.userData?.detailPropsGroup;
       if (lotDetails) {
@@ -1215,22 +1732,20 @@ export class BuildingManager {
       }
     }
 
-    // Interior: When indoor focus is active (currentIndoorBuildingId !== null), ONLY host building gets interior visible.
-    // Otherwise, visible in Zone 0.
-    const showInterior =
-      forceFullDetail ||
-      (currentIndoorBuildingId !== null ? isIndoorHost : zone === 0);
+    // Interior: 100% visible in First-Person Mode without distance culling
+    const showInterior = isFirstPerson
+      ? true
+      : forceFullDetail || (currentIndoorBuildingId !== null ? isIndoorHost : zone === 0 || isOpenWall);
 
     const interiorGroup = grp.getObjectByName('InteriorDetails') || grp.userData?.interiorDetails;
     if (interiorGroup) {
       interiorGroup.visible = showInterior;
     }
 
-    // TAHAP 6: NEVER hide placedFurniture (DynamicFurnitureGroup) for buildings < 110m from camera
-    // or for the building the player is currently inside in First-Person Mode.
-    const showPlacedFurniture =
-      forceFullDetail ||
-      (currentIndoorBuildingId !== null ? isIndoorHost : footprintDistance < 30.0);
+    // Placed Furniture: 100% visible in First-Person Mode without 110m/30m distance culling
+    const showPlacedFurniture = isFirstPerson
+      ? true
+      : forceFullDetail || (currentIndoorBuildingId !== null ? isIndoorHost : footprintDistance < 30.0);
 
     const dynamicFurniture = grp.getObjectByName('DynamicFurnitureGroup') || grp.userData?.dynamicFurnitureGroup;
     if (dynamicFurniture) {
@@ -1245,6 +1760,7 @@ export class BuildingManager {
     }
 
     // Glass material switching: Zone 0 uses kacaDekat, Zone 1 & 2 use kacaJauh
+    // Strictly exclude DynamicFurnitureGroup / isFurniture / isGhost meshes from glass replacement.
     const matLib = MaterialLibrary.getInstance();
     const glassNear = kacaDekat || matLib.kacaDekat;
     const glassFar = kacaJauh || matLib.kacaJauh;
@@ -1255,21 +1771,50 @@ export class BuildingManager {
       grp.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const m = obj as THREE.Mesh;
+          if (m.userData?.isFurniture || m.userData?.isGhost || m.userData?.isDynamic || m.userData?.isConstructionEffect) {
+            return;
+          }
+          let p: THREE.Object3D | null = m.parent;
+          while (p && p !== grp) {
+            if (
+              p.name === 'DynamicFurnitureGroup' ||
+              p.name === 'ConstructionScaffolding' ||
+              p.name === 'ConstructionDustRing' ||
+              p.userData?.isFurniture ||
+              p.userData?.isGhost ||
+              p.userData?.isConstructionEffect
+            ) {
+              return;
+            }
+            p = p.parent;
+          }
           const mat = m.material as any;
-          const matName = mat?.name;
+          const matName = typeof mat?.name === 'string' ? mat.name : '';
+          const isRailingOrRoofGlass =
+            matName.startsWith('balcony_glass') ||
+            matName.startsWith('ultra_glass') ||
+            matName.startsWith('glass_balustrade');
           const isGlass =
-            m.name === 'WindowGlass' ||
-            m.userData?.isWindowGlass ||
-            matName === 'kacaDekat' ||
-            matName === 'kacaJauh' ||
-            matName === 'glass' ||
-            matName === 'glass_lit' ||
-            matName === 'glass_dark' ||
-            (mat && 'transmission' in mat && mat.transmission > 0) ||
-            (mat?.transparent && mat?.opacity < 0.8 && !m.name.includes('Petal'));
+            !isRailingOrRoofGlass &&
+            (m.name === 'WindowGlass' ||
+              m.userData?.isWindowGlass ||
+              matName === 'kacaDekat' ||
+              matName === 'kacaJauh' ||
+              matName === 'glass' ||
+              matName === 'glass_lit' ||
+              matName === 'glass_lit_soft' ||
+              matName === 'glass_dark' ||
+              (mat && 'transmission' in mat && mat.transmission > 0) ||
+              (mat?.transparent && mat?.opacity < 0.8 && !m.name.includes('Petal')));
 
           if (isGlass) {
             m.userData.isWindowGlass = true;
+            if (
+              !m.userData.nightGlassVariant &&
+              (matName === 'glass_lit' || matName === 'glass_lit_soft' || matName === 'glass_dark')
+            ) {
+              m.userData.nightGlassVariant = matName;
+            }
             glassMeshes.push(m);
           }
         }
@@ -1277,11 +1822,66 @@ export class BuildingManager {
       grp.userData.windowGlassMeshes = glassMeshes;
     }
 
-    const targetGlass = zone === 0 ? glassNear : glassFar;
-    for (const gm of glassMeshes) {
-      if (gm.material !== targetGlass) {
-        gm.material = targetGlass;
+    if (!isAnimatingNow) {
+      const isNightLit = matLib.getNightGlowFactor() > 0.01;
+      const bldId = String(grp.userData?.buildingId || grp.name || '');
+      this.applyWindowGlassMaterialSet(glassMeshes, bldId, zone === 0 ? glassNear : glassFar, isNightLit, matLib);
+    }
+  }
+
+  private resolveNightWindowVariant(
+    gm: THREE.Mesh,
+    index: number,
+    bldId: string
+  ): 'glass_lit' | 'glass_lit_soft' | 'glass_dark' {
+    const tagged = gm.userData?.nightGlassVariant;
+    if (tagged === 'glass_lit' || tagged === 'glass_lit_soft' || tagged === 'glass_dark') {
+      return tagged;
+    }
+    let h = index * 37;
+    for (let i = 0; i < bldId.length; i++) {
+      h = (h * 31 + bldId.charCodeAt(i)) | 0;
+    }
+    const bucket = ((h % 4) + 4) % 4;
+    // 50% 2700K (#FFCC80), 25% 3200K (#FFF0C2), 25% dim room (#1E293B)
+    if (bucket === 0 || bucket === 1) return 'glass_lit';
+    if (bucket === 2) return 'glass_lit_soft';
+    return 'glass_dark';
+  }
+
+  private applyWindowGlassMaterialSet(
+    glassMeshes: THREE.Mesh[],
+    bldId: string,
+    dayTargetGlass: THREE.Material,
+    isNightLit: boolean,
+    matLib: MaterialLibrary
+  ): void {
+    for (let i = 0; i < glassMeshes.length; i++) {
+      const gm = glassMeshes[i];
+      const targetMat = isNightLit
+        ? matLib.getMaterial(this.resolveNightWindowVariant(gm, i, bldId))
+        : dayTargetGlass;
+      if (gm.material !== targetMat) {
+        gm.material = targetMat;
       }
+    }
+  }
+
+  public refreshNightLighting(nightGlowFactor?: number): void {
+    const matLib = MaterialLibrary.getInstance();
+    const effectiveGlow = typeof nightGlowFactor === 'number' ? nightGlowFactor : matLib.getNightGlowFactor();
+    const isNightLit = effectiveGlow > 0.01;
+
+    for (const [id, grp] of this.buildingGroups.entries()) {
+      let glassMeshes: THREE.Mesh[] | undefined = grp.userData.windowGlassMeshes;
+      if (!glassMeshes) {
+        const zone = (typeof grp.userData.currentZone === 'number' ? grp.userData.currentZone : 0) as 0 | 1 | 2;
+        this.applyBuildingZoneVisibility(grp, zone, null, false, matLib.kacaDekat, matLib.kacaJauh);
+        continue;
+      }
+      const zone = typeof grp.userData.currentZone === 'number' ? grp.userData.currentZone : 0;
+      const dayGlass = zone === 0 ? matLib.kacaDekat : matLib.kacaJauh;
+      this.applyWindowGlassMaterialSet(glassMeshes, String(id), dayGlass, isNightLit, matLib);
     }
   }
 
@@ -1330,9 +1930,9 @@ export class BuildingManager {
       // Distance to footprint edge (0 if inside footprint)
       const dist = BuildingManager.getDistanceToBuildingFootprint(bld, cameraPosition);
 
-      // Determine LOD zone with dual hysteresis
+      // Determine LOD zone: First-Person Mode disables spatial LOD culling (100% Zone 0 full detail)
       let zone: 0 | 1 | 2;
-      if (isSelected || isIndoorHost) {
+      if (isFirstPerson || isSelected || isIndoorHost) {
         zone = 0;
       } else {
         const prevZone = this.buildingZones.get(id) ?? (dist < 24.0 ? 0 : dist > 65.0 ? 2 : 1);
@@ -1346,7 +1946,7 @@ export class BuildingManager {
       else if (zone === 1) z1++;
       else z2++;
 
-      this.applyBuildingZoneVisibility(grp, zone, currentIndoorBuildingId, isIndoorHost, kacaDekat, kacaJauh, dist);
+      this.applyBuildingZoneVisibility(grp, zone, currentIndoorBuildingId, isIndoorHost, kacaDekat, kacaJauh, dist, isFirstPerson);
     }
 
     this.currentLodZoneCounts = {
@@ -1408,14 +2008,18 @@ export class BuildingManager {
       // 1. NON-FIRST-PERSON MODES (Orbit, Drone, 2D Floor Plan)
       // =========================================================================
       if (!isFirstPerson) {
+        grp.visible = true;
+        delete grp.userData.fpOuterVisible;
+
         // Disable distance LOD culling: never show low-poly impostor massing
         if (lod2Massing) lod2Massing.visible = false;
 
         // 100% exterior shell and facade details are visible without popping;
         // In 2D Plan mode, buildings with fewer floors than active floor show silhouette
-        if (ext) ext.visible = !is2D || hasRequested2DFloor;
-        if (details) details.visible = hasRequested2DFloor;
-        if (lotContext) {
+        const isAnimatingNow = constructionAnimator.isActivelyStepping(grp);
+        if (ext && !isAnimatingNow) ext.visible = !is2D || hasRequested2DFloor;
+        if (details && !isAnimatingNow) details.visible = hasRequested2DFloor;
+        if (lotContext && !isAnimatingNow) {
           lotContext.visible = true;
           const lotDetails = lotContext.getObjectByName('LotDetailProps') || lotContext.userData?.detailPropsGroup;
           if (lotDetails) lotDetails.visible = hasRequested2DFloor;
@@ -1447,93 +2051,227 @@ export class BuildingManager {
           subsurface.visible = isSubsurfaceLensActive || isSectionCutActive;
         }
 
+        const orbitMatLib = MaterialLibrary.getInstance();
+        const orbitNightLit = orbitMatLib.getNightGlowFactor() > 0.01;
+        const orbitGlassMeshes: THREE.Mesh[] | undefined = grp.userData.windowGlassMeshes;
+        if (orbitGlassMeshes && !isAnimatingNow) {
+          this.applyWindowGlassMaterialSet(orbitGlassMeshes, String(id), orbitMatLib.kacaDekat, orbitNightLit, orbitMatLib);
+        }
+
         this.buildingZones.set(id, 0);
         continue;
       }
 
       // =========================================================================
-      // 2. FIRST-PERSON MODE: Smart Distance Rendering (< 110m vs >= 110m)
+      // 2. FIRST-PERSON MODE: Spatial LOD Culling Disabled (100% Full Detail)
       // =========================================================================
-      const forceFullDetail = isSelected || isIndoorHost || isSectionCutActive;
-      const nearThreshold = Number.isFinite(fpNearRadius) ? fpNearRadius : 30.0;
-      const isNear = forceFullDetail || footprintDist < nearThreshold;
+      grp.userData.fpOuterVisible = true;
+      grp.visible = true;
+
+      const isAnimatingNow = constructionAnimator.isActivelyStepping(grp);
 
       if (lod2Massing) lod2Massing.visible = false;
-      if (ext) ext.visible = true;
+      if (ext && !isAnimatingNow) ext.visible = true;
+      if (details && !isAnimatingNow) details.visible = true;
+      if (lotContext && !isAnimatingNow) {
+        lotContext.visible = true;
+        const lotDetails = lotContext.getObjectByName('LotDetailProps') || lotContext.userData?.detailPropsGroup;
+        if (lotDetails) lotDetails.visible = true;
+      }
+      if (interior) interior.visible = true;
 
-      if (isNear) {
-        // Objek dekat (< 110 meter atau host building): 100% detail penuh termasuk furniture, interior, detail props
-        if (details) details.visible = true;
-        if (lotContext) {
-          lotContext.visible = true;
-          const lotDetails = lotContext.getObjectByName('LotDetailProps') || lotContext.userData?.detailPropsGroup;
-          if (lotDetails) lotDetails.visible = true;
-        }
-
-        const showInterior = currentIndoorBuildingId !== null ? isIndoorHost : true;
-        if (interior) interior.visible = showInterior;
-
-        if (dynamicFurniture) {
-          dynamicFurniture.visible = showInterior;
-          dynamicFurniture.frustumCulled = false;
-          if (showInterior) {
-            dynamicFurniture.traverse((child: THREE.Object3D) => {
-              child.visible = true;
-              child.frustumCulled = false;
-            });
-          }
-        }
-
-        // Near glass: keep transparency for crystal-clear architectural windows
-        if (ext) {
-          ext.traverse((child: THREE.Object3D) => {
-            if ((child as THREE.Mesh).isMesh) {
-              const mesh = child as THREE.Mesh;
-              const mat = mesh.material as any;
-              if (mat && mat.name && (mat.name.includes('glass') || mat.name.includes('window'))) {
-                mat.transparent = true;
-                mat.depthWrite = false;
-              }
-            }
-          });
-        }
-      } else {
-        // Objek menengah dan jauh (>= 110 meter): sederhanakan detail interior & micro-props
-        if (details) details.visible = footprintDist < 180.0;
-        if (lotContext) {
-          lotContext.visible = true;
-          const lotDetails = lotContext.getObjectByName('LotDetailProps') || lotContext.userData?.detailPropsGroup;
-          if (lotDetails) lotDetails.visible = false;
-        }
-        if (interior) interior.visible = false;
-        if (dynamicFurniture) dynamicFurniture.visible = false;
-
-        // Distant glass beyond 110m: switch to opaque to eliminate z-fighting depth sorting
-        if (ext) {
-          ext.traverse((child: THREE.Object3D) => {
-            if ((child as THREE.Mesh).isMesh) {
-              const mesh = child as THREE.Mesh;
-              const mat = mesh.material as any;
-              if (mat && mat.name && (mat.name.includes('glass') || mat.name.includes('window'))) {
-                mat.transparent = false;
-                mat.depthWrite = true;
-              }
-            }
-          });
-        }
+      if (dynamicFurniture) {
+        dynamicFurniture.visible = true;
+        dynamicFurniture.frustumCulled = false;
+        dynamicFurniture.traverse((child: THREE.Object3D) => {
+          child.visible = true;
+          child.frustumCulled = false;
+        });
       }
 
       if (subsurface) {
         subsurface.visible = isSubsurfaceLensActive || isSectionCutActive;
       }
+
+      const matLibFP = MaterialLibrary.getInstance();
+      const glassMeshes: THREE.Mesh[] | undefined = grp.userData.windowGlassMeshes;
+      if (glassMeshes && !isAnimatingNow) {
+        this.applyWindowGlassMaterialSet(
+          glassMeshes,
+          String(id),
+          matLibFP.kacaDekat,
+          matLibFP.getNightGlowFactor() > 0.01,
+          matLibFP
+        );
+      }
+
+      this.buildingZones.set(id, 0);
+      grp.userData.currentZone = 0;
     }
   }
 
+  private getIsolatedXRayMaterial(orig: THREE.Material): THREE.Material {
+    const cached = this.xrayMaterialPool.get(orig.uuid);
+    if (cached) return cached;
+
+    const cloned = orig.clone();
+    if ('color' in cloned && (cloned as any).color instanceof THREE.Color) {
+      (cloned as any).color.set('#DBF2FC');
+    }
+    if ('map' in cloned) {
+      (cloned as any).map = null;
+    }
+    if ('emissive' in cloned && (cloned as any).emissive instanceof THREE.Color) {
+      (cloned as any).emissive.set('#000000');
+      (cloned as any).emissiveIntensity = 0;
+    }
+    cloned.transparent = true;
+    cloned.opacity = 0.22;
+    cloned.depthWrite = false;
+    cloned.side = THREE.DoubleSide;
+    cloned.userData = { ...(cloned.userData || {}), isSharedMaterial: false, isXRayMaterial: true };
+    cloned.needsUpdate = true;
+
+    this.xrayMaterialPool.set(orig.uuid, cloned);
+    return cloned;
+  }
+
+  private shouldApplyXRayToMesh(mesh: THREE.Mesh, grpRoot: THREE.Group): boolean {
+    let curr: THREE.Object3D | null = mesh;
+    while (curr && curr !== grpRoot) {
+      const name = curr.name || '';
+      if (
+        name === 'DynamicFurnitureGroup' ||
+        name === 'LotGroundContextGroup' ||
+        name === 'SubsurfaceFoundation' ||
+        name === 'EntrancePavingPath' ||
+        name === 'FoundationSkirt' ||
+        name === 'SideWingFoundationSkirt' ||
+        name === 'DoorPivot' ||
+        name === 'SlideDoorGroup' ||
+        name.startsWith('Stairwell_') ||
+        curr.userData?.furnitureId ||
+        curr.userData?.isFoundationSkirt ||
+        curr.userData?.isAnimated === true
+      ) {
+        return false;
+      }
+      curr = curr.parent;
+    }
+
+    const role = mesh.userData?.xrayRole || mesh.userData?.surfaceType;
+    if (
+      role === 'floor' ||
+      role === 'stair' ||
+      role === 'column' ||
+      role === 'furniture' ||
+      role === 'door' ||
+      role === 'light'
+    ) {
+      return false;
+    }
+    if (role === 'wall' || role === 'roof' || mesh.userData?.partType === 'roof_crown') {
+      return true;
+    }
+
+    // Keep interior room floor tiles / furniture / lamps solid even when role isn't tagged
+    if (mesh.userData?.layerType === 'interior') {
+      return role === 'wall';
+    }
+
+    // Keep low podium plinth slabs solid while walls & roofs become translucent
+    if (mesh.userData?.partType === 'podium_base' && mesh.geometry) {
+      if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      const bb = mesh.geometry.boundingBox;
+      if (bb && bb.max.y - bb.min.y <= 0.7 && bb.max.y <= 1.0) {
+        return false;
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Applies isolated Seal Blue X-Ray translucency (opacity 0.22) to building walls & roofs within radius (default 35m),
+   * while keeping structural columns, floor slabs, stairs, doors, and furniture solid. Restores originals outside radius or off.
+   */
+  public updateXRayMode(enabled: boolean, playerPos?: THREE.Vector3, radius: number = 35.0): void {
+    this.isXRayModeActive = enabled;
+    if (!enabled) {
+      this.restoreXRayMaterials();
+      return;
+    }
+
+    const activeSet = new Set<THREE.Mesh>();
+
+    for (const [id, bld] of this.buildings.entries()) {
+      const grp = this.buildingGroups.get(id);
+      if (!grp) continue;
+
+      let withinRadius = true;
+      if (playerPos) {
+        const dx = playerPos.x - bld.position.x;
+        const dz = playerPos.z - bld.position.z;
+        const halfDiag = Math.hypot((bld.width || 10) * 0.5, (bld.length || 10) * 0.5);
+        withinRadius = Math.hypot(dx, dz) - halfDiag <= radius;
+      }
+      if (!withinRadius) continue;
+
+      grp.traverse((child) => {
+        if (!(child as THREE.Mesh).isMesh) return;
+        const mesh = child as THREE.Mesh;
+        if (!mesh.material || !this.shouldApplyXRayToMesh(mesh, grp)) return;
+
+        activeSet.add(mesh);
+        if (!this.xrayOriginalMaterials.has(mesh)) {
+          this.xrayOriginalMaterials.set(mesh, mesh.material);
+        }
+        const orig = this.xrayOriginalMaterials.get(mesh)!;
+        if (Array.isArray(orig)) {
+          mesh.material = orig.map((m) => this.getIsolatedXRayMaterial(m));
+        } else {
+          mesh.material = this.getIsolatedXRayMaterial(orig);
+        }
+        this.xrayAppliedMeshes.add(mesh);
+      });
+    }
+
+    // Restore any previously X-Rayed meshes that fell outside the 35m radius
+    for (const mesh of Array.from(this.xrayAppliedMeshes)) {
+      if (!activeSet.has(mesh)) {
+        const orig = this.xrayOriginalMaterials.get(mesh);
+        if (orig) {
+          mesh.material = orig;
+        }
+        this.xrayOriginalMaterials.delete(mesh);
+        this.xrayAppliedMeshes.delete(mesh);
+      }
+    }
+  }
+
+  public restoreXRayMaterials(): void {
+    this.isXRayModeActive = false;
+    for (const mesh of this.xrayAppliedMeshes) {
+      const orig = this.xrayOriginalMaterials.get(mesh);
+      if (orig) {
+        mesh.material = orig;
+      }
+      this.xrayOriginalMaterials.delete(mesh);
+    }
+    this.xrayAppliedMeshes.clear();
+  }
+
   public dispose(): void {
+    this.restoreXRayMaterials();
+    for (const m of this.xrayMaterialPool.values()) {
+      m.dispose();
+    }
+    this.xrayMaterialPool.clear();
     if (this.highlightMesh) {
       this.scene.remove(this.highlightMesh);
     }
     for (const group of this.buildingGroups.values()) {
+      constructionAnimator.cancelAnimation(group);
       this.disposeGroup(group);
     }
     for (const batches of this.batchedMeshChunks.values()) {
@@ -1542,6 +2280,10 @@ export class BuildingManager {
         b.dispose();
       }
     }
+    if (this.raycastManager) {
+      this.raycastManager.clearSpatialGrid();
+    }
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.batchedMeshChunks.clear();
     this.buildings.clear();
     this.buildingGroups.clear();

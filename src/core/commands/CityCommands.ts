@@ -8,6 +8,7 @@ import { LandscapeItem } from '../../world/LandscapeManager';
 import { showSnackbar } from '../../ui/state/useSnackbarStore';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 import { FIRST_PERSON_MATERIAL_PALETTE } from '../../buildings/FirstPersonFurnitureCatalog';
+import { constructionAnimator } from '../ConstructionAnimator';
 
 function formatLandscapeTitle(type: string): string {
   const titles: Record<string, string> = {
@@ -251,16 +252,37 @@ export class AddBuildingCommand implements ICommand {
   public description: string;
   private engine: Engine;
   private building: BuildingInstance;
+  private options?: { delay?: number; skipAnimation?: boolean };
   private hasExecuted: boolean = false;
+  private terrainUndoData: { indices: number[]; previousHeights: number[] } | null = null;
 
-  constructor(engine: Engine, building: BuildingInstance) {
+  constructor(
+    engine: Engine,
+    building: BuildingInstance,
+    options?: { delay?: number; skipAnimation?: boolean }
+  ) {
     this.engine = engine;
     this.building = { ...building, position: building.position.clone() };
+    this.options = options;
     this.description = `Bangun ${building.name}`;
   }
 
   public execute(): void {
-    this.engine.buildingManager.addBuilding(this.building);
+    if (this.engine.terrain && this.engine.buildingManager?.gradeTerrainForBuilding) {
+      this.building.userData = { ...(this.building.userData || {}) };
+      const gradeRes = this.engine.buildingManager.gradeTerrainForBuilding(this.building);
+      if (gradeRes.modifiedCount > 0) {
+        this.terrainUndoData = {
+          indices: gradeRes.indices,
+          previousHeights: gradeRes.previousHeights,
+        };
+      }
+      this.building.position.y = gradeRes.targetY;
+      this.building.userData.gradedTerrace = true;
+      this.building.userData.terraceTargetY = gradeRes.targetY;
+      this.building.foundationSkirtDepth = undefined;
+    }
+    this.engine.buildingManager.addBuilding(this.building, this.options);
     this.engine.lotManager.evaluateAllLots();
 
     if (!this.hasExecuted) {
@@ -281,6 +303,13 @@ export class AddBuildingCommand implements ICommand {
 
   public undo(): void {
     this.engine.buildingManager.removeBuilding(this.building.id);
+    if (this.terrainUndoData && this.engine.terrain) {
+      this.engine.terrain.restoreElevations(
+        this.terrainUndoData.indices,
+        this.terrainUndoData.previousHeights
+      );
+      this.terrainUndoData = null;
+    }
     this.engine.lotManager.evaluateAllLots();
   }
 
@@ -770,6 +799,7 @@ export class DuplicateDistrictCommand extends CompositeCommand {
     description = 'Duplikasi Blok Kawasan'
   ) {
     super(description, []);
+    let index = 0;
     for (const bId of buildingIds) {
       const orig = engine.buildingManager.buildings.get(bId);
       if (!orig) continue;
@@ -784,7 +814,8 @@ export class DuplicateDistrictCommand extends CompositeCommand {
         position: new THREE.Vector3(targetX, targetY, targetZ),
         rotationY: orig.rotationY
       };
-      this.add(new AddBuildingCommand(engine, newInstance));
+      this.add(new AddBuildingCommand(engine, newInstance, { delay: index * 0.06 }));
+      index++;
     }
   }
 }
@@ -800,6 +831,8 @@ export interface PlacedFurnitureData {
   floorIndex: number;
   slot?: FurnitureSlotType;
   parentId?: string;
+  /** True when position[1] already stores Y in building group local space (e.g. floor raycast localPos.y + 0.01) */
+  isGroupLocalY?: boolean;
 }
 
 /**
@@ -834,9 +867,15 @@ export class PlaceFurnitureCommand implements ICommand {
     }
 
     if (typeof this.engine.buildingManager.attachFurniture === 'function') {
-      const mesh = this.engine.buildingManager.attachFurniture(this.buildingId, this.furniture);
+      const mesh = this.engine.buildingManager.attachFurniture(this.buildingId, this.furniture, {
+        animateDrop: true,
+      });
       if (!mesh) return;
       const bldGrp = this.engine.buildingManager.getBuildingGroup?.(this.buildingId);
+      if (bldGrp) {
+        bldGrp.visible = true;
+        bldGrp.matrixAutoUpdate = true;
+      }
       const dynGrp = bldGrp?.getObjectByName('DynamicFurnitureGroup');
       if (bldGrp && dynGrp && dynGrp.parent !== bldGrp) {
         bldGrp.add(dynGrp);
@@ -844,13 +883,53 @@ export class PlaceFurnitureCommand implements ICommand {
       if (dynGrp) {
         dynGrp.visible = true;
         dynGrp.frustumCulled = false;
+        dynGrp.matrixAutoUpdate = true;
       }
       mesh.visible = true;
       mesh.frustumCulled = false;
+      mesh.matrixAutoUpdate = true;
+      if (mesh.scale.x <= 0.001 || mesh.scale.y <= 0.001 || mesh.scale.z <= 0.001) {
+        mesh.scale.set(1, 1, 1);
+      }
       mesh.traverse((child) => {
         child.visible = true;
         child.frustumCulled = false;
+        child.matrixAutoUpdate = true;
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mat) => {
+              if (!mat) return;
+              mat.transparent = false;
+              mat.opacity = 1.0;
+              mat.depthWrite = true;
+              mat.needsUpdate = true;
+            });
+          } else if (m.material) {
+            m.material.transparent = false;
+            m.material.opacity = 1.0;
+            m.material.depthWrite = true;
+            m.material.needsUpdate = true;
+          }
+        }
       });
+      if (!constructionAnimator.isAnimating(mesh)) {
+        const plinthH = bld.plinthHeight ?? 0.35;
+        const flH = bld.floorHeight || 3.2;
+        const floorOffsetY = Math.max(0, (this.furniture.floorIndex || 1) - 1) * flH;
+        const localY = this.furniture.isGroupLocalY
+          ? this.furniture.position[1]
+          : plinthH + floorOffsetY + this.furniture.position[1] + 0.01;
+        const targetLocalPos = new THREE.Vector3(
+          this.furniture.position[0],
+          localY,
+          this.furniture.position[2]
+        );
+        constructionAnimator.animateFurnitureDrop(mesh, targetLocalPos, { duration: 0.35 });
+      }
+      mesh.updateMatrix();
+      dynGrp?.updateMatrix();
+      bldGrp?.updateMatrix();
       bldGrp?.updateMatrixWorld(true);
     }
 
@@ -1094,23 +1173,78 @@ export class MoveFurnitureCommand implements ICommand {
     const dz = this.nextFurniture.position[2] - this.prevFurniture.position[2];
 
     const bld = engine.buildingManager.buildings.get(buildingId);
+    const plinthH = bld?.plinthHeight ?? 0.35;
+    const toVisualY = (f: PlacedFurnitureData) =>
+      f.isGroupLocalY ? f.position[1] : f.position[1] + plinthH + 0.01;
+    const visualDy = toVisualY(this.nextFurniture) - toVisualY(this.prevFurniture);
+
     const placed = bld?.userData?.placedFurniture || [];
     this.childMoves = placed
       .filter((f: PlacedFurnitureData) => f.parentId === prevFurniture.id)
       .map((child: PlacedFurnitureData) => {
+        const keepLegacy = !child.isGroupLocalY && !this.nextFurniture.isGroupLocalY;
         const nextChild: PlacedFurnitureData = {
           ...child,
           position: [
             child.position[0] + dx,
-            child.position[1] + dy,
+            keepLegacy ? child.position[1] + dy : toVisualY(child) + visualDy,
             child.position[2] + dz
-          ] as [number, number, number]
+          ] as [number, number, number],
+          ...(keepLegacy ? {} : { isGroupLocalY: true })
         };
         return {
           prev: { ...child, position: [...child.position] as [number, number, number] },
           next: nextChild
         };
       });
+  }
+
+  private ensureAttachedVisibility(mesh: THREE.Group | THREE.Object3D | null | undefined): void {
+    const bldGrp = this.engine.buildingManager.getBuildingGroup?.(this.buildingId);
+    if (bldGrp) {
+      bldGrp.visible = true;
+      bldGrp.matrixAutoUpdate = true;
+    }
+    const dynGrp = bldGrp?.getObjectByName('DynamicFurnitureGroup');
+    if (bldGrp && dynGrp && dynGrp.parent !== bldGrp) {
+      bldGrp.add(dynGrp);
+    }
+    if (dynGrp) {
+      dynGrp.visible = true;
+      dynGrp.frustumCulled = false;
+      dynGrp.matrixAutoUpdate = true;
+    }
+    if (mesh) {
+      mesh.visible = true;
+      mesh.frustumCulled = false;
+      mesh.matrixAutoUpdate = true;
+      mesh.traverse((child) => {
+        child.visible = true;
+        child.frustumCulled = false;
+        child.matrixAutoUpdate = true;
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mat) => {
+              if (!mat) return;
+              mat.transparent = false;
+              mat.opacity = 1.0;
+              mat.depthWrite = true;
+              mat.needsUpdate = true;
+            });
+          } else if (m.material) {
+            m.material.transparent = false;
+            m.material.opacity = 1.0;
+            m.material.depthWrite = true;
+            m.material.needsUpdate = true;
+          }
+        }
+      });
+      mesh.updateMatrix();
+    }
+    dynGrp?.updateMatrix();
+    bldGrp?.updateMatrix();
+    bldGrp?.updateMatrixWorld(true);
   }
 
   public execute(): void {
@@ -1136,7 +1270,8 @@ export class MoveFurnitureCommand implements ICommand {
     }
 
     if (typeof this.engine.buildingManager.attachFurniture === 'function') {
-      this.engine.buildingManager.attachFurniture(this.buildingId, this.nextFurniture);
+      const m = this.engine.buildingManager.attachFurniture(this.buildingId, this.nextFurniture);
+      this.ensureAttachedVisibility(m);
     }
 
     // Cascade move all children
@@ -1149,7 +1284,8 @@ export class MoveFurnitureCommand implements ICommand {
         };
       }
       if (typeof this.engine.buildingManager.attachFurniture === 'function') {
-        this.engine.buildingManager.attachFurniture(this.buildingId, cm.next);
+        const cmMesh = this.engine.buildingManager.attachFurniture(this.buildingId, cm.next);
+        this.ensureAttachedVisibility(cmMesh);
       }
     }
 
@@ -1188,7 +1324,8 @@ export class MoveFurnitureCommand implements ICommand {
     }
 
     if (typeof this.engine.buildingManager.attachFurniture === 'function') {
-      this.engine.buildingManager.attachFurniture(this.buildingId, this.prevFurniture);
+      const m = this.engine.buildingManager.attachFurniture(this.buildingId, this.prevFurniture);
+      this.ensureAttachedVisibility(m);
     }
 
     // Restore all children to previous position
@@ -1201,7 +1338,8 @@ export class MoveFurnitureCommand implements ICommand {
         };
       }
       if (typeof this.engine.buildingManager.attachFurniture === 'function') {
-        this.engine.buildingManager.attachFurniture(this.buildingId, cm.prev);
+        const cmMesh = this.engine.buildingManager.attachFurniture(this.buildingId, cm.prev);
+        this.ensureAttachedVisibility(cmMesh);
       }
     }
 

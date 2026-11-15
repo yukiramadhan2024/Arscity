@@ -6,7 +6,7 @@ import { TerraformBrushMode } from '../../tools/TerraformTool';
 import { SPRING_SHEET } from '../motion/appleSprings';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 
-export const TerraformSubToolbar: React.FC = () => {
+export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref) => {
   const engine = useUIStore((s) => s.engine);
   const activeTool = useUIStore((s) => s.activeTool);
   const setActiveTool = useUIStore((s) => s.setActiveTool);
@@ -53,45 +53,41 @@ export const TerraformSubToolbar: React.FC = () => {
     label: string;
     sublabel: string;
     icon: React.ElementType;
-    activeColor: string;
-    activeBg: string;
+    selectedBg: string;
   }> = [
     {
       id: 'river',
       label: 'Buat Sungai',
       sublabel: 'Gali Alur Berair',
       icon: Waves,
-      activeColor: '#0284C7',
-      activeBg: 'rgba(14, 165, 233, 0.16)'
+      selectedBg: '#E0F2FE'
     },
     {
       id: 'raise',
       label: 'Naikkan Bukit',
       sublabel: 'Bentuk Puncak',
       icon: ArrowUp,
-      activeColor: '#16A34A',
-      activeBg: 'rgba(34, 197, 94, 0.16)'
+      selectedBg: '#DCFCE7'
     },
     {
       id: 'lower',
       label: 'Turunkan Lembah',
       sublabel: 'Bentuk Cekungan',
       icon: ArrowDown,
-      activeColor: '#0284C7',
-      activeBg: 'rgba(2, 132, 199, 0.16)'
+      selectedBg: '#DBEAFE'
     },
     {
       id: 'flatten',
       label: 'Ratakan Tanah',
       sublabel: 'Elevasi Nol',
       icon: Minus,
-      activeColor: '#D97706',
-      activeBg: 'rgba(245, 158, 11, 0.16)'
+      selectedBg: '#FEF3C7'
     }
   ];
 
   return (
     <motion.div
+      ref={ref}
       initial={{ opacity: 0, scale: 0.94, y: 16 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.94, y: 16 }}
@@ -114,7 +110,7 @@ export const TerraformSubToolbar: React.FC = () => {
           alignItems: 'center',
           justifyContent: 'space-between',
           paddingBottom: '6px',
-          borderBottom: '1px solid rgba(15, 23, 42, 0.06)'
+          borderBottom: '1px solid var(--separator)'
         }}
       >
         <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -123,21 +119,21 @@ export const TerraformSubToolbar: React.FC = () => {
               width: '28px',
               height: '28px',
               borderRadius: '8px',
-              background: 'rgba(14, 165, 233, 0.14)',
-              border: '1px solid rgba(14, 165, 233, 0.28)',
+              background: 'var(--info-subtle)',
+              border: '1px solid var(--border)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#0284C7'
+              color: 'var(--info-ink)'
             }}
           >
             <Waves size={16} />
           </div>
           <div>
-            <div style={{ fontSize: '12px', fontWeight: 700, color: '#0F172A', letterSpacing: '-0.01em' }}>
+            <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--label)', letterSpacing: '-0.01em' }}>
               Terraform & Pembuatan Sungai
             </div>
-            <div style={{ fontSize: '10px', color: '#64748B' }}>
+            <div style={{ fontSize: '10px', color: 'var(--label-secondary)' }}>
               Tarik kuas di atas tanah untuk menggali sungai atau mengubah kontur
             </div>
           </div>
@@ -157,7 +153,7 @@ export const TerraformSubToolbar: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
-            color: 'var(--label-tertiary)',
+            color: 'var(--label-secondary)',
             cursor: 'pointer'
           }}
           title="Tutup Panel Terraform"
@@ -183,26 +179,26 @@ export const TerraformSubToolbar: React.FC = () => {
                 gap: '3px',
                 padding: '8px 4px',
                 borderRadius: '12px',
-                border: isSelected ? `1.5px solid ${m.activeColor}` : '1px solid rgba(15, 23, 42, 0.08)',
-                background: isSelected ? m.activeBg : 'rgba(255, 255, 255, 0.85)',
-                boxShadow: isSelected ? '0 2px 8px rgba(15, 23, 42, 0.08)' : 'none',
+                border: isSelected ? '1.5px solid #072D59' : '1px solid var(--border)',
+                background: isSelected ? m.selectedBg : 'var(--surface-raised)',
+                boxShadow: isSelected ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
                 cursor: 'pointer',
                 textAlign: 'center',
                 transition: 'all 0.15s ease'
               }}
             >
-              <Icon size={16} style={{ color: isSelected ? m.activeColor : '#475569' }} />
+              <Icon size={16} style={{ color: isSelected ? '#072D59' : 'var(--label-secondary)' }} />
               <span
                 style={{
                   fontSize: '11px',
-                  fontWeight: isSelected ? 700 : 600,
-                  color: isSelected ? m.activeColor : '#0F172A',
+                  fontWeight: isSelected ? 800 : 600,
+                  color: isSelected ? '#072D59' : 'var(--label)',
                   whiteSpace: 'nowrap'
                 }}
               >
                 {m.label}
               </span>
-              <span style={{ fontSize: '9px', color: isSelected ? m.activeColor : '#64748B' }}>
+              <span style={{ fontSize: '9px', color: isSelected ? '#133F6E' : 'var(--label-secondary)' }}>
                 {m.sublabel}
               </span>
             </button>
@@ -216,10 +212,10 @@ export const TerraformSubToolbar: React.FC = () => {
           display: 'grid',
           gridTemplateColumns: 'repeat(2, 1fr)',
           gap: '10px',
-          background: 'rgba(255, 255, 255, 0.70)',
+          background: 'var(--surface-raised)',
           padding: '8px 10px',
           borderRadius: '12px',
-          border: '1px solid rgba(15, 23, 42, 0.06)'
+          border: '1px solid var(--border)'
         }}
       >
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
@@ -229,12 +225,12 @@ export const TerraformSubToolbar: React.FC = () => {
               alignItems: 'center',
               justifyContent: 'space-between',
               fontSize: '10px',
-              color: '#475569',
+              color: 'var(--label-secondary)',
               fontFamily: 'monospace'
             }}
           >
             <span>Radius Kuas</span>
-            <span style={{ color: '#0284C7', fontWeight: 700 }}>{brushRadius}m</span>
+            <span style={{ color: 'var(--info-ink)', fontWeight: 700 }}>{brushRadius}m</span>
           </div>
           <input
             type="range"
@@ -243,7 +239,7 @@ export const TerraformSubToolbar: React.FC = () => {
             step={2}
             value={brushRadius}
             onChange={(e) => handleRadiusChange(Number(e.target.value))}
-            style={{ width: '100%', accentColor: '#0284C7', height: '4px', cursor: 'pointer' }}
+            style={{ width: '100%', accentColor: 'var(--accent)', height: '4px', cursor: 'pointer' }}
           />
         </div>
 
@@ -254,12 +250,12 @@ export const TerraformSubToolbar: React.FC = () => {
               alignItems: 'center',
               justifyContent: 'space-between',
               fontSize: '10px',
-              color: '#475569',
+              color: 'var(--label-secondary)',
               fontFamily: 'monospace'
             }}
           >
             <span>Kecepatan Pahat</span>
-            <span style={{ color: '#0284C7', fontWeight: 700 }}>{brushStrength.toFixed(1)}x</span>
+            <span style={{ color: 'var(--info-ink)', fontWeight: 700 }}>{brushStrength.toFixed(1)}x</span>
           </div>
           <input
             type="range"
@@ -268,7 +264,7 @@ export const TerraformSubToolbar: React.FC = () => {
             step={0.2}
             value={brushStrength}
             onChange={(e) => handleStrengthChange(Number(e.target.value))}
-            style={{ width: '100%', accentColor: '#0284C7', height: '4px', cursor: 'pointer' }}
+            style={{ width: '100%', accentColor: 'var(--accent)', height: '4px', cursor: 'pointer' }}
           />
         </div>
       </div>
@@ -280,18 +276,18 @@ export const TerraformSubToolbar: React.FC = () => {
           alignItems: 'center',
           justifyContent: 'space-between',
           paddingTop: '6px',
-          borderTop: '1px solid rgba(15, 23, 42, 0.06)',
+          borderTop: '1px solid var(--separator)',
           fontSize: '11px'
         }}
       >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: '#334155' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px', color: 'var(--label)' }}>
           <span
             style={{
               width: '8px',
               height: '8px',
               borderRadius: '50%',
-              backgroundColor: contourActive ? '#16A34A' : '#94A3B8',
-              boxShadow: contourActive ? '0 0 6px rgba(22, 163, 74, 0.6)' : 'none'
+              backgroundColor: contourActive ? 'var(--good)' : 'var(--label-muted)',
+              boxShadow: 'none'
             }}
           />
           <span style={{ fontWeight: 600 }}>Garis Kontur Topografi</span>
@@ -305,10 +301,10 @@ export const TerraformSubToolbar: React.FC = () => {
             padding: '3px 10px',
             borderRadius: '9999px',
             fontSize: '11px',
-            fontWeight: 600,
-            border: contourActive ? '1px solid rgba(22, 163, 74, 0.4)' : '1px solid rgba(15, 23, 42, 0.1)',
+            fontWeight: 700,
+            border: contourActive ? '1px solid var(--good-border)' : '1px solid var(--border)',
             background: contourActive ? 'var(--good-subtle)' : 'var(--fill-control)',
-            color: contourActive ? 'var(--good)' : 'var(--label-tertiary)',
+            color: contourActive ? 'var(--good-ink)' : 'var(--label-secondary)',
             cursor: 'pointer',
             transition: 'all 0.15s ease'
           }}
@@ -319,4 +315,5 @@ export const TerraformSubToolbar: React.FC = () => {
       </div>
     </motion.div>
   );
-};
+});
+TerraformSubToolbar.displayName = 'TerraformSubToolbar';

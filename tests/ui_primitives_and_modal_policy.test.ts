@@ -53,18 +53,18 @@ describe('UI/UX Architecture: Single Modal Exclusivity & Theme Token System', ()
     expect(state.showStyles).toBe(true);
     expect(state.showGlossary).toBe(false);
 
-    // Opening quiz via legacy setter closes styles
-    store.setShowQuiz(true);
+    // Opening settings via legacy setter closes styles
+    store.setShowSettings(true);
     state = useUIStore.getState();
-    expect(state.activeModal).toBe('quiz');
-    expect(state.showQuiz).toBe(true);
+    expect(state.activeModal).toBe('settings');
+    expect(state.showSettings).toBe(true);
     expect(state.showStyles).toBe(false);
 
     // Closing via legacy setter
-    store.setShowQuiz(false);
+    store.setShowSettings(false);
     state = useUIStore.getState();
     expect(state.activeModal).toBeNull();
-    expect(state.showQuiz).toBe(false);
+    expect(state.showSettings).toBe(false);
   });
 
   it('handles theme switcher states and resolved values correctly', () => {

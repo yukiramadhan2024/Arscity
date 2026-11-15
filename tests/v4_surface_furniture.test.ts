@@ -256,6 +256,7 @@ describe('Tahap 4 (T4.1 - T4.4): Perabot Berpermukaan dan Magnet Kursi', () => {
 
       controller = new FirstPersonController(camera, mockDomElement, mockBuildingManager);
       controller.isActive = true;
+      controller.setHandsFreeMode(false);
       controller.insideBuildingId = 'bld_1';
       controller.activeDockTab = 'furniture';
     });
@@ -511,6 +512,7 @@ describe('Tahap 4 (T4.1 - T4.4): Perabot Berpermukaan dan Magnet Kursi', () => {
 
       const controller = new FirstPersonController(camera, mockDomElement as any, bldMgr as any);
       controller.isActive = true;
+      controller.setHandsFreeMode(false);
       controller.insideBuildingId = 'bld_t44_test';
       controller.activeDockTab = 'furniture';
       controller.selectedFurnitureId = 'chair_dining'; // isChair: true
@@ -564,6 +566,7 @@ describe('Tahap 4 (T4.1 - T4.4): Perabot Berpermukaan dan Magnet Kursi', () => {
 
       const controller = new FirstPersonController(camera, mockDomElement as any, bldMgr as any);
       controller.isActive = true;
+      controller.setHandsFreeMode(false);
       controller.insideBuildingId = 'bld_t44_test';
       controller.activeDockTab = 'furniture';
       controller.selectedFurnitureId = 'chair_dining';

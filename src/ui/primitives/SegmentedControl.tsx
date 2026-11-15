@@ -68,8 +68,8 @@ export function SegmentedControl<T extends string>({
               border: 'none',
               backgroundColor: 'transparent',
               fontSize: isSm ? '11px' : '12px',
-              fontWeight: 600,
-              color: isSelected ? '#FFFFFF' : 'var(--label)',
+              fontWeight: isSelected ? 700 : 600,
+              color: isSelected ? 'var(--on-accent, #072D59)' : 'var(--label)',
               cursor: 'pointer',
               zIndex: 1,
               outline: 'none',
@@ -86,7 +86,8 @@ export function SegmentedControl<T extends string>({
                   inset: 0,
                   borderRadius: 'var(--radius-capsule, 9999px)',
                   backgroundColor: 'var(--accent, #FD6E8E)',
-                  boxShadow: '0 2px 4px rgba(7, 45, 89, 0.12)',
+                  border: '1px solid #072D59',
+                  boxShadow: 'var(--shadow-accent)',
                   zIndex: -1,
                 }}
               />
@@ -95,7 +96,7 @@ export function SegmentedControl<T extends string>({
               <Icon
                 icon={option.icon}
                 size={isSm ? 'xs' : 'sm'}
-                style={{ color: isSelected ? '#FFFFFF' : 'inherit' }}
+                style={{ color: isSelected ? 'var(--on-accent, #072D59)' : 'inherit' }}
               />
             )}
             <span>{option.label}</span>
@@ -104,8 +105,8 @@ export function SegmentedControl<T extends string>({
                 style={{
                   padding: '1px 5px',
                   borderRadius: '9999px',
-                  backgroundColor: isSelected ? 'var(--accent)' : 'var(--fill-control-active)',
-                  color: isSelected ? '#FFFFFF' : 'var(--label-secondary)',
+                  backgroundColor: isSelected ? 'rgba(7, 45, 89, 0.14)' : 'var(--fill-control-active)',
+                  color: isSelected ? 'var(--on-accent, #072D59)' : 'var(--label-secondary)',
                   fontSize: '10px',
                   fontWeight: 600,
                   fontFamily: 'var(--font-mono)',

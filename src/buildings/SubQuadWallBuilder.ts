@@ -1,7 +1,12 @@
 import * as THREE from 'three';
+import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { WallOpening } from './CustomBuildingModel';
 
 export class SubQuadWallBuilder {
+  public static applyWorldScaleUVs(geometry: THREE.BufferGeometry, metersPerRepeat: number = 3.0): void {
+    MaterialLibrary.applyWorldScaleUVs(geometry, metersPerRepeat);
+  }
+
   public static buildWallSegment(
     start: THREE.Vector2,
     end: THREE.Vector2,
@@ -19,9 +24,6 @@ export class SubQuadWallBuilder {
     const length = dir.length();
     if (length < 0.1) return group;
 
-    const u = dir.clone().normalize(); // along wall
-    const n = new THREE.Vector2(-u.y, u.x); // perpendicular to wall
-
     // If no openings, generate single solid wall box
     if (!openings || openings.length === 0) {
       const mid = new THREE.Vector2().addVectors(start, end).multiplyScalar(0.5);
@@ -29,6 +31,7 @@ export class SubQuadWallBuilder {
 
       const geom = new THREE.BoxGeometry(length, height, thickness);
       geom.translate(0, baseY + height * 0.5, 0);
+      MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
 
       const mesh = new THREE.Mesh(geom, wallMaterial);
       mesh.position.set(mid.x, 0, mid.y);
@@ -66,6 +69,7 @@ export class SubQuadWallBuilder {
         const spanW = op.x0 - prevX;
         const geom = new THREE.BoxGeometry(spanW, height, thickness);
         geom.translate(prevX + spanW * 0.5, baseY + height * 0.5, 0);
+        MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
         const mesh = new THREE.Mesh(geom, wallMaterial);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
@@ -79,6 +83,7 @@ export class SubQuadWallBuilder {
         const sillH = op.y0;
         const geom = new THREE.BoxGeometry(opW, sillH, thickness);
         geom.translate(op.x0 + opW * 0.5, baseY + sillH * 0.5, 0);
+        MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
         const mesh = new THREE.Mesh(geom, wallMaterial);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
@@ -90,6 +95,7 @@ export class SubQuadWallBuilder {
         const lintelH = height - op.y1;
         const geom = new THREE.BoxGeometry(opW, lintelH, thickness);
         geom.translate(op.x0 + opW * 0.5, baseY + op.y1 + lintelH * 0.5, 0);
+        MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
         const mesh = new THREE.Mesh(geom, wallMaterial);
         mesh.castShadow = true;
         mesh.receiveShadow = true;
@@ -100,37 +106,41 @@ export class SubQuadWallBuilder {
       const opH = op.y1 - op.y0;
       const frameCasingThickness = 0.05;
       const facadeOffsetZ = thickness * 0.5 + 0.12;
-      const frameDepth = 0.08;
+      const frameDepth = 0.10;
       const sillProjection = 0.08;
 
       if (op.type.startsWith('window')) {
         // Window Head Frame (>= 0.06m proud of wall outer plane)
         const headGeom = new THREE.BoxGeometry(opW, frameCasingThickness, frameDepth);
         headGeom.translate(op.x0 + opW * 0.5, baseY + op.y1 - frameCasingThickness * 0.5, facadeOffsetZ);
+        MaterialLibrary.applyWorldScaleUVs(headGeom, 3.0);
         const headMesh = new THREE.Mesh(headGeom, frameMaterial);
-        headMesh.castShadow = true;
+        headMesh.castShadow = false;
         wallSubGroup.add(headMesh);
 
         // Window Left Jamb Frame
         const jambLeftGeom = new THREE.BoxGeometry(frameCasingThickness, opH - frameCasingThickness, frameDepth);
         jambLeftGeom.translate(op.x0 + frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, facadeOffsetZ);
+        MaterialLibrary.applyWorldScaleUVs(jambLeftGeom, 3.0);
         const jambLeftMesh = new THREE.Mesh(jambLeftGeom, frameMaterial);
-        jambLeftMesh.castShadow = true;
+        jambLeftMesh.castShadow = false;
         wallSubGroup.add(jambLeftMesh);
 
         // Window Right Jamb Frame
         const jambRightGeom = new THREE.BoxGeometry(frameCasingThickness, opH - frameCasingThickness, frameDepth);
         jambRightGeom.translate(op.x1 - frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, facadeOffsetZ);
+        MaterialLibrary.applyWorldScaleUVs(jambRightGeom, 3.0);
         const jambRightMesh = new THREE.Mesh(jambRightGeom, frameMaterial);
-        jambRightMesh.castShadow = true;
+        jambRightMesh.castShadow = false;
         wallSubGroup.add(jambRightMesh);
 
-        // 3D Projecting Stone/Concrete Sill
+        // 3D Projecting Stone/Concrete Sill (0.08m protrusion)
         const sillDepth = frameDepth + sillProjection;
         const sillGeom = new THREE.BoxGeometry(opW + 0.12, frameCasingThickness + 0.02, sillDepth);
-        sillGeom.translate(op.x0 + opW * 0.5, baseY + op.y0 + (frameCasingThickness + 0.02) * 0.5, facadeOffsetZ + sillProjection * 0.3);
+        sillGeom.translate(op.x0 + opW * 0.5, baseY + op.y0 + (frameCasingThickness + 0.02) * 0.5, facadeOffsetZ + sillProjection * 0.5);
+        MaterialLibrary.applyWorldScaleUVs(sillGeom, 3.0);
         const sillMesh = new THREE.Mesh(sillGeom, frameMaterial);
-        sillMesh.castShadow = true;
+        sillMesh.castShadow = false;
         wallSubGroup.add(sillMesh);
 
         // 3D Glass Pane (>= 0.06m offset from outer wall face)
@@ -144,22 +154,25 @@ export class SubQuadWallBuilder {
         // Door Head Casing
         const headGeom = new THREE.BoxGeometry(opW + frameCasingThickness * 2, frameCasingThickness, thickness + 0.04);
         headGeom.translate(op.x0 + opW * 0.5, baseY + op.y1 - frameCasingThickness * 0.5, 0);
+        MaterialLibrary.applyWorldScaleUVs(headGeom, 3.0);
         const headMesh = new THREE.Mesh(headGeom, frameMaterial);
-        headMesh.castShadow = true;
+        headMesh.castShadow = false;
         wallSubGroup.add(headMesh);
 
         // Left Jamb Casing
         const jambLeftGeom = new THREE.BoxGeometry(frameCasingThickness, opH, thickness + 0.04);
         jambLeftGeom.translate(op.x0 + frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, 0);
+        MaterialLibrary.applyWorldScaleUVs(jambLeftGeom, 3.0);
         const jambLeftMesh = new THREE.Mesh(jambLeftGeom, frameMaterial);
-        jambLeftMesh.castShadow = true;
+        jambLeftMesh.castShadow = false;
         wallSubGroup.add(jambLeftMesh);
 
         // Right Jamb Casing
         const jambRightGeom = new THREE.BoxGeometry(frameCasingThickness, opH, thickness + 0.04);
         jambRightGeom.translate(op.x1 - frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, 0);
+        MaterialLibrary.applyWorldScaleUVs(jambRightGeom, 3.0);
         const jambRightMesh = new THREE.Mesh(jambRightGeom, frameMaterial);
-        jambRightMesh.castShadow = true;
+        jambRightMesh.castShadow = false;
         wallSubGroup.add(jambRightMesh);
       }
 
@@ -173,16 +186,18 @@ export class SubQuadWallBuilder {
         // Left open glass/frame leaf (resting perpendicular along door jamb)
         const leftDoorGeom = new THREE.BoxGeometry(leafThick, leafH, leafW);
         leftDoorGeom.translate(op.x0 + frameCasingThickness + leafThick * 0.5, baseY + op.y0 + leafH * 0.5, leafW * 0.5);
+        MaterialLibrary.applyWorldScaleUVs(leftDoorGeom, 3.0);
         const leftDoorMesh = new THREE.Mesh(leftDoorGeom, frameMaterial);
-        leftDoorMesh.castShadow = true;
+        leftDoorMesh.castShadow = false;
         leftDoorMesh.userData = { isDoor: true, isWalkThroughPortal: true };
         wallSubGroup.add(leftDoorMesh);
 
         // Right open glass/frame leaf (resting perpendicular along door jamb)
         const rightDoorGeom = new THREE.BoxGeometry(leafThick, leafH, leafW);
         rightDoorGeom.translate(op.x1 - frameCasingThickness - leafThick * 0.5, baseY + op.y0 + leafH * 0.5, leafW * 0.5);
+        MaterialLibrary.applyWorldScaleUVs(rightDoorGeom, 3.0);
         const rightDoorMesh = new THREE.Mesh(rightDoorGeom, frameMaterial);
-        rightDoorMesh.castShadow = true;
+        rightDoorMesh.castShadow = false;
         rightDoorMesh.userData = { isDoor: true, isWalkThroughPortal: true };
         wallSubGroup.add(rightDoorMesh);
       }
@@ -195,6 +210,7 @@ export class SubQuadWallBuilder {
       const spanW = length - prevX;
       const geom = new THREE.BoxGeometry(spanW, height, thickness);
       geom.translate(prevX + spanW * 0.5, baseY + height * 0.5, 0);
+      MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
       const mesh = new THREE.Mesh(geom, wallMaterial);
       mesh.castShadow = true;
       mesh.receiveShadow = true;

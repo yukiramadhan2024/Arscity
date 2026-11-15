@@ -26,6 +26,8 @@ export interface BuildingSubPartDimensions {
   partWidth: number;
   partDepth: number;
   partFloors: number;
+  offsetX?: number;
+  offsetZ?: number;
 }
 
 export interface PrefabPreset {
@@ -172,4 +174,7 @@ export interface BuildingInstance {
   exposeSteelFrame?: boolean;
   hasCarportAndTopBalcony?: boolean;
   hasVerticalSecondarySkin?: boolean;
+
+  // Bagian A FIX 2: Dynamic foundation plinth skirt for sloped terrain
+  foundationSkirtDepth?: number;
 }

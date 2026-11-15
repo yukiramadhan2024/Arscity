@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useMemo } from 'react';
 import * as THREE from 'three';
 import { motion } from 'framer-motion';
 import { SPRING_SHEET } from '../motion/appleSprings';
@@ -10,6 +10,7 @@ import { BuildingCatalogRegistry } from '../../buildings/BuildingCatalogRegistry
 import { ZONE_RULES, ZoneType, BUILDING_CODE_DISCLAIMER } from '../../zones/ZoneTypes';
 import { getWhyPrincipleForContext, WhyPrinciple } from '../../education/WhyPrinciples';
 import { CustomSelect, SelectOption } from './CustomSelect';
+import { analyzeStreetCorridor, StreetCorridorSegmentInput, StreetCorridorAnalysisResult } from '../../aesthetics';
 import {
   RemoveBuildingCommand,
   RemoveRoadCommand,
@@ -123,6 +124,81 @@ export const InspectorPanel: React.FC = () => {
   const selectedBuilding = engine?.buildingManager?.getSelectedBuilding();
   const selectedLot = engine?.lotManager?.getSelectedLot();
   const hasSelection = Boolean(selectedEdgeId || selectedBuilding || selectedLot);
+
+  const selectedRoadEdge = selectedEdgeId && engine?.roadManager?.graph?.edges
+    ? engine.roadManager.graph.edges.get(selectedEdgeId)
+    : undefined;
+
+  // Analisis Estetika Koridor Jalan M4 (wajib ditempatkan sebelum early return sesuai Rules of Hooks)
+  const corridorAnalysis: StreetCorridorAnalysisResult | null = useMemo(() => {
+    if (!engine || !selectedRoadEdge) return null;
+    const roadProfile = { ...ROAD_PROFILES[selectedRoadEdge.type], ...selectedRoadEdge.customProfile };
+    const roadWidth = roadProfile.width || 8.0;
+    const hasTrees = Boolean(selectedRoadEdge.customProfile?.hasTrees ?? roadProfile.hasTrees);
+
+    // Hitung gedung-gedung yang berada di sepanjang ruas jalan ini
+    const buildings = Array.from(engine.buildingManager.buildings.values());
+    const startNode = engine.roadManager.graph.nodes.get(selectedRoadEdge.startNodeId);
+    const endNode = engine.roadManager.graph.nodes.get(selectedRoadEdge.endNodeId);
+
+    const nearbyBuildingHeights: number[] = [];
+    const setbackDistances: number[] = [];
+    let identicalCount = 0;
+    let prevPreset: string | null = null;
+    let allIdentical = true;
+
+    if (startNode && endNode) {
+      const p1 = startNode.position;
+      const p2 = endNode.position;
+      const segLengthSq = (p2.x - p1.x) ** 2 + (p2.z - p1.z) ** 2;
+
+      for (const bld of buildings) {
+        let t = 0;
+        if (segLengthSq > 0.001) {
+          t = Math.max(0, Math.min(1, ((bld.position.x - p1.x) * (p2.x - p1.x) + (bld.position.z - p1.z) * (p2.z - p1.z)) / segLengthSq));
+        }
+        const projX = p1.x + t * (p2.x - p1.x);
+        const projZ = p1.z + t * (p2.z - p1.z);
+        const dist = Math.hypot(bld.position.x - projX, bld.position.z - projZ);
+
+        if (dist <= roadWidth * 0.5 + 24.0) {
+          nearbyBuildingHeights.push(bld.floorCount);
+          setbackDistances.push(Math.max(0, dist - roadWidth * 0.5));
+
+          if (prevPreset && (prevPreset !== bld.presetKey || bld.floorCount !== nearbyBuildingHeights[0])) {
+            allIdentical = false;
+          }
+          prevPreset = bld.presetKey;
+          identicalCount++;
+        }
+      }
+    }
+
+    const avgHeight = nearbyBuildingHeights.length > 0
+      ? (nearbyBuildingHeights.reduce((acc, h) => acc + h * 3.2, 0) / nearbyBuildingHeights.length)
+      : Math.max(4.0, roadWidth * 0.5);
+
+    const corridorInput: StreetCorridorSegmentInput = {
+      averageBuildingHeightMeters: avgHeight,
+      streetWidthMeters: roadWidth,
+      hasTrees,
+      buildingHeightsInRowFloors: nearbyBuildingHeights.length > 0 ? nearbyBuildingHeights : undefined,
+      areBuildingsIdenticalInRow: allIdentical && identicalCount >= 3,
+      identicalBuildingCount: allIdentical ? identicalCount : 0,
+      setbackDistancesMeters: setbackDistances.length > 0 ? setbackDistances : undefined,
+      buildingFrontageMeters: nearbyBuildingHeights.length * 10,
+      lotFrontageMeters: Math.max(selectedRoadEdge.length, nearbyBuildingHeights.length * 12)
+    };
+
+    return analyzeStreetCorridor(corridorInput);
+  }, [
+    selectedRoadEdge,
+    selectedRoadEdge?.type,
+    selectedRoadEdge?.customProfile?.hasTrees,
+    selectedRoadEdge?.length,
+    engine,
+    engine?.buildingManager?.buildings?.size
+  ]);
 
   // SimCity & Tahap 3: Only display when an object is selected on 3D canvas
   if (!hasSelection) {
@@ -1567,6 +1643,8 @@ export const InspectorPanel: React.FC = () => {
     engine.roadManager.selectEdge(null);
   };
 
+  if (!corridorAnalysis) return null;
+
   return (
     <motion.aside
       className="inspector-panel interactive arscity-glass-bar"
@@ -1657,6 +1735,101 @@ export const InspectorPanel: React.FC = () => {
               <span style={{ fontSize: '12px', color: 'var(--label-secondary)' }}>Tidak Ada</span>
             )}
           </div>
+        </div>
+
+        {/* Milestone M4: Estetika Koridor Jalan */}
+        <div className="inset-header">ESTETIKA KORIDOR JALAN</div>
+        <div className="inset-group">
+          {/* Rasio H/W & Status Spasial */}
+          <div className="inset-row">
+            <span style={{ fontSize: '13px', color: 'var(--label-secondary)' }}>Rasio H/W &amp; Enclosure</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span className="tabular-nums" style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                {corridorAnalysis.heightToWidthRatio.toFixed(2)}
+              </span>
+              <span
+                style={{
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  padding: '2px 6px',
+                  borderRadius: '4px',
+                  background: corridorAnalysis.spatialStatus === 'baik'
+                    ? 'rgba(16, 185, 129, 0.16)'
+                    : corridorAnalysis.spatialStatus === 'terlalu terbuka'
+                    ? 'rgba(245, 158, 11, 0.16)'
+                    : 'rgba(239, 68, 68, 0.16)',
+                  color: corridorAnalysis.spatialStatus === 'baik'
+                    ? 'var(--good)'
+                    : corridorAnalysis.spatialStatus === 'terlalu terbuka'
+                    ? 'var(--warn)'
+                    : 'var(--bad)',
+                  textTransform: 'uppercase'
+                }}
+              >
+                {corridorAnalysis.spatialStatus}
+              </span>
+            </div>
+          </div>
+
+          {/* Kontinuitas Dinding Fasad */}
+          <div className="inset-row">
+            <span style={{ fontSize: '13px', color: 'var(--label-secondary)' }}>Kontinuitas Fasad</span>
+            <span className="tabular-nums" style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
+              {corridorAnalysis.wallContinuityPercentage.toFixed(0)}%
+            </span>
+          </div>
+
+          {/* Variasi Ketinggian */}
+          <div className="inset-row">
+            <span style={{ fontSize: '13px', color: 'var(--label-secondary)' }}>Variasi Siluet Tinggi</span>
+            <span className="tabular-nums" style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
+              {corridorAnalysis.heightVariationScore}/100
+            </span>
+          </div>
+
+          {/* Konsistensi Sempadan */}
+          <div className="inset-row">
+            <span style={{ fontSize: '13px', color: 'var(--label-secondary)' }}>Konsistensi Sempadan</span>
+            <span className="tabular-nums" style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
+              {corridorAnalysis.setbackConsistencyScore}/100
+            </span>
+          </div>
+
+          {/* Total Skor Estetika Koridor */}
+          <div className="inset-row" style={{ background: 'var(--surface-raised, rgba(219, 242, 252, 0.35))' }}>
+            <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>Skor Estetika Koridor</span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span
+                className="tabular-nums"
+                style={{
+                  fontSize: '15px',
+                  fontWeight: 800,
+                  color: corridorAnalysis.overallStreetAestheticScore >= 80
+                    ? 'var(--good)'
+                    : corridorAnalysis.overallStreetAestheticScore >= 60
+                    ? 'var(--warn)'
+                    : 'var(--bad)'
+                }}
+              >
+                {corridorAnalysis.overallStreetAestheticScore}
+              </span>
+              <span style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>/100</span>
+            </div>
+          </div>
+
+          {/* Saran / Rekomendasi Koridor */}
+          {corridorAnalysis.recommendations && corridorAnalysis.recommendations.length > 0 && (
+            <div style={{ padding: '8px 12px', background: 'var(--surface, #FFFFFF)', borderTop: '1px solid var(--separator)' }}>
+              <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--label-secondary)', textTransform: 'uppercase', marginBottom: '4px' }}>
+                Saran Penataan Koridor
+              </div>
+              <ul style={{ margin: 0, paddingLeft: '16px', fontSize: '11px', color: 'var(--label)', lineHeight: 1.4 }}>
+                {corridorAnalysis.recommendations.map((rec, rIdx) => (
+                  <li key={rIdx}>{rec}</li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         {/* Why Principle Card */}

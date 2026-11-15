@@ -1,86 +1,77 @@
-Tim pengembang bertindak sebagai Principal Game Engine Architect (Unreal Engine / Three.js Specialist), World-Class Apple UI/UX Designer, dan Lead Systems Engineer untuk perombakan menyeluruh Arscity v4.0.0.
+Sebagai Principal Architectural Systems Engineer, Lead Three.js Terrain Specialist, dan UI/UX Designer untuk proyek Arscity, eksekusi penggabungan 2 paket pekerjaan besar secara berurutan sampai tuntas 100 persen untuk integrasi kode produksi pada repositori Arscity: Bagian A (perbaikan 3 bug kritis UI dan geometri perbukitan) dan Bagian B (pembangunan dan integrasi sistem Logika Estetika Bangunan Arscity E1 s/d E6).
 
 Working directory: c:\Projects\Arscity
-Integrity mode: [OPEN: Pembatasan apa saja yang berlaku bagi tim pengembang?]
+Integrity mode: development
 
 ## Requirements
 
-### R1. Penghapusan Fitur Misi, Skor, dan Kuis
-- Hapus tombol "Misi & Skor" dari bilah atas di `src/ui/components/TopHeader.tsx`.
-- Hapus seluruh bagian "BELAJAR" (berisi tombol "Misi Kota", "Glosarium SNI", dan "Kuis Arsitektur") dari `src/ui/components/SideUtilityDock.tsx` dan popover Kontrol Cepat.
-- Hapus tombol "Misi Kota" dari dalam menu pop-up Kontrol Cepat.
-- Lepaskan render komponen `MissionModal`, `QuizModal`, dan `CityScoreModal` dari pohon komponen utama di `src/app/App.tsx` dan `src/ui/state/useUIStore.ts` agar antarmuka fokus murni pada pembangunan kota dan desain arsitektur.
+### R1. Bagian A - Perbaikan 3 Bug Kritis UI dan Geometri Perbukitan
+- FIX 1 (Rombak Kartu Folder & Teks di WorldHubModal):
+  - File target: `src/ui/components/WorldHubModal.tsx`, `src/app/index.css`.
+  - Hapus seluruh efek glassmorphism (`backdrop-filter: blur`, background transparan, gambar marmer/gelombang abstrak) pada ke-3 kartu folder ("Peta Bawaan Nusantara", "Penyimpanan Kota Saya", "Berkas Proyek & CAD"). Ganti dengan Matte Pastel Folder solid: tab atas belakang Navy Blue (#072D59) atau Crimson Pink (#FD6E8E) solid; badan utama depan Seal Blue pastel solid (#DBF2FC atau #E6F5FC) dengan border 1.5px solid rgba(7, 45, 89, 0.18) dan border-radius 16px tanpa bayangan kaca kabur.
+  - Hapus elemen kotak persegi/membulat tombol tiga titik ("...") dan kotak tanda tambah ("+") di pojok kanan bawah ketiga kartu folder; seluruh permukaan kartu harus bersih dan dapat diklik langsung.
+  - Ubah warna teks "Terakhir disunting: ..." dan judul seksi "DAFTAR KOTA TERSIMPAN" menjadi Navy Blue (#072D59, font-weight: 700) agar terbaca jelas. Hapus bayangan hitam di sudut kapsul item Daftar Kota Tersimpan.
+- FIX 2 (Perbaiki Logika Perbukitan agar Tanah, Gedung, dan Jalan Tidak Tenggelam):
+  - File target: `src/world/Terrain.ts`, `src/buildings/BuildingManager.ts`, `src/tools/BuildingTool.ts`, `src/roads/RoadGeometryBuilder.ts`, `src/zones/LotManager.ts`, `src/core/engine/Engine.ts`.
+  - Pada `Terrain.ts`, pastikan elevasi dasar daratan utama kontur "Perbukitan" atau "Lembah Sungai" selalu di atas air (Y >= 0.30 meter); hanya alur palung sungai yang boleh bery-elevasi negatif (Y < 0.0 meter). Pada Mode 2D Denah (`Engine.ts`), sesuaikan `clippingPlane` agar tidak memotong mesh terrain perbukitan.
+  - Pada `BuildingManager.ts` dan `BuildingTool.ts` (termasuk ghost preview): hitung ketinggian tanah pada 4 sudut tapak dan titik tengah via `terrain.getHeightAt(x, z)`. Terapkan perataan tanah tapak (auto-leveling pad) ATAU tempatkan dasar lantai pada ketinggian maksimum sudut tapak (`maxCornerY`) lalu bangun skirt pondasi beton (`foundation plinth skirt`) turun menutup celah hingga `minCornerY - 0.5m`, sehingga tidak ada gedung yang amblas atau mengambang.
+  - Pada `RoadGeometryBuilder.ts` dan `LotManager.ts`, pastikan kurva jalan, trotoar, marka zebra cross, dan poligon kavling mengikuti elevasi tanah (`terrain.getHeightAt(x, z) + 0.06m`) secara kontinu.
+- FIX 3 (Perbaiki Posisi Snackbar agar Tidak Bertabrakan dengan Minimap/Toolbar):
+  - File target: `src/ui/components/Snackbar.tsx` (atau notifikasi Undo di `App.tsx`).
+  - Pindahkan posisi Snackbar ke bagian tengah atas tepat di bawah TopHeader: `position: fixed; top: 76px; left: 50%; transform: translateX(-50%); z-index: 1100;`.
+  - Gunakan permukaan Navy Blue solid (#072D59) berbingkai Seal Blue (#DBF2FC) dengan tombol "Urungkan" Crimson Pink (#FD6E8E) tanpa glow. Batasi hanya 1 snackbar aktif dalam satu waktu (menimpa pesan sebelumnya).
 
-### R2. Logo Vektor Baru dan Sistem Dua Font Modern
-- Buat komponen logo vektor baru di `src/ui/components/ArscityLogo.tsx` dengan desain geometri orisinal "The Infinite Isometric Monolith": perpaduan tiga bilah prisma isometrik yang saling mengunci membentuk siluet huruf A sekaligus gedung pencakar langit 3D di dalam heksagon halus bergradasi biru safir (#0066FF) ke sian elektrik (#00D4FF) dengan kilau cahaya di sudut atas.
-- Pasang `ArscityLogo` secara konsisten di `LoginPage.tsx` (layar sambutan), `WorldHubModal.tsx` (perpustakaan kota), `SideUtilityDock.tsx` (pojok kiri atas), dan Top Bar Studio CAD.
-- Kunci maksimal 2 font di `index.html` dan `src/app/index.css`: Plus Jakarta Sans (bobot 500, 600, 700, 800) untuk seluruh antarmuka dan judul, serta JetBrains Mono (bobot 500, 600) untuk angka telemetri, jam, dan ukuran meter. Pastikan tidak ada font ketiga di seluruh kode CSS maupun kanvas 2D.
-
-### R3. Perombakan UI/UX Gaya Apple VisionOS dan Perbaikan Pengaturan
-- Perbaiki bug teks putih di atas putih pada `SettingsModal.tsx`: ubah seluruh judul dan nama pengaturan menjadi hitam arang (#0F172A) dan subteks deskripsi menjadi abu-abu sedang (#475569).
-- Hapus pemilih tema "Gelap | Terang | Sistem" di `TopHeader.tsx`. Kunci identitas visual pada Apple Spatial Frosted Glass (`rgba(248, 250, 252, 0.88)`, `backdrop-filter: blur(32px) saturate(200%)`, bayangan lembut berlapis, tanpa garis pemisah kasar, teks hitam arang #0F172A).
-- Seragamkan tombol pilihan kualitas grafis (Rendah, Sedang, Tinggi, Ultra 144Hz) menggunakan Segmented Control bergaya iOS dengan pil aktif berbasis animasi pegas.
-- Buat `TopHeader` ramping dan mengambang: memuat Jam & Slider Matahari dengan titik magnetik, Pemilih Cuaca, Segmented Control Mode Pandang (2D Denah | 3D Orbit | Pejalan Kaki | Drone), Indikator Performa Real-Time (angka FPS aktual dalam kapsul hijau zamrud satu baris), dan tombol Pengaturan Cepat.
-- Berikan efek macOS Dock Magnification halus pada `BottomToolbar` dengan transisi pegas tactile yang dapat diinterupsi.
-- Sembunyikan label peringatan merah melayang di atas atap gedung pada pandangan normal; hanya tampilkan indikator kepatuhan KDB/GSB saat gedung dipilih atau saat alat Zona/Bangun aktif.
-
-### R4. Optimasi Engine 144 FPS dan Visual Standar Unreal Engine
-- Pastikan loop `requestAnimationFrame` di `src/core/engine/Engine.ts` berjalan murni mengikuti refresh rate monitor tanpa pembatas 60 FPS, hitung delta time secara presisi (`dt = Math.min(clock.getDelta(), 0.1)`), dan perbarui FPS counter di `TopHeader` dengan rata-rata bergerak yang akurat hingga 144+ FPS.
-- Set `renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5))` dan aktifkan `renderer.powerPreference = "high-performance"`.
-- Bekukan perhitungan matriks pada mesh gedung, jalan, dan pohon yang diam (`mesh.matrixAutoUpdate = false; mesh.updateMatrix()`).
-- Di `LightingSystem.ts`, aktifkan `THREE.ACESFilmicToneMapping` dengan exposure 1.05 dan `THREE.SRGBColorSpace`. Bangun generator Environment Map langit dan atmosfer prosedural menggunakan `THREE.PMREMGenerator` agar permukaan kaca, logam, air, dan marmer memantulkan gradasi langit/matahari.
-- Di `ProceduralTextureGen.ts`, buat normal map, roughness map, dan AO map detail untuk serat kayu jati, nat bata merah terakota, pori batu candi andesit, genteng tanah liat mengilap tipis, dan aspal berbutir.
-
-### R5. Vegetasi Rimbun Berdaun, Logika Sungai & Landscaping, serta Mode 2D/3D
-- Ganti model pohon bola hijau di `AestheticLandscapeBuilder.ts` & `ProceduralTextureGen.ts` dengan kanopi dedaunan berlapis (Multi-Layered Botanical Crown): tekstur daun tropis beresolusi tinggi dengan transparansi lekuk daun (`alphaTest: 0.45`), gradasi pucuk muda ke daun tua, batang meruncing dengan 3-5 cabang dahan menyangga 12-18 gugus kanopi daun dan crossed foliage clusters bergoyang halus via shader vertex. Tambahkan semak perdu berdaun, rumput taman, dan kelopak bunga gugur di bawah pohon Tabebuya.
-- Pada `Terrain.ts` & `src/tools/TerrainTool.ts`, implementasikan alat Sungai: penggalian palung sungai mulus hingga kedalaman Y = -2.0m dengan tebing melandai alami, tekstur lereng tebing batu kali dan pasir tepian, serta air mengalir jernih pada Y = -0.30m dengan animasi riak gelombang normal map, pantulan lingkungan, dan pembangunan jembatan beton berpagar otomatis saat dilewati jalan.
-- Pada `CameraController.ts` & `Engine.ts`, sediakan transisi Mode 2D Masterplan vs 3D: Mode 2D beralih ke proyeksi Ortografis 90 derajat top-down dengan clippingPlane horizontal Y = 2.4m (atau sembunyikan atap) untuk menampilkan denah dinding lantai dasar, bukaan pintu, dan interior bersih, serta menyederhanakan pohon menjadi simbol arsitektur transparan. Mode 3D memulihkan perspektif dan volume atap secara mulus.
-
-### R6. Furnitur Realistis, Logika First-Person Penuh, dan Universal Creation Studio
-- Di `FirstPersonFurnitureCatalog.ts`, ganti balok kasar dengan furnitur proporsional dan detail (silinder halus, bevel/rounded cushions, rangka kaki): Sofa L-Shape & 3 Dudukan (busa berlapis, sandaran miring 105 derajat, sandaran tangan membulat, bantal aksen, kaki ramping), Meja & Kursi (daun meja tipis, 4 kaki silinder meruncing, kursi sandaran lengkung, monitor tipis ber-stand aluminium), Tempat Tidur King (dipan jati, kasur tebal + duvet lipat, 4 bantal, headboard kain, lampu meja), Tanaman Indoor Monstera menjuntai & Lampu berdiri silinder bersinar hangat.
-- Di `FirstPersonController.ts`, `InteriorMeshBuilder.ts`, dan `InteriorInteractiveSystem.ts`: setiap pintu memiliki kusen 3D, panel kayu/kaca, dan handle di kedua sisi, berputar mulus pada engsel tepi saat didekati/tekan tombol E tanpa membuat pemain tersangkut.
-- Sediakan tangga fisik dengan anak tangga 3D, railing, dan stairwell void pada plafon lantai atas, dilengkapi tombol pintas Teleportasi Lantai Instan di HUD dan keyboard ([PageUp] / [PageDown] / klik nomor lantai).
-- Otomatis buat jalur perkerasan masuk (paving entrance path) dari teras gedung ke trotoar jalan terdekat.
-- Di `CustomBuildingCreatorModal.tsx` & `CustomBuildingMeshBuilder.ts`, tambahkan pemilih 3 Mode Studio CAD: Mode 1 (Rancang Gedung Arsitektur), Mode 2 (Rancang Furnitur & Interior Kustom untuk disimpan ke katalog First-Person), dan Mode 3 (Rancang Paviliun & Elemen Taman). Perbaiki pencahayaan panggung 3D agar atap limasan/joglo terlihat jelas bertekstur, serta perbesar label garis ukur 3D.
-
-### R7. Verifikasi dan Pengujian
-- Lulus kompilasi tipe TypeScript tanpa error.
-- Lulus 100% test suite pada unit testing.
-- Lulus proses build produksi.
-- Verifikasi visual antarmuka dan visual 3D pada aplikasi yang sedang berjalan.
+### R2. Bagian B - Sistem Logika Estetika Bangunan Arscity (Aesthetic Logic Engine E1 s/d E6)
+- Tujuan & Batasan:
+  - Estetika diubah menjadi aturan terukur: generator berdesain bagus by default, Studio CAD memberi Skor Estetika & saran 1-klik, Kota memberi Skor Jalan pada inspektor jalan & layer analisis, pemain memahami prinsip lewat panel "Kenapa?".
+  - Beri label "Model sederhana untuk belajar", jangan klaim "terbukti indah". Sediakan saklar "Mode Bebas" yang mematikan peringatan estetika. Dilarang memaksakan rasio emas (1.618); gunakan konsistensi proporsi dan pengulangan modul.
+  - Perhitungan event-driven dengan memoization (maksimal 5 ms per bangunan, dilarang dihitung tiap frame).
+  - Teks bahasa Indonesia tanpa emoji Unicode, warna tema pastel Arscity (Seal Blue #DBF2FC, Navy Blue #072D59, Crimson Pink #FD6E8E). Integrasikan dengan modul eksisting (Studio CAD, BuildingCodeChecker, SolarPosition/SolarAnalyzer, VentilationAnalyzer, MaterialLibrary 12 palet netral tropis, generator Acak Desain, panel Kenapa?). Tantangan desain diintegrasikan ke preset/indikator Studio CAD & Laboratorium Analisis tanpa popup pemblokir.
+- Arsitektur Sistem (`src/aesthetics/`):
+  - `AestheticRules.ts`: parameter aturan A1 s/d A10, bobot default total 100 (A1=8, A2=10, A3=10, A4=12, A5=12, A6=8, A7=22, A8=8, A9=5, A10=5), dan rentang nilai yang dapat diedit (data murni bersumber di komentar).
+  - `FacadeFeatures.ts`: ekstraksi fitur fasad per sisi (bay, bukaan, area material, area warna, elemen dominan, jarak bukaan, orientasi, teritisan, peneduh).
+  - `AestheticScorer.ts`: kalkulasi sub-skor A1 s/d A10 dan total (0-59 Perlu diperbaiki/1 bintang, 60-79 Baik/2 bintang, 80-100 Sangat baik/3 bintang).
+    * A1 Keseimbangan visual (bobot 8): pusat massa visual cx, deviasi d = |cx - tengah| / lebar. Skor 100 jika d <= 0.05, turun linear ke 0 pada d = 0.25.
+    * A2 Ritme & pengelompokan (bobot 10): modul dasar 3.0 m, CV lebar bay <= 0.10 atau pola A-B-A. Maksimal 3 kelas ukuran jendela per fasad. Jarak antar bukaan sekelompok <= 0.5x lebar bukaan, antar kelompok >= 1.5x.
+    * A3 Hierarki & titik fokus (bobot 10): tepat 1 elemen dominan (>= 1.5x elemen sekunder atau kontras jelas) + 0-2 elemen sekunder. Pintu masuk wajib terbaca. >= 4 penekanan setara memicu peringatan.
+    * A4 Proporsi & skala manusia (bobot 12): modul 3.0 m dan satu rasio berulang (3:2, 4:3, atau 5:8). Rasio T:L jendela 1.0-2.0, tinggi antar lantai 2.8-4.2 m, plinth 0.3-0.6 m, ambang jendela 0.8-1.1 m, tinggi pintu ~2.1 m, rasio T:L fasad rumah 0.4-1.6.
+    * A5 Palet warna & material (bobot 12): pola 60-30-10 toleransi ~10%, aksen maksimal 12%, maksimal 3 material utama (boleh 4 jika material ke-4 < 5%), basis 12 palet netral tropis + max 1 rona aksen.
+    * A6 Kompleksitas terkendali (bobot 8): jumlah jenis elemen fasad ideal 4-7, > 9 penalti.
+    * A7 Iklim tropis (bobot 22): kaca terlindung jam 10:00-15:00 WIB minimal 70%, peneduh horizontal di utara/selatan, sirip vertikal di timur/barat (barat paling ketat). WWR utara/selatan max 30%, timur/barat max 20% kecuali ada sirip vertikal. Ventilasi silang di ruang utama. Atap pelana/limasan 30-35 derajat, brunjung Joglo 45-50 derajat, atap keliling 25-30 derajat, dak datar wajib parapet & drainase. Sisi panjang utara-selatan.
+    * A8 Detail skala manusia (bobot 8): lantai dasar minimal 3 elemen setinggi mata, tembok kosong > 8 m penalti.
+    * A9 Konteks jalan (bobot 5): rasio H/W hunian ideal 0.33-0.67, komersial 0.5-1.0; kontinuitas dinding komersial >= 75%; variasi halus <= 1 lantai dan tidak identik berderet; sempadan seragam dalam ~0.5 m.
+    * A10 Lansekap (bobot 5): pohon peneduh timur/barat, menyambut pintu masuk, kanopi tidak menutup > 50% jendela, tidak ada pohon/gedung di atas air.
+  - `StreetAnalyzer.ts`: rasio H/W jalan, kontinuitas, variasi, sempadan, pohon.
+  - `StylePacks.ts`: penyesuaian aturan tipe bangunan (Rumah tinggal, Ruko, Apartemen & kantor, Sekolah, Masjid/ibadah, Puskesmas & pasar) dan gaya arsitektur (Jawa Joglo & Limasan, Modern Tropis, Kolonial Indische, Minimalis, Industrial).
+  - `AestheticAdvisor.ts`: saran perbaikan 1-klik terintegrasi Undo/Redo.
+- Antarmuka & Integrasi UI:
+  - `src/ui/components/AestheticPanel.tsx` di Studio CAD: skor total, rating 1-3 bintang, 10 sub-skor lipat, 3 saran perbaikan teratas ("Terapkan" 1-klik), saklar "Mode Bebas", tombol "Kenapa?" dengan glosarium edukatif dan sumber literatur.
+  - Overlay analisis di Studio CAD & Kota: toggle sumbu simetri, grid modul 3 m, diagram 60-30-10, penanda titik fokus, layer Estetika Jalan & Skor Jalan di inspector ruas jalan.
+  - Generator "Acak Desain" & prefab: 20 kandidat deterministik berbenih, pilih skor >= 75 yang lolos validator bentuk dan Building Code. Beri nama sesuai gaya.
+- Dokumentasi: Buat `VALIDASI.md` di root proyek yang mendokumentasikan seluruh parameter aturan A1-A10, status "Belum diverifikasi manusia", dan daftar rujukan literatur.
 
 ## Acceptance Criteria
 
-### Kompilasi dan Pengujian Otomatis
-- [ ] Perintah `npx tsc --noEmit` berhasil tanpa error (0 error).
-- [ ] Perintah `npx vitest run` menghasilkan 100% test suite lulus tanpa kegagalan.
-- [ ] Perintah `npm run build` menyelesaikan build produksi tanpa error.
+### UI dan Geometri Medan (Bagian A)
+- [ ] Ketiga kartu folder di `WorldHubModal.tsx` berpenampilan Matte Pastel Solid tanpa efek glassmorphism, tanpa gambar abstrak, tanpa kotak tombol '...' dan '+' di pojok kanan bawah, dengan teks "Terakhir disunting: ..." dan judul "DAFTAR KOTA TERSIMPAN" terbaca jelas berwarna Navy Blue (#072D59) serta sudut kapsul bebas bayangan hitam.
+- [ ] Elevasi dasar daratan utama perbukitan dan lembah sungai pada `Terrain.ts` selalu Y >= 0.30 meter di atas permukaan air (hanya palung sungai Y < 0.0 meter), dan `clippingPlane` Mode 2D Denah pada `Engine.ts` tidak memotong mesh terrain.
+- [ ] Bangunan di perbukitan memiliki tapak rata (auto-leveling pad) atau skirt pondasi beton (`foundation plinth skirt` dari maxCornerY hingga minCornerY - 0.5m) tanpa ada bagian gedung yang amblas ke lereng bukit atau mengambang di udara.
+- [ ] Kurva jalan, trotoar, marka zebra cross, dan poligon kavling menempel kontinu pada kontur tanah (`terrain.getHeightAt(x, z) + 0.06m`) tanpa amblas.
+- [ ] Snackbar berada di tengah atas (`top: 76px; left: 50%; transform: translateX(-50%); z-index: 1100`), berlatar Navy Blue solid (#072D59) dengan border Seal Blue (#DBF2FC) dan tombol Crimson Pink (#FD6E8E), tidak bertabrakan dengan Minimap/BottomToolbar, serta membatasi maksimal 1 notifikasi aktif dalam satu waktu.
 
-### UI/UX dan Desain Visual
-- [ ] Komponen tombol "Misi & Skor" tidak lagi tampil di bilah atas TopHeader.
-- [ ] Bagian "BELAJAR" dan tombol "Misi Kota", "Glosarium SNI", "Kuis Arsitektur" tidak ada di SideUtilityDock maupun popover Kontrol Cepat.
-- [ ] Komponen MissionModal, QuizModal, dan CityScoreModal tidak dirender dalam pohon DOM aplikasi.
-- [ ] Komponen `ArscityLogo` ("The Infinite Isometric Monolith") terpasang dan tampil tajam di LoginPage, WorldHubModal, SideUtilityDock, dan Studio CAD Top Bar.
-- [ ] Hanya ada maksimal 2 font keluarga (Plus Jakarta Sans dan JetBrains Mono) pada CSS dan tidak ada font ketiga.
-- [ ] Seluruh judul dan teks baris di SettingsModal berwarna kontras (#0F172A dan #475569) dan tidak ada teks putih di atas latar putih.
-- [ ] Pemilih tema di TopHeader telah dihapus, dan antarmuka mengadopsi tema Apple Spatial Frosted Glass secara konsisten.
-- [ ] Tombol pemilihan kualitas grafis menggunakan segmented control dengan indikator pil geser berbasis pegas.
-- [ ] TopHeader menampilkan jam, slider matahari magnetik, cuaca, segmented control pandangan, badge FPS real-time, dan tombol pengaturan cepat.
-- [ ] BottomToolbar menampilkan efek pembesaran kursor (dock magnification) yang mulus.
-- [ ] Label peringatan KDB/GSB di atas gedung disembunyikan pada pandangan normal dan hanya muncul saat gedung dipilih atau alat pembangunan aktif.
-
-### Engine, Visual, dan Landscape 3D
-- [ ] Render loop tidak dibatasi secara artifisial pada 60 FPS dan mendukung display refresh rate tinggi hingga 144 FPS.
-- [ ] Tone mapping ACESFilmic dan environment map PMREM aktif pada pencahayaan Three.js.
-- [ ] Mesh statis (gedung, jalan, pohon) mengaktifkan `matrixAutoUpdate = false`.
-- [ ] Tekstur PBR prosedural untuk kayu jati, bata merah, batu candi, genteng, dan aspal memiliki normal map, roughness map, dan AO map.
-- [ ] Model pohon menggunakan sistem dedaunan kanopi bertingkat (Multi-Layered Botanical Crown) dengan shader goyangan angin ringan, bukan 3 bola polos.
-- [ ] Alat sungai memotong tanah hingga Y = -2.0m dengan lereng bertekstur tebing/pasir dan air beranimasi di Y = -0.30m, serta menaruh jembatan ketika bersilangan dengan jalan.
-- [ ] Mode 2D beralih ke proyeksi ortografis top-down dengan bidang potong horizontal atau atap tersembunyi serta pohon berbentuk simbol arsitektur; kembali ke 3D memulihkan atap dan proyeksi perspektif.
-
-### Interior, First-Person, dan CAD Studio
-- [ ] Model furnitur first-person di FirstPersonFurnitureCatalog memiliki detail realistis (sofa beveled cushions & kaki ramping, meja berkaki meruncing, tempat tidur king lengkap, tanaman pot monstera).
-- [ ] Pintu di mode first-person memiliki kusen, panel, handle, dan berengsel di sisi tepi dengan interaksi tekan E yang mulus tanpa menyangkut.
-- [ ] Tangga interior memiliki anak tangga 3D, void bukaan plafon, dan navigasi teleportasi lantai instan (HUD & shortcut keyboard).
-- [ ] Jalur paving menghubungkan teras depan gedung ke trotoar jalan terdekat secara otomatis.
-- [ ] Modal Studio CAD menyediakan 3 Mode Kreasi (Gedung, Furnitur/Interior, Paviliun/Taman) dengan pencahayaan panggung jelas dan label ukuran terbaca tajam.
+### Sistem Logika Estetika Bangunan (Bagian B)
+- [ ] File pengujian `tests/aesthetic_logic_engine.test.ts` dibuat dan seluruh pengujian berikut lulus 100%:
+  1. Fasad simetris 5 bay dengan pintu masuk berkanopi mendapat skor total >= 85.
+  2. Jendela tersebar acak dengan 5 ukuran berbeda mendapat skor ritme dan kompleksitas < 60.
+  3. Lima warna aksen besar (> 25%) membuat skor palet < 50.
+  4. WWR 60% di sisi barat tanpa peneduh memicu peringatan tropis (skor A7 rendah).
+  5. Rasio H/W jalan untuk kasus 0.5 (baik), 1.5 (terlalu sempit), dan 0.1 tanpa pohon (terlalu terbuka) menghasilkan status yang benar.
+  6. Deretan 10 bangunan identik menurunkan skor variasi jalan.
+  7. 200 desain acak berbenih dari generator memiliki rata-rata skor >= 75, tidak ada yang < 60, dan seluruhnya lolos validator bentuk serta Building Code.
+  8. Waktu hitung skor satu bangunan <= 5 ms dan kalkulasi tidak menggunakan angka rasio emas (1.618).
+- [ ] Komponen `AestheticPanel.tsx` dan overlay analisis (sumbu simetri, modul grid 3m, diagram 60-30-10, penanda fokus, skor jalan) terintegrasi di Studio CAD & Kota.
+- [ ] File `VALIDASI.md` tersedia di root proyek dengan parameter A1-A10, status "Belum diverifikasi manusia", dan daftar rujukan literatur.
+- [ ] `npx tsc --noEmit` lolos tanpa error kompilasi TypeScript.
+- [ ] `npx vitest run` lolos seluruh test suite proyek.
+- [ ] `npm run build` berhasil menghasilkan bundle produksi tanpa error.
+- [ ] Tampilan antarmuka AestheticPanel dan overlay visual diverifikasi berfungsi di browser.

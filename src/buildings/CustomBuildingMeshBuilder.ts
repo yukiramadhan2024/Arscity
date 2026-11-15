@@ -8,6 +8,21 @@ import { InteriorMeshBuilder } from './InteriorMeshBuilder';
 import { FirstPersonFurnitureBuilder } from './FirstPersonFurnitureCatalog';
 
 export class CustomBuildingMeshBuilder {
+  private static stdMatCache: Map<string, THREE.MeshStandardMaterial> = new Map();
+  private static canvasTexCache: Map<string, THREE.CanvasTexture> = new Map();
+
+  private static getCachedStdMat(
+    key: string,
+    factory: () => THREE.MeshStandardMaterial
+  ): THREE.MeshStandardMaterial {
+    const existing = this.stdMatCache.get(key);
+    if (existing) return existing;
+    const mat = factory();
+    mat.userData.isSharedMaterial = true;
+    this.stdMatCache.set(key, mat);
+    return mat;
+  }
+
   private static getMaterial(type: string, color?: string): THREE.Material {
     return MaterialLibrary.getInstance().getMaterial(type, { color });
   }
@@ -53,7 +68,10 @@ export class CustomBuildingMeshBuilder {
         0.3
       );
       plinthSlab.traverse((c) => {
-        if ((c as THREE.Mesh).isMesh) c.userData.partType = 'podium_base';
+        if ((c as THREE.Mesh).isMesh) {
+          c.userData.partType = 'podium_base';
+          c.userData.xrayRole = 'floor';
+        }
       });
       rawExterior.add(plinthSlab);
       currentY = building.plinthHeight;
@@ -69,6 +87,9 @@ export class CustomBuildingMeshBuilder {
         // Floor intermediate slab (offset +0.06m outward as crisp floor belt with polygonOffset so it never z-fights with walls)
         if (floor.floorIndex > 0) {
           const slab = this.createExtrudedFloorPolygon(poly, flBaseY, 0.22, slabMat, 0.06);
+          slab.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh) c.userData.xrayRole = 'floor';
+          });
           rawExterior.add(slab);
         }
 
@@ -109,6 +130,11 @@ export class CustomBuildingMeshBuilder {
             frameMat,
             glassMat
           );
+          wallSegmentGroup.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh && !c.userData?.xrayRole) {
+              c.userData.xrayRole = 'wall';
+            }
+          });
           rawExterior.add(wallSegmentGroup);
         }
 
@@ -128,7 +154,10 @@ export class CustomBuildingMeshBuilder {
         );
         if (roofMesh) {
           roofMesh.traverse((c) => {
-            if ((c as THREE.Mesh).isMesh) c.userData.partType = 'roof_crown';
+            if ((c as THREE.Mesh).isMesh) {
+              c.userData.partType = 'roof_crown';
+              c.userData.xrayRole = 'roof';
+            }
           });
           rawExterior.add(roofMesh);
         }
@@ -165,8 +194,8 @@ export class CustomBuildingMeshBuilder {
       const dummyInstance: any = {
         id: building.id,
         presetKey: 'custom',
-        width: 14,
-        length: 14,
+        width: approxW,
+        length: approxL,
         floorCount: building.floors.length,
         floorHeight: building.floors[0]?.height || 3.4,
         position: building.position,
@@ -250,9 +279,44 @@ export class CustomBuildingMeshBuilder {
       extShell.add(secondarySkinGroup);
     }
 
+    // Attach Foundation Skirt for Sloped Terrain (sealed down to minCornerY - 0.50m)
+    if (groundFootprint.length >= 3) {
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (const p of groundFootprint) {
+        minX = Math.min(minX, p.x);
+        maxX = Math.max(maxX, p.x);
+        minZ = Math.min(minZ, p.y);
+        maxZ = Math.max(maxZ, p.y);
+      }
+      const skirtW = Math.max(4, maxX - minX);
+      const skirtL = Math.max(4, maxZ - minZ);
+      const skirtDepth = (building as any).foundationSkirtDepth ?? 1.5;
+      const foundationSkirt = PrefabMeshBuilder.buildFoundationSkirt(
+        skirtW,
+        skirtL,
+        skirtDepth,
+        building.wallMaterial === 'brick' ? 'brick' : 'concrete'
+      );
+      foundationSkirt.name = 'FoundationSkirt';
+      foundationSkirt.position.x = (minX + maxX) * 0.5;
+      foundationSkirt.position.z = (minZ + maxZ) * 0.5;
+      foundationSkirt.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) c.userData.partType = 'podium_base';
+      });
+      extShell.add(foundationSkirt);
+    }
+
     PrefabMeshBuilder.attachPlacedFurniture(group, building as any);
     PrefabMeshBuilder.freezeStaticBuildingMeshes(group);
 
+    group.userData.constructionDimensions = {
+      width: approxW,
+      length: approxL,
+      floorCount: flCount,
+      floorHeight: flHeight,
+      plinthHeight: building.plinthHeight ?? 0.35,
+      totalHeight: (building.plinthHeight ?? 0.35) + flCount * flHeight + 1.8,
+    };
     group.userData.stairZones = stairZones;
     return group;
   }
@@ -347,11 +411,14 @@ export class CustomBuildingMeshBuilder {
       finalIndices.push(b1, t0, t1);
     }
 
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geom.setIndex(finalIndices);
+    const indexedGeom = new THREE.BufferGeometry();
+    indexedGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    indexedGeom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    indexedGeom.setIndex(finalIndices);
+    const geom = indexedGeom.toNonIndexed();
+    indexedGeom.dispose();
     geom.computeVertexNormals();
+    MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
 
     const mesh = new THREE.Mesh(geom, mat);
     mesh.castShadow = true;
@@ -668,8 +735,8 @@ export class CustomBuildingMeshBuilder {
     const glassMat = matLib.getMaterial('glass');
     const concreteMat = matLib.getMaterial('concrete', { color: '#94a3b8' });
     const woodMat = matLib.getMaterial('wood', { color: '#78350f' });
-    const plantMat = new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.8 });
-    const solarMat = new THREE.MeshStandardMaterial({ color: 0x1e3a8a, metalness: 0.6, roughness: 0.2 });
+    const plantMat = this.getCachedStdMat('custom_facade_plant', () => new THREE.MeshStandardMaterial({ color: 0x15803d, roughness: 0.8 }));
+    const solarMat = this.getCachedStdMat('custom_facade_solar', () => new THREE.MeshStandardMaterial({ color: 0x1e3a8a, metalness: 0.6, roughness: 0.2 }));
 
     const groundFootprint = building.floors[0]?.footprint || [];
     if (groundFootprint.length < 3) return;
@@ -814,7 +881,7 @@ export class CustomBuildingMeshBuilder {
         const x = minX + (width / louverCount) * i;
         const louver = new THREE.Mesh(louverGeo, louverMat);
         louver.position.set(x, building.plinthHeight + flH + louverH * 0.5, maxZ + 0.35);
-        louver.castShadow = true;
+        louver.castShadow = false;
         group.add(louver);
       }
     }
@@ -833,7 +900,7 @@ export class CustomBuildingMeshBuilder {
           const panel = new THREE.Mesh(panelGeo, solarMat);
           panel.position.set(px, topFloorBaseY + 0.45, pz);
           panel.rotation.x = -Math.PI / 12;
-          panel.castShadow = true;
+          panel.castShadow = false;
           group.add(panel);
         }
       }
@@ -845,40 +912,51 @@ export class CustomBuildingMeshBuilder {
   // ============================================================================
 
   private static createCeramicGridMaterial(repeatX: number, repeatZ: number): THREE.MeshStandardMaterial {
-    let gridMap: THREE.CanvasTexture | undefined;
-    if (typeof document !== 'undefined') {
-      const canvas = document.createElement('canvas');
-      canvas.width = 128;
-      canvas.height = 128;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.fillStyle = '#f4f7fa';
-        ctx.fillRect(0, 0, 128, 128);
-        // Subtle ceramic bevel highlight
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(4, 4, 120, 120);
-        ctx.fillStyle = '#eef2f7';
-        ctx.fillRect(6, 6, 116, 116);
-        // Crisp 60cm x 60cm grout lines
-        ctx.strokeStyle = '#94a3b8';
-        ctx.lineWidth = 4;
-        ctx.strokeRect(1, 1, 126, 126);
+    const repX = Math.max(1, Math.round((repeatX / 0.6) * 2) / 2);
+    const repZ = Math.max(1, Math.round((repeatZ / 0.6) * 2) / 2);
+    const matKey = `ceramic_grid_${repX}_${repZ}`;
 
-        gridMap = new THREE.CanvasTexture(canvas);
-        gridMap.wrapS = THREE.RepeatWrapping;
-        gridMap.wrapT = THREE.RepeatWrapping;
-        gridMap.repeat.set(Math.max(1, repeatX / 0.6), Math.max(1, repeatZ / 0.6));
+    return this.getCachedStdMat(matKey, () => {
+      let gridMap: THREE.CanvasTexture | undefined;
+      if (typeof document !== 'undefined') {
+        const texKey = `ceramic_grid_tex_${repX}_${repZ}`;
+        gridMap = this.canvasTexCache.get(texKey);
+        if (!gridMap) {
+          const canvas = document.createElement('canvas');
+          canvas.width = 128;
+          canvas.height = 128;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            ctx.fillStyle = '#f4f7fa';
+            ctx.fillRect(0, 0, 128, 128);
+            // Subtle ceramic bevel highlight
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(4, 4, 120, 120);
+            ctx.fillStyle = '#eef2f7';
+            ctx.fillRect(6, 6, 116, 116);
+            // Crisp 60cm x 60cm grout lines
+            ctx.strokeStyle = '#94a3b8';
+            ctx.lineWidth = 4;
+            ctx.strokeRect(1, 1, 126, 126);
+
+            gridMap = new THREE.CanvasTexture(canvas);
+            gridMap.wrapS = THREE.RepeatWrapping;
+            gridMap.wrapT = THREE.RepeatWrapping;
+            gridMap.repeat.set(repX, repZ);
+            this.canvasTexCache.set(texKey, gridMap);
+          }
+        }
       }
-    }
 
-    return new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      ...(gridMap ? { map: gridMap } : {}),
-      roughness: 0.35,
-      metalness: 0.05,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1
+      return new THREE.MeshStandardMaterial({
+        color: 0xf8fafc,
+        ...(gridMap ? { map: gridMap } : {}),
+        roughness: 0.35,
+        metalness: 0.05,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1
+      });
     });
   }
 
@@ -986,22 +1064,22 @@ export class CustomBuildingMeshBuilder {
     const halfL = safeL * 0.5;
     const totalWallH = safeFloors * floorHeight;
 
-    const steelMat = new THREE.MeshStandardMaterial({
+    const steelMat = this.getCachedStdMat('contractor_steel', () => new THREE.MeshStandardMaterial({
       color: 0x1e242b,
       metalness: 0.72,
       roughness: 0.34
-    });
-    const woodTreadMat = new THREE.MeshStandardMaterial({
+    }));
+    const woodTreadMat = this.getCachedStdMat('contractor_wood_tread', () => new THREE.MeshStandardMaterial({
       color: 0xa16207,
       roughness: 0.52,
       metalness: 0.06
-    });
-    const wallCutawayMat = new THREE.MeshStandardMaterial({
+    }));
+    const wallCutawayMat = this.getCachedStdMat('contractor_wall_cutaway', () => new THREE.MeshStandardMaterial({
       color: 0xf8fafc,
       roughness: 0.78,
       metalness: 0.02
-    });
-    const glassWindowMat = new THREE.MeshStandardMaterial({
+    }));
+    const glassWindowMat = this.getCachedStdMat('contractor_glass_window', () => new THREE.MeshStandardMaterial({
       color: 0x93c5fd,
       roughness: 0.15,
       metalness: 0.45,
@@ -1010,7 +1088,7 @@ export class CustomBuildingMeshBuilder {
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1
-    });
+    }));
 
     // 1. Structural Column Grid (H-Beams)
     const baysX = Math.max(2, Math.min(4, Math.round(safeW / 4.2)));
@@ -1066,7 +1144,7 @@ export class CustomBuildingMeshBuilder {
         const joist = new THREE.Mesh(new THREE.BoxGeometry(joistSpanW, 0.16, 0.09), steelMat);
         joist.name = 'SteelSecondaryJoist';
         joist.position.set(joistCenterX, beamY + 0.02, midZ);
-        joist.castShadow = true;
+        joist.castShadow = false;
         group.add(joist);
       }
 
@@ -1078,7 +1156,7 @@ export class CustomBuildingMeshBuilder {
           const midX = (xCoords[ix] + xCoords[ix + 1]) * 0.5;
           const rafter = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.16, safeL - 0.24), steelMat);
           rafter.position.set(midX, beamY + 0.04, 0);
-          rafter.castShadow = true;
+          rafter.castShadow = false;
           trussGroup.add(rafter);
         }
         group.add(trussGroup);
@@ -1098,7 +1176,7 @@ export class CustomBuildingMeshBuilder {
       brace.name = 'SteelDiagonalBrace';
       brace.position.set(bp.x, bp.yBase + dy * 0.5, (bp.z1 + bp.z2) * 0.5);
       brace.rotation.x = Math.atan2(dz, dy);
-      brace.castShadow = true;
+      brace.castShadow = false;
       group.add(brace);
     }
 
@@ -1204,7 +1282,7 @@ export class CustomBuildingMeshBuilder {
           (startZ + endZ) * 0.5
         );
         stringer.rotation.x = pitchAngle;
-        stringer.castShadow = true;
+        stringer.castShadow = false;
         flightGroup.add(stringer);
 
         // Inclined black iron handrail above stringer
@@ -1247,7 +1325,7 @@ export class CustomBuildingMeshBuilder {
         );
         tread.name = 'WoodenStairTread';
         tread.position.set(centerX, stepY - treadThick * 0.5, stepZ);
-        tread.castShadow = true;
+        tread.castShadow = false;
         tread.receiveShadow = true;
         flightGroup.add(tread);
 
@@ -1354,32 +1432,32 @@ export class CustomBuildingMeshBuilder {
     const frontWallZ = halfL;
     const carportCenterZ = frontWallZ + carportD * 0.5;
 
-    const steelMat = new THREE.MeshStandardMaterial({
+    const steelMat = this.getCachedStdMat('carport_steel', () => new THREE.MeshStandardMaterial({
       color: 0x1e242b,
       metalness: 0.68,
       roughness: 0.36
-    });
-    const fasciaGreyMat = new THREE.MeshStandardMaterial({
+    }));
+    const fasciaGreyMat = this.getCachedStdMat('carport_fascia_grey', () => new THREE.MeshStandardMaterial({
       color: 0x64748b,
       metalness: 0.22,
       roughness: 0.52,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1
-    });
-    const concreteDeckMat = new THREE.MeshStandardMaterial({
+    }));
+    const concreteDeckMat = this.getCachedStdMat('carport_concrete_deck', () => new THREE.MeshStandardMaterial({
       color: 0xe2e8f0,
       roughness: 0.75,
       metalness: 0.05
-    });
-    const pavingPadMat = new THREE.MeshStandardMaterial({
+    }));
+    const pavingPadMat = this.getCachedStdMat('carport_paving_pad', () => new THREE.MeshStandardMaterial({
       color: 0x475569,
       roughness: 0.88,
       metalness: 0.04,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1
-    });
+    }));
 
     // 1. Ground-Floor Carport Canopy Bay
     const carportGroup = new THREE.Group();
@@ -1453,25 +1531,25 @@ export class CustomBuildingMeshBuilder {
     // Pearl-White 3D Low-Poly Car Silhouette parked neatly inside the carport
     const carGroup = new THREE.Group();
     carGroup.name = 'CarportParkedCar';
-    const carWhiteMat = new THREE.MeshStandardMaterial({
+    const carWhiteMat = this.getCachedStdMat('carport_car_white', () => new THREE.MeshStandardMaterial({
       color: 0xf8fafc,
       roughness: 0.24,
       metalness: 0.18
-    });
-    const carGlassMat = new THREE.MeshStandardMaterial({
+    }));
+    const carGlassMat = this.getCachedStdMat('carport_car_glass', () => new THREE.MeshStandardMaterial({
       color: 0x0f172a,
       roughness: 0.12,
       metalness: 0.72,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1
-    });
-    const tireMat = new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 });
-    const tailLightMat = new THREE.MeshStandardMaterial({
+    }));
+    const tireMat = this.getCachedStdMat('carport_car_tire', () => new THREE.MeshStandardMaterial({ color: 0x111827, roughness: 0.85 }));
+    const tailLightMat = this.getCachedStdMat('carport_car_taillight', () => new THREE.MeshStandardMaterial({
       color: 0xef4444,
       emissive: 0x991b1b,
       emissiveIntensity: 0.35
-    });
+    }));
 
     const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.78, 0.58, 3.85), carWhiteMat);
     chassis.position.set(0, 0.44, 0);
@@ -1538,7 +1616,7 @@ export class CustomBuildingMeshBuilder {
       );
       fasciaPanel.name = 'TopBalconyFasciaPanel';
       fasciaPanel.position.set(px, fasciaY, fasciaFrontZ);
-      fasciaPanel.castShadow = true;
+      fasciaPanel.castShadow = false;
       topBalconyGroup.add(fasciaPanel);
 
       if (i > 0) {
@@ -1610,22 +1688,22 @@ export class CustomBuildingMeshBuilder {
     const screenCenterY = (screenBottomY + screenTopY) * 0.5;
     const screenZ = halfL + 0.14; // +0.14m proud of primary wall (well above 0.06m min offset)
 
-    const frameSteelMat = new THREE.MeshStandardMaterial({
+    const frameSteelMat = this.getCachedStdMat('sec_skin_frame_steel', () => new THREE.MeshStandardMaterial({
       color: 0x1e242b,
       metalness: 0.65,
       roughness: 0.38,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1
-    });
-    const slatBronzeMat = new THREE.MeshStandardMaterial({
+    }));
+    const slatBronzeMat = this.getCachedStdMat('sec_skin_slat_bronze', () => new THREE.MeshStandardMaterial({
       color: 0x475569,
       metalness: 0.42,
       roughness: 0.45,
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1
-    });
+    }));
 
     const panelW = Math.min(1.65, Math.max(0.95, safeW * 0.16));
     const panelXCenters = [-halfW + panelW * 0.5 + 0.32, halfW - panelW * 0.5 - 0.32];
@@ -1652,7 +1730,7 @@ export class CustomBuildingMeshBuilder {
           i === 0 || i === slatCount ? frameSteelMat : slatBronzeMat
         );
         slat.position.set(sx, screenCenterY, screenZ);
-        slat.castShadow = true;
+        slat.castShadow = false;
         screenPanel.add(slat);
       }
 

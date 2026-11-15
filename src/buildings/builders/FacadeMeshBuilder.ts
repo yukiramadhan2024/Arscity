@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MaterialLibrary } from '../../materials/MaterialLibrary';
+import { TectonicComponents } from '../TectonicComponents';
 import { RoofMeshBuilder } from './RoofMeshBuilder';
 
 /**
@@ -14,16 +15,29 @@ export class FacadeMeshBuilder {
   }
 
   /**
-   * Constructs an automatic adaptive foundation skirt (talud batu candi / beton) beneath the building.
-   * Extends downwards into the terrain so the building remains firmly grounded without floating gaps on slopes.
+   * Exposes 3D protruding stone relief wall builder (0.03m - 0.07m faceted stone courses).
+   */
+  public static build3DStoneReliefWall(
+    width: number,
+    height: number,
+    depth: number = 0.24,
+    thicknessProtrusion: number = 0.05,
+    material?: THREE.Material | string
+  ): THREE.Mesh {
+    return TectonicComponents.build3DStoneReliefWall(width, height, depth, thicknessProtrusion, material);
+  }
+
+  /**
+   * Constructs an automatic adaptive foundation skirt (talud batu candi / beton) beneath the building
+   * with true 3D protruding stone relief blocks (0.03m - 0.07m).
    */
   public static buildFoundationSkirt(
     width: number,
     length: number,
     depth: number = 1.5,
-    materialName: string = 'concrete'
+    materialName: string = 'stone_wall'
   ): THREE.Mesh {
-    const skirtGeo = new THREE.BoxGeometry(width + 0.12, depth, length + 0.12);
+    const skirtGeo = TectonicComponents.build3DStoneReliefGeometry(width + 0.12, depth, length + 0.12, 0.05);
     MaterialLibrary.applyWorldScaleUVs(skirtGeo, 3.0);
     MaterialLibrary.applyBakedVertexAO(skirtGeo, { minY: -depth * 0.5, fadeHeight: depth * 0.8, baseOcclusion: 0.50 });
     const skirtMat = this.getMaterial(materialName);
@@ -58,21 +72,21 @@ export class FacadeMeshBuilder {
     const warmLightMat = this.getMaterial('warm_light');
 
     // 1. Back wall (-Z)
-    RoofMeshBuilder.addBox(group, w, totalH, t, 0, baseY + totalH * 0.5, -l * 0.5 + t * 0.5, wallMat);
+    RoofMeshBuilder.addBox(group, w, totalH, t, 0, baseY + totalH * 0.5, -l * 0.5 + t * 0.5, wallMat).userData.xrayRole = 'wall';
 
     // 2. Left wall (-X)
     const sideL = Math.max(0.1, l - t * 2);
-    RoofMeshBuilder.addBox(group, t, totalH, sideL, -w * 0.5 + t * 0.5, baseY + totalH * 0.5, 0, wallMat);
+    RoofMeshBuilder.addBox(group, t, totalH, sideL, -w * 0.5 + t * 0.5, baseY + totalH * 0.5, 0, wallMat).userData.xrayRole = 'wall';
 
     // 3. Right wall (+X)
-    RoofMeshBuilder.addBox(group, t, totalH, sideL, w * 0.5 - t * 0.5, baseY + totalH * 0.5, 0, wallMat);
+    RoofMeshBuilder.addBox(group, t, totalH, sideL, w * 0.5 - t * 0.5, baseY + totalH * 0.5, 0, wallMat).userData.xrayRole = 'wall';
 
     // Clean projected floor belt bands (>= 0.12m outward + polygonOffset) so they never z-fight with side walls
     const beltMat = this.getMaterial('floor_belt');
     for (let f = 1; f < floors; f++) {
       const grooveY = baseY + f * flH;
-      RoofMeshBuilder.addBox(group, 0.06, 0.08, sideL * 0.96, -w * 0.5 - 0.12, grooveY, 0, beltMat);
-      RoofMeshBuilder.addBox(group, 0.06, 0.08, sideL * 0.96, w * 0.5 + 0.12, grooveY, 0, beltMat);
+      RoofMeshBuilder.addBox(group, 0.06, 0.08, sideL * 0.96, -w * 0.5 - 0.12, grooveY, 0, beltMat, 0, 0, 0, false).userData.xrayRole = 'wall';
+      RoofMeshBuilder.addBox(group, 0.06, 0.08, sideL * 0.96, w * 0.5 + 0.12, grooveY, 0, beltMat, 0, 0, 0, false).userData.xrayRole = 'wall';
     }
 
     // 4. Front wall (+Z)
@@ -82,25 +96,25 @@ export class FacadeMeshBuilder {
       const sideWallW = (w - pw) * 0.5;
 
       if (sideWallW > 0.1) {
-        RoofMeshBuilder.addBox(group, sideWallW, totalH, t, -w * 0.5 + sideWallW * 0.5, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat);
+        RoofMeshBuilder.addBox(group, sideWallW, totalH, t, -w * 0.5 + sideWallW * 0.5, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
       }
       if (sideWallW > 0.1) {
-        RoofMeshBuilder.addBox(group, sideWallW, totalH, t, w * 0.5 - sideWallW * 0.5, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat);
+        RoofMeshBuilder.addBox(group, sideWallW, totalH, t, w * 0.5 - sideWallW * 0.5, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
       }
       if (totalH > ph + 0.1) {
         const lintelH = totalH - ph;
-        RoofMeshBuilder.addBox(group, pw, lintelH, t, 0, baseY + ph + lintelH * 0.5, l * 0.5 - t * 0.5, wallMat);
+        RoofMeshBuilder.addBox(group, pw, lintelH, t, 0, baseY + ph + lintelH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
       }
 
       // Swung open glass door leaves
       const leafW = pw * 0.35;
       const leafH = ph * 0.95;
       const leafThick = 0.04;
-      RoofMeshBuilder.addBox(group, leafThick, leafH, leafW, -pw * 0.5 + leafThick * 0.5, baseY + leafH * 0.5, l * 0.5 - leafW * 0.5, frameMat);
-      RoofMeshBuilder.addBox(group, leafThick, leafH, leafW, pw * 0.5 - leafThick * 0.5, baseY + leafH * 0.5, l * 0.5 - leafW * 0.5, frameMat);
-      RoofMeshBuilder.addBox(group, pw + 0.1, 0.08, t + 0.06, 0, baseY + ph - 0.04, l * 0.5 - t * 0.5, frameMat);
+      RoofMeshBuilder.addBox(group, leafThick, leafH, leafW, -pw * 0.5 + leafThick * 0.5, baseY + leafH * 0.5, l * 0.5 - leafW * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
+      RoofMeshBuilder.addBox(group, leafThick, leafH, leafW, pw * 0.5 - leafThick * 0.5, baseY + leafH * 0.5, l * 0.5 - leafW * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
+      RoofMeshBuilder.addBox(group, pw + 0.1, 0.08, t + 0.06, 0, baseY + ph - 0.04, l * 0.5 - t * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
     } else {
-      RoofMeshBuilder.addBox(group, w, totalH, t, 0, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat);
+      RoofMeshBuilder.addBox(group, w, totalH, t, 0, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
     }
 
     // Intermediate floor slabs
@@ -115,25 +129,25 @@ export class FacadeMeshBuilder {
       const slabCenterY = slabBaseY - slabThick * 0.5 - 0.002;
       const leftSlabW = (innerW - atriumW) * 0.5;
       if (leftSlabW > 0.2) {
-        RoofMeshBuilder.addBox(group, leftSlabW, slabThick, innerL, -innerW * 0.5 + leftSlabW * 0.5, slabCenterY, 0, slabMat);
-        RoofMeshBuilder.addBox(group, leftSlabW, slabThick, innerL, innerW * 0.5 - leftSlabW * 0.5, slabCenterY, 0, slabMat);
+        RoofMeshBuilder.addBox(group, leftSlabW, slabThick, innerL, -innerW * 0.5 + leftSlabW * 0.5, slabCenterY, 0, slabMat).userData.xrayRole = 'floor';
+        RoofMeshBuilder.addBox(group, leftSlabW, slabThick, innerL, innerW * 0.5 - leftSlabW * 0.5, slabCenterY, 0, slabMat).userData.xrayRole = 'floor';
       }
       const backSlabL = innerL - atriumL;
       if (backSlabL > 0.2) {
-        RoofMeshBuilder.addBox(group, atriumW, slabThick, backSlabL, 0, slabCenterY, -innerL * 0.5 + backSlabL * 0.5, slabMat);
+        RoofMeshBuilder.addBox(group, atriumW, slabThick, backSlabL, 0, slabCenterY, -innerL * 0.5 + backSlabL * 0.5, slabMat).userData.xrayRole = 'floor';
       }
 
       // Atrium perimeter glass balustrades & warm ceiling uplight
       const railH = 1.0;
-      RoofMeshBuilder.addBox(group, atriumW, 0.04, 0.04, 0, slabBaseY + railH, innerL * 0.5 - atriumL, frameMat);
-      RoofMeshBuilder.addBox(group, 0.04, 0.04, atriumL, -atriumW * 0.5, slabBaseY + railH, innerL * 0.5 - atriumL * 0.5, frameMat);
-      RoofMeshBuilder.addBox(group, 0.04, 0.04, atriumL, atriumW * 0.5, slabBaseY + railH, innerL * 0.5 - atriumL * 0.5, frameMat);
-      RoofMeshBuilder.addBox(group, atriumW * 0.8, 0.06, 0.12, 0, slabBaseY - slabThick - 0.03, innerL * 0.5 - atriumL * 0.5, warmLightMat);
+      RoofMeshBuilder.addBox(group, atriumW, 0.04, 0.04, 0, slabBaseY + railH, innerL * 0.5 - atriumL, frameMat, 0, 0, 0, false);
+      RoofMeshBuilder.addBox(group, 0.04, 0.04, atriumL, -atriumW * 0.5, slabBaseY + railH, innerL * 0.5 - atriumL * 0.5, frameMat, 0, 0, 0, false);
+      RoofMeshBuilder.addBox(group, 0.04, 0.04, atriumL, atriumW * 0.5, slabBaseY + railH, innerL * 0.5 - atriumL * 0.5, frameMat, 0, 0, 0, false);
+      RoofMeshBuilder.addBox(group, atriumW * 0.8, 0.06, 0.12, 0, slabBaseY - slabThick - 0.03, innerL * 0.5 - atriumL * 0.5, warmLightMat, 0, 0, 0, false);
     }
   }
 
   /**
-   * Complete Window Assembly with crisp slim frame, glass, and optional louvers
+   * Complete Window Assembly with 0.10m 3D frame, 0.08m protruding stone window sill, glass, and 3D louvers
    */
   public static createWindowAssembly(
     group: THREE.Group,
@@ -145,79 +159,112 @@ export class FacadeMeshBuilder {
     frameMat: THREE.Material,
     glassMat: THREE.Material,
     isFloorToCeiling: boolean = false,
-    hasLouvers: boolean = false
+    hasLouvers: boolean = false,
+    facing: 'auto' | 'x' | 'z' = 'auto'
   ): void {
-    const frameThickness = 0.05;
+    const frameThickness = 0.06;
     const minFacadeOffset = 0.12; // >= 0.12m proud of main wall face to eliminate all z-fighting
-    const frameDepth = 0.06;
+    const frameDepth = 0.10; // 3D frame 0.10m deep
+    const sillProtrusion = 0.08; // Window sill protrudes 0.08m outward from wall/frame
+    const sillDepth = frameDepth + sillProtrusion;
+    const sillH = 0.075;
+    const sillMat = this.getMaterial('stone_candi', '#64748b');
 
-    // Realistic night window illumination: alternate between warm lit and dark unlit panes
+    // Realistic seeded night window illumination (50% 2700K warm, 25% 3200K soft white, 25% dim/sleeping)
     let actualGlassMat = glassMat;
     const hash = Math.abs(Math.sin(posX * 12.9898 + posY * 78.233 + posZ * 43.123) * 43758.5453) % 1;
-    const isLit = isFloorToCeiling || hash < 0.45;
+    let nightGlassVariant: 'glass_lit' | 'glass_lit_soft' | 'glass_dark' = 'glass_lit';
+    let dayGlassKey: 'glass_lit' | 'glass' | 'glass_dark' = 'glass_lit';
+    if (isFloorToCeiling || hash < 0.50) {
+      nightGlassVariant = 'glass_lit';
+      dayGlassKey = 'glass_lit';
+    } else if (hash < 0.75) {
+      nightGlassVariant = 'glass_lit_soft';
+      dayGlassKey = 'glass';
+    } else {
+      nightGlassVariant = 'glass_dark';
+      dayGlassKey = 'glass_dark';
+    }
     if (!glassMat) {
-      actualGlassMat = this.getMaterial(isLit ? 'glass_lit' : 'glass_dark');
+      actualGlassMat = this.getMaterial(dayGlassKey);
     } else {
       const isCustomColor = (glassMat as any).color && ((glassMat as any).color.getHex() !== 0xdbeafe && (glassMat as any).color.getHex() !== 0xffffff);
       if (!isCustomColor) {
-        actualGlassMat = this.getMaterial(isLit ? 'glass_lit' : 'glass_dark');
+        actualGlassMat = this.getMaterial(dayGlassKey);
       }
     }
 
     const glassW = Math.max(0.1, w - frameThickness * 2.5);
     const glassH = Math.max(0.1, h - frameThickness * 2.5);
 
-    // Support X-facing side walls (when posZ is near 0 and posX is at wall edge)
-    const isXFacing = Math.abs(posZ) < 0.05 && Math.abs(posX) > 0.5;
+    // Support X-facing side walls (explicit facing='x' at any posZ, or auto when posZ is near 0)
+    const isXFacing = facing === 'x' || (facing === 'auto' && Math.abs(posZ) < 0.05 && Math.abs(posX) > 0.5);
     if (isXFacing) {
       const dirX = posX >= 0 ? 1 : -1;
       const glassX = posX + dirX * minFacadeOffset;
-      const frameX = posX + dirX * (minFacadeOffset + 0.02);
+      const frameX = posX + dirX * (minFacadeOffset + 0.03);
+      const sillX = frameX + dirX * (sillProtrusion * 0.5);
 
-      RoofMeshBuilder.addBox(group, frameDepth, frameThickness, w, frameX, posY + h * 0.5 - frameThickness * 0.5, posZ, frameMat);
-      RoofMeshBuilder.addBox(group, frameDepth, frameThickness, w, frameX, posY - h * 0.5 + frameThickness * 0.5, posZ, frameMat);
-      RoofMeshBuilder.addBox(group, frameDepth, h - frameThickness * 2, frameThickness, frameX, posY, posZ - w * 0.5 + frameThickness * 0.5, frameMat);
-      RoofMeshBuilder.addBox(group, frameDepth, h - frameThickness * 2, frameThickness, frameX, posY, posZ + w * 0.5 - frameThickness * 0.5, frameMat);
+      RoofMeshBuilder.addBox(group, frameDepth, frameThickness, w, frameX, posY + h * 0.5 - frameThickness * 0.5, posZ, frameMat, 0, 0, 0, false);
+      RoofMeshBuilder.addBox(group, frameDepth, frameThickness, w, frameX, posY - h * 0.5 + frameThickness * 0.5, posZ, frameMat, 0, 0, 0, false);
+      RoofMeshBuilder.addBox(group, frameDepth, h - frameThickness * 2, frameThickness, frameX, posY, posZ - w * 0.5 + frameThickness * 0.5, frameMat, 0, 0, 0, false);
+      RoofMeshBuilder.addBox(group, frameDepth, h - frameThickness * 2, frameThickness, frameX, posY, posZ + w * 0.5 - frameThickness * 0.5, frameMat, 0, 0, 0, false);
+      // 3D Stone Window Sill protruding 0.08m outward
+      RoofMeshBuilder.addBox(group, sillDepth, sillH, w + 0.14, sillX, posY - h * 0.5 - sillH * 0.4, posZ, sillMat, 0, 0, 0, false);
       if (w > 2.0) {
-        RoofMeshBuilder.addBox(group, frameDepth, h - frameThickness * 2, frameThickness, frameX, posY, posZ, frameMat);
+        RoofMeshBuilder.addBox(group, frameDepth * 0.85, h - frameThickness * 2, frameThickness, frameX, posY, posZ, frameMat, 0, 0, 0, false);
       }
-      RoofMeshBuilder.addBox(group, 0.02, glassH, glassW, glassX, posY, posZ, actualGlassMat);
+      const xGlassMesh = RoofMeshBuilder.addBox(group, 0.02, glassH, glassW, glassX, posY, posZ, actualGlassMat, 0, 0, 0, false);
+      xGlassMesh.name = 'WindowGlass';
+      xGlassMesh.userData.isWindowGlass = true;
+      xGlassMesh.userData.nightGlassVariant = nightGlassVariant;
+      if (hasLouvers) {
+        const louverMat = this.getMaterial('wood_slat', '#451a03');
+        const slats = 4;
+        const slatH = 0.07;
+        const slatSpacing = h / (slats + 1);
+        for (let s = 1; s <= slats; s++) {
+          const sy = posY - h * 0.5 + s * slatSpacing;
+          RoofMeshBuilder.addBox(group, 0.12, slatH, w - 0.1, posX + dirX * (minFacadeOffset + 0.11), sy, posZ, louverMat, 0, 0, -0.25 * dirX, false);
+        }
+      }
       return;
     }
 
     const dirZ = posZ >= 0 ? 1 : -1;
     const glassZ = posZ + dirZ * minFacadeOffset;
-    const frameZ = posZ + dirZ * (minFacadeOffset + 0.02);
+    const frameZ = posZ + dirZ * (minFacadeOffset + 0.03);
+    const sillZ = frameZ + dirZ * (sillProtrusion * 0.5);
 
-    RoofMeshBuilder.addBox(group, w, frameThickness, frameDepth, posX, posY + h * 0.5 - frameThickness * 0.5, frameZ, frameMat);
-    RoofMeshBuilder.addBox(group, frameThickness, h - frameThickness * 2, frameDepth, posX - w * 0.5 + frameThickness * 0.5, posY, frameZ, frameMat);
-    RoofMeshBuilder.addBox(group, frameThickness, h - frameThickness * 2, frameDepth, posX + w * 0.5 - frameThickness * 0.5, posY, frameZ, frameMat);
+    RoofMeshBuilder.addBox(group, w, frameThickness, frameDepth, posX, posY + h * 0.5 - frameThickness * 0.5, frameZ, frameMat, 0, 0, 0, false);
+    RoofMeshBuilder.addBox(group, frameThickness, h - frameThickness * 2, frameDepth, posX - w * 0.5 + frameThickness * 0.5, posY, frameZ, frameMat, 0, 0, 0, false);
+    RoofMeshBuilder.addBox(group, frameThickness, h - frameThickness * 2, frameDepth, posX + w * 0.5 - frameThickness * 0.5, posY, frameZ, frameMat, 0, 0, 0, false);
+    RoofMeshBuilder.addBox(group, w, frameThickness, frameDepth, posX, posY - h * 0.5 + frameThickness * 0.5, frameZ, frameMat, 0, 0, 0, false);
 
-    if (!isFloorToCeiling) {
-      const sillDepth = 0.10;
-      const sillH = 0.07;
-      const sillZ = posZ + dirZ * (minFacadeOffset + 0.04);
-      const sillMat = this.getMaterial('floor_belt', '#94a3b8');
-      RoofMeshBuilder.addBox(group, w + 0.12, sillH, sillDepth, posX, posY - h * 0.5 + sillH * 0.5, sillZ, sillMat);
-    } else {
-      RoofMeshBuilder.addBox(group, w, frameThickness, frameDepth, posX, posY - h * 0.5 + frameThickness * 0.5, frameZ, frameMat);
-    }
+    // 3D Stone Window Sill protruding 0.08m outward from frame/wall
+    RoofMeshBuilder.addBox(group, w + 0.14, sillH, sillDepth, posX, posY - h * 0.5 - sillH * 0.4, sillZ, sillMat, 0, 0, 0, false);
 
     if (w > 2.0) {
-      RoofMeshBuilder.addBox(group, frameThickness, h - frameThickness * 2, frameDepth * 0.85, posX, posY, frameZ, frameMat);
+      RoofMeshBuilder.addBox(group, frameThickness, h - frameThickness * 2, frameDepth * 0.85, posX, posY, frameZ, frameMat, 0, 0, 0, false);
     }
 
-    RoofMeshBuilder.addBox(group, glassW, glassH, 0.02, posX, posY, glassZ, actualGlassMat);
+    const zGlassMesh = RoofMeshBuilder.addBox(group, glassW, glassH, 0.02, posX, posY, glassZ, actualGlassMat, 0, 0, 0, false);
+    zGlassMesh.name = 'WindowGlass';
+    zGlassMesh.userData.isWindowGlass = true;
+    zGlassMesh.userData.nightGlassVariant = nightGlassVariant;
 
+    const louverMat = this.getMaterial('wood_slat', '#451a03');
     if (hasLouvers) {
-      const louverMat = this.getMaterial('wood_slat', '#451a03');
       const slats = 4;
       const slatH = 0.08;
       const slatSpacing = h / (slats + 1);
       for (let s = 1; s <= slats; s++) {
         const sy = posY - h * 0.5 + s * slatSpacing;
-        RoofMeshBuilder.addBox(group, w - 0.1, slatH, 0.12, posX, sy, posZ + dirZ * (minFacadeOffset + 0.10), louverMat, 0.25 * dirZ);
+        RoofMeshBuilder.addBox(group, w - 0.1, slatH, 0.12, posX, sy, posZ + dirZ * (minFacadeOffset + 0.11), louverMat, 0.25 * dirZ, 0, 0, false);
       }
+    } else if (!isFloorToCeiling) {
+      // Top sun-shading timber louver brow on standard architectural windows
+      RoofMeshBuilder.addBox(group, w + 0.08, 0.045, 0.11, posX, posY + h * 0.5 + 0.03, posZ + dirZ * (minFacadeOffset + 0.08), louverMat, 0.18 * dirZ, 0, 0, false);
     }
   }
 
@@ -246,12 +293,12 @@ export class FacadeMeshBuilder {
 
     // 1. Top lintel and side guide tracks
     const trackW = 0.08;
-    RoofMeshBuilder.addBox(group, trackW, doorH, 0.08, posX - doorW * 0.5 + trackW * 0.5, posY - (h - doorH) * 0.5, doorZ + dirZ * 0.02, frameMat);
-    RoofMeshBuilder.addBox(group, trackW, doorH, 0.08, posX + doorW * 0.5 - trackW * 0.5, posY - (h - doorH) * 0.5, doorZ + dirZ * 0.02, frameMat);
-    RoofMeshBuilder.addBox(group, doorW, 0.14, 0.10, posX, posY - (h - doorH) * 0.5 + doorH * 0.5, doorZ + dirZ * 0.02, frameMat);
+    RoofMeshBuilder.addBox(group, trackW, doorH, 0.08, posX - doorW * 0.5 + trackW * 0.5, posY - (h - doorH) * 0.5, doorZ + dirZ * 0.02, frameMat, 0, 0, 0, false);
+    RoofMeshBuilder.addBox(group, trackW, doorH, 0.08, posX + doorW * 0.5 - trackW * 0.5, posY - (h - doorH) * 0.5, doorZ + dirZ * 0.02, frameMat, 0, 0, 0, false);
+    RoofMeshBuilder.addBox(group, doorW, 0.14, 0.10, posX, posY - (h - doorH) * 0.5 + doorH * 0.5, doorZ + dirZ * 0.02, frameMat, 0, 0, 0, false);
 
     // 2. Corrugated steel rolling shutter
-    RoofMeshBuilder.addBox(group, doorW - trackW * 2, doorH - 0.14, 0.04, posX, posY - (h - doorH) * 0.5 - 0.07, doorZ, rollingMat);
+    RoofMeshBuilder.addBox(group, doorW - trackW * 2, doorH - 0.14, 0.04, posX, posY - (h - doorH) * 0.5 - 0.07, doorZ, rollingMat, 0, 0, 0, false);
 
     // 3. Drop-down fabric canopy / awning
     const awningProjection = 1.25;
@@ -266,7 +313,7 @@ export class FacadeMeshBuilder {
     const signW = w - 0.20;
     const signY = posY + doorH * 0.5 + signH * 0.5 + 0.05;
     const signZ = posZ + dirZ * 0.14;
-    RoofMeshBuilder.addBox(group, signW, signH, 0.06, posX, signY, signZ, signMat);
+    RoofMeshBuilder.addBox(group, signW, signH, 0.06, posX, signY, signZ, signMat, 0, 0, 0, false);
   }
 
   /**
@@ -282,18 +329,25 @@ export class FacadeMeshBuilder {
     dirZ: number = 1,
     style: 'concrete' | 'metal' = 'concrete'
   ): void {
+    const soffitGlowMat = this.getMaterial('warm_light', '#ffcc80');
+    const lightW = Math.max(0.8, w * 0.66);
+
     if (style === 'concrete') {
       const slabMat = this.getMaterial('concrete');
       const slabThick = 0.14;
       const slabZ = posZ + dirZ * d * 0.5;
       RoofMeshBuilder.addBox(group, w, slabThick, d, posX, posY, slabZ, slabMat);
 
+      // Warm evening veranda/terrace soffit ceiling diffuser (Tahap 3)
+      const lightD = Math.max(0.32, Math.min(0.90, d * 0.40));
+      RoofMeshBuilder.addBox(group, lightW, 0.025, lightD, posX, posY - 0.08, posZ + dirZ * (d * 0.45), soffitGlowMat, 0, 0, 0, false);
+
       // Support tie rods / brackets (45 degrees)
       const bracketMat = this.getMaterial('dark_metal');
       const rodLen = Math.sqrt(d * d * 0.5);
       const rodThick = 0.04;
-      RoofMeshBuilder.addBox(group, rodThick, rodLen, rodThick, posX - w * 0.45, posY + d * 0.25, posZ + dirZ * d * 0.4, bracketMat, -0.78 * dirZ);
-      RoofMeshBuilder.addBox(group, rodThick, rodLen, rodThick, posX + w * 0.45, posY + d * 0.25, posZ + dirZ * d * 0.4, bracketMat, -0.78 * dirZ);
+      RoofMeshBuilder.addBox(group, rodThick, rodLen, rodThick, posX - w * 0.45, posY + d * 0.25, posZ + dirZ * d * 0.4, bracketMat, -0.78 * dirZ, 0, 0, false);
+      RoofMeshBuilder.addBox(group, rodThick, rodLen, rodThick, posX + w * 0.45, posY + d * 0.25, posZ + dirZ * d * 0.4, bracketMat, -0.78 * dirZ, 0, 0, false);
     } else {
       const metalMat = this.getMaterial('spandek');
       const frameMat = this.getMaterial('dark_metal');
@@ -301,6 +355,10 @@ export class FacadeMeshBuilder {
 
       // Corrugated roof sheet
       RoofMeshBuilder.addBox(group, w, 0.06, d, posX, posY, slabZ, metalMat, 0.08 * dirZ);
+
+      // Warm evening veranda/terrace soffit ceiling diffuser (Tahap 3)
+      const lightD = Math.max(0.28, Math.min(0.75, d * 0.35));
+      RoofMeshBuilder.addBox(group, lightW, 0.025, lightD, posX, posY - 0.045, posZ + dirZ * (d * 0.38), soffitGlowMat, 0.08 * dirZ, 0, 0, false);
 
       // Structural twin steel posts
       const postThick = 0.08;
@@ -334,7 +392,7 @@ export class FacadeMeshBuilder {
     RoofMeshBuilder.addBox(group, border, h - border * 2, t + 0.04, posX + w * 0.5 - border * 0.5, posY, posZ, frameMat);
 
     // Inner patterned roster screen
-    RoofMeshBuilder.addBox(group, w - border * 2, h - border * 2, t, posX, posY, posZ, rosterMat);
+    RoofMeshBuilder.addBox(group, w - border * 2, h - border * 2, t, posX, posY, posZ, rosterMat, 0, 0, 0, false);
   }
 
   private static addDetailBox(
@@ -350,7 +408,7 @@ export class FacadeMeshBuilder {
     rotY: number = 0,
     rotZ: number = 0
   ): THREE.Mesh {
-    const mesh = RoofMeshBuilder.addBox(group, w, h, d, x, y, z, mat, rotX, rotY, rotZ);
+    const mesh = RoofMeshBuilder.addBox(group, w, h, d, x, y, z, mat, rotX, rotY, rotZ, false);
     mesh.userData = { ...mesh.userData, isDetailProp: true };
     return mesh;
   }

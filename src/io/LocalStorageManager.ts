@@ -1,6 +1,59 @@
 import { Engine } from '../core/engine/Engine';
 import { CitySerializer, CitySaveData } from './CitySerializer';
 import { IndexedDBStorage, StorageSlotInfo } from './IndexedDBStorage';
+import { useUIStore } from '../ui/state/useUIStore';
+
+const EPHEMERAL_MAP_IDS = new Set([
+  '',
+  'malioboro_preset',
+  'empty_map',
+  'saved_map',
+  'custom_map_active',
+  'autosave',
+]);
+
+/**
+ * Persists the currently active city cleanly into IndexedDB, auto-forking preset or
+ * ephemeral IDs so built-in presets are never overwritten and unsaved changes reset cleanly.
+ */
+export async function saveActiveCity(
+  engine: Engine,
+  overrideTitle?: string
+): Promise<{ success: boolean; mapId: string; title: string; error?: string }> {
+  try {
+    const uiState = useUIStore.getState();
+    const rawId = uiState.activeMapId || uiState.activeCityId || engine.activeCityId || '';
+    const mapId = EPHEMERAL_MAP_IDS.has(rawId) ? `custom_map_${Date.now()}` : rawId;
+    const title =
+      (overrideTitle && overrideTitle.trim()) ||
+      uiState.activeMapName ||
+      'Kota Tropis Mandiri';
+
+    const data = CitySerializer.serialize(engine, title);
+    const res = await IndexedDBStorage.saveMapById(mapId, title, data);
+    if (!res.success) {
+      return { success: false, mapId, title, error: res.error };
+    }
+
+    engine.activeCityId = mapId;
+    engine.markUnsavedChanges(false);
+    try {
+      uiState.setActiveMap(mapId, title);
+      uiState.setActiveCityId(mapId);
+      uiState.setHasUnsavedChanges(false);
+      await uiState.refreshSavedMaps();
+    } catch {}
+
+    return { success: true, mapId, title };
+  } catch (err: any) {
+    return {
+      success: false,
+      mapId: '',
+      title: overrideTitle || 'Kota Saat Ini',
+      error: err?.message || 'Gagal menyimpan perubahan kota.',
+    };
+  }
+}
 
 export type SlotMetadata = StorageSlotInfo;
 
@@ -33,7 +86,22 @@ export class LocalStorageManager {
     try {
       const name = title || (slotId === 'autosave' ? 'Simpan Otomatis' : `Kota #${slotId.split('_')[1]}`);
       const data = CitySerializer.serialize(engine, name);
-      return await IndexedDBStorage.saveSlot(slotId, data);
+      const res = await IndexedDBStorage.saveSlot(slotId, data);
+      if (res.success) {
+        if (slotId !== 'autosave') {
+          IndexedDBStorage.addKnownMapId(slotId);
+        }
+        engine.activeCityId = slotId;
+        engine.markUnsavedChanges(false);
+        try {
+          const uiState = useUIStore.getState();
+          uiState.setActiveMap(slotId, name);
+          uiState.setActiveCityId(slotId);
+          uiState.setHasUnsavedChanges(false);
+          await uiState.refreshSavedMaps();
+        } catch {}
+      }
+      return res;
     } catch (err: any) {
       console.error('Gagal menyimpan kota:', err);
       return { success: false, error: err?.message || 'Gagal menyimpan kota.' };
@@ -49,7 +117,22 @@ export class LocalStorageManager {
       if (!data) {
         return { success: false, error: `Slot "${slotId}" kosong atau tidak ditemukan.` };
       }
-      return CitySerializer.deserialize(engine, data);
+      if (!data.terrain) {
+        engine.riverManager?.clearAll();
+        engine.terrain?.resetFlat();
+      }
+      const res = CitySerializer.deserialize(engine, data);
+      if (res.success) {
+        engine.activeCityId = slotId;
+        engine.markUnsavedChanges(false);
+        try {
+          const uiState = useUIStore.getState();
+          uiState.setActiveMap(slotId, data.cityTitle || slotId);
+          uiState.setActiveCityId(slotId);
+          uiState.setHasUnsavedChanges(false);
+        } catch {}
+      }
+      return res;
     } catch (err: any) {
       console.error('Gagal memuat kota:', err);
       return { success: false, error: err?.message || 'Gagal memuat kota.' };

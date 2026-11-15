@@ -21,7 +21,6 @@ import { CityScoreOverlay } from '../../analysis/CityScoreOverlay';
 import { UnderlayPlanManager } from '../../world/UnderlayPlanManager';
 import { MeasurementTool } from '../../analysis/MeasurementTool';
 import { ThermalComfortEngine } from '../../world/ThermalComfortEngine';
-import { MissionManager } from '../../education/MissionManager';
 import { CommandManager, ICommand } from '../commands/CommandManager';
 import {
   RemoveBuildingCommand,
@@ -60,6 +59,7 @@ import { BuildingGizmoManager } from './BuildingGizmoManager';
 import { SpatialHighlighter } from './SpatialHighlighter';
 import { SunPathVisualizer } from './SunPathVisualizer';
 import { springAnimator, SpringAnimator } from './SpringAnimator';
+import { constructionAnimator, ConstructionAnimator } from '../ConstructionAnimator';
 import { FirstPersonController, FirstPersonState } from './FirstPersonController';
 import { CinematicDroneController, DroneTourState } from './CinematicDroneController';
 import { spatialAudio } from '../../audio/SpatialAudioSystem';
@@ -70,8 +70,10 @@ import { RiverTool } from '../../tools/RiverTool';
 import { TerraformTool } from '../../tools/TerraformTool';
 import { DemolishTool } from '../../tools/DemolishTool';
 import { useUIStore } from '../../ui/state/useUIStore';
+import { analyzeStreetCorridor } from '../../aesthetics';
+import { ROAD_PROFILES } from '../../roads/RoadTypes';
 
-export type MaquetteDataLensType = 'none' | 'kdb_gsb' | 'solar_vent' | 'runoff' | 'walkability' | 'acoustic';
+export type MaquetteDataLensType = 'none' | 'kdb_gsb' | 'solar_vent' | 'runoff' | 'walkability' | 'acoustic' | 'street_aesthetic';
 
 export interface PerformanceStats {
   fps: number;
@@ -120,7 +122,6 @@ export class Engine {
   public cityScoreOverlay: CityScoreOverlay;
   public underlayPlanManager: UnderlayPlanManager;
   public measurementTool: MeasurementTool;
-  public missionManager: MissionManager;
   public commandManager: CommandManager;
   public thermalComfortEngine: ThermalComfortEngine;
 
@@ -129,6 +130,7 @@ export class Engine {
   public spatialHighlighter: SpatialHighlighter;
   public sunPathVisualizer: SunPathVisualizer;
   public springAnimator: SpringAnimator = springAnimator;
+  public constructionAnimator: ConstructionAnimator = constructionAnimator;
 
   // Human-Scale Walkthrough & Cinematic Drone Tour
   public firstPersonController: FirstPersonController;
@@ -211,8 +213,10 @@ export class Engine {
 
     this.cameraController = new CameraController(this.renderer.domElement);
     this.cameraController.camera.near = 0.35;
-    this.cameraController.camera.far = 2500;
+    this.cameraController.camera.far = 4500;
     this.cameraController.camera.updateProjectionMatrix();
+    this.cameraController.orthoCamera.far = 4500;
+    this.cameraController.orthoCamera.updateProjectionMatrix();
     this.lightingSystem = new LightingSystem(this.scene);
     this.lightingSystem.initEnvironment(this.renderer);
     this.lightingSystem.setRenderer(this.renderer);
@@ -227,6 +231,7 @@ export class Engine {
       this.gridSystem,
       this.scene
     );
+    this.raycastManager.setTerrain(this.terrain);
 
     // Roads
     this.roadManager = new RoadManager(this.scene);
@@ -241,6 +246,7 @@ export class Engine {
 
     // Buildings
     this.buildingManager = new BuildingManager(this.scene);
+    this.buildingManager.terrain = this.terrain;
     this.buildingManager.setRaycastManager(this.raycastManager);
     this.buildingTool = new BuildingTool(this.buildingManager, this.raycastManager, this.scene, this);
     this.buildingTool.setVisible(false);
@@ -248,6 +254,7 @@ export class Engine {
 
     // Lots & Zones
     this.lotManager = new LotManager(this.scene, this.buildingManager);
+    this.lotManager.terrain = this.terrain;
     this.zoneTool = new ZoneTool(this.lotManager, this.raycastManager, this.scene);
     this.zoneTool.setVisible(false);
 
@@ -275,11 +282,10 @@ export class Engine {
     );
     this.landscapeManager.onLandscapeUpdated = () => {
       this.lotManager.evaluateAllLots();
-      this.thermalComfortEngine.recalculate();
-      this.missionManager.evaluate();
+      this.thermalComfortEngine.scheduleRecalculate();
     };
     this.riverManager.onRiverUpdated = () => {
-      this.thermalComfortEngine.recalculate();
+      this.thermalComfortEngine.scheduleRecalculate();
     };
 
     // Analysis Tools
@@ -309,8 +315,6 @@ export class Engine {
       this.renderer.domElement
     );
 
-    // Missions & Education
-    this.missionManager = new MissionManager(this);
     this.commandManager = new CommandManager();
     this.commandManager.onStateChanged = (canUndo, canRedo) => {
       if (this.onHistoryStateChanged) {
@@ -324,8 +328,7 @@ export class Engine {
       }
       this.buildingManager.updateAllEntranceWalkways();
       this.lotManager.evaluateAllLots();
-      this.thermalComfortEngine.recalculate();
-      this.missionManager.evaluate();
+      this.thermalComfortEngine.scheduleRecalculate();
     };
 
     this.buildingManager.onStatsChanged = (count, areaM2) => {
@@ -333,12 +336,8 @@ export class Engine {
         this.onBuildingStatsChanged(count, areaM2);
       }
       this.lotManager.evaluateAllLots();
-      this.thermalComfortEngine.recalculate();
-      this.missionManager.evaluate();
+      this.thermalComfortEngine.scheduleRecalculate();
       spatialAudio.rebuildZones(this.buildingManager, this.roadManager, this.landscapeManager);
-    };
-    this.lotManager.onLotsUpdated = () => {
-      this.missionManager.evaluate();
     };
     this.buildingManager.onSelectionChanged = () => {
       if (this.onSelectionChanged) this.onSelectionChanged();
@@ -368,6 +367,9 @@ export class Engine {
     };
     this.firstPersonController.onCycleInteriorVariant = () => {
       this.cycleInsideBuildingInteriorVariant();
+    };
+    this.buildingManager.onBuildingCollidersRebuilt = (buildingId: string) => {
+      this.firstPersonController?.rebuildInteriorCollidersAndStairZones(buildingId, false);
     };
 
     this.cinematicDroneController = new CinematicDroneController(
@@ -421,6 +423,11 @@ export class Engine {
     // 3. Rebuild terrain & grid
     this.terrain.dispose();
     this.terrain = new Terrain(this.scene, 1600);
+    this.raycastManager.setTerrain(this.terrain);
+    this.roadManager.terrain = this.terrain;
+    this.buildingManager.terrain = this.terrain;
+    this.lotManager.terrain = this.terrain;
+    this.riverManager.terrain = this.terrain;
 
     this.gridSystem.dispose();
     this.gridSystem = new GridSystem(this.scene, 1600, 1);
@@ -457,6 +464,7 @@ export class Engine {
       if (this.footprintTool.isDrawing) {
         this.footprintTool.handleClick(this.raycastManager.snappedPoint);
       } else if (this.raycastManager.isHoveringGround) {
+        this.buildingTool.setAltPressed(e.altKey);
         this.buildingTool.handleClick(this.raycastManager.snappedPoint);
         this.lotManager.evaluateAllLots();
       }
@@ -789,10 +797,15 @@ export class Engine {
   public active2DFloorIndex: number = 0;
   public previousCameraMode: 'orbit' | 'first_person' | 'cinematic_drone' = 'orbit';
 
-  private compute2DSliceHeight(floorIndex: number): number {
+  public compute2DSliceHeight(floorIndex: number, targetX?: number, targetZ?: number): number {
     const selectedFloor = Math.max(1, Math.floor(floorIndex) + 1);
-    const baseGroundY = 0;
-    return baseGroundY + ((selectedFloor - 1) * 3.6) + 2.2;
+    let focusGroundY = 0;
+    if (this.terrain) {
+      const qx = targetX ?? this.cameraController?.target?.x ?? 0;
+      const qz = targetZ ?? this.cameraController?.target?.z ?? 0;
+      focusGroundY = this.terrain.getHeightAt(qx, qz);
+    }
+    return focusGroundY + ((selectedFloor - 1) * 3.6) + 2.2;
   }
 
   public set2DPlanMode(enabled: boolean): void {
@@ -986,7 +999,9 @@ export class Engine {
       return;
     }
 
-    const deltaTime = Math.min(this.clock.getDelta(), 0.1);
+    const rawDelta = this.clock.getDelta();
+    const safeDt = Math.min(rawDelta, 0.05);
+    const deltaTime = safeDt;
     const now = performance.now();
 
     // FPS
@@ -1004,7 +1019,10 @@ export class Engine {
       InteriorInteractiveSystem.getInstance().update(
         deltaTime,
         this.cameraController.camera.position,
-        true
+        true,
+        undefined,
+        undefined,
+        this.firstPersonController.fpHandsFreeMode
       );
       if (useUIStore.getState().currentScreen === 'game') {
         spatialAudio.update(
@@ -1070,15 +1088,16 @@ export class Engine {
     }
 
     // River wave flow animation
-    this.riverManager.update(deltaTime);
+    this.riverManager.updateWaterAnimation(deltaTime);
 
     // Ventilation simulation particles
     if (this.ventilationAnalyzer.isWindActive) {
       this.ventilationAnalyzer.update(deltaTime);
     }
 
-    // Spring animations & Interactive 3D Handles
+    // Spring & Construction animations & Interactive 3D Handles
     this.springAnimator.update();
+    this.constructionAnimator.update(deltaTime);
 
     // Tahap 1: Smart Distance Rendering only when in First-Person Mode (Disabled in Orbit & Drone)
     const isFirstPerson = this.currentCameraMode === 'first_person';
@@ -1167,11 +1186,19 @@ export class Engine {
       this.spatialHighlighter.hideHover();
     }
 
-    // Lighting, Weather & Vegetation Wind
-    this.lightingSystem.updateCenter(this.cameraController.target, this.isUIInteractionActive);
-    this.lightingSystem.updateStarDome(this.cameraController.camera);
+    // Lighting, Weather & Vegetation Wind (track player position in First-Person mode so shadows follow avatar)
+    const shadowFocusTarget =
+      this.currentCameraMode === 'first_person' && this.firstPersonController
+        ? this.firstPersonController.position
+        : this.cameraController.target;
+    this.lightingSystem.updateCenter(shadowFocusTarget, this.isUIInteractionActive);
+    this.lightingSystem.updateStarDome(this.cameraController.activeCamera);
     this.weatherSystem.update(deltaTime, this.cameraController.camera.position);
     updateWindTime(deltaTime);
+
+    // Tahap 1: Amortized macro city simulations (max 5 lots/buildings per frame)
+    this.thermalComfortEngine.processAmortizedStep(5);
+    this.solarAnalyzer.processAmortizedStep(5);
 
     // Render: uses PostProcessingManager if enabled in 3D perspective modes, otherwise direct WebGLRenderer (safe & sharp for Orthographic 2D Plan)
     if (this.postProcessingManager.isEnabled() && !this.is2DPlanMode && !this.cameraController.isOrthographic) {
@@ -1214,7 +1241,13 @@ export class Engine {
     if (this.sunPathVisualizer && this.sunPathVisualizer.currentDayOfYear !== dayOfYear) {
       this.sunPathVisualizer.rebuildArc(dayOfYear);
     }
-    this.lightingSystem.setTime(hour, dayOfYear, this.cameraController.target, this.isUIInteractionActive);
+    const shadowFocusTarget =
+      this.currentCameraMode === 'first_person' && this.firstPersonController
+        ? this.firstPersonController.position
+        : this.cameraController.target;
+    this.lightingSystem.setTime(hour, dayOfYear, shadowFocusTarget, this.isUIInteractionActive);
+    this.postProcessingManager.setNightBloomFactor(this.lightingSystem.currentNightGlowFactor);
+    this.buildingManager?.refreshNightLighting(this.lightingSystem.currentNightGlowFactor);
     this.sunPathVisualizer?.updateTime(hour, this.lightingSystem, dayOfYear);
   }
 
@@ -1291,6 +1324,9 @@ export class Engine {
 
   public setWeather(weather: WeatherType): void {
     this.weatherSystem.setWeather(weather);
+    this.lightingSystem.setWeatherOvercast(weather === 'rain' || (weather as string) === 'overcast');
+    this.postProcessingManager?.setNightBloomFactor(this.lightingSystem.currentNightGlowFactor);
+    this.buildingManager?.refreshNightLighting(this.lightingSystem.currentNightGlowFactor);
   }
 
   public setGridSnap(step: number): void {
@@ -1347,6 +1383,7 @@ export class Engine {
         level
       );
       this.postProcessingManager.setQuality(level);
+      this.postProcessingManager.setNightBloomFactor(this.lightingSystem.currentNightGlowFactor);
       this.postProcessingManager.setEnabled(success);
     } else {
       this.postProcessingManager.dispose();
@@ -1372,6 +1409,9 @@ export class Engine {
    * 4. Cancels ongoing tools and measurement lines.
    */
   public clearCurrentWorld(): void {
+    // 0. Clear active construction animations
+    this.constructionAnimator.clear();
+
     // 1. Clear Command history
     this.commandManager.clear();
 
@@ -1399,11 +1439,10 @@ export class Engine {
       this.cameraController.setWalkMode(false);
     }
 
-    // 7. Re-evaluate mission and metrics
+    // 7. Re-evaluate metrics
     if (this.onSelectionChanged) this.onSelectionChanged();
     if (this.onBuildingStatsChanged) this.onBuildingStatsChanged(0, 0);
     if (this.onRoadStatsChanged) this.onRoadStatsChanged(0);
-    this.missionManager.evaluate();
   }
 
   /**
@@ -1455,6 +1494,8 @@ export class Engine {
 
     if (mapType === 'empty') {
       this.clearCurrentWorld();
+      this.riverManager?.clearAll();
+      this.terrain?.resetFlat();
       this.setTimeOfDay(9.0, 172);
       this.setWeather('clear');
       this.cameraController.resetCamera();
@@ -1463,6 +1504,8 @@ export class Engine {
     }
 
     if (mapType === 'malioboro') {
+      this.riverManager?.clearAll();
+      this.terrain?.resetFlat();
       const data = createMalioboroMapData();
       const success = this.loadWorldState(data);
       if (success) {
@@ -1484,6 +1527,8 @@ export class Engine {
         console.error(`[Engine] Could not find saved map with id: ${mapId}`);
         return false;
       }
+      this.riverManager?.clearAll();
+      this.terrain?.resetFlat();
       const success = this.loadWorldState(data);
       if (success) {
         this.cameraController.focusAt(new THREE.Vector3(0, 0, 0), 90);
@@ -1555,6 +1600,25 @@ export class Engine {
       this.roadManager.rebuildAll();
     }
 
+    // Slope-aware lot cut-and-fill terracing & retaining skirts for generated hillside / valley buildings
+    if (
+      (config.topography && config.topography !== 'flat_plain') ||
+      riverCurves.length > 0
+    ) {
+      for (const bld of this.buildingManager.buildings.values()) {
+        bld.userData = { ...(bld.userData || {}) };
+        const gradeRes = this.buildingManager.gradeTerrainForBuilding(bld);
+        bld.position.y = gradeRes.targetY;
+        bld.userData.gradedTerrace = true;
+        bld.userData.terraceTargetY = gradeRes.targetY;
+        bld.foundationSkirtDepth = undefined;
+        this.buildingManager.updateBuilding(bld);
+      }
+      this.roadManager?.rebuildAll();
+      this.buildingManager.updateAllEntranceWalkways();
+      this.lotManager?.evaluateAllLots();
+    }
+
     // 4. Initial tree scattering according to treeDensityPercent (0% - 100%)
     const treePercent = resolveTreeDensityPercent(config);
     if (treePercent <= 0) {
@@ -1597,13 +1661,16 @@ export class Engine {
 
         const species = treeSpecies[seeded % treeSpecies.length];
         const elev = this.terrain ? this.terrain.getHeightAt(tx, tz) : 0;
-        this.landscapeManager.addItem({
-          id: `custom_tree_${seeded}_${Date.now()}`,
-          type: species,
-          position: new THREE.Vector3(tx, elev, tz),
-          rotationY: rotY,
-          radius: 3.0 * scale,
-        });
+        this.landscapeManager.addItem(
+          {
+            id: `custom_tree_${seeded}_${Date.now()}`,
+            type: species,
+            position: new THREE.Vector3(tx, elev, tz),
+            rotationY: rotY,
+            radius: 3.0 * scale,
+          },
+          { skipAnimation: true }
+        );
         seeded++;
       }
     }
@@ -1838,6 +1905,63 @@ export class Engine {
         } else {
           targetMat = mq.bad;
         }
+      } else if (lens === 'street_aesthetic') {
+        let nearestEdge: any = null;
+        let minDistSq = Infinity;
+        if (this.roadManager && this.roadManager.graph) {
+          for (const edge of this.roadManager.graph.edges.values()) {
+            const p1 = this.roadManager.graph.nodes.get(edge.startNodeId)?.position;
+            const p2 = this.roadManager.graph.nodes.get(edge.endNodeId)?.position;
+            if (!p1 || !p2) continue;
+            const segLenSq = (p2.x - p1.x) ** 2 + (p2.z - p1.z) ** 2;
+            let t = 0;
+            if (segLenSq > 0.001) {
+              t = Math.max(0, Math.min(1, ((bld.position.x - p1.x) * (p2.x - p1.x) + (bld.position.z - p1.z) * (p2.z - p1.z)) / segLenSq));
+            }
+            const projX = p1.x + t * (p2.x - p1.x);
+            const projZ = p1.z + t * (p2.z - p1.z);
+            const dSq = (bld.position.x - projX) ** 2 + (bld.position.z - projZ) ** 2;
+            if (dSq < minDistSq) {
+              minDistSq = dSq;
+              nearestEdge = edge;
+            }
+          }
+        }
+
+        if (nearestEdge) {
+          const profile = ROAD_PROFILES[nearestEdge.type as keyof typeof ROAD_PROFILES] || { width: 12.0 };
+          const roadWidth = nearestEdge.customProfile?.width || profile.width || 12.0;
+          const bldHeight = Math.max(3.0, (bld.floorCount || 1) * 3.2);
+          let hasTrees = false;
+          if (this.landscapeManager) {
+            for (const item of this.landscapeManager.items.values()) {
+              if (item.type.includes('tree') || item.type.includes('pohon') || item.type.includes('palm') || item.type.includes('ketapang')) {
+                const d = Math.hypot(item.position.x - bld.position.x, item.position.z - bld.position.z);
+                if (d <= 20.0) {
+                  hasTrees = true;
+                  break;
+                }
+              }
+            }
+          }
+
+          const corridor = analyzeStreetCorridor({
+            averageBuildingHeightMeters: bldHeight,
+            streetWidthMeters: roadWidth,
+            hasTrees,
+            buildingHeightsInRowFloors: [bld.floorCount || 1]
+          });
+
+          if (corridor.overallStreetAestheticScore >= 75) {
+            targetMat = mq.good;
+          } else if (corridor.overallStreetAestheticScore >= 50) {
+            targetMat = mq.warn;
+          } else {
+            targetMat = mq.bad;
+          }
+        } else {
+          targetMat = mq.warn;
+        }
       }
 
       // Apply material to all meshes in this building group
@@ -1942,6 +2066,7 @@ export class Engine {
     this.spatialHighlighter.dispose();
     this.sunPathVisualizer.dispose();
     this.springAnimator.clear();
+    this.constructionAnimator.clear();
 
     this.renderer.dispose();
     if (this.renderer.domElement.parentElement) {

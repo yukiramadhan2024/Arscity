@@ -361,7 +361,41 @@ export class RoadGraph {
   }
 
   /**
+   * Computes a unit XZ tangent vector pointing AWAY from `nodeId` along `edge`.
+   */
+  public getEdgeIncidentTangent(edge: RoadEdge, nodeId: string): THREE.Vector3 {
+    const dir = new THREE.Vector3();
+    const isStart = edge.startNodeId === nodeId;
+    const isEnd = edge.endNodeId === nodeId;
+
+    if (edge.controlPoints && edge.controlPoints.length >= 2) {
+      if (isStart) {
+        const p0 = this.sampleBezier(edge.controlPoints, 0);
+        const p1 = this.sampleBezier(edge.controlPoints, 0.06);
+        dir.subVectors(p1, p0);
+      } else if (isEnd) {
+        const p1 = this.sampleBezier(edge.controlPoints, 1);
+        const p0 = this.sampleBezier(edge.controlPoints, 0.94);
+        dir.subVectors(p0, p1);
+      }
+    }
+    dir.y = 0;
+
+    if (dir.lengthSq() < 1e-6) {
+      const otherId = isStart ? edge.endNodeId : edge.startNodeId;
+      const nA = this.nodes.get(nodeId);
+      const nB = this.nodes.get(otherId);
+      if (nA && nB) {
+        dir.subVectors(nB.position, nA.position);
+        dir.y = 0;
+      }
+    }
+    return dir.lengthSq() > 1e-6 ? dir.normalize() : new THREE.Vector3(1, 0, 0);
+  }
+
+  /**
    * Finds the closest point on any road edge within maxDist.
+   * Samples Bezier curves accurately so snapping works along curved roads.
    */
   public findNearestEdgePoint(
     point: THREE.Vector3,
@@ -372,35 +406,36 @@ export class RoadGraph {
 
     for (const edge of this.edges.values()) {
       if (!edge.controlPoints || edge.controlPoints.length < 2) continue;
-      const pts = edge.controlPoints;
       const profile = ROAD_PROFILES[edge.type];
       const edgeWidth = profile ? profile.width : 8.0;
       const allowedDist = maxDist !== undefined ? maxDist : Math.max(5.0, edgeWidth * 0.5 + 2.0);
+      const steps = edge.controlPoints.length > 2 ? 16 : 1;
+      let pA = this.sampleBezier(edge.controlPoints, 0);
 
-      for (let i = 0; i < pts.length - 1; i++) {
-        const pA = pts[i];
-        const pB = pts[i + 1];
+      for (let s = 1; s <= steps; s++) {
+        const pB = this.sampleBezier(edge.controlPoints, s / steps);
 
         const dx = pB.x - pA.x;
         const dz = pB.z - pA.z;
         const segLenSq = dx * dx + dz * dz;
-        if (segLenSq < 0.0001) continue;
+        if (segLenSq >= 0.0001) {
+          let t = ((point.x - pA.x) * dx + (point.z - pA.z) * dz) / segLenSq;
+          t = Math.max(0, Math.min(1, t));
 
-        let t = ((point.x - pA.x) * dx + (point.z - pA.z) * dz) / segLenSq;
-        t = Math.max(0, Math.min(1, t));
+          const projX = pA.x + t * dx;
+          const projZ = pA.z + t * dz;
+          const dist = Math.hypot(point.x - projX, point.z - projZ);
 
-        const projX = pA.x + t * dx;
-        const projZ = pA.z + t * dz;
-        const dist = Math.hypot(point.x - projX, point.z - projZ);
-
-        if (dist <= allowedDist && dist < minDistance) {
-          minDistance = dist;
-          bestMatch = {
-            edge,
-            point: new THREE.Vector3(projX, 0, projZ),
-            distance: dist
-          };
+          if (dist <= allowedDist && dist < minDistance) {
+            minDistance = dist;
+            bestMatch = {
+              edge,
+              point: new THREE.Vector3(projX, 0, projZ),
+              distance: dist
+            };
+          }
         }
+        pA = pB;
       }
     }
 
@@ -409,29 +444,21 @@ export class RoadGraph {
 
   /**
    * Determines if a node is a true roadway junction (valency >= 3 or sharp turn < 150 deg)
-   * vs a straight-line continuous road segment.
+   * vs a collinear / smoothly tangential continuation node.
    */
   public isJunctionNode(nodeId: string): boolean {
     const node = this.nodes.get(nodeId);
     if (!node || node.connectedEdgeIds.length < 2) return false;
     if (node.connectedEdgeIds.length >= 3) return true;
 
-    // Node with exactly 2 edges: check if collinear
+    // Node with exactly 2 edges: compare true incident Bezier tangents at the node
     const e1 = this.edges.get(node.connectedEdgeIds[0]);
     const e2 = this.edges.get(node.connectedEdgeIds[1]);
     if (!e1 || !e2) return false;
 
-    const o1Id = e1.startNodeId === node.id ? e1.endNodeId : e1.startNodeId;
-    const o2Id = e2.startNodeId === node.id ? e2.endNodeId : e2.startNodeId;
-    const o1 = this.nodes.get(o1Id);
-    const o2 = this.nodes.get(o2Id);
-    if (!o1 || !o2) return false;
-
-    const d1 = new THREE.Vector3().subVectors(o1.position, node.position).normalize();
-    const d2 = new THREE.Vector3().subVectors(o2.position, node.position).normalize();
-    d1.y = 0;
-    d2.y = 0;
-    // Dot product > -0.85 means sharp bend (< 150 deg), requiring intersection treatment
+    const d1 = this.getEdgeIncidentTangent(e1, node.id);
+    const d2 = this.getEdgeIncidentTangent(e2, node.id);
+    // Dot product > -0.85 means sharp bend (< 150 deg), requiring intersection fillet treatment
     return d1.dot(d2) > -0.85;
   }
 
@@ -489,46 +516,76 @@ export class RoadGraph {
   }
 
   /**
-   * Finds all 2D planar intersections between a line segment [start, end] and existing road edges.
+   * Finds all 2D planar intersections between a candidate road (line segment or Bezier curve)
+   * and existing road edges (sampling curves into accurate polylines).
    */
   public findCrossings(
     start: THREE.Vector3,
-    end: THREE.Vector3
+    end: THREE.Vector3,
+    candidateControlPoints?: THREE.Vector3[]
   ): { edge: RoadEdge; point: THREE.Vector3; t: number }[] {
     const crossings: { edge: RoadEdge; point: THREE.Vector3; t: number }[] = [];
-    const dx1 = end.x - start.x;
-    const dz1 = end.z - start.z;
-    const len1Sq = dx1 * dx1 + dz1 * dz1;
-    if (len1Sq < 1.0) return crossings;
+    const candidatePts: THREE.Vector3[] = [];
+
+    if (candidateControlPoints && candidateControlPoints.length >= 3) {
+      const cSteps = 16;
+      for (let i = 0; i <= cSteps; i++) {
+        candidatePts.push(this.sampleBezier(candidateControlPoints, i / cSteps));
+      }
+    } else {
+      candidatePts.push(start, end);
+    }
+
+    const candidateSegCount = candidatePts.length - 1;
+    if (candidateSegCount <= 0) return crossings;
+    if (start.distanceToSquared(end) < 1.0 && candidateSegCount === 1) return crossings;
 
     for (const edge of this.edges.values()) {
       if (!edge.controlPoints || edge.controlPoints.length < 2) continue;
-      const pts = edge.controlPoints;
+      const edgeSteps = edge.controlPoints.length > 2 ? 16 : 1;
+      const edgeSamples: THREE.Vector3[] = [];
+      for (let s = 0; s <= edgeSteps; s++) {
+        edgeSamples.push(this.sampleBezier(edge.controlPoints, s / edgeSteps));
+      }
 
-      for (let i = 0; i < pts.length - 1; i++) {
-        const pA = pts[i];
-        const pB = pts[i + 1];
+      for (let cSeg = 0; cSeg < candidateSegCount; cSeg++) {
+        const cA = candidatePts[cSeg];
+        const cB = candidatePts[cSeg + 1];
+        const dx1 = cB.x - cA.x;
+        const dz1 = cB.z - cA.z;
+        if (dx1 * dx1 + dz1 * dz1 < 0.001) continue;
 
-        const dx2 = pB.x - pA.x;
-        const dz2 = pB.z - pA.z;
+        for (let i = 0; i < edgeSteps; i++) {
+          const pA = edgeSamples[i];
+          const pB = edgeSamples[i + 1];
+          const dx2 = pB.x - pA.x;
+          const dz2 = pB.z - pA.z;
 
-        const denom = dx1 * dz2 - dz1 * dx2;
-        if (Math.abs(denom) < 1e-5) continue; // Parallel
+          const denom = dx1 * dz2 - dz1 * dx2;
+          if (Math.abs(denom) < 1e-5) continue;
 
-        const ox = pA.x - start.x;
-        const oz = pA.z - start.z;
-        const t1 = (ox * dz2 - oz * dx2) / denom;
-        const t2 = (ox * dz1 - oz * dx1) / denom;
+          const ox = pA.x - cA.x;
+          const oz = pA.z - cA.z;
+          const localT1 = (ox * dz2 - oz * dx2) / denom;
+          const localT2 = (ox * dz1 - oz * dx1) / denom;
 
-        // Interior intersection (excluding exact node endpoints)
-        if (t1 > 0.04 && t1 < 0.96 && t2 > 0.04 && t2 < 0.96) {
-          const ix = start.x + t1 * dx1;
-          const iz = start.z + t1 * dz1;
-          crossings.push({
-            edge,
-            point: new THREE.Vector3(ix, 0, iz),
-            t: t1
-          });
+          if (localT1 < -1e-4 || localT1 > 1 + 1e-4 || localT2 < -1e-4 || localT2 > 1 + 1e-4) {
+            continue;
+          }
+
+          const globalT1 = (cSeg + THREE.MathUtils.clamp(localT1, 0, 1)) / candidateSegCount;
+          const globalT2 = (i + THREE.MathUtils.clamp(localT2, 0, 1)) / edgeSteps;
+
+          // Interior intersection excluding exact node endpoints
+          if (globalT1 > 0.03 && globalT1 < 0.97 && globalT2 > 0.03 && globalT2 < 0.97) {
+            const ix = cA.x + localT1 * dx1;
+            const iz = cA.z + localT1 * dz1;
+            crossings.push({
+              edge,
+              point: new THREE.Vector3(ix, 0, iz),
+              t: globalT1
+            });
+          }
         }
       }
     }

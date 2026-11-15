@@ -26,13 +26,13 @@ describe('Tahap V7: Mode Malam, Mode Foto, Label Jalan & QA Akhir', () => {
       expect((glassLit as any).emissiveIntensity).toBe(0);
       expect((glassDark as any).emissiveIntensity).toBe(0);
 
-      // Di malam hari (glow = 1), glass_lit menyala amber hangat (0xfef08a) sedangkan glass_dark tetap padam
+      // Di malam hari (glow = 1), glass_lit menyala warm 2700K (0xffcc80 @ 0.85) sedangkan glass_dark redup (0x1e293b @ 0.12)
       matLib.setNightGlow(1.0);
-      expect((glassLit as any).emissiveIntensity).toBeGreaterThan(1.5);
-      expect((glassLit as any).emissive.getHex()).toBe(0xfef08a);
+      expect((glassLit as any).emissiveIntensity).toBeCloseTo(0.85, 2);
+      expect((glassLit as any).emissive.getHex()).toBe(0xffcc80);
 
-      expect((glassDark as any).emissiveIntensity).toBe(0);
-      expect((glassDark as any).emissive.getHex()).toBe(0x000000);
+      expect((glassDark as any).emissiveIntensity).toBeCloseTo(0.12, 2);
+      expect((glassDark as any).emissive.getHex()).toBe(0x1e293b);
     });
 
     it('menyalakan papan nama ruko/toko (storefront_sign) secara otomatis di malam hari', () => {
@@ -61,9 +61,10 @@ describe('Tahap V7: Mode Malam, Mode Foto, Label Jalan & QA Akhir', () => {
       const nightRoughness = asphaltMat.roughness;
       const nightMetalness = asphaltMat.metalness;
 
-      // Saat malam basah: permukaan lebih licin/reflektif (roughness turun, metalness naik)
+      // Saat malam: sedikit lebih gelap/redam tanpa kilap metalik pemicu glitter
+      expect(dayMetalness).toBe(0);
       expect(nightRoughness).toBeLessThan(dayRoughness);
-      expect(nightMetalness).toBeGreaterThan(dayMetalness);
+      expect(nightMetalness).toBe(0);
     });
 
     it('menyalakan jendela impostor fasad (LOD2) dengan peta emissive prosedural di malam hari', () => {
@@ -79,7 +80,7 @@ describe('Tahap V7: Mode Malam, Mode Foto, Label Jalan & QA Akhir', () => {
       expect(impostorMat.emissiveIntensity).toBeGreaterThan(1.0);
     });
 
-    it('kubah bintang (T1.2) memiliki radius 3600m, sizeAttenuation false, depthTest false, fog false, renderOrder -1000, serta mengikuti kamera', () => {
+    it('kubah bintang (T1.2) memiliki radius 3600m, sizeAttenuation false, depthTest true, fog false, renderOrder -1000, serta mengikuti kamera', () => {
       const scene = new THREE.Scene();
       const lighting = new LightingSystem(scene);
       const starPoints = lighting.starPoints;
@@ -91,7 +92,7 @@ describe('Tahap V7: Mode Malam, Mode Foto, Label Jalan & QA Akhir', () => {
       const mat = starPoints.material as THREE.PointsMaterial;
       expect(mat.sizeAttenuation).toBe(false);
       expect(mat.depthWrite).toBe(false);
-      expect(mat.depthTest).toBe(false);
+      expect(mat.depthTest).toBe(true);
       expect(mat.fog).toBe(false);
       expect(starPoints.frustumCulled).toBe(false);
       expect(starPoints.renderOrder).toBe(-1000);
@@ -175,7 +176,8 @@ describe('Tahap V7: Mode Malam, Mode Foto, Label Jalan & QA Akhir', () => {
       const labelMesh = group.getObjectByName('RoadSurfaceLabel') as THREE.Mesh;
       expect(labelMesh).toBeDefined();
       expect(labelMesh.geometry).toBeInstanceOf(THREE.PlaneGeometry);
-      expect(labelMesh.position.y).toBeCloseTo(0.075, 2);
+      // Road surface is +0.10m above design ground and markings sit +0.025m above asphalt (0.125m)
+      expect(labelMesh.position.y).toBeCloseTo(0.125, 2);
     });
   });
 

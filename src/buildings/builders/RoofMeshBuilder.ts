@@ -24,10 +24,11 @@ export class RoofMeshBuilder {
     mat: THREE.Material,
     rotX: number = 0,
     rotY: number = 0,
-    rotZ: number = 0
+    rotZ: number = 0,
+    castShadow: boolean = true
   ): THREE.Mesh {
     const geom = new THREE.BoxGeometry(w, h, d);
-    MaterialLibrary.applyWorldScaleUVs(geom, 2.0);
+    MaterialLibrary.applyWorldScaleUVs(geom, 1.6);
 
     if (rotX || rotY || rotZ) {
       geom.rotateX(rotX);
@@ -36,14 +37,15 @@ export class RoofMeshBuilder {
     }
     geom.translate(x, y, z);
     const mesh = new THREE.Mesh(geom, mat);
-    mesh.castShadow = true;
+    mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;
   }
 
   /**
-   * True Tiered Joglo Roof: Broad lower Emper + Soaring center Brunjung + Ridge + Lisplang
+   * True Tiered Joglo Roof: Rectangular Lower Emper (exact rw x rl footprint) +
+   * Steep Center Brunjung Frustum + Recessed Carved Wood Lisplang + Terracotta Ridge & Bronze Mustaka Finial
    */
   public static buildJogloRoof(
     group: THREE.Group,
@@ -57,52 +59,229 @@ export class RoofMeshBuilder {
   ): void {
     const teakMat = lisplangMat || this.getMaterial('wood_slat', '#451a03');
     const capMat = ridgeCapMat || this.getMaterial('roof_tile', '#9a3412');
-    const crownMat = finialMat || this.getMaterial('plaster', '#d97706');
+    const crownMat =
+      finialMat ||
+      MaterialLibrary.getInstance().getPooledStandardMaterial(
+        'prefab_joglo_mustaka_bronze',
+        () =>
+          new THREE.MeshStandardMaterial({
+            color: 0x92400e,
+            roughness: 0.45,
+            metalness: 0.35,
+          })
+      );
 
-    // 1. Dark Carved Lisplang Fascia Board Trim around lower eave
+    // Helper: builds an exact rectangular tapered roof tier (with underside soffit so looking up is solid)
+    const buildRectFrustumTier = (
+      bw: number,
+      bl: number,
+      tw: number,
+      tl: number,
+      y0: number,
+      h: number
+    ): THREE.Mesh => {
+      const bx = bw * 0.5;
+      const bz = bl * 0.5;
+      const tx = tw * 0.5;
+      const tz = tl * 0.5;
+      const y1 = y0 + h;
+
+      const positions: number[] = [];
+      const uvs: number[] = [];
+
+      const pushTri = (
+        ax: number, ay: number, az: number, au: number, av: number,
+        bxp: number, byp: number, bzp: number, bu: number, bv: number,
+        cx: number, cy: number, cz: number, cu: number, cv: number
+      ) => {
+        positions.push(ax, ay, az, bxp, byp, bzp, cx, cy, cz);
+        uvs.push(au, av, bu, bv, cu, cv);
+      };
+
+      const pushQuad = (
+        p0: [number, number, number], u0: [number, number],
+        p1: [number, number, number], u1: [number, number],
+        p2: [number, number, number], u2: [number, number],
+        p3: [number, number, number], u3: [number, number]
+      ) => {
+        pushTri(p0[0], p0[1], p0[2], u0[0], u0[1], p1[0], p1[1], p1[2], u1[0], u1[1], p2[0], p2[1], p2[2], u2[0], u2[1]);
+        pushTri(p0[0], p0[1], p0[2], u0[0], u0[1], p2[0], p2[1], p2[2], u2[0], u2[1], p3[0], p3[1], p3[2], u3[0], u3[1]);
+      };
+
+      const slopeZ = Math.hypot(bz - tz, h) / 1.5;
+      const slopeX = Math.hypot(bx - tx, h) / 1.5;
+      const ubw = bw / 1.5;
+      const utw = tw / 1.5;
+      const ubl = bl / 1.5;
+      const utl = tl / 1.5;
+
+      // Exterior 4 slopes (CCW outward)
+      // +Z Front slope
+      pushQuad(
+        [-bx, y0, bz], [0, 0],
+        [bx, y0, bz], [ubw, 0],
+        [tx, y1, tz], [(ubw + utw) * 0.5, slopeZ],
+        [-tx, y1, tz], [(ubw - utw) * 0.5, slopeZ]
+      );
+      // -Z Back slope
+      pushQuad(
+        [bx, y0, -bz], [0, 0],
+        [-bx, y0, -bz], [ubw, 0],
+        [-tx, y1, -tz], [(ubw + utw) * 0.5, slopeZ],
+        [tx, y1, -tz], [(ubw - utw) * 0.5, slopeZ]
+      );
+      // +X Right slope
+      pushQuad(
+        [bx, y0, bz], [0, 0],
+        [bx, y0, -bz], [ubl, 0],
+        [tx, y1, -tz], [(ubl + utl) * 0.5, slopeX],
+        [tx, y1, tz], [(ubl - utl) * 0.5, slopeX]
+      );
+      // -X Left slope
+      pushQuad(
+        [-bx, y0, -bz], [0, 0],
+        [-bx, y0, bz], [ubl, 0],
+        [-tx, y1, tz], [(ubl + utl) * 0.5, slopeX],
+        [-tx, y1, -tz], [(ubl - utl) * 0.5, slopeX]
+      );
+
+      // Top ridge closure plate (+Y)
+      pushQuad(
+        [-tx, y1, tz], [0, 0],
+        [tx, y1, tz], [utw, 0],
+        [tx, y1, -tz], [utw, utl],
+        [-tx, y1, -tz], [0, utl]
+      );
+
+      // Interior underside slopes (reversed winding so First-Person inside Pendopo never sees invisible roof)
+      pushQuad(
+        [bx, y0, bz], [ubw, 0],
+        [-bx, y0, bz], [0, 0],
+        [-tx, y1, tz], [(ubw - utw) * 0.5, slopeZ],
+        [tx, y1, tz], [(ubw + utw) * 0.5, slopeZ]
+      );
+      pushQuad(
+        [-bx, y0, -bz], [ubw, 0],
+        [bx, y0, -bz], [0, 0],
+        [tx, y1, -tz], [(ubw - utw) * 0.5, slopeZ],
+        [-tx, y1, -tz], [(ubw + utw) * 0.5, slopeZ]
+      );
+      pushQuad(
+        [bx, y0, -bz], [ubl, 0],
+        [bx, y0, bz], [0, 0],
+        [tx, y1, tz], [(ubl - utl) * 0.5, slopeX],
+        [tx, y1, -tz], [(ubl + utl) * 0.5, slopeX]
+      );
+      pushQuad(
+        [-bx, y0, bz], [ubl, 0],
+        [-bx, y0, -bz], [0, 0],
+        [-tx, y1, -tz], [(ubl - utl) * 0.5, slopeX],
+        [-tx, y1, tz], [(ubl + utl) * 0.5, slopeX]
+      );
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      geom.computeVertexNormals();
+      const mesh = new THREE.Mesh(geom, roofTileMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      return mesh;
+    };
+
+    // 1. 3D Profiled Carved Wood Lisplang Fascia Board Trim aligned around rw x rl eave perimeter
     const lisplangH = 0.22;
     const lisplangThick = 0.08;
-    this.addBox(group, rw + 0.1, lisplangH, lisplangThick, 0, roofBaseY + lisplangH * 0.5, rl * 0.5, teakMat);
-    this.addBox(group, rw + 0.1, lisplangH, lisplangThick, 0, roofBaseY + lisplangH * 0.5, -rl * 0.5, teakMat);
-    this.addBox(group, lisplangThick, lisplangH, rl + 0.1, rw * 0.5, roofBaseY + lisplangH * 0.5, 0, teakMat);
-    this.addBox(group, lisplangThick, lisplangH, rl + 0.1, -rw * 0.5, roofBaseY + lisplangH * 0.5, 0, teakMat);
+    const lisplangY = roofBaseY + lisplangH * 0.35;
+    this.addBox(group, rw, lisplangH, lisplangThick, 0, lisplangY, rl * 0.5 - lisplangThick * 0.5, teakMat, 0, 0, 0, false);
+    this.addBox(group, rw, lisplangH, lisplangThick, 0, lisplangY, -rl * 0.5 + lisplangThick * 0.5, teakMat, 0, 0, 0, false);
+    this.addBox(group, lisplangThick, lisplangH, rl, rw * 0.5 - lisplangThick * 0.5, lisplangY, 0, teakMat, 0, 0, 0, false);
+    this.addBox(group, lisplangThick, lisplangH, rl, -rw * 0.5 + lisplangThick * 0.5, lisplangY, 0, teakMat, 0, 0, 0, false);
+    // Secondary upper 3D lisplang crown molding profile aligned flush inside rw x rl
+    this.addBox(group, rw, 0.06, 0.11, 0, lisplangY + lisplangH * 0.45, rl * 0.5 - 0.055, teakMat, 0, 0, 0, false);
+    this.addBox(group, rw, 0.06, 0.11, 0, lisplangY + lisplangH * 0.45, -rl * 0.5 + 0.055, teakMat, 0, 0, 0, false);
+    this.addBox(group, 0.11, 0.06, rl, rw * 0.5 - 0.055, lisplangY + lisplangH * 0.45, 0, teakMat, 0, 0, 0, false);
+    this.addBox(group, 0.11, 0.06, rl, -rw * 0.5 + 0.055, lisplangY + lisplangH * 0.45, 0, teakMat, 0, 0, 0, false);
 
-    // 2. Tier 1: Lower broad eave (Atap Emper, landai & lebar)
-    const t1H = 1.1;
-    const t1TopW = rw * 0.52;
-    const t1TopL = rl * 0.52;
-    const cone1Raw = new THREE.CylinderGeometry(t1TopW * 0.5, rw * 0.5, t1H, 4);
-    cone1Raw.rotateY(Math.PI * 0.25);
-    const cone1 = cone1Raw.toNonIndexed();
-    cone1.computeVertexNormals();
-    cone1.translate(0, roofBaseY + t1H * 0.5, 0);
-    const m1 = new THREE.Mesh(cone1, roofTileMat);
-    m1.castShadow = true;
-    group.add(m1);
+    // 2. Tier 1: Lower broad eave (Atap Emper) spanning exact [rw x rl]
+    const minSpan = Math.min(rw, rl);
+    const t1H = Math.max(1.05, Math.min(1.6, minSpan * 0.10));
+    const t1TopW = Math.max(2.4, rw * 0.48);
+    const t1TopL = Math.max(2.4, rl * 0.48);
+    group.add(buildRectFrustumTier(rw, rl, t1TopW, t1TopL, roofBaseY, t1H));
 
-    // 3. Tier 2: Soaring Steep Brunjung Roof (curam & menjulang)
-    const t2H = 3.2;
-    const cone2Raw = new THREE.ConeGeometry(t1TopW * 0.55, t2H, 4);
-    cone2Raw.rotateY(Math.PI * 0.25);
-    const cone2 = cone2Raw.toNonIndexed();
-    cone2.computeVertexNormals();
-    cone2.translate(0, roofBaseY + t1H + t2H * 0.5, 0);
-    const m2 = new THREE.Mesh(cone2, roofTileMat);
-    m2.castShadow = true;
-    group.add(m2);
+    // 3D Stepped Tile Courses on Tier 1 (Emper)
+    const t1Courses = 4;
+    for (let c = 1; c < t1Courses; c++) {
+      const f = c / t1Courses;
+      const cw = THREE.MathUtils.lerp(rw, t1TopW, f);
+      const cl = THREE.MathUtils.lerp(rl, t1TopL, f);
+      const cy = roofBaseY + t1H * f + 0.02;
+      this.addBox(group, cw, 0.045, 0.06, 0, cy, cl * 0.5, roofTileMat, 0, 0, 0, false);
+      this.addBox(group, cw, 0.045, 0.06, 0, cy, -cl * 0.5, roofTileMat, 0, 0, 0, false);
+      this.addBox(group, 0.06, 0.045, cl, cw * 0.5, cy, 0, roofTileMat, 0, 0, 0, false);
+      this.addBox(group, 0.06, 0.045, cl, -cw * 0.5, cy, 0, roofTileMat, 0, 0, 0, false);
+    }
 
-    // 4. 3D Terracotta Ridge Caps (Bumbungan wuwungan bertingkat tegas)
-    const peakRidge = new THREE.Mesh(new THREE.BoxGeometry(t1TopW * 0.45, 0.28, 0.35), capMat);
-    peakRidge.position.set(0, roofBaseY + t1H + t2H + 0.1, 0);
-    peakRidge.castShadow = true;
-    group.add(peakRidge);
+    // Teak ring collar / tumpangsari eave trim at transition between Emper and Brunjung
+    const neckY = roofBaseY + t1H - 0.04;
+    const t2BaseW = t1TopW + 0.45;
+    const t2BaseL = t1TopL + 0.45;
+    this.addBox(group, t2BaseW, 0.14, 0.10, 0, neckY, t2BaseL * 0.5 - 0.04, teakMat, 0, 0, 0, false);
+    this.addBox(group, t2BaseW, 0.14, 0.10, 0, neckY, -t2BaseL * 0.5 + 0.04, teakMat, 0, 0, 0, false);
+    this.addBox(group, 0.10, 0.14, t2BaseL, t2BaseW * 0.5 - 0.04, neckY, 0, teakMat, 0, 0, 0, false);
+    this.addBox(group, 0.10, 0.14, t2BaseL, -t2BaseW * 0.5 + 0.04, neckY, 0, teakMat, 0, 0, 0, false);
 
-    // 5. Golden Terracotta Ridge Crown Finial (Wuwungan mahkota)
-    this.addBox(group, 0.45, 0.45, 1.4, 0, roofBaseY + t1H + t2H + 0.28, 0, crownMat);
+    // 3. Tier 2: Soaring Steep Brunjung Roof (trapezoidal pyramid proportional to plan)
+    const t2H = Math.max(2.6, Math.min(4.2, minSpan * 0.24));
+    const ridgeLong = rl >= rw;
+    const ridgeSpan = Math.max(0.9, Math.abs(t2BaseL - t2BaseW) * 0.72 + Math.min(t2BaseW, t2BaseL) * 0.14);
+    const t2TopW = ridgeLong ? 0.42 : ridgeSpan;
+    const t2TopL = ridgeLong ? ridgeSpan : 0.42;
+    const t2BaseY = roofBaseY + t1H - 0.06;
+    group.add(buildRectFrustumTier(t2BaseW, t2BaseL, t2TopW, t2TopL, t2BaseY, t2H));
+
+    // 3D Stepped Tile Courses on Tier 2 (Brunjung)
+    const t2Courses = 5;
+    for (let c = 1; c < t2Courses; c++) {
+      const f = c / t2Courses;
+      const cw = THREE.MathUtils.lerp(t2BaseW, t2TopW, f);
+      const cl = THREE.MathUtils.lerp(t2BaseL, t2TopL, f);
+      const cy = t2BaseY + t2H * f + 0.025;
+      this.addBox(group, cw, 0.05, 0.065, 0, cy, cl * 0.5, roofTileMat, 0, 0, 0, false);
+      this.addBox(group, cw, 0.05, 0.065, 0, cy, -cl * 0.5, roofTileMat, 0, 0, 0, false);
+      this.addBox(group, 0.065, 0.05, cl, cw * 0.5, cy, 0, roofTileMat, 0, 0, 0, false);
+      this.addBox(group, 0.065, 0.05, cl, -cw * 0.5, cy, 0, roofTileMat, 0, 0, 0, false);
+    }
+
+    // 4. 3D Terracotta Ridge Caps (Bumbungan wuwungan nok)
+    const peakY = t2BaseY + t2H;
+    this.addBox(group, t2TopW + 0.20, 0.24, t2TopL + 0.20, 0, peakY + 0.09, 0, capMat);
+
+    // 5. Stepped Bronze / Terracotta Mustaka Ridge Finials (Crown molo)
+    const moloLen = ridgeLong ? t2TopL + 0.36 : t2TopW + 0.36;
+    const moloW = ridgeLong ? 0.26 : moloLen;
+    const moloD = ridgeLong ? moloLen : 0.26;
+    this.addBox(group, moloW, 0.16, moloD, 0, peakY + 0.24, 0, crownMat);
+
+    // Twin traditional gable-end horn / makota finials at ridge ends
+    if (ridgeLong) {
+      this.addBox(group, 0.22, 0.34, 0.22, 0, peakY + 0.36, -t2TopL * 0.5, crownMat);
+      this.addBox(group, 0.22, 0.34, 0.22, 0, peakY + 0.36, t2TopL * 0.5, crownMat);
+    } else {
+      this.addBox(group, 0.22, 0.34, 0.22, -t2TopW * 0.5, peakY + 0.36, 0, crownMat);
+      this.addBox(group, 0.22, 0.34, 0.22, t2TopW * 0.5, peakY + 0.36, 0, crownMat);
+    }
+    // Center bronze mustaka cone finial
+    const finialGeo = new THREE.ConeGeometry(0.18, 0.45, 8);
+    finialGeo.translate(0, peakY + 0.54, 0);
+    const finialMesh = new THREE.Mesh(finialGeo, crownMat);
+    finialMesh.castShadow = true;
+    group.add(finialMesh);
   }
 
   /**
-   * Limasan / Hip Roof (Modern Tropical Hip Roof with 3D Ridge & Hip Caps)
+   * Limasan / Hip Roof (Modern Tropical Hip Roof with 3D Stepped Tile Courses, Ridge & Hip Caps, and Profiled Lisplang)
    */
   public static buildLimasanRoof(
     group: THREE.Group,
@@ -151,10 +330,10 @@ export class RoofMeshBuilder {
       0, baseY + roofH, -halfR
     ]);
 
-    const uScaleL = rl / 1.5;
-    const vScaleS = slopeLenSide / 1.5;
-    const uScaleW = rw / 1.5;
-    const vScaleE = slopeLenEnd / 1.5;
+    const uScaleL = rl / 1.6;
+    const vScaleS = slopeLenSide / 1.6;
+    const uScaleW = rw / 1.6;
+    const vScaleE = slopeLenEnd / 1.6;
 
     const uvs = new Float32Array([
       // Left slope
@@ -181,19 +360,36 @@ export class RoofMeshBuilder {
     mesh.receiveShadow = true;
     group.add(mesh);
 
-    // 3D Ridge Cap (Bumbungan Utama Nok 3D)
-    this.addBox(group, 0.22, 0.16, ridgeLen + 0.16, 0, baseY + roofH + 0.08, 0, roofMat);
+    // 3D Stepped Tile Courses (Rusuk Baris Genteng 3D)
+    const courses = 4;
+    for (let c = 1; c < courses; c++) {
+      const f = c / courses;
+      const cw = THREE.MathUtils.lerp(rw, 0.12, f);
+      const cl = THREE.MathUtils.lerp(rl, ridgeLen, f);
+      const cy = baseY + roofH * f + 0.025;
+      this.addBox(group, cw, 0.045, 0.06, 0, cy, cl * 0.5, roofMat, 0, 0, 0, false);
+      this.addBox(group, cw, 0.045, 0.06, 0, cy, -cl * 0.5, roofMat, 0, 0, 0, false);
+      this.addBox(group, 0.06, 0.045, cl, cw * 0.5, cy, 0, roofMat, 0, 0, 0, false);
+      this.addBox(group, 0.06, 0.045, cl, -cw * 0.5, cy, 0, roofMat, 0, 0, 0, false);
+    }
 
-    // Fascia board
+    // 3D Ridge Cap Beam (Bumbungan Utama Nok 3D)
+    this.addBox(group, 0.26, 0.20, ridgeLen + 0.24, 0, baseY + roofH + 0.08, 0, roofMat);
+
+    // 3D Profiled Lisplang Fascia Board (Two-tier 3D trim)
     const fasciaMat = lisplangMat || this.getMaterial('wood_slat', '#451a03');
-    this.addBox(group, rw + 0.1, 0.18, 0.06, 0, baseY - 0.04, halfL, fasciaMat);
-    this.addBox(group, rw + 0.1, 0.18, 0.06, 0, baseY - 0.04, -halfL, fasciaMat);
-    this.addBox(group, 0.06, 0.18, rl + 0.1, halfW, baseY - 0.04, 0, fasciaMat);
-    this.addBox(group, 0.06, 0.18, rl + 0.1, -halfW, baseY - 0.04, 0, fasciaMat);
+    this.addBox(group, rw + 0.1, 0.20, 0.07, 0, baseY - 0.04, halfL, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, rw + 0.1, 0.20, 0.07, 0, baseY - 0.04, -halfL, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, 0.07, 0.20, rl + 0.1, halfW, baseY - 0.04, 0, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, 0.07, 0.20, rl + 0.1, -halfW, baseY - 0.04, 0, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, rw + 0.16, 0.06, 0.10, 0, baseY + 0.04, halfL + 0.02, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, rw + 0.16, 0.06, 0.10, 0, baseY + 0.04, -halfL - 0.02, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, 0.10, 0.06, rl + 0.16, halfW + 0.02, baseY + 0.04, 0, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, 0.10, 0.06, rl + 0.16, -halfW - 0.02, baseY + 0.04, 0, fasciaMat, 0, 0, 0, false);
   }
 
   /**
-   * Gable / Pelana Roof
+   * Gable / Pelana Roof with 3D Stepped Tile Courses, 3D Ridge Cap Beam, and 3D Profiled Lisplang
    */
   public static buildGableRoof(
     group: THREE.Group,
@@ -239,10 +435,10 @@ export class RoofMeshBuilder {
       halfW, baseY, -halfL
     ]);
 
-    const uScaleL = rl / 1.5;
-    const vScaleS = slopeLen / 1.5;
-    const uScaleW = rw / 1.5;
-    const vScaleH = roofH / 1.5;
+    const uScaleL = rl / 1.6;
+    const vScaleS = slopeLen / 1.6;
+    const uScaleW = rw / 1.6;
+    const vScaleH = roofH / 1.6;
 
     const uvs = new Float32Array([
       0, 0,  uScaleL, 0,  uScaleL, vScaleS,
@@ -262,13 +458,31 @@ export class RoofMeshBuilder {
     mesh.receiveShadow = true;
     group.add(mesh);
 
-    // 3D Ridge Cap
-    this.addBox(group, 0.22, 0.16, rl + 0.16, 0, baseY + roofH + 0.08, 0, roofMat);
+    // 3D Stepped Tile Courses along Left & Right Slopes
+    const courses = 4;
+    for (let c = 1; c < courses; c++) {
+      const f = c / courses;
+      const cx = THREE.MathUtils.lerp(halfW, 0.06, f);
+      const cy = baseY + roofH * f + 0.025;
+      this.addBox(group, 0.06, 0.045, rl + 0.04, -cx, cy, 0, roofMat, 0, 0, 0, false);
+      this.addBox(group, 0.06, 0.045, rl + 0.04, cx, cy, 0, roofMat, 0, 0, 0, false);
+    }
 
-    // Fascia
+    // 3D Ridge Cap Beam
+    this.addBox(group, 0.26, 0.20, rl + 0.24, 0, baseY + roofH + 0.08, 0, roofMat);
+
+    // 3D Profiled Lisplang & Sloped Gable Bargeboards
     const fasciaMat = lisplangMat || this.getMaterial('wood_slat', '#451a03');
-    this.addBox(group, 0.06, 0.18, rl + 0.1, -halfW, baseY - 0.04, 0, fasciaMat);
-    this.addBox(group, 0.06, 0.18, rl + 0.1, halfW, baseY - 0.04, 0, fasciaMat);
+    const slopeAngle = Math.atan2(roofH, halfW);
+    this.addBox(group, 0.07, 0.20, rl + 0.14, -halfW, baseY - 0.04, 0, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, 0.07, 0.20, rl + 0.14, halfW, baseY - 0.04, 0, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, 0.10, 0.06, rl + 0.18, -halfW - 0.02, baseY + 0.04, 0, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, 0.10, 0.06, rl + 0.18, halfW + 0.02, baseY + 0.04, 0, fasciaMat, 0, 0, 0, false);
+    // Front & back sloped bargeboards
+    this.addBox(group, slopeLen + 0.12, 0.18, 0.08, -halfW * 0.5, baseY + roofH * 0.5, halfL + 0.02, fasciaMat, 0, 0, slopeAngle, false);
+    this.addBox(group, slopeLen + 0.12, 0.18, 0.08, halfW * 0.5, baseY + roofH * 0.5, halfL + 0.02, fasciaMat, 0, 0, -slopeAngle, false);
+    this.addBox(group, slopeLen + 0.12, 0.18, 0.08, -halfW * 0.5, baseY + roofH * 0.5, -halfL - 0.02, fasciaMat, 0, 0, slopeAngle, false);
+    this.addBox(group, slopeLen + 0.12, 0.18, 0.08, halfW * 0.5, baseY + roofH * 0.5, -halfL - 0.02, fasciaMat, 0, 0, -slopeAngle, false);
   }
 
   /**
@@ -291,7 +505,7 @@ export class RoofMeshBuilder {
     for (let t = 0; t < teethCount; t++) {
       const toothCenterZ = -rl * 0.5 + (t + 0.5) * toothLen;
       this.addBox(group, rw, 0.12, slopeLen, 0, baseY + roofH * 0.5, toothCenterZ, roofMat, -angle);
-      this.addBox(group, rw * 0.95, roofH, 0.05, 0, baseY + roofH * 0.5, toothCenterZ + toothLen * 0.5, glassMat);
+      this.addBox(group, rw * 0.95, roofH, 0.05, 0, baseY + roofH * 0.5, toothCenterZ + toothLen * 0.5, glassMat, 0, 0, 0, false);
     }
   }
 
@@ -316,7 +530,7 @@ export class RoofMeshBuilder {
 
     // Papan Lisplang
     const fasciaMat = lisplangMat || this.getMaterial('wood_slat', '#451a03');
-    this.addBox(group, rw + 0.1, 0.18, 0.08, 0, baseY + 0.09, rl * 0.5, fasciaMat);
+    this.addBox(group, rw + 0.1, 0.18, 0.08, 0, baseY + 0.09, rl * 0.5, fasciaMat, 0, 0, 0, false);
   }
 
   /**
@@ -365,8 +579,8 @@ export class RoofMeshBuilder {
     this.addBox(group, slopeLen, 0.14, rl, halfW * 0.5, baseY + roofH * 0.5, 0, roofMat, 0, 0, -angle);
 
     const fasciaMat = lisplangMat || this.getMaterial('wood_slat', '#451a03');
-    this.addBox(group, 0.08, 0.18, rl + 0.1, -halfW, baseY + roofH + 0.09, 0, fasciaMat);
-    this.addBox(group, 0.08, 0.18, rl + 0.1, halfW, baseY + roofH + 0.09, 0, fasciaMat);
+    this.addBox(group, 0.08, 0.18, rl + 0.1, -halfW, baseY + roofH + 0.09, 0, fasciaMat, 0, 0, 0, false);
+    this.addBox(group, 0.08, 0.18, rl + 0.1, halfW, baseY + roofH + 0.09, 0, fasciaMat, 0, 0, 0, false);
   }
 
   /**

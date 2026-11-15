@@ -1,7 +1,7 @@
-# BRIEFING — 2026-10-29T12:43:10Z
+# BRIEFING — 2026-11-09T15:47:00Z
 
 ## Mission
-Survey the Arscity codebase specifically for Tahap 4 (Engine Optimization 144 FPS & UE5 Visual Quality) and Tahap 5 (Real Foliage/Vegetation, River/Landscaping, 2D/3D Mode) to inform subsequent implementation.
+Investigate Bagian A - FIX 2: Perbaiki Logika Perbukitan agar Tanah, Gedung, dan Jalan Tidak Tenggelam (Terrain.ts, Engine.ts, BuildingManager.ts, BuildingTool.ts, RoadGeometryBuilder.ts, LotManager.ts).
 
 ## 🔒 My Identity
 - Archetype: explorer
@@ -9,6 +9,7 @@ Survey the Arscity codebase specifically for Tahap 4 (Engine Optimization 144 FP
 - Working directory: c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_2\
 - Original parent: d68ee8c4-0977-4823-9c25-eeec1173781b
 - Milestone: survey-tahap-4-and-5
+- Current milestone: survey-bagian-a-fix-2-terrain-geometry
 
 ## 🔒 Key Constraints
 - Read-only investigation — do NOT implement
@@ -17,22 +18,23 @@ Survey the Arscity codebase specifically for Tahap 4 (Engine Optimization 144 FP
 - Report progress via progress.md and send_message
 
 ## Current Parent
-- Conversation ID: d68ee8c4-0977-4823-9c25-eeec1173781b
-- Updated: 2026-10-29T12:43:10Z
+- Conversation ID: 6095ed43-d3b2-4257-bf4b-92eb856651fb
+- Updated: 2026-11-09T15:47:00Z
 
 ## Investigation State
 - **Explored paths**:
-  - `src/core/engine/Engine.ts`, `LightingSystem.ts`, `CameraController.ts`, `GraphicsPresets.ts`
-  - `src/materials/ProceduralTextureGen.ts`, `MaterialLibrary.ts`, `WindShader.ts`
-  - `src/world/AestheticLandscapeBuilder.ts`, `LandscapeManager.ts`, `Terrain.ts`, `RiverManager.ts`, `RiverTypes.ts`
-  - `src/tools/RiverTool.ts`, `TerrainTool.ts`, `TerraformTool.ts`
-  - `src/roads/RoadGeometryBuilder.ts`, `RoadPropPlacer.ts`
-  - `src/ui/components/TopHeader.tsx`, `SettingsModal.tsx`, `useUIStore.ts`
+  - `src/world/Terrain.ts`: `generateHillsWithHeight`, `generateRiverValleySlope`, `carveRiverTrench`, shader `onBeforeCompile`
+  - `src/core/engine/Engine.ts`: `compute2DSliceHeight`, `set2DPlanMode`, `setCameraMode('2d')`, map initializer
+  - `src/analysis/SectionCutManager.ts`: horizontal clipping plane, visualizer
+  - `src/buildings/BuildingManager.ts`, `BuildingTool.ts`, `FacadeMeshBuilder.ts`, `PrefabMeshBuilder.ts`
+  - `src/roads/RoadGeometryBuilder.ts`, `IntersectionBuilder.ts`, `RoadTool.ts`, `RoadManager.ts`
+  - `src/zones/LotManager.ts`: `rebuildLotMesh`, `buildParkingLotMeshGroup`, `getLotCorners2D`
 - **Key findings**:
-  - All 45 test files (300 unit tests) pass; `tsc` passes with 0 errors.
-  - Tahap 4: Pixel ratio currently 2.0 (needs 1.5); tone mapping is AgX/1.1 (needs ACES/1.05); static mesh freezing is completely missing (0 occurrences of matrixAutoUpdate); FPS counter is chunk-based; PMREM envMap is static.
-  - Tahap 5: Trees use dodecahedrons and opaque dot textures (needs Multi-Layered Botanical Crown with jagged alpha foliage cards, 3-5 branches, 12-18 clusters, Tabebuya petals); river water plane is at -0.45m and excavation is at -1.8m (needs -0.30m and -2.0m with sand/stone slope shading); 2D Denah mode missing from TopHeader segmented control, and clipping plane at Y = 2.4m + transparent architectural tree symbols need integration.
-- **Unexplored areas**: None for Tahap 4 & 5 scope. Full survey complete.
+  - 1. `Terrain.ts`: Base landmass on Perbukitan/Lembah Sungai contours must start at `baseElevation = 0.30m` (`Y >= 0.30m`) while river trenches carve to `Y = -1.9m` (`Y < 0.0m`).
+  - 2. `Engine.ts` / `Terrain.ts`: Terrain must be excluded from 2D masterplan clipping by omitting `#include <clipping_planes_fragment>` in `Terrain.ts` `onBeforeCompile`, and `compute2DSliceHeight` offset by camera focus terrain elevation.
+  - 3. `BuildingTool.ts` / `BuildingManager.ts`: Sample 4 corners + center via `terrain.getHeightAt`. Set floor at `maxCornerY` and extend foundation skirt down to `minCornerY - 0.50m` (depth = `maxCornerY - minCornerY + 0.65m`).
+  - 4. `LotManager.ts` / `RoadGeometryBuilder.ts`: Add `terrain` to `LotManager`, position lot mesh groups at `baseGroundY + 0.06m` (fixing Y = 0.03 hardcode), and sample both left and right edges in `RoadGeometryBuilder.ts`.
+- **Unexplored areas**: None. Full investigation complete.
 
 ## Key Decisions Made
 - Fully documented all file paths, line numbers, and implementation blueprints in `analysis.md` and `handoff.md`.

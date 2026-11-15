@@ -3,6 +3,7 @@ import { BuildingManager } from '../buildings/BuildingManager';
 import { LandscapeManager } from './LandscapeManager';
 import { RiverManager } from './RiverManager';
 import { LotManager } from '../zones/LotManager';
+import type { LotParcel } from '../zones/ZoneTypes';
 
 /**
  * T5.5: Konstanta simulasi kenyamanan termal & mikroklimat tropis.
@@ -67,6 +68,12 @@ export class ThermalComfortEngine {
 
   public lastRecalculateDurationMs: number = 0;
   public totalRecalculateCount: number = 0;
+
+  // Tahap 1: Amortized / requestIdleCallback macro simulation queue (max 5 lots per step)
+  private pendingLotIds: string[] = [];
+  private idleCallbackHandle: number | null = null;
+  public isAmortizing: boolean = false;
+  public lastAmortizedBatchSize: number = 0;
 
   constructor(
     buildingManager?: BuildingManager,
@@ -257,6 +264,100 @@ export class ThermalComfortEngine {
     return parseFloat(temp.toFixed(2));
   }
 
+  private evaluateAndApplyLot(lot: LotParcel): void {
+    if (!this.lotManager) return;
+    const temp = this.evaluateTemperatureAt(lot.position.x, lot.position.z);
+    if (!lot.userData) lot.userData = {};
+    lot.userData.microclimateTempC = temp;
+
+    // Rona rumput kavling
+    let grassColor: number;
+    if (temp <= 27.5) {
+      grassColor = 0x22c55e; // Hijau segar sejuk
+    } else if (temp <= 29.0) {
+      grassColor = 0x65a30d; // Hijau sedang alami
+    } else {
+      grassColor = 0xd97706; // Agak kekuningan gersang
+    }
+
+    lot.userData.grassColorHexInt = grassColor;
+    this.lotManager.rebuildLotMesh(lot);
+  }
+
+  /**
+   * Schedules event-driven city microclimate evaluation using requestIdleCallback
+   * and amortized batching (max 5 lots per frame via processAmortizedStep)
+   * so placement/editing never blocks a 144Hz render frame.
+   */
+  public scheduleRecalculate(): void {
+    this.rebuildSpatialIndex();
+    if (!this.lotManager || this.lotManager.lots.size === 0) {
+      this.pendingLotIds = [];
+      this.isAmortizing = false;
+      this.totalRecalculateCount++;
+      return;
+    }
+
+    this.pendingLotIds = Array.from(this.lotManager.lots.keys());
+    this.isAmortizing = true;
+
+    const rIC =
+      typeof window !== 'undefined' && typeof (window as any).requestIdleCallback === 'function'
+        ? (window as any).requestIdleCallback.bind(window)
+        : null;
+
+    if (rIC && this.idleCallbackHandle === null) {
+      this.idleCallbackHandle = rIC(
+        (deadline?: { timeRemaining?: () => number }) => {
+          this.idleCallbackHandle = null;
+          if (!this.isAmortizing || this.pendingLotIds.length === 0) return;
+          // Evaluate at most 5 lots per idle slice so main thread never hitches
+          const budgetOk = !deadline?.timeRemaining || deadline.timeRemaining() > 1.0;
+          if (budgetOk) {
+            this.processAmortizedStep(5);
+          }
+        },
+        { timeout: 150 }
+      );
+    }
+  }
+
+  /**
+   * Processes up to `maxLotsPerFrame` queued lots per frame (default: 5).
+   * Returns number of lots processed in this step.
+   */
+  public processAmortizedStep(maxLotsPerFrame: number = 5): number {
+    if (!this.isAmortizing || this.pendingLotIds.length === 0 || !this.lotManager) {
+      this.isAmortizing = false;
+      this.lastAmortizedBatchSize = 0;
+      return 0;
+    }
+
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const limit = Math.max(1, Math.min(maxLotsPerFrame, this.pendingLotIds.length));
+    let processed = 0;
+
+    while (processed < limit && this.pendingLotIds.length > 0) {
+      const lotId = this.pendingLotIds.shift()!;
+      const lot = this.lotManager.lots.get(lotId);
+      if (lot) {
+        this.evaluateAndApplyLot(lot);
+      }
+      processed++;
+    }
+
+    const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    this.lastRecalculateDurationMs = t1 - t0;
+    this.lastAmortizedBatchSize = processed;
+
+    if (this.pendingLotIds.length === 0) {
+      this.isAmortizing = false;
+      this.totalRecalculateCount++;
+    }
+
+    return processed;
+  }
+
   /**
    * Recalculates microclimate temperature event-driven across the city
    * and updates parcel grass tinting:
@@ -267,26 +368,23 @@ export class ThermalComfortEngine {
   public recalculate(): void {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
+    // Cancel any partial amortized work because synchronous recalculate handles all lots immediately
+    this.pendingLotIds = [];
+    this.isAmortizing = false;
+    if (
+      this.idleCallbackHandle !== null &&
+      typeof window !== 'undefined' &&
+      typeof (window as any).cancelIdleCallback === 'function'
+    ) {
+      (window as any).cancelIdleCallback(this.idleCallbackHandle);
+      this.idleCallbackHandle = null;
+    }
+
     this.rebuildSpatialIndex();
 
     if (this.lotManager) {
       for (const lot of this.lotManager.lots.values()) {
-        const temp = this.evaluateTemperatureAt(lot.position.x, lot.position.z);
-        if (!lot.userData) lot.userData = {};
-        lot.userData.microclimateTempC = temp;
-
-        // Rona rumput kavling
-        let grassColor: number;
-        if (temp <= 27.5) {
-          grassColor = 0x22c55e; // Hijau segar sejuk
-        } else if (temp <= 29.0) {
-          grassColor = 0x65a30d; // Hijau sedang alami
-        } else {
-          grassColor = 0xd97706; // Agak kekuningan gersang
-        }
-
-        lot.userData.grassColorHexInt = grassColor;
-        this.lotManager.rebuildLotMesh(lot);
+        this.evaluateAndApplyLot(lot);
       }
     }
 

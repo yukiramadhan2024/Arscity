@@ -134,19 +134,24 @@ describe('LoadTestRunner Verification (300 Buildings + 3.0 km Roads)', () => {
       return { tris, visibleMeshes };
     };
 
-    // 1. Far Overview in First-Person: Camera at (0, 350, 350) -> distance > 250m for all buildings
-    bm.updateLOD(new THREE.Vector3(0, 350, 350), 'first_person', false, false, 60, 'high');
+    // 1. Far Overview (Spatial Zone 2): Camera at (0, 350, 350) -> distance > 65m for all buildings
+    bm.updateSpatialLOD(new THREE.Vector3(0, 350, 350), false, null, true);
     const lod2Stats = countVisibleTriangles();
 
-    // 2. Mid Distance in First-Person: Camera at (0, 120, 120) -> buildings at 80m-250m
-    bm.updateLOD(new THREE.Vector3(0, 120, 120), 'first_person', false, false, 60, 'high');
+    // 2. Mid Distance (Spatial Zone 1): Camera at (0, 120, 120) -> mixed zones
+    bm.updateSpatialLOD(new THREE.Vector3(0, 42, 42), false, null, true);
     const lod1Stats = countVisibleTriangles();
 
-    // 3. Close Zoom in First-Person (< 30m): Full interior and exterior detail
-    bm.updateLOD(new THREE.Vector3(0, 2, 0), 'first_person', false, false, 60, 'high');
+    // 3. Close Zoom (Spatial Zone 0): Full interior and exterior detail nearby
+    bm.updateSpatialLOD(new THREE.Vector3(0, 2, 0), false, null, true);
     const lod0Stats = countVisibleTriangles();
 
-    // 4. Orbit Mode Stability Check: 100% exterior detail rendered at distance
+    // 4. First-Person Far Overview (Spatial LOD culling disabled in First-Person): 100% full detail
+    bm.updateLOD(new THREE.Vector3(0, 350, 350), 'first_person', false, false, 60, 'high');
+    const fpFullStats = countVisibleTriangles();
+    expect(fpFullStats.tris).toBeGreaterThanOrEqual(lod0Stats.tris);
+
+    // 5. Orbit Mode Stability Check: 100% exterior detail rendered at distance
     bm.updateLOD(new THREE.Vector3(0, 200, 200), 'orbit', false, false, 60, 'high');
     const orbitStats = countVisibleTriangles();
     expect(orbitStats.tris).toBeGreaterThan(0);
@@ -155,6 +160,7 @@ describe('LoadTestRunner Verification (300 Buildings + 3.0 km Roads)', () => {
       LOD2_Far_Overview: lod2Stats,
       LOD1_Mid_Distance: lod1Stats,
       LOD0_Close_Zoom: lod0Stats,
+      FirstPerson_Full_NoCull: fpFullStats,
       Orbit_Full_Detail: orbitStats,
     });
 

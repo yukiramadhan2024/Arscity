@@ -4,12 +4,17 @@ import { MaterialLibrary } from '../materials/MaterialLibrary';
 export class Terrain {
   public mesh: THREE.Mesh;
   public waterMesh: THREE.Mesh;
+  public riverLinerGroup: THREE.Group;
+  private scene: THREE.Scene;
   public size: number;
   public segments: number;
   public contourUniforms: Record<string, { value: any }>;
-  private material: THREE.MeshStandardMaterial;
+  public material: THREE.MeshStandardMaterial;
+  private roadDesignHeightMap: Map<number, number> = new Map();
+  private roadBedIndices: Set<number> = new Set();
 
   constructor(scene: THREE.Scene, size: number = 1600, segments: number = 256) {
+    this.scene = scene;
     this.size = size;
     this.segments = segments;
 
@@ -17,8 +22,14 @@ export class Terrain {
     geometry.rotateX(-Math.PI / 2); // Orient horizontally in XZ plane
 
     this.material = MaterialLibrary.getInstance().getMaterial('grass').clone();
-    this.material.roughness = 0.85;
-    this.material.normalScale = new THREE.Vector2(0.4, 0.4);
+    this.material.roughness = 0.92;
+    this.material.metalness = 0.0;
+    this.material.envMap = null;
+    this.material.envMapIntensity = 0.0;
+    this.material.roughnessMap = null;
+    this.material.bumpMap = null;
+    this.material.normalScale = new THREE.Vector2(0.35, 0.35);
+    this.material.clippingPlanes = null;
 
     const terrainRepeat = Math.max(1, Math.round(size / 24));
     const textureKeys: Array<'map' | 'normalMap' | 'roughnessMap' | 'bumpMap' | 'aoMap'> = [
@@ -99,43 +110,48 @@ export class Terrain {
           // Slope calculation: 0 on horizontal ground, 1 on vertical cliff
           float slope = 1.0 - clamp(abs(vWorldNormalTerrain.y), 0.0, 1.0);
 
-          // If inside river trench (elev < -0.15m), shade with wet alluvial riverbed soil and suppress terrestrial contour lines
-          if (elev < -0.15) {
-            vec3 riverbedMud = vec3(0.22, 0.20, 0.16);
-            vec3 wetBank = vec3(0.18, 0.25, 0.14);
-            float riverbedDepth = clamp((-elev) / 1.5, 0.0, 1.0);
-            gl_FragColor.rgb = mix(gl_FragColor.rgb, mix(wetBank, riverbedMud, riverbedDepth), 0.85);
-          } else {
-            // Only draw topographic contour lines on land (elev >= 0.10m)
-            float landContourMask = smoothstep(0.08, 0.25, elev);
+          // Smooth alluvial riverbed soil blend (no jagged -0.15m grid contour threshold)
+          float riverbedBlend = 1.0 - smoothstep(-0.42, 0.02, elev);
+          vec3 riverbedMud = vec3(0.22, 0.20, 0.16);
+          vec3 wetBank = vec3(0.20, 0.24, 0.16);
+          float riverbedDepth = clamp((-elev) / 1.5, 0.0, 1.0);
+          vec3 riverBedColor = mix(gl_FragColor.rgb, mix(wetBank, riverbedMud, riverbedDepth), 0.85);
 
-            // Minor contour lines (every 2m)
-            float minorVal = abs(fract(elev / uContourInterval - 0.5) - 0.5);
-            float minorW = max(fwidth(elev / uContourInterval), 0.0015);
-            float minorLine = (1.0 - smoothstep(0.0, minorW * 1.6, minorVal)) * landContourMask;
+          // Topographic contour lines on land (elev >= 0.10m)
+          float landContourMask = smoothstep(0.08, 0.25, elev);
 
-            // Major index contour lines (every 10m)
-            float majorVal = abs(fract(elev / uMajorContourInterval - 0.5) - 0.5);
-            float majorW = max(fwidth(elev / uMajorContourInterval), 0.0015);
-            float majorLine = (1.0 - smoothstep(0.0, majorW * 2.4, majorVal)) * landContourMask;
+          // Minor contour lines (every 2m)
+          float minorVal = abs(fract(elev / uContourInterval - 0.5) - 0.5);
+          float minorW = max(fwidth(elev / uContourInterval), 0.0015);
+          float minorLine = (1.0 - smoothstep(0.0, minorW * 1.6, minorVal)) * landContourMask;
 
-            // Rocky cliff shading for mountain slopes (> 18 deg)
-            vec3 rockCliff = vec3(0.36, 0.33, 0.28);
-            float cliffFactor = smoothstep(0.25, 0.60, slope);
+          // Major index contour lines (every 10m)
+          float majorVal = abs(fract(elev / uMajorContourInterval - 0.5) - 0.5);
+          float majorW = max(fwidth(elev / uMajorContourInterval), 0.0015);
+          float majorLine = (1.0 - smoothstep(0.0, majorW * 2.4, majorVal)) * landContourMask;
 
-            // Hypsometric elevation gradient: subtle earthy highlands
-            float highAlt = clamp(elev / 35.0, 0.0, 1.0);
-            vec3 highTint = mix(gl_FragColor.rgb, vec3(0.42, 0.44, 0.30), highAlt * 0.45);
+          // Rocky cliff shading for mountain slopes (> 18 deg)
+          vec3 rockCliff = vec3(0.36, 0.33, 0.28);
+          float cliffFactor = smoothstep(0.25, 0.60, slope);
 
-            vec3 baseColor = mix(highTint, rockCliff, cliffFactor * 0.75);
+          // Hypsometric elevation gradient: subtle earthy highlands
+          float highAlt = clamp(elev / 35.0, 0.0, 1.0);
+          vec3 highTint = mix(gl_FragColor.rgb, vec3(0.42, 0.44, 0.30), highAlt * 0.45);
 
-            // Blend minor and major contour lines
-            vec3 withMinor = mix(baseColor, uContourColor, minorLine * 0.50);
-            vec3 withMajor = mix(withMinor, uMajorContourColor, majorLine * 0.92);
+          vec3 baseColor = mix(highTint, rockCliff, cliffFactor * 0.75);
 
-            gl_FragColor.rgb = withMajor;
-          }
+          // Blend minor and major contour lines
+          vec3 withMinor = mix(baseColor, uContourColor, minorLine * 0.50);
+          vec3 withMajor = mix(withMinor, uMajorContourColor, majorLine * 0.92);
+
+          gl_FragColor.rgb = mix(withMajor, riverBedColor, riverbedBlend);
         }`
+      );
+
+      // Exclude terrain mesh from 2D architectural floor plan slice clipping
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <clipping_planes_fragment>',
+        '/* Terrain mesh is exempt from 2D floor plan clipping */'
       );
     };
 
@@ -164,9 +180,35 @@ export class Terrain {
     this.waterMesh.receiveShadow = true;
     this.waterMesh.name = 'RiverWaterPlane';
     scene.add(this.waterMesh);
+
+    this.riverLinerGroup = new THREE.Group();
+    this.riverLinerGroup.name = 'TerrainRiverbankLinerGroup';
+    scene.add(this.riverLinerGroup);
+  }
+
+  public clearRiverLiners(): void {
+    if (!this.riverLinerGroup) return;
+    while (this.riverLinerGroup.children.length > 0) {
+      const child = this.riverLinerGroup.children[0];
+      child.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          m.geometry?.dispose();
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mat) => mat.dispose());
+          } else if (m.material) {
+            m.material.dispose();
+          }
+        }
+      });
+      this.riverLinerGroup.remove(child);
+    }
   }
 
   public resize(newSize: number): void {
+    this.clearRiverLiners();
+    this.roadDesignHeightMap.clear();
+    this.roadBedIndices.clear();
     this.size = newSize;
     this.mesh.geometry.dispose();
     const newGeom = new THREE.PlaneGeometry(newSize, newSize, this.segments, this.segments);
@@ -243,6 +285,65 @@ export class Terrain {
   }
 
   /**
+   * Returns pre-recess design ground elevation at (x, z), reading roadDesignHeightMap
+   * for vertices lowered inside road subgrade trenches so repeated road grading and
+   * road/building mesh builders see canonical ground heights rather than the -0.22m bed.
+   */
+  public getDesignSurfaceHeightAt(x: number, z: number): number {
+    const half = this.size / 2;
+    const normX = (x + half) / this.size;
+    const normZ = (z + half) / this.size;
+
+    if (normX < 0 || normX > 1 || normZ < 0 || normZ > 1) {
+      return 0;
+    }
+
+    const pos = this.mesh.geometry.attributes.position;
+    if (!pos) return 0;
+
+    const colF = normX * this.segments;
+    const rowF = normZ * this.segments;
+    const c0 = Math.floor(colF);
+    const r0 = Math.floor(rowF);
+    const c1 = Math.min(this.segments, c0 + 1);
+    const r1 = Math.min(this.segments, r0 + 1);
+    const tx = colF - c0;
+    const tz = rowF - r0;
+
+    const stride = this.segments + 1;
+    const i00 = r0 * stride + c0;
+    const i10 = r0 * stride + c1;
+    const i01 = r1 * stride + c0;
+    const i11 = r1 * stride + c1;
+
+    const count = pos.count;
+    if (i11 >= count) return 0;
+
+    if (
+      !this.roadDesignHeightMap.has(i00) &&
+      !this.roadDesignHeightMap.has(i10) &&
+      !this.roadDesignHeightMap.has(i01) &&
+      !this.roadDesignHeightMap.has(i11)
+    ) {
+      return this.getHeightAt(x, z);
+    }
+
+    const h00 = this.roadDesignHeightMap.get(i00) ?? pos.getY(i00);
+    const h10 = this.roadDesignHeightMap.get(i10) ?? pos.getY(i10);
+    const h01 = this.roadDesignHeightMap.get(i01) ?? pos.getY(i01);
+    const h11 = this.roadDesignHeightMap.get(i11) ?? pos.getY(i11);
+
+    const h0 = h00 * (1 - tx) + h10 * tx;
+    const h1 = h01 * (1 - tx) + h11 * tx;
+
+    return h0 * (1 - tz) + h1 * tz;
+  }
+
+  public clearRoadBedMask(): void {
+    this.roadBedIndices.clear();
+  }
+
+  /**
    * Modifies terrain elevation within a circular brush radius with smooth cosine falloff.
    * Supports 'raise', 'lower', and 'flatten' modes.
    */
@@ -295,6 +396,8 @@ export class Terrain {
             const target = targetHeight !== undefined ? targetHeight : 0;
             pos.setY(idx, currentY + (target - currentY) * falloff);
           }
+          this.roadDesignHeightMap.delete(idx);
+          this.roadBedIndices.delete(idx);
         }
       }
     }
@@ -328,6 +431,8 @@ export class Terrain {
         const vz = pos.getZ(idx);
         if (vx >= minX && vx <= maxX && vz >= minZ && vz <= maxZ) {
           pos.setY(idx, targetHeight);
+          this.roadDesignHeightMap.delete(idx);
+          this.roadBedIndices.delete(idx);
         }
       }
     }
@@ -449,13 +554,15 @@ export class Terrain {
   }
 
   /**
-   * Smoothly carves a continuous U-channel river trench along a Bezier or polyline curve.
-   * Modifies each affected vertex only once with continuous cosine falloff.
+   * Smoothly carves a continuous U-channel river trench along a Bezier or polyline curve,
+   * and builds smooth curved riverbank liner strips to cover coarse terrain grid triangles
+   * at the waterline in Orbit and First-Person views.
    */
   public carveRiverTrench(
     curvePoints: THREE.Vector3[],
     width: number,
-    depth: number
+    depth: number,
+    createBankLiner: boolean = true
   ): { indices: number[]; oldHeights: number[] } {
     const pos = this.mesh.geometry.attributes.position;
     if (!pos || curvePoints.length < 2) return { indices: [], oldHeights: [] };
@@ -463,15 +570,24 @@ export class Terrain {
     const startElev = this.getHeightAt(curvePoints[0].x, curvePoints[0].z);
     const endElev = this.getHeightAt(curvePoints[curvePoints.length - 1].x, curvePoints[curvePoints.length - 1].z);
 
-    const sampleCount = Math.max(24, Math.ceil(this.getCurveLength(curvePoints) * 2));
+    const curveLen = this.getCurveLength(curvePoints);
+    const sampleCount = Math.max(48, Math.ceil(curveLen * 2));
     const samples: THREE.Vector3[] = [];
     for (let i = 0; i <= sampleCount; i++) {
       samples.push(this.sampleBezierPoints(curvePoints, i / sampleCount));
     }
 
+    const halfW = width * 0.5;
+    const trenchRadius = width * 0.75;
+    const step = this.size / this.segments;
+
+    // Pre-sample natural riverbank elevations along smooth Bezier edges BEFORE carving
+    const bankSnapshot = createBankLiner
+      ? this.sampleRiverbankProfile(samples, halfW, Math.max(trenchRadius + 1.0, halfW + step * 0.85))
+      : null;
+
     let minX = Infinity, maxX = -Infinity;
     let minZ = Infinity, maxZ = -Infinity;
-    const trenchRadius = width * 0.75;
 
     for (const pt of samples) {
       minX = Math.min(minX, pt.x - trenchRadius);
@@ -481,7 +597,6 @@ export class Terrain {
     }
 
     const half = this.size / 2;
-    const step = this.size / this.segments;
     const minCol = Math.max(0, Math.floor((minX + half) / step));
     const maxCol = Math.min(this.segments, Math.ceil((maxX + half) / step));
     const minRow = Math.max(0, Math.floor((minZ + half) / step));
@@ -521,7 +636,6 @@ export class Terrain {
 
           // Inside the riverbed channel, carve down to riverbedBaseY
           // Near the bank edges (between width * 0.5 and trenchRadius), smoothly transition up to bank
-          const halfW = width * 0.5;
           let targetY: number;
           if (minDist <= halfW) {
             targetY = riverbedBaseY;
@@ -535,6 +649,8 @@ export class Terrain {
             modifiedIndices.push(idx);
             oldHeights.push(currentY);
             pos.setY(idx, targetY);
+            this.roadDesignHeightMap.delete(idx);
+            this.roadBedIndices.delete(idx);
           }
         }
       }
@@ -543,7 +659,472 @@ export class Terrain {
     pos.needsUpdate = true;
     this.mesh.geometry.computeVertexNormals();
 
+    if (createBankLiner && bankSnapshot) {
+      this.appendSmoothRiverbankLiners(bankSnapshot, halfW, Math.max(trenchRadius + 1.0, halfW + step * 0.85));
+    }
+
     return { indices: modifiedIndices, oldHeights };
+  }
+
+  private sampleRiverbankProfile(
+    samples: THREE.Vector3[],
+    halfW: number,
+    outerOffset: number
+  ): Array<{
+    pt: THREE.Vector3;
+    lat: THREE.Vector3;
+    crestYLeft: number;
+    outerYLeft: number;
+    crestYRight: number;
+    outerYRight: number;
+  }> {
+    const out: Array<{
+      pt: THREE.Vector3;
+      lat: THREE.Vector3;
+      crestYLeft: number;
+      outerYLeft: number;
+      crestYRight: number;
+      outerYRight: number;
+    }> = [];
+    const crestOffset = halfW + 1.1;
+
+    for (let i = 0; i < samples.length; i++) {
+      const prev = samples[Math.max(0, i - 1)];
+      const next = samples[Math.min(samples.length - 1, i + 1)];
+      const tan = new THREE.Vector3().subVectors(next, prev);
+      tan.y = 0;
+      if (tan.lengthSq() < 1e-6) tan.set(0, 0, 1);
+      else tan.normalize();
+      const lat = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+
+      const pt = samples[i];
+      const lcX = pt.x - lat.x * crestOffset;
+      const lcZ = pt.z - lat.z * crestOffset;
+      const loX = pt.x - lat.x * outerOffset;
+      const loZ = pt.z - lat.z * outerOffset;
+      const rcX = pt.x + lat.x * crestOffset;
+      const rcZ = pt.z + lat.z * crestOffset;
+      const roX = pt.x + lat.x * outerOffset;
+      const roZ = pt.z + lat.z * outerOffset;
+
+      out.push({
+        pt,
+        lat,
+        crestYLeft: this.getHeightAt(lcX, lcZ),
+        outerYLeft: this.getHeightAt(loX, loZ),
+        crestYRight: this.getHeightAt(rcX, rcZ),
+        outerYRight: this.getHeightAt(roX, roZ),
+      });
+    }
+    return out;
+  }
+
+  private appendSmoothRiverbankLiners(
+    bankSnapshot: Array<{
+      pt: THREE.Vector3;
+      lat: THREE.Vector3;
+      crestYLeft: number;
+      outerYLeft: number;
+      crestYRight: number;
+      outerYRight: number;
+    }>,
+    halfW: number,
+    outerOffset: number
+  ): void {
+    if (bankSnapshot.length < 2 || !this.riverLinerGroup) return;
+    const waterY = this.waterMesh ? this.waterMesh.position.y : -0.45;
+    const innerOffset = Math.max(0.5, halfW - 1.2);
+    const shoreOffset = halfW;
+    const crestOffset = halfW + 1.1;
+
+    const wetStoneColor = new THREE.Color(0x3f4a3c);
+    const shoreEarthColor = new THREE.Color(0x4b5f38);
+    const grassEdgeColor = new THREE.Color(0x3d5529);
+
+    ([-1, 1] as const).forEach((side) => {
+      const positions: number[] = [];
+      const colors: number[] = [];
+      const indices: number[] = [];
+
+      for (let i = 0; i < bankSnapshot.length; i++) {
+        const s = bankSnapshot[i];
+        const rawCrestY = side === -1 ? s.crestYLeft : s.crestYRight;
+        const rawOuterY = side === -1 ? s.outerYLeft : s.outerYRight;
+
+        // Keep bank shoreline smooth above coarse grid triangles, while staying safely below bridge decks (>= 0.10m)
+        const shoreY = Math.min(rawCrestY - 0.04, waterY + 0.15);
+        const crestY = Math.max(shoreY + 0.08, Math.min(rawCrestY + 0.02, rawOuterY + 0.02));
+        const innerY = Math.min(shoreY - 0.35, waterY - 0.38);
+        const farY = rawOuterY - 0.16;
+
+        const pts: Array<[number, number, THREE.Color]> = [
+          [innerOffset, innerY, wetStoneColor],
+          [shoreOffset, shoreY, wetStoneColor],
+          [crestOffset, crestY, shoreEarthColor],
+          [outerOffset, farY, grassEdgeColor],
+        ];
+
+        for (const [latDist, y, col] of pts) {
+          const wx = s.pt.x + s.lat.x * (side * latDist);
+          const wz = s.pt.z + s.lat.z * (side * latDist);
+          positions.push(wx, y, wz);
+          colors.push(col.r, col.g, col.b);
+        }
+
+        if (i > 0) {
+          const prevBase = (i - 1) * 4;
+          const curBase = i * 4;
+          for (let strip = 0; strip < 3; strip++) {
+            const p0 = prevBase + strip;
+            const p1 = prevBase + strip + 1;
+            const c0 = curBase + strip;
+            const c1 = curBase + strip + 1;
+            if (side === -1) {
+              indices.push(p0, c0, p1);
+              indices.push(p1, c0, c1);
+            } else {
+              indices.push(p0, p1, c0);
+              indices.push(p1, c1, c0);
+            }
+          }
+        }
+      }
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+      geom.setIndex(indices);
+      geom.computeVertexNormals();
+
+      const mat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.92,
+        metalness: 0.0,
+        envMapIntensity: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+
+      const linerMesh = new THREE.Mesh(geom, mat);
+      linerMesh.name = side === -1 ? 'TerrainRiverbankLiner_Left' : 'TerrainRiverbankLiner_Right';
+      linerMesh.receiveShadow = true;
+      this.riverLinerGroup.add(linerMesh);
+    });
+  }
+
+  /**
+   * Grades terrain vertices along a non-bridge road corridor so the carriageway and
+   * sidewalks rest on a laterally level bed matching the smoothed longitudinal profile,
+   * with smooth cosine cut/fill shoulder transitions on surrounding hills.
+   * Never overwrites carved river channels (elev < -0.25m) or bridge spans.
+   */
+  public gradeRoadCorridor(
+    samples: Array<{ x: number; z: number; y: number; isBridge?: boolean }>,
+    halfWidth: number,
+    shoulderWidth: number = 5.5
+  ): { modifiedCount: number } {
+    const pos = this.mesh.geometry.attributes.position;
+    if (!pos || samples.length < 2) return { modifiedCount: 0 };
+
+    const validSegs: Array<{
+      ax: number;
+      az: number;
+      ay: number;
+      bx: number;
+      bz: number;
+      by: number;
+    }> = [];
+
+    for (let i = 0; i < samples.length - 1; i++) {
+      const a = samples[i];
+      const b = samples[i + 1];
+      if (a.isBridge || b.isBridge || a.y < -0.20 || b.y < -0.20) continue;
+      validSegs.push({
+        ax: a.x,
+        az: a.z,
+        ay: a.y,
+        bx: b.x,
+        bz: b.z,
+        by: b.y,
+      });
+    }
+
+    if (validSegs.length === 0) return { modifiedCount: 0 };
+
+    const baseHalfWidth = Math.max(0.5, halfWidth);
+    const bedHalfWidth = baseHalfWidth + 2.5;
+    const totalRadius = Math.max(bedHalfWidth + 1.5, baseHalfWidth + Math.max(0.5, shoulderWidth));
+    const shoulderSpan = Math.max(0.5, totalRadius - bedHalfWidth);
+    const step = this.size / this.segments;
+    const pad = totalRadius + step;
+
+    let minX = Infinity, maxX = -Infinity;
+    let minZ = Infinity, maxZ = -Infinity;
+    for (const seg of validSegs) {
+      minX = Math.min(minX, seg.ax - pad, seg.bx - pad);
+      maxX = Math.max(maxX, seg.ax + pad, seg.bx + pad);
+      minZ = Math.min(minZ, seg.az - pad, seg.bz - pad);
+      maxZ = Math.max(maxZ, seg.az + pad, seg.bz + pad);
+    }
+
+    const half = this.size / 2;
+    const minCol = Math.max(0, Math.floor((minX + half) / step));
+    const maxCol = Math.min(this.segments, Math.ceil((maxX + half) / step));
+    const minRow = Math.max(0, Math.floor((minZ + half) / step));
+    const maxRow = Math.min(this.segments, Math.ceil((maxZ + half) / step));
+    const stride = this.segments + 1;
+
+    let modifiedCount = 0;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      for (let c = minCol; c <= maxCol; c++) {
+        const idx = r * stride + c;
+        if (idx >= pos.count) continue;
+
+        const currentY = pos.getY(idx);
+        const existingDesignY = this.roadDesignHeightMap.get(idx);
+        const effectiveCurrentY = existingDesignY !== undefined ? existingDesignY : currentY;
+        // Preserve carved underwater river trenches while still allowing trenched roadbeds
+        if (effectiveCurrentY < -0.25) continue;
+
+        const vx = pos.getX(idx);
+        const vz = pos.getZ(idx);
+
+        let minDistSq = Infinity;
+        let targetRoadY = effectiveCurrentY;
+        let closestSegLowY = effectiveCurrentY;
+        let closestSegLen = Infinity;
+
+        for (let s = 0; s < validSegs.length; s++) {
+          const seg = validSegs[s];
+          const dx = seg.bx - seg.ax;
+          const dz = seg.bz - seg.az;
+          const l2 = dx * dx + dz * dz;
+          let tProj = 0;
+          if (l2 > 1e-6) {
+            tProj = THREE.MathUtils.clamp(((vx - seg.ax) * dx + (vz - seg.az) * dz) / l2, 0, 1);
+          }
+          const projX = seg.ax + tProj * dx;
+          const projZ = seg.az + tProj * dz;
+          const rx = vx - projX;
+          const rz = vz - projZ;
+          const dSq = rx * rx + rz * rz;
+          if (dSq < minDistSq) {
+            minDistSq = dSq;
+            targetRoadY = THREE.MathUtils.lerp(seg.ay, seg.by, tProj);
+            closestSegLowY = Math.min(seg.ay, seg.by);
+            closestSegLen = Math.sqrt(l2);
+          }
+        }
+
+        const minDist = Math.sqrt(minDistSq);
+        if (minDist >= totalRadius) continue;
+
+        let desiredY: number;
+        if (minDist <= bedHalfWidth) {
+          // Recess full road + sidewalk subgrade bed (halfWidth + 2.5m) by >= 0.35m below lowest local road elevation
+          // so coarse terrain triangles on steep hills/uphill curves can never protrude as green strips through asphalt.
+          const localLowRefY = closestSegLen <= 6.0 ? Math.min(targetRoadY, closestSegLowY) : targetRoadY;
+          const recessedBedY = localLowRefY - 0.36;
+          desiredY = recessedBedY;
+          this.roadDesignHeightMap.set(idx, targetRoadY);
+          this.roadBedIndices.add(idx);
+        } else {
+          // Never overwrite another road's recessed subgrade trench via outer shoulder interpolation
+          if (this.roadBedIndices.has(idx)) continue;
+          const ratio = (minDist - bedHalfWidth) / shoulderSpan;
+          const blend = 0.5 * (1.0 + Math.cos(Math.PI * THREE.MathUtils.clamp(ratio, 0, 1)));
+          const shoulderStartY = targetRoadY - 0.16;
+          desiredY = THREE.MathUtils.lerp(currentY, shoulderStartY, blend);
+        }
+
+        if (Math.abs(desiredY - currentY) > 1e-4) {
+          pos.setY(idx, desiredY);
+          modifiedCount++;
+        }
+      }
+    }
+
+    if (modifiedCount > 0) {
+      pos.needsUpdate = true;
+      this.mesh.geometry.computeVertexNormals();
+    }
+
+    return { modifiedCount };
+  }
+
+  /**
+   * Grades a level circular terrain pad for hillside road intersections with
+   * smooth cosine shoulder blending around the outer radius.
+   */
+  public gradeCircularPad(
+    cx: number,
+    cz: number,
+    targetY: number,
+    flatRadius: number,
+    blendWidth: number = 4.5,
+    recessBed: boolean = true
+  ): void {
+    const pos = this.mesh.geometry.attributes.position;
+    if (!pos || targetY < -0.20) return;
+
+    const totalR = Math.max(0.5, flatRadius) + Math.max(0.5, blendWidth);
+    const half = this.size / 2;
+    const step = this.size / this.segments;
+    const minCol = Math.max(0, Math.floor((cx - totalR + half) / step));
+    const maxCol = Math.min(this.segments, Math.ceil((cx + totalR + half) / step));
+    const minRow = Math.max(0, Math.floor((cz - totalR + half) / step));
+    const maxRow = Math.min(this.segments, Math.ceil((cz + totalR + half) / step));
+    const stride = this.segments + 1;
+
+    let changed = false;
+    for (let r = minRow; r <= maxRow; r++) {
+      for (let c = minCol; c <= maxCol; c++) {
+        const idx = r * stride + c;
+        if (idx >= pos.count) continue;
+
+        const currentY = pos.getY(idx);
+        const existingDesignY = this.roadDesignHeightMap.get(idx);
+        if ((existingDesignY !== undefined ? existingDesignY : currentY) < -0.25) continue;
+
+        const vx = pos.getX(idx);
+        const vz = pos.getZ(idx);
+        const dist = Math.hypot(vx - cx, vz - cz);
+        if (dist >= totalR) continue;
+
+        let desiredY: number;
+        if (dist <= flatRadius) {
+          if (recessBed) {
+            this.roadDesignHeightMap.set(idx, targetY);
+            this.roadBedIndices.add(idx);
+            desiredY = targetY - 0.22;
+          } else {
+            desiredY = targetY;
+          }
+        } else {
+          if (recessBed && this.roadBedIndices.has(idx)) continue;
+          const ratio = (dist - flatRadius) / Math.max(0.1, blendWidth);
+          const blend = 0.5 * (1.0 + Math.cos(Math.PI * THREE.MathUtils.clamp(ratio, 0, 1)));
+          const shoulderStartY = recessBed ? targetY - 0.05 : targetY;
+          desiredY = THREE.MathUtils.lerp(currentY, shoulderStartY, blend);
+        }
+
+        if (Math.abs(desiredY - currentY) > 1e-4) {
+          pos.setY(idx, desiredY);
+          changed = true;
+        }
+      }
+    }
+
+    if (changed) {
+      pos.needsUpdate = true;
+      this.mesh.geometry.computeVertexNormals();
+    }
+  }
+
+  /**
+   * Smoothly cut-and-fills an oriented rectangular building + forecourt lot terrace
+   * with cosine slope shoulder blending. Preserves carved river trenches (Y < -0.25m)
+   * and optional protected road corridors. Returns vertex history for full Undo/Redo.
+   */
+  public gradeLotPad(
+    cx: number,
+    cz: number,
+    rotationY: number,
+    minLocalX: number,
+    maxLocalX: number,
+    minLocalZ: number,
+    maxLocalZ: number,
+    targetY: number,
+    shoulderWidth: number = 4.2,
+    isProtected?: (wx: number, wz: number) => boolean
+  ): { indices: number[]; previousHeights: number[]; modifiedCount: number } {
+    const pos = this.mesh.geometry.attributes.position;
+    if (!pos || targetY < -0.20) {
+      return { indices: [], previousHeights: [], modifiedCount: 0 };
+    }
+
+    const pMinX = minLocalX - 0.55;
+    const pMaxX = maxLocalX + 0.55;
+    const pMinZ = minLocalZ - 0.55;
+    const pMaxZ = maxLocalZ + 0.65;
+    const safeShoulder = Math.max(0.5, shoulderWidth);
+
+    const cosR = Math.cos(rotationY);
+    const sinR = Math.sin(rotationY);
+    const outerCorners = [
+      [pMinX - safeShoulder, pMinZ - safeShoulder],
+      [pMaxX + safeShoulder, pMinZ - safeShoulder],
+      [pMaxX + safeShoulder, pMaxZ + safeShoulder],
+      [pMinX - safeShoulder, pMaxZ + safeShoulder],
+    ];
+
+    let minWorldX = Infinity, maxWorldX = -Infinity;
+    let minWorldZ = Infinity, maxWorldZ = -Infinity;
+    for (const [lx, lz] of outerCorners) {
+      const wx = cx + lx * cosR + lz * sinR;
+      const wz = cz - lx * sinR + lz * cosR;
+      if (wx < minWorldX) minWorldX = wx;
+      if (wx > maxWorldX) maxWorldX = wx;
+      if (wz < minWorldZ) minWorldZ = wz;
+      if (wz > maxWorldZ) maxWorldZ = wz;
+    }
+
+    const half = this.size / 2;
+    const step = this.size / this.segments;
+    const minCol = Math.max(0, Math.floor((minWorldX + half) / step));
+    const maxCol = Math.min(this.segments, Math.ceil((maxWorldX + half) / step));
+    const minRow = Math.max(0, Math.floor((minWorldZ + half) / step));
+    const maxRow = Math.min(this.segments, Math.ceil((maxWorldZ + half) / step));
+    const stride = this.segments + 1;
+
+    const indices: number[] = [];
+    const previousHeights: number[] = [];
+    let modifiedCount = 0;
+
+    for (let r = minRow; r <= maxRow; r++) {
+      for (let c = minCol; c <= maxCol; c++) {
+        const idx = r * stride + c;
+        if (idx >= pos.count) continue;
+
+        const currentY = pos.getY(idx);
+        if (currentY < -0.25 || this.roadBedIndices.has(idx)) continue;
+
+        const vx = pos.getX(idx);
+        const vz = pos.getZ(idx);
+        if (isProtected && isProtected(vx, vz)) continue;
+
+        const dx = vx - cx;
+        const dz = vz - cz;
+        const lx = dx * cosR - dz * sinR;
+        const lz = dx * sinR + dz * cosR;
+
+        const ox = Math.max(0, pMinX - lx, lx - pMaxX);
+        const oz = Math.max(0, pMinZ - lz, lz - pMaxZ);
+        const distOut = Math.hypot(ox, oz);
+        if (distOut >= safeShoulder) continue;
+
+        const ratio = distOut / safeShoulder;
+        const blend = distOut <= 0 ? 1.0 : 0.5 * (1.0 + Math.cos(Math.PI * THREE.MathUtils.clamp(ratio, 0, 1)));
+        const desiredY = THREE.MathUtils.lerp(currentY, targetY, blend);
+
+        if (Math.abs(desiredY - currentY) > 1e-4) {
+          indices.push(idx);
+          previousHeights.push(currentY);
+          pos.setY(idx, desiredY);
+          this.roadDesignHeightMap.delete(idx);
+          modifiedCount++;
+        }
+      }
+    }
+
+    if (modifiedCount > 0) {
+      pos.needsUpdate = true;
+      this.mesh.geometry.computeVertexNormals();
+    }
+
+    return { indices, previousHeights, modifiedCount };
   }
 
   /**
@@ -555,6 +1136,8 @@ export class Terrain {
 
     for (let i = 0; i < indices.length; i++) {
       pos.setY(indices[i], heights[i]);
+      this.roadDesignHeightMap.delete(indices[i]);
+      this.roadBedIndices.delete(indices[i]);
     }
 
     pos.needsUpdate = true;
@@ -565,6 +1148,9 @@ export class Terrain {
    * Resets all terrain vertices to completely flat elevation (Y = 0) (Tahap 2).
    */
   public resetFlat(): void {
+    this.clearRiverLiners();
+    this.roadDesignHeightMap.clear();
+    this.roadBedIndices.clear();
     const pos = this.mesh.geometry.attributes.position;
     if (!pos) return;
     for (let i = 0; i < pos.count; i++) {
@@ -580,6 +1166,7 @@ export class Terrain {
    * revealing the crystal-clear water plane at Y = -0.45m.
    */
   public generateTropicalRiverValley(): THREE.Vector3[] {
+    this.clearRiverLiners();
     const curvePoints = [
       new THREE.Vector3(-140, 0, -90),
       new THREE.Vector3(-45, 0, -25),
@@ -598,6 +1185,7 @@ export class Terrain {
     widthMeters: number = 18,
     isConfluence: boolean = false
   ): THREE.Vector3[][] {
+    this.clearRiverLiners();
     const outCurves: THREE.Vector3[][] = [];
     const safeWidth = Math.max(8, Math.min(36, widthMeters));
     curves2D.forEach((pts2D, idx) => {
@@ -612,8 +1200,12 @@ export class Terrain {
 
   /**
    * Sculpts a gentle river-valley terrain depression framing the river corridor.
+   * Guarantees that the main landmass base elevation stays strictly above water (Y >= baseElevation, default 0.30m).
    */
-  public generateRiverValleySlope(curves2D: Array<Array<[number, number]>>): void {
+  public generateRiverValleySlope(curves2D: Array<Array<[number, number]>>, baseElevation: number = 0.30): void {
+    this.clearRiverLiners();
+    this.roadDesignHeightMap.clear();
+    this.roadBedIndices.clear();
     const pos = this.mesh.geometry.attributes.position;
     if (!pos) return;
 
@@ -634,12 +1226,14 @@ export class Terrain {
       if (!Number.isFinite(minDist)) {
         minDist = Math.abs(vz);
       }
-      if (minDist > 32) {
+      if (minDist <= 32) {
+        pos.setY(i, baseElevation);
+      } else {
         const slopeT = Math.min(1.0, (minDist - 32) / valleyHalfWidth);
         const smooth = slopeT * slopeT * (3 - 2 * slopeT);
         const undulation = Math.sin(vx * 0.03) * Math.cos(vz * 0.03) * 1.4;
         const elev = smooth * 7.5 + Math.max(0, undulation * smooth);
-        pos.setY(i, pos.getY(i) + elev);
+        pos.setY(i, baseElevation + elev);
       }
     }
     pos.needsUpdate = true;
@@ -648,8 +1242,12 @@ export class Terrain {
 
   /**
    * Generates rolling perimeter hills scaled by configurable hillHeight (4m - 24m).
+   * Guarantees that the main landmass base elevation is strictly >= baseElevation (default 0.30m).
    */
-  public generateHillsWithHeight(hillHeight: number = 12): void {
+  public generateHillsWithHeight(hillHeight: number = 12, baseElevation: number = 0.30): void {
+    this.clearRiverLiners();
+    this.roadDesignHeightMap.clear();
+    this.roadBedIndices.clear();
     const pos = this.mesh.geometry.attributes.position;
     if (!pos) return;
     const hScale = Math.max(2, Math.min(30, hillHeight)) / 12.0;
@@ -657,11 +1255,13 @@ export class Terrain {
       const vx = pos.getX(i);
       const vz = pos.getZ(i);
       const distFromCenter = Math.hypot(vx, vz);
-      if (distFromCenter > 76) {
+      if (distFromCenter <= 76) {
+        pos.setY(i, baseElevation);
+      } else {
         const hillRatio = Math.min(1.0, (distFromCenter - 76) / 95);
         const wave = Math.sin(vx * 0.035) * Math.cos(vz * 0.035) * 4.5 + Math.sin(vx * 0.075 + vz * 0.055) * 2.0;
         const elevation = (hillRatio * 9.5 + Math.max(0, wave * hillRatio)) * hScale;
-        pos.setY(i, Math.max(0, elevation));
+        pos.setY(i, Math.max(baseElevation, baseElevation + elevation));
       }
     }
     pos.needsUpdate = true;
@@ -674,7 +1274,7 @@ export class Terrain {
    * rolling perimeter hills up to 14m high on the outer borders.
    */
   public generateNaturalPerimeterHills(): void {
-    this.generateHillsWithHeight(12);
+    this.generateHillsWithHeight(12, 0.0);
   }
 
   public setSubsurfaceXRay(enabled: boolean): void {
@@ -692,6 +1292,10 @@ export class Terrain {
   }
 
   public dispose(): void {
+    this.clearRiverLiners();
+    if (this.riverLinerGroup?.parent) {
+      this.riverLinerGroup.parent.remove(this.riverLinerGroup);
+    }
     this.mesh.geometry.dispose();
     this.material.dispose();
     if (this.waterMesh) {

@@ -1,9 +1,13 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { LotParcel, ZoneType, ZONE_RULES, BuildingCodeViolation } from './ZoneTypes';
 import { BuildingManager } from '../buildings/BuildingManager';
+import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { freezeStaticHierarchy } from '../core/engine/MatrixOptimizer';
 import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
 import type { RoadManager } from '../roads/RoadManager';
 import type { LandscapeManager } from '../world/LandscapeManager';
+import type { Terrain } from '../world/Terrain';
 
 export class LotManager {
   public lots: Map<string, LotParcel> = new Map();
@@ -12,6 +16,7 @@ export class LotManager {
   private buildingManager: BuildingManager;
   public roadManager?: RoadManager;
   public landscapeManager?: LandscapeManager;
+  public terrain?: Terrain;
 
   private lotMeshGroups: Map<string, THREE.Group> = new Map();
   public selectedLotId: string | null = null;
@@ -407,6 +412,7 @@ export class LotManager {
       this.disposeGroup(group);
       this.lotMeshGroups.delete(id);
     }
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
 
     if (this.selectedLotId === id) {
       this.selectedLotId = null;
@@ -797,58 +803,96 @@ export class LotManager {
     }
   }
 
+  private static carBodyGeom: THREE.BufferGeometry | null = null;
+  private static carCabinGeom: THREE.BufferGeometry | null = null;
+  private static carWheelsGeom: THREE.BufferGeometry | null = null;
+  private static lampStructGeom: THREE.BufferGeometry | null = null;
+  private static lampLensGeom: THREE.BufferGeometry | null = null;
+
+  private static safeMerge(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
+    if (geometries.length === 0) return new THREE.BoxGeometry(0.1, 0.1, 0.1);
+    if (geometries.length === 1) return geometries[0];
+    const hasIdx = geometries.some((g) => g.index !== null);
+    const hasNonIdx = geometries.some((g) => g.index === null);
+    const needNonIdx = hasIdx && hasNonIdx;
+    const prepared = geometries.map((g) => {
+      const work = needNonIdx && g.index !== null ? g.toNonIndexed() : g;
+      if (work !== g) g.dispose();
+      return work;
+    });
+    const merged = mergeGeometries(prepared, false);
+    if (merged) {
+      prepared.forEach((g) => g.dispose());
+      return merged;
+    }
+    return prepared[0];
+  }
+
   private createParkedCarSilhouette(colorHex: number): THREE.Group {
     const car = new THREE.Group();
     car.name = 'ParkedCarSilhouette';
 
-    const bodyMat = new THREE.MeshStandardMaterial({
+    const matLib = MaterialLibrary.getInstance();
+    const colorTag = colorHex.toString(16).padStart(6, '0');
+    const bodyMat = matLib.getPooledStandardMaterial(`parking_car_body_${colorTag}`, () => new THREE.MeshStandardMaterial({
       color: colorHex,
       roughness: 0.35,
       metalness: 0.25
-    });
-    const glassMat = new THREE.MeshStandardMaterial({
+    }));
+    const glassMat = matLib.getPooledStandardMaterial('parking_car_glass', () => new THREE.MeshStandardMaterial({
       color: 0x0f172a,
       roughness: 0.15,
       metalness: 0.6
-    });
-    const wheelMat = new THREE.MeshStandardMaterial({
+    }));
+    const wheelMat = matLib.getPooledStandardMaterial('parking_car_wheel', () => new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       roughness: 0.85,
       metalness: 0.1
-    });
+    }));
 
-    // Lower chassis (1.82m wide x 4.2m long)
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.56, 4.2), bodyMat);
-    chassis.position.set(0, 0.42, 0);
-    chassis.castShadow = true;
-    chassis.receiveShadow = true;
-    car.add(chassis);
+    if (!LotManager.carBodyGeom) {
+      const chassisG = new THREE.BoxGeometry(1.82, 0.56, 4.2);
+      chassisG.translate(0, 0.42, 0);
+      const roofCapG = new THREE.BoxGeometry(1.50, 0.08, 1.90);
+      roofCapG.translate(0, 1.18, -0.15);
+      LotManager.carBodyGeom = LotManager.safeMerge([chassisG, roofCapG]);
+      LotManager.carBodyGeom.userData.isSharedGeometry = true;
+    }
+    if (!LotManager.carCabinGeom) {
+      LotManager.carCabinGeom = new THREE.BoxGeometry(1.56, 0.50, 2.15);
+      LotManager.carCabinGeom.translate(0, 0.92, -0.15);
+      LotManager.carCabinGeom.userData.isSharedGeometry = true;
+    }
+    if (!LotManager.carWheelsGeom) {
+      const wheelGeoms: THREE.BufferGeometry[] = [];
+      const wheelOffsets = [
+        [-0.86, 0.30, 1.28],
+        [0.86, 0.30, 1.28],
+        [-0.86, 0.30, -1.28],
+        [0.86, 0.30, -1.28]
+      ];
+      for (const [wx, wy, wz] of wheelOffsets) {
+        const w = new THREE.CylinderGeometry(0.30, 0.30, 0.22, 12);
+        w.rotateZ(Math.PI / 2);
+        w.translate(wx, wy, wz);
+        wheelGeoms.push(w);
+      }
+      LotManager.carWheelsGeom = LotManager.safeMerge(wheelGeoms);
+      LotManager.carWheelsGeom.userData.isSharedGeometry = true;
+    }
 
-    // Cabin greenhouse
-    const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.50, 2.15), glassMat);
-    cabin.position.set(0, 0.92, -0.15);
+    const bodyMesh = new THREE.Mesh(LotManager.carBodyGeom, bodyMat);
+    bodyMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    car.add(bodyMesh);
+
+    const cabin = new THREE.Mesh(LotManager.carCabinGeom, glassMat);
     cabin.castShadow = true;
     car.add(cabin);
 
-    // Roof cap
-    const roofCap = new THREE.Mesh(new THREE.BoxGeometry(1.50, 0.08, 1.90), bodyMat);
-    roofCap.position.set(0, 1.18, -0.15);
-    car.add(roofCap);
-
-    // Four wheels
-    const wheelGeom = new THREE.CylinderGeometry(0.30, 0.30, 0.22, 12);
-    wheelGeom.rotateZ(Math.PI / 2);
-    const wheelOffsets = [
-      [-0.86, 0.30, 1.28],
-      [0.86, 0.30, 1.28],
-      [-0.86, 0.30, -1.28],
-      [0.86, 0.30, -1.28]
-    ];
-    for (const [wx, wy, wz] of wheelOffsets) {
-      const w = new THREE.Mesh(wheelGeom, wheelMat);
-      w.position.set(wx, wy, wz);
-      car.add(w);
-    }
+    const wheelsMesh = new THREE.Mesh(LotManager.carWheelsGeom, wheelMat);
+    wheelsMesh.castShadow = false;
+    car.add(wheelsMesh);
 
     return car;
   }
@@ -857,32 +901,44 @@ export class LotManager {
     const lamp = new THREE.Group();
     lamp.name = 'ParkingLightPole';
 
-    const poleMat = new THREE.MeshStandardMaterial({
+    const matLib = MaterialLibrary.getInstance();
+    const poleMat = matLib.getPooledStandardMaterial('parking_lamp_pole', () => new THREE.MeshStandardMaterial({
       color: 0x1e293b,
       roughness: 0.45,
       metalness: 0.65
-    });
-    const bulbMat = new THREE.MeshBasicMaterial({ color: 0xfef3c7 });
+    }));
+    const bulbMat = matLib.getPooledBasicMaterial('parking_lamp_bulb', () => new THREE.MeshBasicMaterial({ color: 0xfef3c7 }));
 
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 4.4, 10), poleMat);
-    pole.position.set(0, 2.2, 0);
-    pole.castShadow = true;
-    lamp.add(pole);
-
-    const crossArm = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.07, 0.12), poleMat);
-    crossArm.position.set(0, 4.38, 0);
-    lamp.add(crossArm);
-
-    for (const side of [-0.52, 0.52]) {
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.09, 0.22), poleMat);
-      head.position.set(side, 4.35, 0);
-      lamp.add(head);
-
-      const lens = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.16), bulbMat);
-      lens.rotateX(Math.PI / 2);
-      lens.position.set(side, 4.30, 0);
-      lamp.add(lens);
+    if (!LotManager.lampStructGeom) {
+      const poleG = new THREE.CylinderGeometry(0.06, 0.09, 4.4, 10);
+      poleG.translate(0, 2.2, 0);
+      const crossArmG = new THREE.BoxGeometry(1.2, 0.07, 0.12);
+      crossArmG.translate(0, 4.38, 0);
+      const headL = new THREE.BoxGeometry(0.32, 0.09, 0.22);
+      headL.translate(-0.52, 4.35, 0);
+      const headR = new THREE.BoxGeometry(0.32, 0.09, 0.22);
+      headR.translate(0.52, 4.35, 0);
+      LotManager.lampStructGeom = LotManager.safeMerge([poleG, crossArmG, headL, headR]);
+      LotManager.lampStructGeom.userData.isSharedGeometry = true;
     }
+    if (!LotManager.lampLensGeom) {
+      const lensL = new THREE.PlaneGeometry(0.26, 0.16);
+      lensL.rotateX(Math.PI / 2);
+      lensL.translate(-0.52, 4.30, 0);
+      const lensR = new THREE.PlaneGeometry(0.26, 0.16);
+      lensR.rotateX(Math.PI / 2);
+      lensR.translate(0.52, 4.30, 0);
+      LotManager.lampLensGeom = LotManager.safeMerge([lensL, lensR]);
+      LotManager.lampLensGeom.userData.isSharedGeometry = true;
+    }
+
+    const poleMesh = new THREE.Mesh(LotManager.lampStructGeom, poleMat);
+    poleMesh.castShadow = true;
+    lamp.add(poleMesh);
+
+    const lensMesh = new THREE.Mesh(LotManager.lampLensGeom, bulbMat);
+    lensMesh.castShadow = false;
+    lamp.add(lensMesh);
 
     return lamp;
   }
@@ -900,6 +956,7 @@ export class LotManager {
 
     const cx = lot.position.x;
     const cz = lot.position.z;
+    const matLib = MaterialLibrary.getInstance();
 
     // 1. Dark-Grey Smooth Parking Asphalt Polygon
     const shape = new THREE.Shape();
@@ -913,7 +970,21 @@ export class LotManager {
 
     const asphaltGeom = new THREE.ShapeGeometry(shape);
     asphaltGeom.rotateX(-Math.PI / 2);
-    const asphaltMat = new THREE.MeshStandardMaterial({
+    if (this.terrain) {
+      const posAttr = asphaltGeom.attributes.position;
+      const baseGroundY = this.terrain.getHeightAt(cx, cz);
+      for (let i = 0; i < posAttr.count; i++) {
+        const lx = posAttr.getX(i);
+        const lz = posAttr.getZ(i);
+        const wx = cx + lx;
+        const wz = cz + lz;
+        const gy = this.terrain.getHeightAt(wx, wz);
+        posAttr.setY(i, gy - baseGroundY);
+      }
+      posAttr.needsUpdate = true;
+      asphaltGeom.computeVertexNormals();
+    }
+    const asphaltMat = matLib.getPooledStandardMaterial('parking_lot_asphalt', () => new THREE.MeshStandardMaterial({
       color: 0x2c3543,
       roughness: 0.86,
       metalness: 0.04,
@@ -921,10 +992,11 @@ export class LotManager {
       polygonOffset: true,
       polygonOffsetFactor: -1,
       polygonOffsetUnits: -1
-    });
+    }));
     const asphaltMesh = new THREE.Mesh(asphaltGeom, asphaltMat);
     asphaltMesh.name = 'ParkingAsphaltSurface';
     asphaltMesh.position.y = 0.015;
+    asphaltMesh.castShadow = false;
     asphaltMesh.receiveShadow = true;
     group.add(asphaltMesh);
 
@@ -934,26 +1006,23 @@ export class LotManager {
     const frontB = poly[(frontIdx + 1) % poly.length];
     const frontMid: Vec2D = { x: (frontA.x + frontB.x) * 0.5, y: (frontA.y + frontB.y) * 0.5 };
 
-    // 2. Crisp White Concrete Perimeter Curbs (with 6.0m entrance opening on front edge)
-    const curbMat = new THREE.MeshStandardMaterial({
+    // 2. Crisp White Concrete Perimeter Curbs (consolidated into single draw call)
+    const curbMat = matLib.getPooledStandardMaterial('parking_lot_curb', () => new THREE.MeshStandardMaterial({
       color: 0xeef2f6,
       roughness: 0.72,
       metalness: 0.05
-    });
-    const curbGroup = new THREE.Group();
-    curbGroup.name = 'ParkingPerimeterCurb';
+    }));
+    const curbGeoms: THREE.BufferGeometry[] = [];
 
     const addCurbSegment = (a: Vec2D, b: Vec2D) => {
       const dx = b.x - a.x;
       const dz = b.y - a.y;
       const segLen = Math.hypot(dx, dz);
       if (segLen < 0.25) return;
-      const segMesh = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.18, segLen), curbMat);
-      segMesh.position.set(((a.x + b.x) * 0.5) - cx, 0.10, ((a.y + b.y) * 0.5) - cz);
-      segMesh.rotation.y = Math.atan2(dx, dz);
-      segMesh.castShadow = true;
-      segMesh.receiveShadow = true;
-      curbGroup.add(segMesh);
+      const segGeom = new THREE.BoxGeometry(0.26, 0.18, segLen);
+      segGeom.rotateY(Math.atan2(dx, dz));
+      segGeom.translate(((a.x + b.x) * 0.5) - cx, 0.10, ((a.y + b.y) * 0.5) - cz);
+      curbGeoms.push(segGeom);
     };
 
     for (let i = 0; i < poly.length; i++) {
@@ -976,19 +1045,23 @@ export class LotManager {
         addCurbSegment(a, b);
       }
     }
+    const curbGroup = new THREE.Mesh(LotManager.safeMerge(curbGeoms), curbMat);
+    curbGroup.name = 'ParkingPerimeterCurb';
+    curbGroup.castShadow = true;
+    curbGroup.receiveShadow = true;
     group.add(curbGroup);
 
     // 3. Green Landscaped Corner Planter Islands
-    const planterGrassMat = new THREE.MeshStandardMaterial({
+    const planterGrassMat = matLib.getPooledStandardMaterial('parking_lot_planter_grass', () => new THREE.MeshStandardMaterial({
       color: 0x2e7d32,
       roughness: 0.88,
       metalness: 0.02
-    });
-    const bushMat = new THREE.MeshStandardMaterial({
+    }));
+    const bushMat = matLib.getPooledStandardMaterial('parking_lot_shrub', () => new THREE.MeshStandardMaterial({
       color: 0x388e3c,
       roughness: 0.82,
       metalness: 0.02
-    });
+    }));
 
     for (let i = 0; i < poly.length; i++) {
       const corner = poly[i];
@@ -1014,7 +1087,7 @@ export class LotManager {
       const shrub = new THREE.Mesh(new THREE.DodecahedronGeometry(0.68, 1), bushMat);
       shrub.scale.set(1.15, 0.85, 1.15);
       shrub.position.y = 0.56;
-      shrub.castShadow = true;
+      shrub.castShadow = false;
       island.add(shrub);
 
       group.add(island);
@@ -1050,18 +1123,19 @@ export class LotManager {
     apronGroup.rotation.y = Math.atan2(outNx, outNz);
 
     const apronSlab = new THREE.Mesh(new THREE.BoxGeometry(6.0, 0.05, apronLen), asphaltMat);
+    apronSlab.castShadow = false;
     apronSlab.receiveShadow = true;
     apronGroup.add(apronSlab);
     group.add(apronGroup);
 
     // 5. Procedural 2.5m x 5.0m White Stall Lines, Circulation Arrows, Lamps & Low-Poly Cars
-    const lineMat = new THREE.MeshBasicMaterial({
+    const lineMat = matLib.getPooledBasicMaterial('parking_lot_line_white', () => new THREE.MeshBasicMaterial({
       color: 0xf8fafc,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -2,
       polygonOffsetUnits: -2
-    });
+    }));
 
     const stallPositions: number[] = [];
     const stallIndices: number[] = [];
@@ -1132,11 +1206,13 @@ export class LotManager {
       stallGeom.computeVertexNormals();
       const stallMesh = new THREE.Mesh(stallGeom, lineMat);
       stallMesh.name = 'ParkingStallLines';
+      stallMesh.castShadow = false;
       group.add(stallMesh);
     }
 
-    // Two-way circulation aisle arrows + garden lamps
+    // Two-way circulation aisle arrows (consolidated into 1 geometry) + garden lamps
     const arrowAngleY = Math.atan2(layout.axisU.x, layout.axisU.y);
+    const arrowGeoms: THREE.BufferGeometry[] = [];
     for (const aisle of layout.aisles) {
       const adx = aisle.end.x - aisle.start.x;
       const adz = aisle.end.y - aisle.start.y;
@@ -1149,27 +1225,23 @@ export class LotManager {
         const az = THREE.MathUtils.lerp(aisle.start.y, aisle.end.y, t) - cz;
 
         for (const laneSign of [-1, 1]) {
-          const arrowGroup = new THREE.Group();
-          arrowGroup.name = 'CirculationArrow';
-          arrowGroup.position.set(
-            ax + layout.axisV.x * laneSign * 1.35,
-            0.038,
-            az + layout.axisV.y * laneSign * 1.35
-          );
-          arrowGroup.rotation.y = laneSign > 0 ? arrowAngleY : arrowAngleY + Math.PI;
+          const px = ax + layout.axisV.x * laneSign * 1.35;
+          const pz = az + layout.axisV.y * laneSign * 1.35;
+          const rotY = laneSign > 0 ? arrowAngleY : arrowAngleY + Math.PI;
 
-          const shaft = new THREE.Mesh(new THREE.PlaneGeometry(0.24, 1.8), lineMat);
-          shaft.rotateX(-Math.PI / 2);
-          arrowGroup.add(shaft);
+          const shaftG = new THREE.PlaneGeometry(0.24, 1.8);
+          shaftG.rotateX(-Math.PI / 2);
+          shaftG.rotateY(rotY);
+          shaftG.translate(px, 0.038, pz);
+          arrowGeoms.push(shaftG);
 
-          const headGeom = new THREE.ConeGeometry(0.45, 0.75, 3);
-          headGeom.rotateX(Math.PI / 2);
-          headGeom.scale(1, 0.05, 1);
-          const head = new THREE.Mesh(headGeom, lineMat);
-          head.position.set(0, 0, 1.15);
-          arrowGroup.add(head);
-
-          group.add(arrowGroup);
+          const headG = new THREE.ConeGeometry(0.45, 0.75, 3);
+          headG.rotateX(Math.PI / 2);
+          headG.scale(1, 0.05, 1);
+          headG.translate(0, 0, 1.15);
+          headG.rotateY(rotY);
+          headG.translate(px, 0.038, pz);
+          arrowGeoms.push(headG);
         }
       }
 
@@ -1182,6 +1254,13 @@ export class LotManager {
         lampB.position.set(aisle.end.x - cx, 0.02, aisle.end.y - cz);
         group.add(lampB);
       }
+    }
+
+    if (arrowGeoms.length > 0) {
+      const arrowsMesh = new THREE.Mesh(LotManager.safeMerge(arrowGeoms), lineMat);
+      arrowsMesh.name = 'CirculationArrows';
+      arrowsMesh.castShadow = false;
+      group.add(arrowsMesh);
     }
 
     // Ensure at least one garden lamp even for compact lots
@@ -1256,12 +1335,17 @@ export class LotManager {
 
     const group = new THREE.Group();
     group.name = `Lot_${lot.id}`;
-    group.position.set(lot.position.x, 0.03, lot.position.z);
+    const baseGroundY = this.terrain
+      ? (this.terrain.getDesignSurfaceHeightAt?.(lot.position.x, lot.position.z) ?? this.terrain.getHeightAt(lot.position.x, lot.position.z))
+      : (lot.position.y || 0);
+    group.position.set(lot.position.x, baseGroundY + 0.06, lot.position.z);
     group.userData = { lotId: lot.id, type: 'lot', zone: lot.zone };
 
     if (lot.zone === 'parking_lot') {
       this.buildParkingLotMeshGroup(lot, group);
+      freezeStaticHierarchy(group);
       this.masterGroup.add(group);
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
       this.lotMeshGroups.set(lot.id, group);
       return;
     }
@@ -1270,17 +1354,34 @@ export class LotManager {
     const hasViolations = lot.violations.length > 0;
     const COLOR_BAD = 0xe11d48;
     const COLOR_GOOD = 0x30d158;
+    const matLib = MaterialLibrary.getInstance();
 
     // 1. Transparent tinted zone surface plane (reduced opacity for natural city look)
-    const planeGeom = new THREE.PlaneGeometry(lot.width - 0.2, lot.length - 0.2);
+    const planeGeom = new THREE.PlaneGeometry(lot.width - 0.2, lot.length - 0.2, 8, 8);
     planeGeom.rotateX(-Math.PI / 2);
+    if (this.terrain) {
+      const posAttr = planeGeom.attributes.position;
+      for (let i = 0; i < posAttr.count; i++) {
+        const lx = posAttr.getX(i);
+        const lz = posAttr.getZ(i);
+        const wx = lot.position.x + lx;
+        const wz = lot.position.z + lz;
+        const gy = this.terrain.getDesignSurfaceHeightAt?.(wx, wz) ?? this.terrain.getHeightAt(wx, wz);
+        posAttr.setY(i, gy - baseGroundY);
+      }
+      posAttr.needsUpdate = true;
+      planeGeom.computeVertexNormals();
+    }
 
-    const planeMat = new THREE.MeshBasicMaterial({
-      color: hasViolations ? COLOR_BAD : (lot.userData?.grassColorHexInt || rule.colorHexInt),
+    const surfaceColorHex = hasViolations ? COLOR_BAD : (lot.userData?.grassColorHexInt || rule.colorHexInt);
+    const surfaceOpacity = hasViolations ? 0.20 : 0.14;
+    const planeMatKey = `lot_surface_${surfaceColorHex.toString(16)}_${surfaceOpacity.toFixed(2)}`;
+    const planeMat = matLib.getPooledBasicMaterial(planeMatKey, () => new THREE.MeshBasicMaterial({
+      color: surfaceColorHex,
       transparent: true,
-      opacity: hasViolations ? 0.20 : 0.14,
+      opacity: surfaceOpacity,
       depthWrite: false
-    });
+    }));
     const surfaceMesh = new THREE.Mesh(planeGeom, planeMat);
     group.add(surfaceMesh);
 
@@ -1313,7 +1414,16 @@ export class LotManager {
     // Left: (-hw, hl) -> (-hw, -hl)
     borderSegments.push(new THREE.Vector3(-hw, 0.01, hl), new THREE.Vector3(-hw, 0.01, -hl));
 
-    const lineGeom = new THREE.BufferGeometry().setFromPoints(borderSegments);
+    const elevatedBorderSegments = borderSegments.map((pt) => {
+      const wx = lot.position.x + pt.x;
+      const wz = lot.position.z + pt.z;
+      const gy = this.terrain
+        ? (this.terrain.getDesignSurfaceHeightAt?.(wx, wz) ?? this.terrain.getHeightAt(wx, wz))
+        : baseGroundY;
+      return new THREE.Vector3(pt.x, (gy - baseGroundY) + 0.01, pt.z);
+    });
+
+    const lineGeom = new THREE.BufferGeometry().setFromPoints(elevatedBorderSegments);
     const lineMat = new THREE.LineBasicMaterial({
       color: hasViolations ? COLOR_BAD : rule.colorHexInt,
       linewidth: 2
@@ -1339,7 +1449,13 @@ export class LotManager {
         new THREE.Vector3(envLeft, 0.045, envBottom),
         new THREE.Vector3(envLeft, 0.045, envTop)
       ];
-      const setbackGeom = new THREE.BufferGeometry().setFromPoints(setbackPoints);
+      const elevatedSetbackPoints = setbackPoints.map((pt) => {
+        const wx = lot.position.x + pt.x;
+        const wz = lot.position.z + pt.z;
+        const gy = this.terrain ? this.terrain.getHeightAt(wx, wz) : baseGroundY;
+        return new THREE.Vector3(pt.x, (gy - baseGroundY) + 0.045, pt.z);
+      });
+      const setbackGeom = new THREE.BufferGeometry().setFromPoints(elevatedSetbackPoints);
       const isGsbViolated = lot.violations.some(v => v.code.startsWith('GSB'));
       const gsbColor = isGsbViolated ? COLOR_BAD : COLOR_GOOD;
 
@@ -1416,7 +1532,9 @@ export class LotManager {
     }
 
     this.masterGroup.add(group);
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.lotMeshGroups.set(lot.id, group);
+    freezeStaticHierarchy(group);
   }
 
   /**
@@ -1526,11 +1644,15 @@ export class LotManager {
     group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh || (child as THREE.Line).isLine) {
         const obj = child as THREE.Mesh;
-        obj.geometry?.dispose();
+        if (obj.geometry && !obj.geometry.userData?.isSharedGeometry) {
+          obj.geometry.dispose();
+        }
         if (Array.isArray(obj.material)) {
-          obj.material.forEach((m) => m.dispose());
-        } else {
-          obj.material?.dispose();
+          obj.material.forEach((m) => {
+            if (m && !m.userData?.isSharedMaterial) m.dispose();
+          });
+        } else if (obj.material && !obj.material.userData?.isSharedMaterial) {
+          obj.material.dispose();
         }
       }
     });
@@ -1551,6 +1673,7 @@ export class LotManager {
     }
     this.lots.clear();
     this.lotMeshGroups.clear();
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     if (this.onLotsUpdated) this.onLotsUpdated();
     if (this.onSelectionChanged) this.onSelectionChanged();
   }
@@ -1561,6 +1684,7 @@ export class LotManager {
     }
     this.lots.clear();
     this.lotMeshGroups.clear();
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.scene.remove(this.masterGroup);
   }
 }

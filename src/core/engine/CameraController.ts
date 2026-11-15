@@ -135,7 +135,7 @@ export class CameraController {
     this.domElement = domElement;
 
     const aspect = this.getSafeAspect();
-    this.camera = new THREE.PerspectiveCamera(options.fov || 45, aspect, 0.35, 2500);
+    this.camera = new THREE.PerspectiveCamera(options.fov || 45, aspect, 0.35, 3000);
 
     const orthoFrustum = 60;
     this.orthoCamera = new THREE.OrthographicCamera(
@@ -144,7 +144,7 @@ export class CameraController {
       orthoFrustum / 2,
       -orthoFrustum / 2,
       0.5,
-      2500
+      3000
     );
 
     if (options.minDistance) this.minDistance = options.minDistance;
@@ -153,7 +153,7 @@ export class CameraController {
     this.bindEvents();
     this.updateCameraTransform(1.0); // Immediate snap
     this.camera.near = 0.35;
-    this.camera.far = 2500;
+    this.camera.far = 3000;
     this.camera.updateProjectionMatrix();
   }
 
@@ -649,6 +649,8 @@ export class CameraController {
 
   public update(deltaTime: number): void {
     if (!this.enabled) return;
+    const safeDt = Math.min(Math.max(deltaTime, 0), 0.05);
+    deltaTime = safeDt;
 
     // 1. True 6-DOF Free-Fly Drone Mode
     if (this.isDroneMode) {

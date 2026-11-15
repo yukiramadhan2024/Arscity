@@ -1,10 +1,27 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary } from '../../materials/MaterialLibrary';
 import { BuildingInstance } from '../PrefabTypes';
+import type { RoadManager } from '../../roads/RoadManager';
 
 export interface LotContextOptions {
   showParkedVehicles?: boolean;
   seed?: number;
+  roadManager?: RoadManager;
+}
+
+export interface ForecourtExtent {
+  categoryKind: 'commercial' | 'public' | 'residential';
+  /** Inner paved apron/plaza/lot width */
+  width: number;
+  /** Full outer width including curbs, planter strips, or perimeter walls */
+  outerWidth: number;
+  /** Forward depth (+Z) from front building wall */
+  depth: number;
+  /** Center Z in building local space */
+  zCenter: number;
+  /** Forward-most local Z extent */
+  frontEdgeZ: number;
 }
 
 /**
@@ -31,6 +48,78 @@ export class LotContextBuilder {
     );
   }
 
+  private static createBoxGeometry(
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    rotX: number = 0,
+    rotY: number = 0,
+    rotZ: number = 0
+  ): THREE.BoxGeometry {
+    const geom = new THREE.BoxGeometry(w, h, d);
+    MaterialLibrary.applyWorldScaleUVs(geom, 2.0);
+    if (rotX) geom.rotateX(rotX);
+    if (rotY) geom.rotateY(rotY);
+    if (rotZ) geom.rotateZ(rotZ);
+    geom.translate(x, y, z);
+    return geom;
+  }
+
+  private static createCylinderGeometry(
+    rTop: number,
+    rBottom: number,
+    height: number,
+    radialSegments: number,
+    x: number,
+    y: number,
+    z: number,
+    rotX: number = 0,
+    rotY: number = 0,
+    rotZ: number = 0
+  ): THREE.CylinderGeometry {
+    const geom = new THREE.CylinderGeometry(rTop, rBottom, height, radialSegments);
+    MaterialLibrary.applyWorldScaleUVs(geom, 1.5);
+    if (rotX) geom.rotateX(rotX);
+    if (rotY) geom.rotateY(rotY);
+    if (rotZ) geom.rotateZ(rotZ);
+    geom.translate(x, y, z);
+    return geom;
+  }
+
+  private static addMergedGeometries(
+    group: THREE.Group,
+    geoms: THREE.BufferGeometry[],
+    mat: THREE.Material,
+    castShadow: boolean = true,
+    receiveShadow: boolean = true
+  ): THREE.Mesh | null {
+    if (geoms.length === 0) return null;
+    if (geoms.length === 1) {
+      const m = new THREE.Mesh(geoms[0], mat);
+      m.castShadow = castShadow;
+      m.receiveShadow = receiveShadow;
+      group.add(m);
+      return m;
+    }
+    const merged = mergeGeometries(geoms, false);
+    if (merged) {
+      geoms.forEach((g) => g.dispose());
+      const m = new THREE.Mesh(merged, mat);
+      m.castShadow = castShadow;
+      m.receiveShadow = receiveShadow;
+      group.add(m);
+      return m;
+    }
+    const fallback = new THREE.Mesh(geoms[0], mat);
+    fallback.castShadow = castShadow;
+    fallback.receiveShadow = receiveShadow;
+    group.add(fallback);
+    return fallback;
+  }
+
   public static addBox(
     group: THREE.Group,
     w: number,
@@ -42,19 +131,12 @@ export class LotContextBuilder {
     mat: THREE.Material,
     rotX: number = 0,
     rotY: number = 0,
-    rotZ: number = 0
+    rotZ: number = 0,
+    castShadow: boolean = true
   ): THREE.Mesh {
-    const geom = new THREE.BoxGeometry(w, h, d);
-    MaterialLibrary.applyWorldScaleUVs(geom, 2.0);
-
-    if (rotX || rotY || rotZ) {
-      if (rotX) geom.rotateX(rotX);
-      if (rotY) geom.rotateY(rotY);
-      if (rotZ) geom.rotateZ(rotZ);
-    }
-    geom.translate(x, y, z);
+    const geom = this.createBoxGeometry(w, h, d, x, y, z, rotX, rotY, rotZ);
     const mesh = new THREE.Mesh(geom, mat);
-    mesh.castShadow = true;
+    mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;
@@ -72,19 +154,12 @@ export class LotContextBuilder {
     mat: THREE.Material,
     rotX: number = 0,
     rotY: number = 0,
-    rotZ: number = 0
+    rotZ: number = 0,
+    castShadow: boolean = true
   ): THREE.Mesh {
-    const geom = new THREE.CylinderGeometry(rTop, rBottom, height, radialSegments);
-    MaterialLibrary.applyWorldScaleUVs(geom, 1.5);
-
-    if (rotX || rotY || rotZ) {
-      if (rotX) geom.rotateX(rotX);
-      if (rotY) geom.rotateY(rotY);
-      if (rotZ) geom.rotateZ(rotZ);
-    }
-    geom.translate(x, y, z);
+    const geom = this.createCylinderGeometry(rTop, rBottom, height, radialSegments, x, y, z, rotX, rotY, rotZ);
     const mesh = new THREE.Mesh(geom, mat);
-    mesh.castShadow = true;
+    mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;
@@ -113,6 +188,101 @@ export class LotContextBuilder {
     return mesh;
   }
 
+  private static localToWorldXZ(bld: BuildingInstance, lx: number, lz: number): [number, number] {
+    if (!bld.position) return [lx, lz];
+    const ry = bld.rotationY || 0;
+    const cosR = Math.cos(ry);
+    const sinR = Math.sin(ry);
+    return [
+      bld.position.x + lx * cosR + lz * sinR,
+      bld.position.z - lx * sinR + lz * cosR,
+    ];
+  }
+
+  /**
+   * Positive when point is outside road asphaltHalfWidth + 2.0m clearance; negative if inside.
+   */
+  private static getMinRoadClearance(
+    bld: BuildingInstance,
+    lx: number,
+    lz: number,
+    roadManager?: RoadManager
+  ): number {
+    if (!roadManager?.getNearestRoadSample || !bld.position) return Infinity;
+    const [wx, wz] = this.localToWorldXZ(bld, lx, lz);
+    const sample = roadManager.getNearestRoadSample(new THREE.Vector2(wx, wz));
+    if (!sample) return Infinity;
+    const minAllowedDist = (sample.asphaltHalfWidth || 4.0) + 2.0;
+    return sample.distance - minAllowedDist;
+  }
+
+  private static isRectClearOfRoad(
+    bld: BuildingInstance,
+    minX: number,
+    maxX: number,
+    minZ: number,
+    maxZ: number,
+    roadManager?: RoadManager
+  ): boolean {
+    if (!roadManager?.getNearestRoadSample || !bld.position) return true;
+    const cx = (minX + maxX) * 0.5;
+    const cz = (minZ + maxZ) * 0.5;
+    const samplePts: [number, number][] = [
+      [minX, minZ],
+      [maxX, minZ],
+      [minX, maxZ],
+      [maxX, maxZ],
+      [cx, maxZ],
+      [cx, cz],
+    ];
+    for (const [px, pz] of samplePts) {
+      if (this.getMinRoadClearance(bld, px, pz, roadManager) < 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Clips forward (+Z) forecourt/apron depth so no slab or grass enters < (asphaltHalfWidth + 2.0m)
+   * of any RoadGraph centerline.
+   */
+  private static clipForecourtDepthToRoad(
+    bld: BuildingInstance,
+    halfWidth: number,
+    desiredDepth: number,
+    roadManager?: RoadManager
+  ): number {
+    if (!roadManager?.getNearestRoadSample || !bld.position || desiredDepth <= 0) {
+      return desiredDepth;
+    }
+    const bldL = bld.length || 10;
+    const isDepthClear = (d: number): boolean => {
+      const zFront = bldL * 0.5 + d;
+      const zMid = bldL * 0.5 + d * 0.5;
+      for (const frac of [-1, -0.5, 0, 0.5, 1]) {
+        const lx = halfWidth * frac;
+        if (this.getMinRoadClearance(bld, lx, zFront, roadManager) < 0) return false;
+        if (d > 0.25 && this.getMinRoadClearance(bld, lx, zMid, roadManager) < 0) return false;
+      }
+      return true;
+    };
+
+    if (isDepthClear(desiredDepth)) return desiredDepth;
+
+    let lo = 0;
+    let hi = desiredDepth;
+    for (let i = 0; i < 10; i++) {
+      const mid = (lo + hi) * 0.5;
+      if (isDepthClear(mid)) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
   // =========================================================================
   // 1. COMMERCIAL & SHOPHOUSE PARKING FORECOURT
   // =========================================================================
@@ -123,10 +293,15 @@ export class LotContextBuilder {
   ): void {
     const bldW = Math.max(bld.width, bld.subParts?.podium_base?.partWidth ?? bld.width);
     const bldL = bld.length;
-    const forecourtL = bld.apronDepth
+    const rawForecourtL = bld.apronDepth
       ? Math.max(4.0, bld.apronDepth)
       : Math.min(8.0, Math.max(5.0, bldL * 0.5));
-    const forecourtW = bldW + 1.2;
+    const forecourtL = this.clipForecourtDepthToRoad(bld, bldW * 0.5, rawForecourtL, options.roadManager);
+    if (forecourtL < 0.8) return;
+
+    // Fit curbs + apron strictly inside building footprint width (never protrude into adjacent roads/lots)
+    const curbThick = Math.min(0.16, Math.max(0.08, bldW * 0.025));
+    const forecourtW = Math.max(2.0, bldW - curbThick * 2);
     const forecourtZ = bldL * 0.5 + forecourtL * 0.5;
 
     const asphaltMat = this.getMaterial('asphalt');
@@ -135,74 +310,92 @@ export class LotContextBuilder {
     const markingYellow = this.getMaterial('marking_yellow');
     const concreteMat = this.getMaterial('concrete_board');
     const darkMetal = this.getMaterial('dark_metal', '#1e293b');
-    const grassMat = this.getMaterial('grass');
 
-    // A. Main Asphalt Parking Apron (Plat Aspal Pelataran Parkir)
-    this.addBox(group, forecourtW, 0.06, forecourtL, 0, 0.03, forecourtZ, asphaltMat);
+    // A. Main Asphalt Parking Apron (Plat Aspal Pelataran Parkir) - items[0] in LotGroundBase
+    this.addBox(group, forecourtW, 0.06, forecourtL, 0, 0.03, forecourtZ, asphaltMat, 0, 0, 0, false);
 
-    // B. Concrete Curbs (Kerb Beton Tepi)
-    const curbH = 0.16;
-    const curbThick = 0.18;
-    // Left & Right boundary curbs
-    this.addBox(group, curbThick, curbH, forecourtL, -forecourtW * 0.5 - curbThick * 0.5, curbH * 0.5, forecourtZ, curbMat);
-    this.addBox(group, curbThick, curbH, forecourtL, forecourtW * 0.5 + curbThick * 0.5, curbH * 0.5, forecourtZ, curbMat);
+    // A2. Retaining Masonry Plinth underneath apron & flush side curbs (within bldW)
+    const totalCommercialW = forecourtW + 2 * curbThick;
+    this.buildForecourtRetainingTalud(
+      group,
+      bld,
+      totalCommercialW,
+      forecourtL,
+      forecourtZ,
+      bldL * 0.5 + forecourtL
+    );
+
+    // B. Flush Concrete Curbs (Kerb Beton Tepi) within building footprint
+    const curbH = 0.14;
+    this.addMergedGeometries(group, [
+      this.createBoxGeometry(curbThick, curbH, forecourtL, -forecourtW * 0.5 - curbThick * 0.5, curbH * 0.5, forecourtZ),
+      this.createBoxGeometry(curbThick, curbH, forecourtL, forecourtW * 0.5 + curbThick * 0.5, curbH * 0.5, forecourtZ),
+    ], curbMat, true, true);
 
     // C. Street-edge Drainage Gutter Grate (Saluran U-Ditch Tertutup Kisi Besi)
     const grateZ = bldL * 0.5 + forecourtL - 0.25;
-    this.addBox(group, forecourtW, 0.03, 0.35, 0, 0.04, grateZ, darkMetal);
+    this.addBox(group, forecourtW, 0.03, 0.35, 0, 0.04, grateZ, darkMetal, 0, 0, 0, false);
 
-    // D. Parking Stalls: Painted 2.5m x 5.0m striping & Concrete Wheel Stops
+    // D. Parking Stalls: Painted striping & Concrete Wheel Stops fitted cleanly inside forecourtW
     const stallW = 2.5;
-    const stallL = 4.8;
-    const stallsCount = Math.max(1, Math.floor((forecourtW - 0.8) / stallW));
-    const totalStallsW = stallsCount * stallW;
-    const startX = -totalStallsW * 0.5 + stallW * 0.5;
-    const stallCenterZ = bldL * 0.5 + stallL * 0.5 + 0.3;
+    const stallL = Math.max(1.8, Math.min(4.8, forecourtL - 0.65));
+    const usableStallW = Math.max(1.6, forecourtW - 0.9);
+    const stallsCount = Math.max(1, Math.floor(usableStallW / stallW));
+    const perStallW = usableStallW / stallsCount;
+    const startX = -usableStallW * 0.5 + perStallW * 0.5;
+    const stallCenterZ = bldL * 0.5 + stallL * 0.5 + 0.25;
 
-    // Line marking thickness
     const lineThick = 0.10;
-    const lineLen = stallL - 0.4;
+    const lineLen = Math.max(0.8, stallL - 0.35);
+    const stopW = Math.min(1.8, Math.max(0.7, perStallW - 0.35));
+
+    const dividerGeoms: THREE.BufferGeometry[] = [];
+    const wheelStopGeoms: THREE.BufferGeometry[] = [];
+    const yellowBandGeoms: THREE.BufferGeometry[] = [];
 
     for (let i = 0; i < stallsCount; i++) {
-      const sx = startX + i * stallW;
+      const sx = startX + i * perStallW;
 
-      // Stall divider stripe line
       if (i > 0) {
-        const divX = sx - stallW * 0.5;
-        this.addBox(group, lineThick, 0.01, lineLen, divX, 0.065, stallCenterZ, markingWhite);
+        const divX = sx - perStallW * 0.5;
+        dividerGeoms.push(this.createBoxGeometry(lineThick, 0.01, lineLen, divX, 0.065, stallCenterZ));
       }
 
-      // Concrete Wheel Stop at head of stall (Stoper Roda Beton 1.8m x 0.12m)
-      const stopZ = bldL * 0.5 + 0.65;
-      this.addBox(group, 1.8, 0.12, 0.14, sx, 0.06 + 0.06, stopZ, concreteMat);
-      // Yellow hazard reflective bands on wheel stop
-      this.addBox(group, 0.25, 0.122, 0.142, sx - 0.45, 0.06 + 0.06, stopZ, markingYellow);
-      this.addBox(group, 0.25, 0.122, 0.142, sx + 0.45, 0.06 + 0.06, stopZ, markingYellow);
-      // Soft contact shadow under wheel stop
-      this.addContactShadow(group, 2.1, 0.35, sx, 0.06, stopZ, 0.6);
+      const stopZ = bldL * 0.5 + Math.min(0.65, forecourtL * 0.25);
+      wheelStopGeoms.push(this.createBoxGeometry(stopW, 0.12, 0.14, sx, 0.06 + 0.06, stopZ));
+      const bandOffset = Math.min(0.45, stopW * 0.28);
+      yellowBandGeoms.push(this.createBoxGeometry(0.22, 0.122, 0.142, sx - bandOffset, 0.06 + 0.06, stopZ));
+      yellowBandGeoms.push(this.createBoxGeometry(0.22, 0.122, 0.142, sx + bandOffset, 0.06 + 0.06, stopZ));
+      this.addContactShadow(group, Math.min(2.1, stopW + 0.3), 0.35, sx, 0.06, stopZ, 0.6);
 
-      // Optional Parked Vehicles (STRICTLY OFF BY DEFAULT)
       if (options.showParkedVehicles) {
         const seed = Math.abs((options.seed ?? 101) + i * 37);
-        // Only occupy some stalls (realistic city occupancy ~50-70%)
-        if (seed % 3 !== 0) {
-          const carZ = stallCenterZ + 0.2;
+        if ((stallsCount === 1 || seed % 3 !== 0) && forecourtL >= 4.4) {
+          const carZ = stallCenterZ + 0.15;
           this.buildStylizedParkedCar(group, sx, 0.06, carZ, seed);
         }
       }
     }
 
-    // E. Side Green Planting Buffer Strip
-    const plantStripW = 0.8;
-    this.addBox(group, plantStripW, 0.10, forecourtL, -forecourtW * 0.5 - curbThick - plantStripW * 0.5, 0.05, forecourtZ, grassMat);
-    this.addBox(group, plantStripW, 0.10, forecourtL, forecourtW * 0.5 + curbThick + plantStripW * 0.5, 0.05, forecourtZ, grassMat);
-
-    // Low hedge shrubs in planting strip
-    const hedgeMat = this.getMaterial('grass', '#2d5a27');
-    for (let zOffset = -forecourtL * 0.35; zOffset <= forecourtL * 0.35; zOffset += 1.6) {
-      this.addCylinder(group, 0.35, 0.28, 0.55, 8, -forecourtW * 0.5 - curbThick - plantStripW * 0.5, 0.10 + 0.28, forecourtZ + zOffset, hedgeMat);
-      this.addCylinder(group, 0.35, 0.28, 0.55, 8, forecourtW * 0.5 + curbThick + plantStripW * 0.5, 0.10 + 0.28, forecourtZ + zOffset, hedgeMat);
+    if (dividerGeoms.length === 0) {
+      dividerGeoms.push(this.createBoxGeometry(lineThick, 0.01, lineLen, -usableStallW * 0.45, 0.065, stallCenterZ));
+      dividerGeoms.push(this.createBoxGeometry(lineThick, 0.01, lineLen, usableStallW * 0.45, 0.065, stallCenterZ));
     }
+
+    this.addMergedGeometries(group, dividerGeoms, markingWhite, false, true);
+    this.addMergedGeometries(group, wheelStopGeoms, concreteMat, false, true);
+    this.addMergedGeometries(group, yellowBandGeoms, markingYellow, false, true);
+
+    // E. Compact Inset Trimmed Planter Hedges strictly inside commercial curb corners near building wall
+    const hedgeMat = this.getMaterial('foliage', '#2d5a27');
+    const insetW = Math.min(0.32, Math.max(0.18, forecourtW * 0.06));
+    const insetL = Math.min(1.2, Math.max(0.45, forecourtL * 0.32));
+    const insetX = forecourtW * 0.5 - insetW * 0.5 - 0.06;
+    const insetZ = bldL * 0.5 + insetL * 0.5 + 0.15;
+    this.addMergedGeometries(group, [
+      this.createBoxGeometry(insetW, 0.26, insetL, -insetX, 0.06 + 0.13, insetZ),
+      this.createBoxGeometry(insetW, 0.26, insetL, insetX, 0.06 + 0.13, insetZ),
+    ], hedgeMat, false, true);
   }
 
   // =========================================================================
@@ -215,72 +408,120 @@ export class LotContextBuilder {
   ): void {
     const bldW = Math.max(bld.width, bld.subParts?.podium_base?.partWidth ?? bld.width);
     const bldL = bld.length;
-    const lotFrontL = bld.apronDepth ? Math.max(3.5, bld.apronDepth) : 4.2;
+    const rawLotFrontL = bld.apronDepth ? Math.max(3.5, bld.apronDepth) : 4.2;
+    const lotFrontL = this.clipForecourtDepthToRoad(bld, bldW * 0.5, rawLotFrontL, options.roadManager);
+    if (lotFrontL < 0.8) return;
+
+    const wallThick = Math.min(0.14, Math.max(0.08, bldW * 0.025));
+    const copingPad = 0.03;
+    const totalW = Math.max(2.4, bldW - (wallThick + copingPad) * 2);
     const lotZ = bldL * 0.5 + lotFrontL * 0.5;
-    const totalW = bldW + 1.2;
 
     const pavingMat = this.getMaterial('paving');
     const grassMat = this.getMaterial('grass');
     const wallMat = this.getMaterial('plaster', '#f8fafc');
     const plinthMat = this.getMaterial('stone_plinth', '#475569');
     const gateMat = this.getMaterial('dark_metal', '#1e293b');
-
-    // A. Carport / Driveway Interlock Paving (Right Side)
-    const carportW = Math.max(3.0, bldW * 0.45);
-    const carportX = totalW * 0.5 - carportW * 0.5;
-    this.addBox(group, carportW, 0.04, lotFrontL, carportX, 0.02, lotZ, pavingMat);
-
-    // B. Front Garden Green Lawn (Left Side)
-    const gardenW = totalW - carportW - 0.2;
-    const gardenX = -totalW * 0.5 + gardenW * 0.5;
-    this.addBox(group, gardenW, 0.04, lotFrontL, gardenX, 0.02, lotZ, grassMat);
-
-    // Natural Andesite Stepping Stones from gate to front porch
     const stoneMat = this.getMaterial('stone_plinth', '#64748b');
-    for (let step = 0; step < 4; step++) {
-      const stepZ = bldL * 0.5 + 0.8 + step * 0.85;
-      this.addBox(group, 0.65, 0.025, 0.40, gardenX + 0.2, 0.04 + 0.0125, stepZ, stoneMat);
-      this.addContactShadow(group, 0.75, 0.50, gardenX + 0.2, 0.04, stepZ, 0.5);
+
+    // A. Carport / Driveway Interlock Paving (Right Side) - items[0] in LotGroundBase
+    const carportW = Math.min(totalW * 0.65, Math.max(2.2, totalW * 0.45));
+    const carportX = totalW * 0.5 - carportW * 0.5;
+    this.addBox(group, carportW, 0.03, lotFrontL, carportX, 0.015, lotZ, pavingMat, 0, 0, 0, false);
+
+    // A2. Retaining Masonry Plinth strictly within bldW
+    const plinthWidth = Math.min(bldW, totalW + (wallThick + copingPad) * 2);
+    const frontEdgeZ = bldL * 0.5 + lotFrontL;
+    this.buildForecourtRetainingTalud(
+      group,
+      bld,
+      plinthWidth,
+      lotFrontL,
+      lotZ,
+      frontEdgeZ
+    );
+
+    // B. Front Garden Green Lawn (Left Side) - max 0.02m thick, inset away from walls/porch & roads
+    const gardenW = Math.max(0.4, totalW - carportW - 0.20);
+    const gardenX = -totalW * 0.5 + gardenW * 0.5;
+    const insetLawnW = Math.max(0.3, gardenW - 0.24);
+    const insetLawnL = Math.max(0.4, lotFrontL - 0.42);
+    const insetLawnZ = bldL * 0.5 + 0.22 + insetLawnL * 0.5;
+    const lawnClearOfRoad =
+      insetLawnW >= 0.4 &&
+      insetLawnL >= 0.6 &&
+      this.isRectClearOfRoad(
+        bld,
+        gardenX - insetLawnW * 0.5,
+        gardenX + insetLawnW * 0.5,
+        insetLawnZ - insetLawnL * 0.5,
+        insetLawnZ + insetLawnL * 0.5,
+        options.roadManager
+      );
+
+    if (lawnClearOfRoad) {
+      this.addBox(group, insetLawnW, 0.02, insetLawnL, gardenX, 0.01, insetLawnZ, grassMat, 0, 0, 0, false);
+    } else {
+      this.addBox(group, gardenW, 0.02, lotFrontL, gardenX, 0.01, lotZ, pavingMat, 0, 0, 0, false);
     }
 
-    // C. Low Perimeter Masonry Wall with Coping Cap (Pagar Keliling 0.85m)
+    // Natural Andesite Stepping Stones inside inset garden strip (omitted/clamped so never > frontEdgeZ)
+    if (lawnClearOfRoad && lotFrontL >= 1.2) {
+      const stepStoneGeoms: THREE.BufferGeometry[] = [];
+      const firstStepZ = bldL * 0.5 + 0.40;
+      const lastStepZ = Math.max(firstStepZ, frontEdgeZ - 0.30);
+      const stepSpan = Math.max(0, lastStepZ - firstStepZ);
+      const stepCount = Math.max(2, Math.min(4, Math.floor(stepSpan / 0.75) + 1));
+      for (let step = 0; step < stepCount; step++) {
+        const stepZ = firstStepZ + step * (stepSpan / Math.max(1, stepCount - 1));
+        stepStoneGeoms.push(this.createBoxGeometry(Math.min(0.60, gardenW * 0.65), 0.02, 0.36, gardenX, 0.02 + 0.01, stepZ));
+        this.addContactShadow(group, Math.min(0.70, gardenW * 0.75), 0.44, gardenX, 0.02, stepZ, 0.45);
+      }
+      this.addMergedGeometries(group, stepStoneGeoms, stoneMat, false, true);
+    }
+
+    // C. Low Perimeter Masonry Wall with Coping Cap (Pagar Keliling 0.85m) strictly inside bldW
     const wallH = 0.85;
-    const wallThick = 0.15;
     const curbBaseH = 0.20;
 
-    // Left Side Boundary Wall
     const leftX = -totalW * 0.5 - wallThick * 0.5;
-    this.addBox(group, wallThick, curbBaseH, lotFrontL, leftX, curbBaseH * 0.5, lotZ, plinthMat);
-    this.addBox(group, wallThick - 0.02, wallH - curbBaseH, lotFrontL, leftX, curbBaseH + (wallH - curbBaseH) * 0.5, lotZ, wallMat);
-    // Wall Coping Capstone
-    this.addBox(group, wallThick + 0.05, 0.05, lotFrontL, leftX, wallH + 0.025, lotZ, plinthMat);
-
-    // Right Side Boundary Wall
     const rightX = totalW * 0.5 + wallThick * 0.5;
-    this.addBox(group, wallThick, curbBaseH, lotFrontL, rightX, curbBaseH * 0.5, lotZ, plinthMat);
-    this.addBox(group, wallThick - 0.02, wallH - curbBaseH, lotFrontL, rightX, curbBaseH + (wallH - curbBaseH) * 0.5, lotZ, wallMat);
-    this.addBox(group, wallThick + 0.05, 0.05, lotFrontL, rightX, wallH + 0.025, lotZ, plinthMat);
+    const postW = 0.28;
+    const frontWallZ = frontEdgeZ - postW * 0.5;
 
-    // D. Front Boundary Fence & Sliding Steel Gate (Pintu Gerbang Besi)
-    const frontEdgeZ = bldL * 0.5 + lotFrontL;
+    const plinthGeoms: THREE.BufferGeometry[] = [
+      this.createBoxGeometry(wallThick, curbBaseH, lotFrontL, leftX, curbBaseH * 0.5, lotZ),
+      this.createBoxGeometry(wallThick + copingPad, 0.05, lotFrontL, leftX, wallH + 0.025, lotZ),
+      this.createBoxGeometry(wallThick, curbBaseH, lotFrontL, rightX, curbBaseH * 0.5, lotZ),
+      this.createBoxGeometry(wallThick + copingPad, 0.05, lotFrontL, rightX, wallH + 0.025, lotZ),
+      this.createBoxGeometry(gardenW, 0.05, wallThick + copingPad, gardenX, wallH + 0.025, frontWallZ),
+    ];
+    this.addMergedGeometries(group, plinthGeoms, plinthMat, true, true);
 
-    // Garden low wall section
-    this.addBox(group, gardenW, wallH, wallThick, gardenX, wallH * 0.5, frontEdgeZ, wallMat);
-    this.addBox(group, gardenW, 0.05, wallThick + 0.05, gardenX, wallH + 0.025, frontEdgeZ, plinthMat);
+    const wallGeoms: THREE.BufferGeometry[] = [
+      this.createBoxGeometry(wallThick - 0.02, wallH - curbBaseH, lotFrontL, leftX, curbBaseH + (wallH - curbBaseH) * 0.5, lotZ),
+      this.createBoxGeometry(wallThick - 0.02, wallH - curbBaseH, lotFrontL, rightX, curbBaseH + (wallH - curbBaseH) * 0.5, lotZ),
+      this.createBoxGeometry(gardenW, wallH, wallThick, gardenX, wallH * 0.5, frontWallZ),
+    ];
+    this.addMergedGeometries(group, wallGeoms, wallMat, true, true);
 
-    // Gate Posts (Pilar Pagar)
-    const postW = 0.35;
-    this.addBox(group, postW, wallH + 0.3, postW, carportX - carportW * 0.5, (wallH + 0.3) * 0.5, frontEdgeZ, plinthMat);
-    this.addBox(group, postW, wallH + 0.3, postW, carportX + carportW * 0.5, (wallH + 0.3) * 0.5, frontEdgeZ, plinthMat);
+    // Gate Posts (Pilar Pagar) clamped inside bldW and <= frontEdgeZ
+    const leftPostX = Math.max(-bldW * 0.5 + postW * 0.5, carportX - carportW * 0.5);
+    const rightPostX = Math.min(bldW * 0.5 - postW * 0.5, carportX + carportW * 0.5);
+    this.addBox(group, postW, wallH + 0.3, postW, leftPostX, (wallH + 0.3) * 0.5, frontWallZ, plinthMat);
+    this.addBox(group, postW, wallH + 0.3, postW, rightPostX, (wallH + 0.3) * 0.5, frontWallZ, plinthMat);
 
-    // Sliding Iron Vehicle Gate (Open slightly 1.0m to welcome pedestrian entrance)
-    const gateW = carportW - 0.1;
+    // Sliding Iron Vehicle Gate + vertical iron pickets (consolidated into 1 mesh)
+    const gateW = Math.max(0.8, rightPostX - leftPostX - 0.15);
+    const gateCenterX = (leftPostX + rightPostX) * 0.5;
     const gateH = 1.1;
-    this.addBox(group, gateW, 0.04, 0.04, carportX, gateH * 0.5, frontEdgeZ + 0.05, gateMat);
-    // Vertical iron pickets
+    const gateGeoms: THREE.BufferGeometry[] = [
+      this.createBoxGeometry(gateW, 0.04, 0.04, gateCenterX, gateH * 0.5, frontWallZ + 0.04),
+    ];
     for (let gx = -gateW * 0.45; gx <= gateW * 0.45; gx += 0.22) {
-      this.addBox(group, 0.02, gateH, 0.02, carportX + gx, gateH * 0.5, frontEdgeZ + 0.05, gateMat);
+      gateGeoms.push(this.createBoxGeometry(0.02, gateH, 0.02, gateCenterX + gx, gateH * 0.5, frontWallZ + 0.04));
     }
+    this.addMergedGeometries(group, gateGeoms, gateMat, false, true);
   }
 
   // =========================================================================
@@ -293,8 +534,12 @@ export class LotContextBuilder {
   ): void {
     const bldW = bld.width;
     const bldL = bld.length;
-    const plazaL = Math.min(8.0, Math.max(5.0, bldL * 0.45));
-    const plazaW = bldW + 2.0;
+    const rawPlazaL = Math.min(8.0, Math.max(5.0, bldL * 0.45));
+    const plazaL = this.clipForecourtDepthToRoad(bld, bldW * 0.5, rawPlazaL, options.roadManager);
+    if (plazaL < 0.8) return;
+
+    const curbThick = Math.min(0.16, Math.max(0.08, bldW * 0.025));
+    const plazaW = Math.max(2.4, bldW - curbThick * 2);
     const plazaZ = bldL * 0.5 + plazaL * 0.5;
 
     const pavingMat = this.getMaterial('paving');
@@ -302,44 +547,49 @@ export class LotContextBuilder {
     const curbMat = this.getMaterial('curb');
     const steelMat = this.getMaterial('galvanized_steel', '#94a3b8');
     const concreteMat = this.getMaterial('concrete_board');
-    const foliageMat = this.getMaterial('grass', '#2d5a27');
+    const foliageMat = this.getMaterial('foliage', '#2d5a27');
 
-    // A. Main Interlocking Paver Plaza Slab
-    this.addBox(group, plazaW, 0.06, plazaL, 0, 0.03, plazaZ, pavingMat);
+    // A. Main Interlocking Paver Plaza Slab - items[0] in LotGroundBase
+    this.addBox(group, plazaW, 0.06, plazaL, 0, 0.03, plazaZ, pavingMat, 0, 0, 0, false);
+
+    // A2. Retaining Masonry Plinth strictly within bldW
+    this.buildForecourtRetainingTalud(group, bld, plazaW + curbThick * 2, plazaL, plazaZ, bldL * 0.5 + plazaL);
 
     // B. Tactile Guiding Tiles (Jalur Pemandu Difabel Kuning) leading to entrance
-    this.addBox(group, 0.40, 0.01, plazaL - 0.6, 0, 0.065, plazaZ, tactileMat);
+    this.addBox(group, 0.40, 0.01, Math.max(0.6, plazaL - 0.6), 0, 0.065, plazaZ, tactileMat, 0, 0, 0, false);
 
-    // C. Stainless Inverted-U Bicycle Parking Racks (Rak Sepeda)
-    const bikeX = -plazaW * 0.38;
-    for (let b = -1.2; b <= 1.2; b += 0.8) {
+    // C. Stainless Inverted-U Bicycle Parking Racks (Rak Sepeda) inside plazaW
+    const bikeX = Math.max(-plazaW * 0.5 + 0.55, -plazaW * 0.34);
+    const bikeGeoms: THREE.BufferGeometry[] = [];
+    const rackSpan = Math.min(1.2, Math.max(0.4, plazaL * 0.3));
+    for (let b = -rackSpan; b <= rackSpan; b += 0.8) {
       const bz = plazaZ + b;
-      // Inverted U tube
-      this.addCylinder(group, 0.025, 0.025, 0.85, 8, bikeX - 0.3, 0.06 + 0.425, bz, steelMat);
-      this.addCylinder(group, 0.025, 0.025, 0.85, 8, bikeX + 0.3, 0.06 + 0.425, bz, steelMat);
-      this.addBox(group, 0.60, 0.05, 0.05, bikeX, 0.06 + 0.85, bz, steelMat);
+      bikeGeoms.push(this.createCylinderGeometry(0.025, 0.025, 0.85, 8, bikeX - 0.3, 0.06 + 0.425, bz));
+      bikeGeoms.push(this.createCylinderGeometry(0.025, 0.025, 0.85, 8, bikeX + 0.3, 0.06 + 0.425, bz));
+      bikeGeoms.push(this.createBoxGeometry(0.60, 0.05, 0.05, bikeX, 0.06 + 0.85, bz));
       this.addContactShadow(group, 0.85, 0.35, bikeX, 0.06, bz, 0.5);
     }
+    this.addMergedGeometries(group, bikeGeoms, steelMat, false, true);
 
-    // D. Raised Concrete Planter Islands with Sitting Coping (Bangku Taman & Pot Bunga)
-    const planterX = plazaW * 0.36;
-    const planterW = 1.8;
-    const planterL = 3.2;
+    // D. Raised Concrete Planter Islands inside plazaW
+    const planterW = Math.min(1.5, Math.max(0.6, plazaW * 0.20));
+    const planterL = Math.min(2.6, Math.max(0.8, plazaL * 0.52));
+    const planterX = Math.min(plazaW * 0.5 - planterW * 0.5 - 0.25, plazaW * 0.34);
     const planterH = 0.50;
 
-    // Concrete planter box
-    this.addBox(group, planterW, planterH, planterL, planterX, 0.06 + planterH * 0.5, plazaZ, concreteMat);
-    // Teak wood seating coping perimeter
-    this.addBox(group, planterW + 0.15, 0.06, planterL + 0.15, planterX, 0.06 + planterH + 0.03, plazaZ, this.getMaterial('wood_slat', '#78350f'));
-    // Foliage mound
-    this.addBox(group, planterW - 0.3, 0.35, planterL - 0.3, planterX, 0.06 + planterH + 0.20, plazaZ, foliageMat);
-    this.addContactShadow(group, planterW + 0.6, planterL + 0.6, planterX, 0.06, plazaZ, 0.65);
+    if (plazaW >= 4.2) {
+      this.addBox(group, planterW, planterH, planterL, planterX, 0.06 + planterH * 0.5, plazaZ, concreteMat);
+      this.addBox(group, planterW + 0.12, 0.06, planterL + 0.12, planterX, 0.06 + planterH + 0.03, plazaZ, this.getMaterial('wood_slat', '#78350f'), 0, 0, 0, false);
+      this.addBox(group, planterW - 0.24, 0.30, planterL - 0.24, planterX, 0.06 + planterH + 0.18, plazaZ, foliageMat, 0, 0, 0, false);
+      this.addContactShadow(group, planterW + 0.4, planterL + 0.4, planterX, 0.06, plazaZ, 0.65);
+    }
 
-    // E. Perimeter Curbs
-    const curbH = 0.16;
-    const curbThick = 0.18;
-    this.addBox(group, curbThick, curbH, plazaL, -plazaW * 0.5 - curbThick * 0.5, curbH * 0.5, plazaZ, curbMat);
-    this.addBox(group, curbThick, curbH, plazaL, plazaW * 0.5 + curbThick * 0.5, curbH * 0.5, plazaZ, curbMat);
+    // E. Perimeter Curbs within building footprint
+    const curbH = 0.14;
+    this.addMergedGeometries(group, [
+      this.createBoxGeometry(curbThick, curbH, plazaL, -plazaW * 0.5 - curbThick * 0.5, curbH * 0.5, plazaZ),
+      this.createBoxGeometry(curbThick, curbH, plazaL, plazaW * 0.5 + curbThick * 0.5, curbH * 0.5, plazaZ),
+    ], curbMat, true, true);
   }
 
   // =========================================================================
@@ -408,38 +658,15 @@ export class LotContextBuilder {
     detailGroup.name = 'LotDetailProps';
     contextGroup.add(detailGroup);
 
-    const cat = building.category || '';
-    const preset = building.presetKey || '';
-
-    const isCommercial =
-      cat === 'commercial' ||
-      preset.includes('ruko') ||
-      preset.includes('minimarket') ||
-      preset.includes('retail') ||
-      preset.includes('office') ||
-      preset.includes('cafe') ||
-      preset.includes('resto');
-
-    const isResidential =
-      cat === 'residential' ||
-      preset.includes('house') ||
-      preset.includes('villa') ||
-      preset.includes('joglo');
-
-    const isPublic =
-      cat === 'public' ||
-      preset.includes('school') ||
-      preset.includes('puskesmas') ||
-      preset.includes('hall') ||
-      preset.includes('mosque');
+    const { isCommercial, isPublic, isResidential } = this.classifyLotCategory(building);
 
     const tempGroup = new THREE.Group();
-    if (isCommercial) {
+    if (isCommercial && !isPublic) {
       this.buildCommercialParkingLot(tempGroup, building, options);
-    } else if (isResidential) {
-      this.buildResidentialDrivewayAndFence(tempGroup, building, options);
     } else if (isPublic) {
       this.buildPublicPlazaForecourt(tempGroup, building, options);
+    } else if (isResidential) {
+      this.buildResidentialDrivewayAndFence(tempGroup, building, options);
     } else {
       this.buildCommercialParkingLot(tempGroup, building, options);
     }
@@ -455,6 +682,175 @@ export class LotContextBuilder {
     }
 
     group.add(contextGroup);
+  }
+
+  /**
+   * Builds a solid concrete/stone retaining plinth underneath forecourt slabs so steep hillsides
+   * never leave parking aprons, planting strips, gardens, or plazas floating in mid-air,
+   * plus stepped concrete front entry stairs when the front lot sits above downhill terrain.
+   */
+  private static buildForecourtRetainingTalud(
+    group: THREE.Group,
+    bld: BuildingInstance,
+    totalWidth: number,
+    totalDepth: number,
+    centerZ: number,
+    frontEdgeZ: number
+  ): void {
+    const skirtDepth = Math.max(1.2, Number(bld.userData?.forecourtSkirtDepth) || (bld.foundationSkirtDepth ?? 1.5));
+    const taludMatName = bld.wallMaterial === 'brick' ? 'brick' : 'concrete';
+    const taludMat = this.getMaterial(taludMatName);
+
+    const skirtGeo = new THREE.BoxGeometry(totalWidth, skirtDepth, totalDepth);
+    MaterialLibrary.applyWorldScaleUVs(skirtGeo, 3.0);
+    MaterialLibrary.applyBakedVertexAO(skirtGeo, { minY: -skirtDepth * 0.5, fadeHeight: skirtDepth * 0.85, baseOcclusion: 0.45 });
+    const skirtMesh = new THREE.Mesh(skirtGeo, taludMat);
+    skirtMesh.name = 'LotRetainingSkirt';
+    skirtMesh.position.set(0, -skirtDepth * 0.5 + 0.015, centerZ);
+    skirtMesh.castShadow = true;
+    skirtMesh.receiveShadow = true;
+    group.add(skirtMesh);
+
+    const frontDrop = Math.max(0, Number(bld.userData?.frontDropM) || 0);
+    if (frontDrop > 0.25) {
+      const dropClamp = Math.min(frontDrop, Math.max(0.4, skirtDepth - 0.15), 2.4);
+      const stepCount = Math.min(9, Math.max(2, Math.ceil(dropClamp / 0.22)));
+      const stepRise = dropClamp / stepCount;
+      const stepRun = 0.34;
+      const stepWidth = Math.min(3.2, totalWidth * 0.42);
+      const stepMat = this.getMaterial('curb');
+      const stepGeoms: THREE.BufferGeometry[] = [];
+      for (let s = 0; s < stepCount; s++) {
+        const hRemain = dropClamp - s * stepRise;
+        const sz = frontEdgeZ + (s + 0.5) * stepRun;
+        stepGeoms.push(
+          this.createBoxGeometry(stepWidth, hRemain, stepRun + 0.02, 0, -dropClamp + hRemain * 0.5 + 0.02, sz)
+        );
+      }
+      const stairsMesh = this.addMergedGeometries(group, stepGeoms, stepMat, true, true);
+      if (stairsMesh) {
+        stairsMesh.name = 'LotRetainingSteps';
+      }
+    }
+  }
+
+  public static classifyLotCategory(building: BuildingInstance): {
+    isCommercial: boolean;
+    isPublic: boolean;
+    isResidential: boolean;
+  } {
+    const cat = (building.category || '').toLowerCase();
+    const preset = (building.presetKey || '').toLowerCase();
+
+    const isCommercial =
+      cat === 'commercial' ||
+      cat === 'perdagangan_jasa' ||
+      cat === 'kuliner_kafe' ||
+      cat === 'mall_ritel' ||
+      preset.includes('ruko') ||
+      preset.includes('minimarket') ||
+      preset.includes('retail') ||
+      preset.includes('office') ||
+      preset.includes('cafe') ||
+      preset.includes('resto');
+
+    const isPublic =
+      cat === 'public' ||
+      cat === 'pemerintahan_keamanan' ||
+      cat === 'pendidikan' ||
+      cat === 'kesehatan' ||
+      cat === 'ibadah_budaya' ||
+      cat === 'publik_hijau' ||
+      preset.includes('school') ||
+      preset.includes('puskesmas') ||
+      preset.includes('hall') ||
+      preset.includes('mosque') ||
+      preset.includes('masjid') ||
+      preset.includes('pendopo') ||
+      preset.includes('temple') ||
+      preset.includes('cathedral') ||
+      preset.includes('vihara') ||
+      preset.includes('klenteng') ||
+      preset.includes('monument') ||
+      (preset.includes('joglo') && cat !== 'residential' && cat !== 'hunian');
+
+    const isResidential =
+      cat === 'residential' ||
+      cat === 'hunian' ||
+      preset.includes('house') ||
+      preset.includes('villa') ||
+      preset.includes('apartment') ||
+      (preset.includes('joglo') && !isPublic);
+
+    return { isCommercial, isPublic, isResidential };
+  }
+
+  /**
+   * Computes canonical forward (+Z) forecourt dimensions matching buildCommercialParkingLot,
+   * buildPublicPlazaForecourt, and buildResidentialDrivewayAndFence.
+   */
+  public static getForecourtDimensions(building: BuildingInstance): ForecourtExtent {
+    const bldW = Math.max(building.width, building.subParts?.podium_base?.partWidth ?? building.width);
+    const bldL = building.length || 10;
+    const { isCommercial, isPublic, isResidential } = this.classifyLotCategory(building);
+    const curbThick = Math.min(0.16, Math.max(0.08, bldW * 0.025));
+
+    if (isCommercial && !isPublic) {
+      const depth = building.apronDepth
+        ? Math.max(4.0, building.apronDepth)
+        : Math.min(8.0, Math.max(5.0, bldL * 0.5));
+      const width = Math.max(2.0, bldW - curbThick * 2);
+      const outerWidth = Math.min(bldW, width + 2 * curbThick);
+      return {
+        categoryKind: 'commercial',
+        width,
+        outerWidth,
+        depth,
+        zCenter: bldL * 0.5 + depth * 0.5,
+        frontEdgeZ: bldL * 0.5 + depth,
+      };
+    }
+    if (isPublic) {
+      const depth = Math.min(8.0, Math.max(5.0, bldL * 0.45));
+      const width = Math.max(2.4, bldW - curbThick * 2);
+      const outerWidth = Math.min(bldW, width + 2 * curbThick);
+      return {
+        categoryKind: 'public',
+        width,
+        outerWidth,
+        depth,
+        zCenter: bldL * 0.5 + depth * 0.5,
+        frontEdgeZ: bldL * 0.5 + depth,
+      };
+    }
+    if (isResidential) {
+      const wallThick = Math.min(0.14, Math.max(0.08, bldW * 0.025));
+      const copingPad = 0.03;
+      const depth = building.apronDepth ? Math.max(3.5, building.apronDepth) : 4.2;
+      const width = Math.max(2.4, bldW - (wallThick + copingPad) * 2);
+      const outerWidth = Math.min(bldW, width + (wallThick + copingPad) * 2);
+      return {
+        categoryKind: 'residential',
+        width,
+        outerWidth,
+        depth,
+        zCenter: bldL * 0.5 + depth * 0.5,
+        frontEdgeZ: bldL * 0.5 + depth,
+      };
+    }
+
+    const depth = building.apronDepth
+      ? Math.max(4.0, building.apronDepth)
+      : Math.min(8.0, Math.max(5.0, bldL * 0.5));
+    const width = Math.max(2.0, bldW - curbThick * 2);
+    return {
+      categoryKind: 'commercial',
+      width,
+      outerWidth: Math.min(bldW, width + 2 * curbThick),
+      depth,
+      zCenter: bldL * 0.5 + depth * 0.5,
+      frontEdgeZ: bldL * 0.5 + depth,
+    };
   }
 }
 

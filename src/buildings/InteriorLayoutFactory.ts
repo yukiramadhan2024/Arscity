@@ -131,11 +131,11 @@ export class InteriorLayoutFactory {
       doorOpening: { positionRatio: 0.45, width: 0.9, height: 2.1 }
     });
 
-    // Cross wall splitting bedrooms (left side: X = -hw to 0, Z = 0)
+    // Cross wall splitting bedrooms (left side: X = -hw to 0, aligned away from exterior window centerline)
     walls.push({
       id: 'w_36_bed_split',
-      start: new THREE.Vector2(-hw, 0),
-      end: new THREE.Vector2(0, 0),
+      start: new THREE.Vector2(-hw + 0.1, -0.35),
+      end: new THREE.Vector2(0, -0.35),
       thickness: 0.15,
       height: h,
       doorOpening: { positionRatio: 0.75, width: 0.9, height: 2.1 }
@@ -548,7 +548,7 @@ export class InteriorLayoutFactory {
     rooms.push({
       id: 'rm_joglo_senthong',
       name: 'Pringgitan & Senthong Terbuka',
-      type: 'lobby_reception',
+      type: 'living_room',
       floorIndex,
       boundary: [
         new THREE.Vector2(-hw, 0.5),
@@ -630,11 +630,11 @@ export class InteriorLayoutFactory {
         isCompliant: true
       });
     } else {
-      // Upper floor 3+: Manager apartment bedroom + study
+      // Upper floor 3+: Manager apartment bedroom + study (offset from mid window bay)
       walls.push({
         id: `ruko_bed_split_${floorIndex}`,
-        start: new THREE.Vector2(-hw, 0),
-        end: new THREE.Vector2(hw, 0),
+        start: new THREE.Vector2(-hw + 0.1, -0.9),
+        end: new THREE.Vector2(hw - 0.1, -0.9),
         thickness: 0.15,
         height: h,
         doorOpening: { positionRatio: 0.5, width: 0.9, height: 2.1 }
@@ -648,12 +648,12 @@ export class InteriorLayoutFactory {
         boundary: [
           new THREE.Vector2(-hw, -hl),
           new THREE.Vector2(hw, -hl),
-          new THREE.Vector2(hw, 0),
-          new THREE.Vector2(-hw, 0)
+          new THREE.Vector2(hw, -0.9),
+          new THREE.Vector2(-hw, -0.9)
         ],
-        areaM2: w * hl,
+        areaM2: w * Math.max(2.0, hl - 0.9),
         ceilingHeight: h,
-        labelPosition: new THREE.Vector2(0, -hl * 0.5),
+        labelPosition: new THREE.Vector2(0, (-hl - 0.9) * 0.5),
         isCompliant: true
       });
 
@@ -663,8 +663,8 @@ export class InteriorLayoutFactory {
         type: 'office_workstation',
         floorIndex,
         boundary: [
-          new THREE.Vector2(-hw, 0),
-          new THREE.Vector2(hw, 0),
+          new THREE.Vector2(-hw, -0.9),
+          new THREE.Vector2(hw, -0.9),
           new THREE.Vector2(hw, hl - 2.2),
           new THREE.Vector2(-hw, hl - 2.2)
         ],

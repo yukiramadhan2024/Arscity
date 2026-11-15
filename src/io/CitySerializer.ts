@@ -134,6 +134,22 @@ export interface SerializedLandscapeItem {
   rotationY?: number;
 }
 
+export interface SerializedTerrainData {
+  size: number;
+  segments: number;
+  indices?: number[];
+  heights: number[];
+}
+
+export interface SerializedRiverSegment {
+  id: string;
+  startNodeId: string;
+  endNodeId: string;
+  type: 'small_canal' | 'urban_river' | 'wide_river';
+  controlPoints: [number, number, number][];
+  length: number;
+}
+
 export interface SerializedDisplaySettings {
   themeMode?: string;
   graphicsQuality?: string;
@@ -158,6 +174,8 @@ export interface CitySaveData {
   customBuildings?: SerializedCustomBuilding[];
   lots: SerializedLot[];
   landscape?: SerializedLandscapeItem[];
+  terrain?: SerializedTerrainData;
+  rivers?: SerializedRiverSegment[];
   displaySettings?: SerializedDisplaySettings;
 }
 
@@ -202,6 +220,8 @@ export class CitySerializer {
       customBuildings: Array.isArray(data.customBuildings) ? data.customBuildings : [],
       lots: Array.isArray(data.lots) ? data.lots : [],
       landscape: Array.isArray(data.landscape) ? data.landscape : [],
+      terrain: data.terrain,
+      rivers: Array.isArray(data.rivers) ? data.rivers : undefined,
       displaySettings: data.displaySettings || {},
     };
 
@@ -447,8 +467,63 @@ export class CitySerializer {
       customBuildings,
       lots,
       landscape,
+      terrain: CitySerializer.serializeTerrain(engine.terrain),
+      rivers: CitySerializer.serializeRivers(engine.riverManager),
       displaySettings: {},
     };
+  }
+
+  private static serializeTerrain(terrain?: Engine['terrain']): SerializedTerrainData | undefined {
+    const pos = terrain?.mesh?.geometry?.attributes?.position;
+    if (!terrain || !pos || !pos.count) return undefined;
+
+    const indices: number[] = [];
+    const nonZeroHeights: number[] = [];
+    const allHeights: number[] = new Array(pos.count);
+
+    for (let i = 0; i < pos.count; i++) {
+      const rounded = Math.round(pos.getY(i) * 1000) / 1000;
+      allHeights[i] = rounded;
+      if (Math.abs(rounded) > 0.001) {
+        indices.push(i);
+        nonZeroHeights.push(rounded);
+      }
+    }
+
+    if (indices.length === 0) return undefined;
+    if (indices.length <= pos.count * 0.35) {
+      return {
+        size: terrain.size,
+        segments: terrain.segments,
+        indices,
+        heights: nonZeroHeights,
+      };
+    }
+
+    return {
+      size: terrain.size,
+      segments: terrain.segments,
+      heights: allHeights,
+    };
+  }
+
+  private static serializeRivers(riverManager?: Engine['riverManager']): SerializedRiverSegment[] | undefined {
+    if (!riverManager || !riverManager.segments || riverManager.segments.size === 0) {
+      return undefined;
+    }
+
+    return Array.from(riverManager.segments.values()).map((seg) => ({
+      id: seg.id,
+      startNodeId: seg.startNodeId,
+      endNodeId: seg.endNodeId,
+      type: seg.type,
+      controlPoints: seg.controlPoints.map((pt) => [
+        Math.round(pt.x * 1000) / 1000,
+        Math.round(pt.y * 1000) / 1000,
+        Math.round(pt.z * 1000) / 1000,
+      ]),
+      length: Math.round(seg.length * 1000) / 1000,
+    }));
   }
 
   public static serializeCity(engine: Engine, cityTitle: string = 'Kota Tropis Mandiri'): CitySaveData {
@@ -499,6 +574,33 @@ export class CitySerializer {
         landIds.forEach((id) => engine.landscapeManager.removeItem(id));
       }
 
+      // 2.5 Restore saved terrain contours and rivers before roads/buildings
+      let hasRestoredTerrain = false;
+      if (engine.terrain && data.terrain && Array.isArray(data.terrain.heights) && data.terrain.heights.length > 0) {
+        const posCount = engine.terrain.mesh?.geometry?.attributes?.position?.count || 0;
+        if (
+          Array.isArray(data.terrain.indices) &&
+          data.terrain.indices.length === data.terrain.heights.length
+        ) {
+          engine.terrain.resetFlat();
+          engine.terrain.restoreElevations(data.terrain.indices, data.terrain.heights);
+          hasRestoredTerrain = true;
+        } else if (posCount > 0 && data.terrain.heights.length === posCount) {
+          engine.terrain.resetFlat();
+          const allIndices = data.terrain.heights.map((_, i) => i);
+          engine.terrain.restoreElevations(allIndices, data.terrain.heights);
+          hasRestoredTerrain = true;
+        }
+      }
+
+      if (engine.riverManager) {
+        if (Array.isArray(data.rivers) && data.rivers.length > 0) {
+          engine.riverManager.restoreRiverSegments(data.rivers, !hasRestoredTerrain);
+        } else if (hasRestoredTerrain) {
+          engine.riverManager.clearAll();
+        }
+      }
+
       // 3. Remove all roads
       const roadIds = Array.from(engine.roadManager.graph.edges.keys());
       roadIds.forEach((id) => engine.roadManager.removeRoad(id));
@@ -531,6 +633,13 @@ export class CitySerializer {
           customProfile: e.customProfile,
         };
         engine.roadManager.graph.edges.set(e.id, edge);
+      });
+
+      if (typeof engine.roadManager.gradeTerrainForAllRoads === 'function') {
+        if (!hasRestoredTerrain) engine.roadManager.gradeTerrainForAllRoads();
+      }
+
+      data.roads.edges.forEach((e) => {
         engine.roadManager.rebuildEdgeMesh(e.id);
       });
 
@@ -620,7 +729,7 @@ export class CitySerializer {
             floorMaterial: b.floorMaterial
           }
         };
-        engine.buildingManager.addBuilding(instance);
+        engine.buildingManager.addBuilding(instance, { skipAnimation: true });
       });
 
       // Backward-compatibility: Reconstruct Legacy Custom Buildings if present
@@ -663,7 +772,7 @@ export class CitySerializer {
               mullionColor: cb.mullionColor,
               hasSkylight: cb.hasSkylight,
             };
-            engine.buildingManager.addBuilding(instance);
+            engine.buildingManager.addBuilding(instance, { skipAnimation: true });
           }
         });
       }
@@ -671,7 +780,7 @@ export class CitySerializer {
       // Restore Landscapes
       if (data.landscape && engine.landscapeManager) {
         data.landscape.forEach((item) => {
-          engine.landscapeManager.addItem({
+          const restoredLandItem = {
             id: item.id,
             type: item.type as any,
             position: new THREE.Vector3(item.position[0], item.position[1], item.position[2]),
@@ -679,6 +788,9 @@ export class CitySerializer {
             length: item.length ?? item.scale,
             radius: item.radius,
             rotationY: item.rotationY,
+          };
+          engine.landscapeManager.addItem(restoredLandItem, {
+            skipAnimation: true,
           });
         });
       }
@@ -691,7 +803,7 @@ export class CitySerializer {
 
       // Evaluate lots & missions
       engine.lotManager.evaluateAllLots();
-      engine.missionManager?.evaluate();
+      // Evaluasi kavling selesai
 
       return { success: true };
     } catch (err: any) {

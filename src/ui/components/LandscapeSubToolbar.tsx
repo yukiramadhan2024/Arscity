@@ -424,9 +424,9 @@ export const LandscapeSubToolbar: React.FC = () => {
                   borderRadius: '9999px',
                   border: 'none',
                   background: 'transparent',
-                  color: isCatActive ? '#007AFF' : '#475569',
+                  color: isCatActive ? '#072D59' : 'var(--label)',
                   fontSize: '11px',
-                  fontWeight: isCatActive ? 700 : 500,
+                  fontWeight: isCatActive ? 800 : 500,
                   cursor: 'pointer',
                   zIndex: 1
                 }}
@@ -439,13 +439,14 @@ export const LandscapeSubToolbar: React.FC = () => {
                       position: 'absolute',
                       inset: 0,
                       borderRadius: '9999px',
-                      background: 'rgba(10, 132, 255, 0.14)',
-                      border: '1px solid rgba(10, 132, 255, 0.35)',
+                      background: '#FD6E8E',
+                      border: '1.5px solid #072D59',
+                      boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                       zIndex: -1
                     }}
                   />
                 )}
-                <Icon size={13} strokeWidth={1.8} style={{ color: isCatActive ? '#007AFF' : '#64748B' }} />
+                <Icon size={13} strokeWidth={isCatActive ? 2.2 : 1.8} style={{ color: isCatActive ? '#072D59' : 'var(--label-secondary)' }} />
                 <span>{cat.label}</span>
               </motion.button>
             );
@@ -462,7 +463,7 @@ export const LandscapeSubToolbar: React.FC = () => {
             borderRadius: '50%',
             background: 'var(--fill-control)',
             border: 'none',
-            color: 'var(--label-tertiary)',
+            color: 'var(--label-secondary)',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
@@ -482,7 +483,7 @@ export const LandscapeSubToolbar: React.FC = () => {
           alignItems: 'center',
           gap: '8px',
           overflowX: 'auto',
-          paddingBottom: '2px',
+          padding: '2px 2px 4px',
           scrollbarWidth: 'none'
         }}
       >
@@ -502,10 +503,10 @@ export const LandscapeSubToolbar: React.FC = () => {
                 gap: '8px',
                 padding: '6px 12px',
                 borderRadius: '12px',
-                background: isSel ? 'rgba(10, 132, 255, 0.12)' : 'rgba(255, 255, 255, 0.85)',
-                border: isSel ? '1.5px solid #007AFF' : '1px solid rgba(15, 23, 42, 0.08)',
-                boxShadow: isSel ? '0 0 12px rgba(10, 132, 255, 0.25)' : '0 2px 6px rgba(15, 23, 42, 0.04)',
-                color: '#0F172A',
+                background: isSel ? '#FD6E8E' : 'var(--surface-raised)',
+                border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
+                boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                color: isSel ? '#072D59' : 'var(--label)',
                 cursor: 'pointer',
                 flexShrink: 0,
                 textAlign: 'left'
@@ -518,17 +519,17 @@ export const LandscapeSubToolbar: React.FC = () => {
                   width: '28px',
                   height: '28px',
                   borderRadius: '8px',
-                  background: isSel ? 'var(--accent-subtle)' : 'var(--fill-control)',
+                  background: isSel ? 'rgba(7, 45, 89, 0.14)' : 'var(--fill-control)',
                   display: 'flex',
                   alignItems: 'center',
                   justifyContent: 'center',
-                  color: isSel ? 'var(--accent)' : 'var(--label-secondary)'
+                  color: isSel ? '#072D59' : 'var(--label-secondary)'
                 }}
               >
-                <Icon size={15} strokeWidth={1.8} />
+                <Icon size={15} strokeWidth={isSel ? 2.2 : 1.8} />
               </div>
 
-              <span style={{ fontSize: '11px', fontWeight: isSel ? 700 : 600, color: 'var(--label)', whiteSpace: 'nowrap' }}>
+              <span style={{ fontSize: '11px', fontWeight: isSel ? 800 : 600, color: isSel ? '#072D59' : 'var(--label)', whiteSpace: 'nowrap' }}>
                 {item.label}
               </span>
             </motion.button>

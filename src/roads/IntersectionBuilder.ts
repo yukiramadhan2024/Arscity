@@ -5,7 +5,514 @@ import { RoadNode, ROAD_PROFILES, RoadType } from './RoadTypes';
 import { RoadMaterialHelper } from './RoadMaterialHelper';
 import type { Terrain } from '../world/Terrain';
 
+export interface CulDeSacMetrics {
+  asphaltRadius: number;
+  outerRadius: number;
+  islandRadius: number;
+  neckTrimDistance: number;
+  sidewalkWidth: number;
+}
+
 export class IntersectionBuilder {
+  private static embankmentMaterial: THREE.MeshStandardMaterial | null = null;
+  private static culDeSacCurbMaterial: THREE.MeshStandardMaterial | null = null;
+  private static culDeSacSidewalkMaterial: THREE.MeshStandardMaterial | null = null;
+  private static culDeSacGrassMaterial: THREE.MeshStandardMaterial | null = null;
+  private static culDeSacTrunkMaterial: THREE.MeshStandardMaterial | null = null;
+  private static culDeSacFoliageMaterial: THREE.MeshStandardMaterial | null = null;
+
+  private static getEmbankmentMaterial(): THREE.MeshStandardMaterial {
+    if (!this.embankmentMaterial) {
+      this.embankmentMaterial = new THREE.MeshStandardMaterial({
+        color: 0x64748b,
+        roughness: 0.92,
+        metalness: 0.04,
+        side: THREE.DoubleSide,
+      });
+      this.embankmentMaterial.userData.isSharedMaterial = true;
+    }
+    return this.embankmentMaterial;
+  }
+
+  private static getCulDeSacMaterials() {
+    if (!this.culDeSacCurbMaterial) {
+      this.culDeSacCurbMaterial = new THREE.MeshStandardMaterial({
+        color: 0x9e9e9e,
+        roughness: 0.85,
+        metalness: 0.05,
+        side: THREE.DoubleSide,
+      });
+      this.culDeSacCurbMaterial.userData.isSharedMaterial = true;
+    }
+    if (!this.culDeSacSidewalkMaterial) {
+      this.culDeSacSidewalkMaterial = new THREE.MeshStandardMaterial({
+        color: 0x475569,
+        roughness: 0.90,
+        metalness: 0.0,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+      this.culDeSacSidewalkMaterial.userData.isSharedMaterial = true;
+    }
+    if (!this.culDeSacGrassMaterial) {
+      this.culDeSacGrassMaterial = new THREE.MeshStandardMaterial({
+        color: 0x5aa449,
+        roughness: 0.9,
+        metalness: 0.02,
+        side: THREE.DoubleSide,
+      });
+      this.culDeSacGrassMaterial.userData.isSharedMaterial = true;
+    }
+    if (!this.culDeSacTrunkMaterial) {
+      this.culDeSacTrunkMaterial = new THREE.MeshStandardMaterial({
+        color: 0x6b4c35,
+        roughness: 0.9,
+        metalness: 0.02,
+      });
+      this.culDeSacTrunkMaterial.userData.isSharedMaterial = true;
+    }
+    if (!this.culDeSacFoliageMaterial) {
+      this.culDeSacFoliageMaterial = new THREE.MeshStandardMaterial({
+        color: 0x4ca64c,
+        roughness: 0.78,
+        metalness: 0.02,
+      });
+      this.culDeSacFoliageMaterial.userData.isSharedMaterial = true;
+    }
+    return {
+      curb: this.culDeSacCurbMaterial,
+      sidewalk: this.culDeSacSidewalkMaterial,
+      grass: this.culDeSacGrassMaterial,
+      trunk: this.culDeSacTrunkMaterial,
+      foliage: this.culDeSacFoliageMaterial,
+    };
+  }
+
+  public static getCulDeSacMetrics(
+    edgeType: RoadType,
+    roadWidth: number,
+    sidewalkWidth: number
+  ): CulDeSacMetrics {
+    const asphaltRadius = edgeType === 'alley'
+      ? Math.max(roadWidth * 1.15, 5.2)
+      : Math.max(roadWidth * 0.85, 7.5);
+    const effectiveSw = sidewalkWidth > 0 ? sidewalkWidth : 0.35;
+    const outerRadius = asphaltRadius + effectiveSw;
+    const islandRadius = edgeType === 'alley' ? 1.5 : 2.5;
+    const halfW = roadWidth * 0.5;
+    const neckTrimDistance = Math.sqrt(Math.max(0, asphaltRadius * asphaltRadius - halfW * halfW));
+    return {
+      asphaltRadius,
+      outerRadius,
+      islandRadius,
+      neckTrimDistance,
+      sidewalkWidth: effectiveSw,
+    };
+  }
+
+  public static canBuildCulDeSac(
+    node: RoadNode,
+    graph: RoadGraph,
+    terrain?: Terrain,
+    isAreaClear?: (center: THREE.Vector3, radius: number) => boolean
+  ): boolean {
+    if (!node || node.connectedEdgeIds.length !== 1) return false;
+    const edge = graph.edges.get(node.connectedEdgeIds[0]);
+    if (!edge || (edge.type !== 'local' && edge.type !== 'alley')) return false;
+    if (edge.length < 6.0) return false;
+
+    const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    const metrics = this.getCulDeSacMetrics(edge.type, profile.width, profile.sidewalkWidth);
+
+    if (terrain) {
+      const sampleSurface = (wx: number, wz: number): number =>
+        typeof (terrain as any).getDesignSurfaceHeightAt === 'function'
+          ? (terrain as any).getDesignSurfaceHeightAt(wx, wz)
+          : terrain.getHeightAt(wx, wz);
+
+      const centerY = sampleSurface(node.position.x, node.position.z);
+      if (centerY < -0.20) return false;
+      for (const a of [0, Math.PI * 0.5, Math.PI, Math.PI * 1.5]) {
+        const sx = node.position.x + Math.cos(a) * metrics.asphaltRadius * 0.7;
+        const sz = node.position.z + Math.sin(a) * metrics.asphaltRadius * 0.7;
+        if (sampleSurface(sx, sz) < -0.20) return false;
+      }
+    }
+
+    if (isAreaClear && !isAreaClear(node.position, metrics.outerRadius)) {
+      return false;
+    }
+
+    return true;
+  }
+
+  private static enforceUpwardWinding(points: THREE.Vector3[], indices: number[]): void {
+    for (let i = 0; i < indices.length; i += 3) {
+      const i0 = indices[i];
+      const i1 = indices[i + 1];
+      const i2 = indices[i + 2];
+
+      const x0 = points[i0].x;
+      const z0 = points[i0].z;
+      const x1 = points[i1].x;
+      const z1 = points[i1].z;
+      const x2 = points[i2].x;
+      const z2 = points[i2].z;
+
+      const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
+      if (ny < 0) {
+        indices[i + 1] = i2;
+        indices[i + 2] = i1;
+      }
+    }
+  }
+
+  /**
+   * Builds a residential dead-end cul-de-sac turnaround bulb with perimeter sidewalk/curb
+   * and a central curbed planter island with a shade tree.
+   */
+  /**
+   * Computes canonical intersection asphalt elevation across all meeting road branches
+   * using 5-point cross-sections plus a +0.10m vertical safety clearance above terrain.
+   */
+  public static getJunctionAsphaltY(
+    node: RoadNode,
+    graph: RoadGraph,
+    terrain?: Terrain,
+    extraPoints?: THREE.Vector3[]
+  ): number {
+    if (!terrain) {
+      return (node.position?.y || 0) + 0.10;
+    }
+
+    const sampleMaxGround = (wx: number, wz: number): number => {
+      const physY = terrain.getHeightAt(wx, wz);
+      const designY =
+        typeof (terrain as any).getDesignSurfaceHeightAt === 'function'
+          ? (terrain as any).getDesignSurfaceHeightAt(wx, wz)
+          : physY;
+      return Math.max(designY, physY);
+    };
+
+    let maxGroundY = sampleMaxGround(node.position.x, node.position.z);
+
+    let maxW = 8.0;
+    const branches: Array<{ dir: THREE.Vector3; halfW: number }> = [];
+    for (const edgeId of node.connectedEdgeIds) {
+      const edge = graph.edges.get(edgeId);
+      if (!edge) continue;
+      const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+      const w = profile.width || 8.0;
+      if (w > maxW) maxW = w;
+      const dir = graph.getEdgeIncidentTangent(edge, node.id);
+      branches.push({ dir, halfW: w * 0.5 });
+    }
+
+    const radius = maxW * 0.52;
+    for (const branch of branches) {
+      const right = new THREE.Vector3(-branch.dir.z, 0, branch.dir.x).normalize();
+      const offsets = [-branch.halfW, -0.5 * branch.halfW, 0, 0.5 * branch.halfW, branch.halfW];
+      for (const along of [0, radius]) {
+        for (const lat of offsets) {
+          const wx = node.position.x + branch.dir.x * along + right.x * lat;
+          const wz = node.position.z + branch.dir.z * along + right.z * lat;
+          const h = sampleMaxGround(wx, wz);
+          if (h > maxGroundY) maxGroundY = h;
+        }
+      }
+    }
+
+    if (extraPoints) {
+      for (const pt of extraPoints) {
+        const h = sampleMaxGround(pt.x, pt.z);
+        if (h > maxGroundY) maxGroundY = h;
+      }
+    }
+
+    return maxGroundY + 0.10;
+  }
+
+  public static buildCulDeSacMesh(
+    node: RoadNode,
+    graph: RoadGraph,
+    terrain?: Terrain,
+    isAreaClear?: (center: THREE.Vector3, radius: number) => boolean
+  ): THREE.Mesh | null {
+    if (!this.canBuildCulDeSac(node, graph, terrain, isAreaClear)) return null;
+
+    const edge = graph.edges.get(node.connectedEdgeIds[0])!;
+    const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    const metrics = this.getCulDeSacMetrics(edge.type, profile.width, profile.sidewalkWidth);
+    const sampleMaxGround = (x: number, z: number): number => {
+      if (!terrain) return node.position.y;
+      const phys = terrain.getHeightAt(x, z);
+      const design =
+        typeof (terrain as any).getDesignSurfaceHeightAt === 'function'
+          ? (terrain as any).getDesignSurfaceHeightAt(x, z)
+          : phys;
+      return Math.max(design, phys);
+    };
+
+    const cx = node.position.x;
+    const cz = node.position.z;
+    const radialSegments = 32;
+
+    // 1. Circular Asphalt Annulus around central island
+    const innerAsphaltR = Math.max(0.5, metrics.islandRadius - 0.15);
+    const midAsphaltR = (innerAsphaltR + metrics.asphaltRadius) * 0.5;
+    const ringsR = [innerAsphaltR, midAsphaltR, metrics.asphaltRadius];
+    const ringPts: THREE.Vector3[] = [];
+    for (const r of ringsR) {
+      for (let s = 0; s < radialSegments; s++) {
+        const a = (s / radialSegments) * Math.PI * 2;
+        ringPts.push(new THREE.Vector3(cx + Math.cos(a) * r, 0, cz + Math.sin(a) * r));
+      }
+    }
+
+    let culGroundMax = sampleMaxGround(cx, cz);
+    for (const pt of ringPts) {
+      const h = sampleMaxGround(pt.x, pt.z);
+      if (h > culGroundMax) culGroundMax = h;
+    }
+    const culAsphaltY = culGroundMax + 0.10;
+
+    const asphaltIndices: number[] = [];
+    for (let ringIdx = 0; ringIdx < ringsR.length - 1; ringIdx++) {
+      const rA = ringIdx * radialSegments;
+      const rB = (ringIdx + 1) * radialSegments;
+      for (let s = 0; s < radialSegments; s++) {
+        const nextS = (s + 1) % radialSegments;
+        asphaltIndices.push(rA + s, rB + s, rB + nextS);
+        asphaltIndices.push(rA + s, rB + nextS, rA + nextS);
+      }
+    }
+    this.enforceUpwardWinding(ringPts, asphaltIndices);
+
+    const asphaltPositions = new Float32Array(ringPts.length * 3);
+    const asphaltUvs = new Float32Array(ringPts.length * 2);
+    for (let i = 0; i < ringPts.length; i++) {
+      const pt = ringPts[i];
+      asphaltPositions[i * 3] = pt.x;
+      asphaltPositions[i * 3 + 1] = culAsphaltY;
+      asphaltPositions[i * 3 + 2] = pt.z;
+      asphaltUvs[i * 2] = pt.x / 4.0;
+      asphaltUvs[i * 2 + 1] = pt.z / 4.0;
+    }
+
+    const asphaltGeom = new THREE.BufferGeometry();
+    asphaltGeom.setAttribute('position', new THREE.BufferAttribute(asphaltPositions, 3));
+    asphaltGeom.setAttribute('uv', new THREE.BufferAttribute(asphaltUvs, 2));
+    asphaltGeom.setIndex(asphaltIndices);
+    asphaltGeom.computeVertexNormals();
+    asphaltGeom.computeTangents();
+
+    const asphaltMat = RoadMaterialHelper.getIntersectionMaterial(node, graph);
+    asphaltMat.side = THREE.DoubleSide;
+    asphaltMat.depthWrite = true;
+    asphaltMat.polygonOffset = true;
+    asphaltMat.polygonOffsetFactor = -1;
+    asphaltMat.polygonOffsetUnits = -1;
+
+    const mesh = new THREE.Mesh(asphaltGeom, asphaltMat);
+    mesh.receiveShadow = true;
+    mesh.name = `CulDeSac_${node.id}`;
+    mesh.userData = { nodeId: node.id, type: 'cul_de_sac' };
+
+    const mats = this.getCulDeSacMaterials();
+    const freezeMesh = (m: THREE.Mesh) => {
+      m.matrixAutoUpdate = false;
+      m.updateMatrix();
+      m.updateMatrixWorld(true);
+    };
+
+    // 2. Outer Sidewalk & Curb Wrap (leaving throat clear along incoming road tangent)
+    const dir = graph.getEdgeIncidentTangent(edge, node.id);
+    const incomingAngle = Math.atan2(dir.z, dir.x);
+    const halfOpenAngle = Math.asin(Math.min(0.95, (profile.width * 0.5) / metrics.asphaltRadius));
+    const startAngle = incomingAngle + halfOpenAngle;
+    const endAngle = incomingAngle + Math.PI * 2 - halfOpenAngle;
+    const arcSpan = endAngle - startAngle;
+    const arcSegs = 28;
+    const swHeight = edge.type === 'local' ? Math.max(0.16, profile.curbHeight || 0.16) : 0.14;
+    const swStep = Math.max(0.10, swHeight - 0.06);
+
+    if (arcSpan > 0.2) {
+      const swPts: THREE.Vector3[] = [];
+      const swIndices: number[] = [];
+      const curbLipPositions: number[] = [];
+      const curbLipIndices: number[] = [];
+      const skirtPositions: number[] = [];
+      const skirtIndices: number[] = [];
+
+      for (let s = 0; s <= arcSegs; s++) {
+        const a = startAngle + (s / arcSegs) * arcSpan;
+        const cosA = Math.cos(a);
+        const sinA = Math.sin(a);
+        swPts.push(new THREE.Vector3(cx + cosA * metrics.asphaltRadius, 0, cz + sinA * metrics.asphaltRadius));
+        swPts.push(new THREE.Vector3(cx + cosA * metrics.outerRadius, 0, cz + sinA * metrics.outerRadius));
+      }
+
+      for (let s = 0; s < arcSegs; s++) {
+        const b = s * 2;
+        swIndices.push(b, b + 1, b + 3);
+        swIndices.push(b, b + 3, b + 2);
+      }
+      this.enforceUpwardWinding(swPts, swIndices);
+
+      const swPosArr = new Float32Array(swPts.length * 3);
+      for (let i = 0; i < swPts.length; i++) {
+        const pt = swPts[i];
+        swPosArr[i * 3] = pt.x;
+        swPosArr[i * 3 + 1] = culAsphaltY + swStep;
+        swPosArr[i * 3 + 2] = pt.z;
+      }
+
+      const swGeom = new THREE.BufferGeometry();
+      swGeom.setAttribute('position', new THREE.BufferAttribute(swPosArr, 3));
+      swGeom.setIndex(swIndices);
+      swGeom.computeVertexNormals();
+      const swMesh = new THREE.Mesh(
+        swGeom,
+        edge.type === 'local' ? mats.sidewalk : mats.curb
+      );
+      swMesh.name = `CulDeSacSidewalk_${node.id}`;
+      swMesh.receiveShadow = true;
+      swMesh.castShadow = true;
+      freezeMesh(swMesh);
+      mesh.add(swMesh);
+
+      // Inner curb lip facing turnaround asphalt + outer terrain retaining skirt
+      for (let s = 0; s < arcSegs; s++) {
+        const in0 = swPts[s * 2];
+        const in1 = swPts[(s + 1) * 2];
+
+        const cBase = curbLipPositions.length / 3;
+        curbLipPositions.push(in0.x, culAsphaltY, in0.z);
+        curbLipPositions.push(in0.x, culAsphaltY + swStep, in0.z);
+        curbLipPositions.push(in1.x, culAsphaltY, in1.z);
+        curbLipPositions.push(in1.x, culAsphaltY + swStep, in1.z);
+        curbLipIndices.push(cBase, cBase + 1, cBase + 2);
+        curbLipIndices.push(cBase + 1, cBase + 3, cBase + 2);
+
+        if (terrain) {
+          const out0 = swPts[s * 2 + 1];
+          const out1 = swPts[(s + 1) * 2 + 1];
+          const yOut0 = Math.min(terrain.getHeightAt(out0.x, out0.z), culAsphaltY);
+          const yOut1 = Math.min(terrain.getHeightAt(out1.x, out1.z), culAsphaltY);
+          const kBase = skirtPositions.length / 3;
+          skirtPositions.push(out0.x, culAsphaltY + swStep - 0.01, out0.z);
+          skirtPositions.push(out0.x, yOut0 - 1.8, out0.z);
+          skirtPositions.push(out1.x, culAsphaltY + swStep - 0.01, out1.z);
+          skirtPositions.push(out1.x, yOut1 - 1.8, out1.z);
+          skirtIndices.push(kBase, kBase + 1, kBase + 2);
+          skirtIndices.push(kBase + 1, kBase + 3, kBase + 2);
+        }
+      }
+
+      if (curbLipPositions.length > 0) {
+        const curbGeom = new THREE.BufferGeometry();
+        curbGeom.setAttribute('position', new THREE.Float32BufferAttribute(curbLipPositions, 3));
+        curbGeom.setIndex(curbLipIndices);
+        curbGeom.computeVertexNormals();
+        const curbMesh = new THREE.Mesh(curbGeom, mats.curb);
+        curbMesh.name = `CulDeSacCurb_${node.id}`;
+        curbMesh.receiveShadow = true;
+        freezeMesh(curbMesh);
+        mesh.add(curbMesh);
+      }
+
+      if (skirtPositions.length > 0) {
+        const skirtGeom = new THREE.BufferGeometry();
+        skirtGeom.setAttribute('position', new THREE.Float32BufferAttribute(skirtPositions, 3));
+        skirtGeom.setIndex(skirtIndices);
+        skirtGeom.computeVertexNormals();
+        const skirtMesh = new THREE.Mesh(skirtGeom, this.getEmbankmentMaterial());
+        skirtMesh.name = `CulDeSacSkirt_${node.id}`;
+        skirtMesh.receiveShadow = true;
+        skirtMesh.castShadow = true;
+        freezeMesh(skirtMesh);
+        mesh.add(skirtMesh);
+      }
+    }
+
+    // 3. Central Planter Island (curb border + grass turf mound + central shade tree)
+    const centerY = culAsphaltY - 0.06;
+    const islandCurbH = 0.24;
+    const islandSegs = 24;
+    const islandInnerR = Math.max(0.5, metrics.islandRadius - 0.22);
+
+    const islandRingGeom = new THREE.RingGeometry(islandInnerR, metrics.islandRadius, islandSegs);
+    islandRingGeom.rotateX(-Math.PI / 2);
+    const islandRingMesh = new THREE.Mesh(islandRingGeom, mats.curb);
+    islandRingMesh.position.set(cx, centerY + islandCurbH, cz);
+    islandRingMesh.name = `CulDeSacIslandCurbTop_${node.id}`;
+    islandRingMesh.receiveShadow = true;
+    freezeMesh(islandRingMesh);
+    mesh.add(islandRingMesh);
+
+    const islandWallGeom = new THREE.CylinderGeometry(
+      metrics.islandRadius,
+      metrics.islandRadius,
+      islandCurbH - 0.05,
+      islandSegs,
+      1,
+      true
+    );
+    const islandWallMesh = new THREE.Mesh(islandWallGeom, mats.curb);
+    islandWallMesh.position.set(cx, centerY + (islandCurbH + 0.05) * 0.5, cz);
+    islandWallMesh.name = `CulDeSacIslandCurbWall_${node.id}`;
+    islandWallMesh.receiveShadow = true;
+    islandWallMesh.castShadow = true;
+    freezeMesh(islandWallMesh);
+    mesh.add(islandWallMesh);
+
+    const grassGeom = new THREE.CylinderGeometry(
+      islandInnerR * 0.85,
+      islandInnerR + 0.03,
+      0.08,
+      islandSegs
+    );
+    const grassMesh = new THREE.Mesh(grassGeom, mats.grass);
+    grassMesh.position.set(cx, centerY + islandCurbH + 0.02, cz);
+    grassMesh.name = `CulDeSacIslandGrass_${node.id}`;
+    grassMesh.receiveShadow = true;
+    freezeMesh(grassMesh);
+    mesh.add(grassMesh);
+
+    // Central Shade Tree on island
+    const treeScale = edge.type === 'alley' ? 0.72 : 1.0;
+    const trunkH = 1.9 * treeScale;
+    const trunkGeom = new THREE.CylinderGeometry(0.14 * treeScale, 0.22 * treeScale, trunkH, 7);
+    const trunkMesh = new THREE.Mesh(trunkGeom, mats.trunk);
+    trunkMesh.position.set(cx, centerY + islandCurbH + trunkH * 0.5, cz);
+    trunkMesh.name = `CulDeSacIslandTreeTrunk_${node.id}`;
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    freezeMesh(trunkMesh);
+    mesh.add(trunkMesh);
+
+    const canopyOffsets: Array<[number, number, number, number]> = [
+      [0, trunkH + 0.85 * treeScale, 0, 1.32 * treeScale],
+      [-0.62 * treeScale, trunkH + 0.45 * treeScale, 0.35 * treeScale, 0.92 * treeScale],
+      [0.58 * treeScale, trunkH + 0.52 * treeScale, -0.32 * treeScale, 0.96 * treeScale],
+    ];
+    canopyOffsets.forEach(([ox, oy, oz, rad], idx) => {
+      const foliageGeom = new THREE.IcosahedronGeometry(rad, 1);
+      const foliageMesh = new THREE.Mesh(foliageGeom, mats.foliage);
+      foliageMesh.position.set(cx + ox, centerY + islandCurbH + oy, cz + oz);
+      foliageMesh.name = `CulDeSacIslandTreeCanopy_${node.id}_${idx}`;
+      foliageMesh.castShadow = true;
+      foliageMesh.receiveShadow = true;
+      freezeMesh(foliageMesh);
+      mesh.add(foliageMesh);
+    });
+
+    freezeMesh(mesh);
+    return mesh;
+  }
+
   public static buildIntersectionMesh(node: RoadNode, graph: RoadGraph, terrain?: Terrain): THREE.Mesh | null {
     if (node.connectedEdgeIds.length < 2 || !graph.isJunctionNode(node.id)) return null;
 
@@ -17,29 +524,12 @@ export class IntersectionBuilder {
       if (!edge) continue;
 
       const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
-      const isStart = edge.startNodeId === node.id;
-      const otherNodeId = isStart ? edge.endNodeId : edge.startNodeId;
+      const otherNodeId = edge.startNodeId === node.id ? edge.endNodeId : edge.startNodeId;
       const otherNode = graph.nodes.get(otherNodeId);
       if (!otherNode) continue;
 
-      // Incident tangent pointing AWAY from node along the curve/line
-      let dir = new THREE.Vector3();
-      if (edge.controlPoints && edge.controlPoints.length >= 2) {
-        if (isStart) {
-          dir.subVectors(edge.controlPoints[1], edge.controlPoints[0]);
-        } else {
-          const lastIdx = edge.controlPoints.length - 1;
-          dir.subVectors(edge.controlPoints[lastIdx - 1], edge.controlPoints[lastIdx]);
-        }
-      }
-      dir.y = 0;
-      if (dir.lengthSq() < 0.001) {
-        dir.subVectors(otherNode.position, node.position);
-        dir.y = 0;
-      }
-      if (dir.lengthSq() < 0.001) dir.set(1, 0, 0);
-      dir.normalize();
-
+      // Incident tangent pointing AWAY from node along the Bezier curve/line
+      const dir = graph.getEdgeIncidentTangent(edge, node.id);
       const angle = Math.atan2(dir.z, dir.x);
       edgeData.push({ edgeId, dir, width: profile.width, angle, type: edge.type });
     }
@@ -53,7 +543,7 @@ export class IntersectionBuilder {
     const maxW = Math.max(...edgeData.map((e) => e.width));
     const radius = maxW * 0.52;
 
-    // Build boundary polygon vertices around the intersection with smooth corner curb fillets
+    // Build boundary polygon vertices around the intersection with smooth inner fillets and outer corner arcs
     const polyPoints: THREE.Vector3[] = [];
 
     for (let i = 0; i < edgeData.length; i++) {
@@ -79,54 +569,150 @@ export class IntersectionBuilder {
 
       polyPoints.push(p1);
 
-      // If angle indicates a corner turn (< 155 deg, e.g. ~90 deg perempatan / pertigaan corner),
-      // generate smooth curb fillet arc rounding between the two roads
+      // Inner corner fillet (< 155 deg, e.g. ~90 deg perempatan / pertigaan corner)
       if (dAngle > 0.35 && dAngle < 2.7) {
-        // Corner intersection point
-        const cornerTarget = node.position.clone()
-          .addScaledVector(right, halfW * 0.95)
-          .addScaledVector(nextLeft, nextHalfW * 0.95);
+        const cx = node.position.x;
+        const cz = node.position.z;
+        const crossXZ = (a: THREE.Vector3, b: THREE.Vector3): number =>
+          (a.z - cz) * (b.x - cx) - (a.x - cx) * (b.z - cz);
+        const chordCross = crossXZ(p1, p2);
 
-        // Subdivide fillet curve with quadratic Bezier
-        const b1 = new THREE.Vector3().lerpVectors(p1, cornerTarget, 0.45).lerp(
-          new THREE.Vector3().lerpVectors(cornerTarget, p2, 0.45),
-          0.45
-        );
-        const b2 = new THREE.Vector3().lerpVectors(p1, cornerTarget, 0.75).lerp(
-          new THREE.Vector3().lerpVectors(cornerTarget, p2, 0.75),
-          0.75
-        );
+        if (chordCross < -1e-3) {
+          let cornerTarget = node.position.clone()
+            .addScaledVector(right, halfW * 0.95)
+            .addScaledVector(nextLeft, nextHalfW * 0.95);
 
-        polyPoints.push(b1);
-        polyPoints.push(b2);
+          // Clamp cornerTarget inside the [p1, p2] angular sector on skewed/asymmetric junctions
+          if (crossXZ(p1, cornerTarget) >= -1e-3 || crossXZ(cornerTarget, p2) >= -1e-3) {
+            cornerTarget = new THREE.Vector3(
+              cx + ((p1.x - cx) + (p2.x - cx)) * 0.44,
+              0,
+              cz + ((p1.z - cz) + (p2.z - cz)) * 0.44
+            );
+          }
+
+          const evalFillet = (tF: number): THREE.Vector3 => {
+            const u = 1 - tF;
+            return new THREE.Vector3(
+              u * u * p1.x + 2 * u * tF * cornerTarget.x + tF * tF * p2.x,
+              0,
+              u * u * p1.z + 2 * u * tF * cornerTarget.z + tF * tF * p2.z
+            );
+          };
+
+          const b1 = evalFillet(0.35);
+          const b2 = evalFillet(0.65);
+          if (crossXZ(p1, b1) < -1e-4 && crossXZ(b1, b2) < -1e-4 && crossXZ(b2, p2) < -1e-4) {
+            polyPoints.push(b1);
+            polyPoints.push(b2);
+          }
+        }
+      } else if (dAngle > Math.PI + 0.05 && dAngle < Math.PI * 2 - 0.35) {
+        // Outer corner arc on 2-edge bends / obtuse junctions so outside shoulder never notches inward
+        const midAngle = curr.angle + dAngle * 0.5;
+        const bisector = new THREE.Vector3(Math.cos(midAngle), 0, Math.sin(midAngle));
+        const halfReflex = (Math.PI * 2 - dAngle) * 0.5;
+        const outerDist = Math.min(
+          radius * 1.18,
+          Math.max(halfW, nextHalfW) / Math.max(0.45, Math.sin(halfReflex))
+        );
+        const outerTarget = node.position.clone().addScaledVector(bisector, outerDist * 1.35);
+
+        for (const tArc of [0.25, 0.5, 0.75]) {
+          const u = 1 - tArc;
+          const arcPt = new THREE.Vector3(
+            u * u * p1.x + 2 * u * tArc * outerTarget.x + tArc * tArc * p2.x,
+            0,
+            u * u * p1.z + 2 * u * tArc * outerTarget.z + tArc * tArc * p2.z
+          );
+          polyPoints.push(arcPt);
+        }
       }
 
       polyPoints.push(p2);
     }
 
-    // Flatten vertices for earcut [x0, z0, x1, z1, ...]
-    const flatCoords: number[] = [];
+    // Deduplicate coincident sequential boundary vertices so degenerate zero-area triangles cannot occur
+    const ringPoints: THREE.Vector3[] = [];
     for (const p of polyPoints) {
-      flatCoords.push(p.x, p.z);
+      if (ringPoints.length === 0 || p.distanceToSquared(ringPoints[ringPoints.length - 1]) > 1e-4) {
+        ringPoints.push(p);
+      }
+    }
+    if (ringPoints.length > 2 && ringPoints[0].distanceToSquared(ringPoints[ringPoints.length - 1]) <= 1e-4) {
+      ringPoints.pop();
+    }
+    if (ringPoints.length < 3) return null;
+
+    // Check if outer boundary is cleanly star-shaped around center hub so we can subdivide radially
+    const centerPt = new THREE.Vector3(node.position.x, 0, node.position.z);
+    let starSign = 0;
+    let isStarShaped = true;
+    const nRing = ringPoints.length;
+    for (let k = 0; k < nRing; k++) {
+      const a = ringPoints[k];
+      const b = ringPoints[(k + 1) % nRing];
+      const crossY = (a.z - centerPt.z) * (b.x - centerPt.x) - (a.x - centerPt.x) * (b.z - centerPt.z);
+      if (Math.abs(crossY) < 1e-4) {
+        isStarShaped = false;
+        break;
+      }
+      const sgn = crossY > 0 ? 1 : -1;
+      if (starSign === 0) starSign = sgn;
+      else if (starSign !== sgn) {
+        isStarShaped = false;
+        break;
+      }
     }
 
-    const indices = earcut(flatCoords);
-    if (!indices || indices.length === 0) return null;
+    let meshPoints: THREE.Vector3[] = [];
+    let indices: number[] = [];
 
-    // Pastikan seluruh segitiga poligon persimpangan menghadap ke atas (+Y)
+    if (isStarShaped) {
+      // Hub (0) + mid-ring (1..nRing) + outer ring (nRing+1..2*nRing): prevents hilltop terrain poke-through
+      meshPoints.push(centerPt);
+      for (let k = 0; k < nRing; k++) {
+        meshPoints.push(new THREE.Vector3().lerpVectors(centerPt, ringPoints[k], 0.52));
+      }
+      for (let k = 0; k < nRing; k++) {
+        meshPoints.push(ringPoints[k]);
+      }
+
+      for (let k = 0; k < nRing; k++) {
+        const nextK = (k + 1) % nRing;
+        const m0 = 1 + k;
+        const m1 = 1 + nextK;
+        const o0 = 1 + nRing + k;
+        const o1 = 1 + nRing + nextK;
+
+        indices.push(0, m0, m1);
+        indices.push(m0, o0, o1);
+        indices.push(m0, o1, m1);
+      }
+    } else {
+      // Fallback: Earcut outer ring + center hub excluded
+      meshPoints = ringPoints;
+      const flatCoords: number[] = [];
+      for (const p of meshPoints) {
+        flatCoords.push(p.x, p.z);
+      }
+      indices = earcut(flatCoords);
+      if (!indices || indices.length === 0) return null;
+    }
+
+    // Ensure every triangle faces upward (+Y normal)
     for (let i = 0; i < indices.length; i += 3) {
       const i0 = indices[i];
       const i1 = indices[i + 1];
       const i2 = indices[i + 2];
 
-      const x0 = polyPoints[i0].x;
-      const z0 = polyPoints[i0].z;
-      const x1 = polyPoints[i1].x;
-      const z1 = polyPoints[i1].z;
-      const x2 = polyPoints[i2].x;
-      const z2 = polyPoints[i2].z;
+      const x0 = meshPoints[i0].x;
+      const z0 = meshPoints[i0].z;
+      const x1 = meshPoints[i1].x;
+      const z1 = meshPoints[i1].z;
+      const x2 = meshPoints[i2].x;
+      const z2 = meshPoints[i2].z;
 
-      // Cross product (v1 - v0) x (v2 - v0) pada bidang XZ
       const ny = (z1 - z0) * (x2 - x0) - (x1 - x0) * (z2 - z0);
       if (ny < 0) {
         indices[i + 1] = i2;
@@ -134,14 +720,15 @@ export class IntersectionBuilder {
       }
     }
 
-    const positions = new Float32Array(polyPoints.length * 3);
-    const uvs = new Float32Array(polyPoints.length * 2);
+    const intersectionAsphaltY = this.getJunctionAsphaltY(node, graph, terrain, meshPoints);
 
-    for (let i = 0; i < polyPoints.length; i++) {
-      const pt = polyPoints[i];
-      const groundY = terrain ? terrain.getHeightAt(pt.x, pt.z) : 0;
+    const positions = new Float32Array(meshPoints.length * 3);
+    const uvs = new Float32Array(meshPoints.length * 2);
+
+    for (let i = 0; i < meshPoints.length; i++) {
+      const pt = meshPoints[i];
       positions[i * 3] = pt.x;
-      positions[i * 3 + 1] = groundY + 0.06; // Elevasi Y = groundY + 0.06m di atas Terrain
+      positions[i * 3 + 1] = intersectionAsphaltY; // Syncs center & outer ring to max meeting road + 0.10m
       positions[i * 3 + 2] = pt.z;
 
       // Planar UV projection based on world coordinates (u = worldX / 4.0, v = worldZ / 4.0)
@@ -158,6 +745,7 @@ export class IntersectionBuilder {
 
     const mat = RoadMaterialHelper.getIntersectionMaterial(node, graph);
     mat.side = THREE.DoubleSide;
+    mat.depthWrite = true;
     mat.polygonOffset = true;
     mat.polygonOffsetFactor = -1;
     mat.polygonOffsetUnits = -1;
@@ -167,8 +755,47 @@ export class IntersectionBuilder {
     mesh.name = `Intersection_${node.id}`;
     mesh.userData = { nodeId: node.id, type: 'intersection' };
 
-    // Add crisp white zebra crosswalk markings on vehicular branches with sidewalks
-    this.addZebraCrosswalks(mesh, node, edgeData, radius, terrain);
+    // Add outer retaining embankment skirt around intersection perimeter on terrain slopes
+    if (terrain) {
+      const skirtPositions: number[] = [];
+      const skirtIndices: number[] = [];
+      for (let k = 0; k < nRing; k++) {
+        const p0 = ringPoints[k];
+        const p1 = ringPoints[(k + 1) % nRing];
+        const gy0 = terrain.getHeightAt(p0.x, p0.z);
+        const gy1 = terrain.getHeightAt(p1.x, p1.z);
+        if (gy0 < -0.20 && gy1 < -0.20 && intersectionAsphaltY < 0.10) continue;
+
+        const base = (skirtPositions.length / 3);
+        skirtPositions.push(p0.x, intersectionAsphaltY - 0.005, p0.z);
+        skirtPositions.push(p0.x, Math.min(gy0, intersectionAsphaltY) - 1.8, p0.z);
+        skirtPositions.push(p1.x, intersectionAsphaltY - 0.005, p1.z);
+        skirtPositions.push(p1.x, Math.min(gy1, intersectionAsphaltY) - 1.8, p1.z);
+
+        skirtIndices.push(base, base + 1, base + 2);
+        skirtIndices.push(base + 1, base + 3, base + 2);
+      }
+
+      if (skirtPositions.length > 0) {
+        const skirtGeom = new THREE.BufferGeometry();
+        skirtGeom.setAttribute('position', new THREE.Float32BufferAttribute(skirtPositions, 3));
+        skirtGeom.setIndex(skirtIndices);
+        skirtGeom.computeVertexNormals();
+        const skirtMesh = new THREE.Mesh(skirtGeom, this.getEmbankmentMaterial());
+        skirtMesh.name = `IntersectionSkirt_${node.id}`;
+        skirtMesh.castShadow = true;
+        skirtMesh.receiveShadow = true;
+        skirtMesh.matrixAutoUpdate = false;
+        skirtMesh.updateMatrix();
+        skirtMesh.updateMatrixWorld(true);
+        mesh.add(skirtMesh);
+      }
+    }
+
+    // Add crisp white zebra crosswalk markings on multi-way vehicular intersections (>= 3 branches)
+    if (edgeData.length >= 3) {
+      this.addZebraCrosswalks(mesh, node, edgeData, radius, terrain, intersectionAsphaltY);
+    }
 
     // Freeze static matrix for road intersections
     mesh.matrixAutoUpdate = false;
@@ -186,11 +813,16 @@ export class IntersectionBuilder {
     node: RoadNode,
     edgeData: { edgeId: string; dir: THREE.Vector3; width: number; type: RoadType }[],
     radius: number,
-    terrain?: Terrain
+    terrain?: Terrain,
+    intersectionAsphaltY?: number
   ): void {
     const zebraPositions: number[] = [];
     const zebraIndices: number[] = [];
     let vertIdx = 0;
+    const baseZebraY =
+      (intersectionAsphaltY !== undefined
+        ? intersectionAsphaltY
+        : this.getJunctionAsphaltY(node, new RoadGraph(), terrain)) + 0.025;
 
     for (const edge of edgeData) {
       if (edge.type === 'pedestrian' || edge.type === 'cycle' || edge.type === 'alley') continue;
@@ -223,14 +855,16 @@ export class IntersectionBuilder {
         const pL1 = cFar.clone().addScaledVector(right, -stripeW * 0.5);
         const pR1 = cFar.clone().addScaledVector(right, stripeW * 0.5);
 
-        const y0 = (terrain ? terrain.getHeightAt(cNear.x, cNear.z) : 0) + 0.075;
-        const y1 = (terrain ? terrain.getHeightAt(cFar.x, cFar.z) : 0) + 0.075;
+        const yL0 = baseZebraY;
+        const yR0 = baseZebraY;
+        const yL1 = baseZebraY;
+        const yR1 = baseZebraY;
 
         const base = vertIdx;
-        zebraPositions.push(pL0.x, y0, pL0.z);
-        zebraPositions.push(pR0.x, y0, pR0.z);
-        zebraPositions.push(pL1.x, y1, pL1.z);
-        zebraPositions.push(pR1.x, y1, pR1.z);
+        zebraPositions.push(pL0.x, yL0, pL0.z);
+        zebraPositions.push(pR0.x, yR0, pR0.z);
+        zebraPositions.push(pL1.x, yL1, pL1.z);
+        zebraPositions.push(pR1.x, yR1, pR1.z);
 
         zebraIndices.push(base, base + 1, base + 2);
         zebraIndices.push(base + 1, base + 3, base + 2);
@@ -244,13 +878,7 @@ export class IntersectionBuilder {
       geom.setIndex(zebraIndices);
       geom.computeVertexNormals();
 
-      const mat = new THREE.MeshBasicMaterial({
-        color: 0xffffff,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-        polygonOffsetUnits: -2
-      });
+      const mat = RoadMaterialHelper.getWhiteMarkingMaterial();
 
       const zebraMesh = new THREE.Mesh(geom, mat);
       zebraMesh.name = `ZebraCrosswalk_${node.id}`;

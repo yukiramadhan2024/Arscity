@@ -450,10 +450,10 @@ describe('Adversarial Stress Test: Tahap 2 Spatial LOD (T2.1 - T2.6)', () => {
         expect(buildingManager.buildingZones.get('bld_host')).toBe(0);
         expect(hostInterior.visible, `Cycle ${cycle}: host interior must be visible`).toBe(true);
         expect(hostFur.visible, `Cycle ${cycle}: host furniture must be visible`).toBe(true);
-        expect(neighborInterior.visible, `Cycle ${cycle}: neighbor interior must be culled`).toBe(false);
-        expect(neighborFur.visible, `Cycle ${cycle}: neighbor furniture must be culled`).toBe(false);
+        expect(neighborInterior.visible, `Cycle ${cycle}: neighbor interior stays visible in FP (no culling)`).toBe(true);
+        expect(neighborFur.visible, `Cycle ${cycle}: neighbor furniture stays visible in FP`).toBe(true);
         expect(nearProp.visible, `Cycle ${cycle}: near prop <= 35m must be visible`).toBe(true);
-        expect(farProp.visible, `Cycle ${cycle}: far prop > 35m must be culled`).toBe(false);
+        expect(farProp.visible, `Cycle ${cycle}: far prop > 35m stays visible in FP (no culling)`).toBe(true);
 
         // State B: Switch directly to inside neighbor building
         buildingManager.updateSpatialLOD(new THREE.Vector3(12, 1.6, 0), true, 'bld_neighbor', true);
@@ -462,8 +462,8 @@ describe('Adversarial Stress Test: Tahap 2 Spatial LOD (T2.1 - T2.6)', () => {
         expect(buildingManager.buildingZones.get('bld_neighbor')).toBe(0);
         expect(neighborInterior.visible, `Cycle ${cycle}: neighbor interior must be visible`).toBe(true);
         expect(neighborFur.visible, `Cycle ${cycle}: neighbor furniture must be visible`).toBe(true);
-        expect(hostInterior.visible, `Cycle ${cycle}: host interior must be culled`).toBe(false);
-        expect(hostFur.visible, `Cycle ${cycle}: host furniture must be culled`).toBe(false);
+        expect(hostInterior.visible, `Cycle ${cycle}: host interior stays visible in FP (no culling)`).toBe(true);
+        expect(hostFur.visible, `Cycle ${cycle}: host furniture stays visible in FP`).toBe(true);
 
         // State C: Exit to outdoor (camera between host and neighbor at X=6)
         buildingManager.updateSpatialLOD(new THREE.Vector3(6, 2, 0), false, null, true);

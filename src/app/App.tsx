@@ -6,19 +6,18 @@ import { HudLayout } from '../ui/components/HudLayout';
 import { HelpModal } from '../ui/components/HelpModal';
 import { GlossaryModal } from '../ui/components/GlossaryModal';
 import { StyleLibraryModal } from '../ui/components/StyleLibraryModal';
-import { TutorialOverlay } from '../ui/components/TutorialOverlay';
 import { SaveLoadModal } from '../ui/components/SaveLoadModal';
 import { SettingsModal } from '../ui/components/SettingsModal';
 import { CustomBuildingCreatorModal } from '../ui/components/CustomBuildingCreatorModal';
-import { OnboardingModal } from '../ui/components/OnboardingModal';
 import { PhotoModeOverlay } from '../ui/components/PhotoModeOverlay';
-import { LoadTestModal } from '../ui/components/LoadTestModal';
 import { RealWorldExportModal } from '../ui/components/RealWorldExportModal';
 import { LoginPage } from '../ui/components/LoginPage';
 import { WorldHubModal } from '../ui/components/WorldHubModal';
 import { FirstPersonHUD } from '../ui/components/FirstPersonHUD';
 import { SnackbarHost } from '../ui/components/SnackbarHost';
 import { NewMapCustomizerModal } from '../ui/components/NewMapCustomizerModal';
+import { saveActiveCity } from '../io/LocalStorageManager';
+import { useSnackbarStore } from '../ui/state/useSnackbarStore';
 
 export const App: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -37,8 +36,6 @@ export const App: React.FC = () => {
     setShowGlossary,
     showStyles,
     setShowStyles,
-    showTutorial,
-    setShowTutorial,
     showSaveLoad,
     setShowSaveLoad,
     showSettings,
@@ -47,8 +44,6 @@ export const App: React.FC = () => {
     setCustomBuildingModalOpen,
     showCustomBuildingStudio,
     setShowCustomBuildingStudio,
-    showLoadTest,
-    setShowLoadTest,
     isPhotoMode,
     setIsPhotoMode,
     showRealWorldExport,
@@ -121,6 +116,16 @@ export const App: React.FC = () => {
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'd') {
         e.preventDefault();
         engine.duplicateSelection();
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        void saveActiveCity(engine).then((res) => {
+          useSnackbarStore.getState().showSnackbar({
+            variant: res.success ? 'success' : 'warning',
+            title: res.success ? 'Perubahan Tersimpan' : 'Gagal Menyimpan Kota',
+            detail: res.success ? `${res.title} telah disimpan ke daftar proyek.` : (res.error || 'Terjadi kesalahan saat menyimpan.'),
+            durationMs: 2400,
+          });
+        });
       } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
         setShowHelp(!useUIStore.getState().showHelp);
       } else if (e.key === 'Escape') {
@@ -184,19 +189,14 @@ export const App: React.FC = () => {
           {/* Dedicated Help Modal */}
           <HelpModal isOpen={showHelp} onClose={() => setShowHelp(false)} />
 
-          {/* Onboarding Liquid Glass Modal */}
-          <OnboardingModal />
-
           {/* Architectural Education Modals */}
           <GlossaryModal isOpen={showGlossary} onClose={() => setShowGlossary(false)} />
           <StyleLibraryModal isOpen={showStyles} onClose={() => setShowStyles(false)} />
-          <TutorialOverlay isOpen={showTutorial} onClose={() => setShowTutorial(false)} />
 
           {/* Polish Modals & Photo Mode */}
           <PhotoModeOverlay />
           <SaveLoadModal isOpen={showSaveLoad} onClose={() => setShowSaveLoad(false)} />
           <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
-          <LoadTestModal isOpen={showLoadTest} onClose={() => setShowLoadTest(false)} />
           <RealWorldExportModal
             isOpen={showRealWorldExport}
             onClose={() => setShowRealWorldExport(false)}

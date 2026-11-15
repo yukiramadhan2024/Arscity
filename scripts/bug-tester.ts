@@ -117,7 +117,7 @@ function testTextures(): void {
 }
 
 // ----------------------------------------------------------------------------
-// TEST 2: UI SYNCHRONIZATION & DESIGN SPECIFICATION (iOS 27 vs Docs)
+// TEST 2: UI SYNCHRONIZATION & DESIGN SPECIFICATION (Matte Pastel vs Docs)
 // ----------------------------------------------------------------------------
 function testUiSync(): void {
   const details: string[] = [];
@@ -127,62 +127,69 @@ function testUiSync(): void {
   const readmeFile = path.join(ROOT_DIR, 'README.md');
   const indexCssFile = path.join(ROOT_DIR, 'src', 'app', 'index.css');
 
-  // Check 1: DESIGN.md Section 5
+  // Check 1: DESIGN.md Visionary Intelligence Matte Pastel System
   if (fs.existsSync(designFile)) {
     const design = fs.readFileSync(designFile, 'utf8');
-    const hasSlateGlass = design.includes('rgba(15, 23, 42, 0.75)');
-    const hasTealAccent = design.includes('#06b6d4') || design.includes('Vivid Teal');
-    const hasIos27 = design.includes('iOS 27') || design.includes('Liquid Glass Refined');
+    const hasMattePastel = design.includes('Visionary Intelligence Matte Pastel');
+    const hasSealBlue = design.includes('#DBF2FC') || design.includes('#D3EFFA');
+    const hasNavyBlue = design.includes('#072D59') || design.includes('#0A2E5B');
+    const hasCrimsonPink = design.includes('#FD6E8E') || design.includes('#FC8296');
+    const hasStaleAppleBlue = design.includes('#007AFF') || design.includes('iOS 27');
 
-    details.push(`DESIGN.md masih mencatat Glassmorphic Slate (rgba 15,23,42): ${hasSlateGlass ? 'YA (Usang)' : 'TIDAK'}`);
-    details.push(`DESIGN.md masih mencatat aksen Teal (#06b6d4): ${hasTealAccent ? 'YA (Usang)' : 'TIDAK'}`);
-    details.push(`DESIGN.md mencatat spesifikasi iOS 27: ${hasIos27 ? 'SUDAH' : 'BELUM MASUK'}`);
+    details.push(`DESIGN.md memuat spesifikasi Matte Pastel: ${hasMattePastel ? 'YA' : 'TIDAK'}`);
+    details.push(`DESIGN.md mengunci Seal Blue / Navy Blue / Crimson Pink: ${hasSealBlue && hasNavyBlue && hasCrimsonPink ? 'YA' : 'TIDAK'}`);
+    details.push(`DESIGN.md bebas token usang (Apple Blue / iOS 27): ${hasStaleAppleBlue ? 'TIDAK (Usang)' : 'YA'}`);
 
-    if (hasSlateGlass || hasTealAccent || !hasIos27) {
+    if (!hasMattePastel || !hasSealBlue || !hasNavyBlue || !hasCrimsonPink || hasStaleAppleBlue) {
       hasConflict = true;
     }
   }
 
-  // Check 2: README.md Emojis & Palette
+  // Check 2: README.md Emojis & Stale References
   if (fs.existsSync(readmeFile)) {
     const readme = fs.readFileSync(readmeFile, 'utf8');
-    // Check for emoji in markdown headings
     const headingLines = readme.split('\n').filter((l) => l.startsWith('#'));
     const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}]/u;
     const headingsWithEmoji = headingLines.filter((l) => emojiRegex.test(l));
 
-    details.push(`Judul heading di README dengan emoji: ${headingsWithEmoji.length} ditemukan (${headingsWithEmoji.map(h => h.trim()).slice(0, 3).join(', ')}...)`);
-    
+    details.push(`Judul heading di README dengan emoji: ${headingsWithEmoji.length} ditemukan`);
+
     const hasReadmeTeal = readme.includes('aksen teal');
-    details.push(`README masih menyebut aksen teal: ${hasReadmeTeal ? 'YA (Usang)' : 'TIDAK'}`);
+    details.push(`README bebas aksen teal usang: ${hasReadmeTeal ? 'TIDAK (Usang)' : 'YA'}`);
 
     if (headingsWithEmoji.length > 0 || hasReadmeTeal) {
       hasConflict = true;
     }
   }
 
-  // Check 3: index.css iOS 27 Tokens
+  // Check 3: index.css 8-Color Matte Pastel Triad Tokens
   if (fs.existsSync(indexCssFile)) {
     const css = fs.readFileSync(indexCssFile, 'utf8');
-    const hasIos27Css = css.includes('iOS 27 (LIQUID GLASS REFINED)');
-    const hasAppleAccent = css.includes('--accent: #007AFF;') || css.includes('#0A84FF');
-    const hasCapsuleRadius = css.includes('--radius-capsule: 9999px;');
-    const hasLightMode = css.includes('--bg-grouped: #F2F2F7;');
+    const hasSealBlueCss = css.includes('#D3EFFA') || css.includes('#DBF2FC');
+    const hasNavyBlueCss = css.includes('#0A2E5B') || css.includes('#072D59');
+    const hasCrimsonPinkCss = css.includes('#FC8296') || css.includes('#FD6E8E');
+    const hasStaleAppleCss = css.includes('--accent: #007AFF') || css.includes('iOS 27 (LIQUID GLASS REFINED)');
 
-    details.push(`index.css menerapkan iOS 27 Liquid Glass: ${hasIos27Css ? 'YA' : 'TIDAK'}`);
-    details.push(`index.css menggunakan aksen Apple Blue (#007AFF): ${hasAppleAccent ? 'YA' : 'TIDAK'}`);
-    details.push(`index.css menggunakan radius konsentris/kapsul: ${hasCapsuleRadius ? 'YA' : 'TIDAK'}`);
-    details.push(`index.css mode terang sebagai standar: ${hasLightMode ? 'YA' : 'TIDAK'}`);
+    details.push(`index.css menerapkan Seal Blue (#D3EFFA / #DBF2FC): ${hasSealBlueCss ? 'YA' : 'TIDAK'}`);
+    details.push(`index.css menerapkan Navy Blue (#0A2E5B / #072D59): ${hasNavyBlueCss ? 'YA' : 'TIDAK'}`);
+    details.push(`index.css menerapkan Crimson Pink (#FC8296 / #FD6E8E): ${hasCrimsonPinkCss ? 'YA' : 'TIDAK'}`);
+    details.push(`index.css bebas token usang Apple Blue / Liquid Glass: ${hasStaleAppleCss ? 'TIDAK (Usang)' : 'YA'}`);
+
+    if (!hasSealBlueCss || !hasNavyBlueCss || !hasCrimsonPinkCss || hasStaleAppleCss) {
+      hasConflict = true;
+    }
   }
 
   results.push({
     id: 'UI-002',
-    name: 'Sinkronisasi Spesifikasi UI (iOS 27 Liquid Glass vs Dokumen)',
+    name: 'Sinkronisasi Spesifikasi UI (Matte Pastel DESIGN.md vs CSS & README)',
     category: 'Desain & Antarmuka',
     status: hasConflict ? 'CONFLICT' : 'PASS',
-    summary: 'Kode CSS sudah dimigrasi ke iOS 27 Liquid Glass, namun DESIGN.md dan README.md masih tertinggal pada spek lama (slate/teal/emoji).',
+    summary: hasConflict
+      ? 'Masih ditemukan ketidaksinkronan antara DESIGN.md, README.md, dan token Matte Pastel di index.css.'
+      : 'DESIGN.md, README.md, dan index.css sinkron 100% pada palet Matte Pastel (Seal Blue #D3EFFA/#DBF2FC, Navy Blue #0A2E5B/#072D59, Crimson Pink #FC8296/#FD6E8E).',
     details,
-    recommendation: 'Sinkronkan Seksi 5 DESIGN.md dan README.md: hapus emoji dari judul, perbarui palet ke Apple System Blue (#007AFF) + Light Mode default, dan masukkan cetak biru iOS 27 Liquid Glass Refined.'
+    recommendation: 'Pertahankan 8 token warna Matte Pastel pada DESIGN.md, themeTokens.ts, dan src/app/index.css tanpa emoji heading atau glow neon.'
   });
 }
 
@@ -221,10 +228,16 @@ function testReadmeCompliance(): void {
 
   // Check 3: Service Worker for Offline-Ready claim
   const hasSwFile = fs.existsSync(swFile) || fs.existsSync(swSrcFile);
+  const mainTsxFile = path.join(ROOT_DIR, 'src', 'app', 'main.tsx');
   let hasSwRegister = false;
-  if (fs.existsSync(indexHtml)) {
-    const html = fs.readFileSync(indexHtml, 'utf8');
-    hasSwRegister = html.includes('serviceWorker.register') || html.includes('navigator.serviceWorker');
+  for (const regCandidate of [indexHtml, mainTsxFile]) {
+    if (fs.existsSync(regCandidate)) {
+      const content = fs.readFileSync(regCandidate, 'utf8');
+      if (content.includes('serviceWorker.register') || content.includes('navigator.serviceWorker')) {
+        hasSwRegister = true;
+        break;
+      }
+    }
   }
 
   details.push(`File Service Worker (sw.js): ${hasSwFile ? 'ADA' : 'TIDAK ADA'}`);
@@ -461,10 +474,10 @@ results.forEach((r, idx) => {
     r.status === 'PASS'
       ? '\x1b[32m[ PASS ]\x1b[0m'
       : r.status === 'FAIL'
-      ? '\x1b[31m[ FAIL ]\x1b[0m'
-      : r.status === 'CONFLICT'
-      ? '\x1b[35m[ BENTROK ]\x1b[0m'
-      : '\x1b[33m[ POTENSI BUG ]\x1b[0m';
+        ? '\x1b[31m[ FAIL ]\x1b[0m'
+        : r.status === 'CONFLICT'
+          ? '\x1b[35m[ BENTROK ]\x1b[0m'
+          : '\x1b[33m[ POTENSI BUG ]\x1b[0m';
 
   console.log(`\n${idx + 1}. ${statusBadge} ${r.id}: ${r.name}`);
   console.log(`   Kategori : ${r.category}`);

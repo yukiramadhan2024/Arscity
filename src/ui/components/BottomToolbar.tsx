@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import * as THREE from 'three';
 import { motion, AnimatePresence } from 'framer-motion';
 import { SPRING_TACTILE, SPRING_SHEET, APPLE_PRESS, APPLE_HOVER } from '../motion/appleSprings';
@@ -47,6 +47,7 @@ import {
 } from 'lucide-react';
 import { ProceduralTextureGen } from '../../materials/ProceduralTextureGen';
 import { BuildingCatalogRegistry, BuildingCategory, BuildingCatalogItem } from '../../buildings/BuildingCatalogRegistry';
+import { BuildingThumbnailRenderer } from '../../buildings/BuildingThumbnailRenderer';
 import { ROAD_PROFILES, RoadType } from '../../roads/RoadTypes';
 import { ZONE_RULES, ZoneType } from '../../zones/ZoneTypes';
 import { AutoZoningService } from '../../zones/AutoZoningService';
@@ -100,6 +101,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
   const [activeCategory, setActiveCategory] = useState<'all' | BuildingCategory>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedBuildingKey, setSelectedBuildingKey] = useState<string>('joglo');
+  const [, setThumbRevision] = useState<number>(0);
 
   // Road Sub-tier state
   const [roadType, setRoadType] = useState<RoadType>('collector');
@@ -143,6 +145,32 @@ export const BottomToolbar: React.FC = React.memo(() => {
       item.id.toLowerCase().includes(searchQuery.toLowerCase());
     return matchesSearch;
   });
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const defaultIds = BuildingCatalogRegistry.getBuildingsByCategory('all')
+      .slice(0, 12)
+      .map((b) => b.id);
+    if (defaultIds.length === 0) return;
+
+    const timer = window.setTimeout(() => {
+      BuildingThumbnailRenderer.enqueue(defaultIds, false);
+    }, 400);
+
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (activeTool !== 'build') return;
+    const unsubscribe = BuildingThumbnailRenderer.subscribe(() => {
+      setThumbRevision((v) => v + 1);
+    });
+    const visibleIds = filteredBuildings.slice(0, 36).map((b) => b.id);
+    BuildingThumbnailRenderer.enqueue(visibleIds, true);
+    return unsubscribe;
+  }, [activeTool, activeCategory, searchQuery]);
 
 
   const handleSelectBuildingItem = (item: BuildingCatalogItem) => {
@@ -259,7 +287,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                     borderRadius: '9999px',
                     background: '#FD6E8E',
                     border: '2px solid #072D59',
-                    boxShadow: '2px 3px 0px #072D59',
+                    boxShadow: '2px 3px 0px #8CD3F5',
                     zIndex: -1
                   }}
                 />
@@ -418,7 +446,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                                 borderRadius: '9999px',
                                 background: '#FD6E8E',
                                 border: '1.5px solid #072D59',
-                                boxShadow: '2px 2px 0px #072D59',
+                                boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                                 zIndex: -1
                               }}
                             />
@@ -480,7 +508,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         borderRadius: '9999px',
                         background: '#FFFFFF',
                         border: '1.5px solid #072D59',
-                        boxShadow: '2px 2px 0px #072D59',
+                        boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                         color: '#072D59',
                         fontSize: '11px',
                         fontWeight: 700,
@@ -504,7 +532,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         borderRadius: '9999px',
                         background: '#FD6E8E',
                         border: '1.5px solid #072D59',
-                        boxShadow: '2px 2px 0px #072D59',
+                        boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                         color: '#072D59',
                         fontSize: '11px',
                         fontWeight: 800,
@@ -525,7 +553,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         borderRadius: '50%',
                         background: 'var(--fill-control)',
                         border: 'none',
-                        color: 'var(--label-tertiary)',
+                        color: 'var(--label-secondary)',
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'center',
@@ -546,7 +574,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                     gap: '10px',
                     overflowX: 'auto',
                     padding: '4px 2px',
-                    maxHeight: '145px',
+                    maxHeight: '148px',
                     scrollbarWidth: 'thin'
                   }}
                 >
@@ -565,16 +593,18 @@ export const BottomToolbar: React.FC = React.memo(() => {
                           display: 'flex',
                           flexDirection: 'column',
                           flexShrink: 0,
-                          width: '130px',
+                          width: '132px',
                           padding: '6px',
                           borderRadius: '14px',
                           background: isSelected
                             ? 'var(--accent-subtle)'
                             : 'var(--surface-raised)',
                           border: isSelected
-                            ? '1.5px solid var(--accent)'
+                            ? '2px solid var(--accent)'
                             : '1px solid var(--border)',
-                          boxShadow: isSelected ? 'var(--shadow-accent)' : 'var(--shadow-card)',
+                          boxShadow: isSelected
+                            ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)'
+                            : 'var(--shadow-card)',
                           cursor: 'pointer'
                         }}
                         title={item.description}
@@ -582,14 +612,18 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         <div
                           style={{
                             width: '100%',
-                            height: '56px',
-                            borderRadius: '8px',
+                            height: '64px',
+                            borderRadius: '10px',
                             overflow: 'hidden',
-                            marginBottom: '5px',
-                            background: 'var(--surface-solid)'
+                            marginBottom: '6px',
+                            background: 'linear-gradient(160deg, #F0F9FE 0%, #D3EFFA 100%)',
+                            border: '1px solid rgba(7, 45, 89, 0.14)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center'
                           }}
                         >
-                          <img src={thumb} alt={item.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          <img src={thumb} alt={item.name} style={{ width: '100%', height: '100%', objectFit: 'contain', padding: '2px' }} />
                         </div>
                         <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--label)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {item.name}
@@ -619,6 +653,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
               gap: '8px',
               padding: '8px 14px',
               borderRadius: '20px',
+              maxWidth: '100%',
               zIndex: 'var(--z-hud)' as any
             }}
             className="arscity-glass-bar"
@@ -654,7 +689,8 @@ export const BottomToolbar: React.FC = React.memo(() => {
                       inset: 0,
                       borderRadius: '9999px',
                       background: 'var(--accent)',
-                      boxShadow: 'var(--shadow-accent)',
+                      border: '1.5px solid #072D59',
+                      boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                       zIndex: -1
                     }}
                   />
@@ -677,7 +713,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                   background: 'transparent',
                   color: roadDrawMode === 'bezier' ? 'var(--on-accent)' : 'var(--label)',
                   fontSize: '11px',
-                  fontWeight: roadDrawMode === 'bezier' ? 700 : 500,
+                  fontWeight: roadDrawMode === 'bezier' ? 800 : 500,
                   cursor: 'pointer',
                   zIndex: 1
                 }}
@@ -691,7 +727,8 @@ export const BottomToolbar: React.FC = React.memo(() => {
                       inset: 0,
                       borderRadius: '9999px',
                       background: 'var(--accent)',
-                      boxShadow: 'var(--shadow-accent)',
+                      border: '1.5px solid #072D59',
+                      boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                       zIndex: -1
                     }}
                   />
@@ -718,12 +755,12 @@ export const BottomToolbar: React.FC = React.memo(() => {
                     style={{
                       padding: '4px 10px',
                       borderRadius: '9999px',
-                      border: isSel ? '1px solid var(--accent)' : '1px solid var(--border)',
+                      border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
                       background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
                       color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                      boxShadow: isSel ? 'var(--shadow-accent)' : 'none',
+                      boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
                       fontSize: '11px',
-                      fontWeight: isSel ? 700 : 500,
+                      fontWeight: isSel ? 800 : 500,
                       cursor: 'pointer',
                       whiteSpace: 'nowrap'
                     }}
@@ -737,14 +774,14 @@ export const BottomToolbar: React.FC = React.memo(() => {
             <button
               onClick={() => setActiveTool('select')}
               onPointerDown={() => proceduralAudio.playTaptic('light')}
-              style={{ width: '22px', height: '22px', borderRadius: '50%', background: 'var(--fill-control)', border: 'none', color: 'var(--label-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+              style={{ width: '22px', height: '22px', borderRadius: '50%', background: 'var(--fill-control)', border: 'none', color: 'var(--label-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
             >
               <X size={12} />
             </button>
           </motion.div>
         )}
 
-        {/* 2D. 'zone' Mode: Integrated Zoning Palette */}
+        {/* 2D. 'zone' Mode: Integrated Zoning Palette (2-row responsive pastel layout) */}
         {activeTool === 'zone' && (
           <motion.div
             key="subtoolbar-zone"
@@ -755,136 +792,159 @@ export const BottomToolbar: React.FC = React.memo(() => {
             style={{
               transformOrigin: 'bottom center',
               display: 'flex',
-              alignItems: 'center',
+              flexDirection: 'column',
+              alignItems: 'stretch',
               gap: '8px',
-              padding: '8px 14px',
+              padding: '10px 14px',
               borderRadius: '20px',
+              width: '100%',
+              maxWidth: '100%',
+              boxSizing: 'border-box',
               zIndex: 'var(--z-hud)' as any
             }}
             className="arscity-glass-bar"
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              {(Object.keys(ZONE_RULES) as ZoneType[]).map((zt) => {
-                const rule = ZONE_RULES[zt];
-                const isSel = activeZone === zt;
+            {/* Row 1: Zone Type Pills + Close Button */}
+            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: '6px', flex: 1 }}>
+                {(Object.keys(ZONE_RULES) as ZoneType[]).map((zt) => {
+                  const rule = ZONE_RULES[zt];
+                  const isSel = activeZone === zt;
 
-                return (
-                  <motion.button
-                    key={zt}
-                    whileTap={{ scale: 0.95 }}
-                    onPointerDown={() => proceduralAudio.playTaptic('selection')}
-                    onClick={() => handleZoneSelect(zt)}
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      padding: '4px 10px',
-                      borderRadius: '9999px',
-                      border: isSel ? '1px solid var(--accent)' : '1px solid var(--border)',
-                      background: isSel ? 'var(--accent)' : 'transparent',
-                      color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                      boxShadow: isSel ? 'var(--shadow-accent)' : 'none',
-                      fontSize: '11px',
-                      fontWeight: isSel ? 700 : 500,
-                      cursor: 'pointer',
-                      whiteSpace: 'nowrap'
-                    }}
-                  >
-                    <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: rule.color, border: isSel ? '1px solid var(--on-accent)' : 'none' }} />
-                    <span>{rule.name.split(' (')[0]}</span>
-                  </motion.button>
-                );
-              })}
-            </div>
-
-            <div style={{ width: '1px', height: '20px', background: 'var(--hairline)' }} />
-
-            {/* Lot Size Selector with layoutId indicator */}
-            <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <span style={{ fontSize: '11px', color: 'var(--label-secondary)', fontWeight: 600 }}>Kavling:</span>
-              <div style={{ display: 'flex', alignItems: 'center', background: 'var(--fill-control)', borderRadius: '9999px', padding: '2px', border: '1px solid var(--border)' }}>
-                {[
-                  { w: 12, l: 15, label: '12×15m' },
-                  { w: 15, l: 20, label: '15×20m' },
-                  { w: 20, l: 30, label: '20×30m' }
-                ].map((sz) => {
-                  const isSel = activeLotSize === sz.label;
                   return (
                     <motion.button
-                      key={sz.label}
+                      key={zt}
                       whileTap={{ scale: 0.95 }}
                       onPointerDown={() => proceduralAudio.playTaptic('selection')}
-                      onClick={() => handleLotSizeChange(sz.w, sz.l, sz.label)}
+                      onClick={() => handleZoneSelect(zt)}
                       style={{
-                        position: 'relative',
-                        padding: '3px 8px',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '4px 10px',
                         borderRadius: '9999px',
-                        border: 'none',
-                        background: 'transparent',
+                        border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
+                        background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
                         color: isSel ? 'var(--on-accent)' : 'var(--label)',
+                        boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
                         fontSize: '11px',
-                        fontWeight: isSel ? 700 : 500,
+                        fontWeight: isSel ? 800 : 500,
                         cursor: 'pointer',
-                        zIndex: 1
+                        whiteSpace: 'nowrap'
                       }}
                     >
-                      {isSel && (
-                        <motion.div
-                          layoutId="activeLotSizePill"
-                          transition={SPRING_TACTILE}
-                          style={{
-                            position: 'absolute',
-                            inset: 0,
-                            borderRadius: '9999px',
-                            background: 'var(--accent)',
-                            boxShadow: 'var(--shadow-accent)',
-                            zIndex: -1
-                          }}
-                        />
-                      )}
-                      <span className="font-mono tabular-nums">{sz.label}</span>
+                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: rule.color, border: isSel ? '1px solid var(--on-accent)' : 'none' }} />
+                      <span>{rule.name.split(' (')[0]}</span>
                     </motion.button>
                   );
                 })}
               </div>
+
+              <button
+                onClick={() => setActiveTool('select')}
+                onPointerDown={() => proceduralAudio.playTaptic('light')}
+                aria-label="Tutup Zona"
+                style={{
+                  width: '24px',
+                  height: '24px',
+                  borderRadius: '50%',
+                  background: 'var(--fill-control)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--label-secondary)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  cursor: 'pointer',
+                  flexShrink: 0
+                }}
+              >
+                <X size={12} />
+              </button>
             </div>
 
-            <div style={{ width: '1px', height: '20px', background: 'var(--hairline)' }} />
+            {/* Row 2: Lot Size Selector & Auto Develop CTA */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: '10px' }}>
+              <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <span style={{ fontSize: '11px', color: 'var(--label-secondary)', fontWeight: 600 }}>Kavling:</span>
+                <div style={{ display: 'flex', alignItems: 'center', background: 'var(--fill-control)', borderRadius: '9999px', padding: '2px', border: '1px solid var(--border)' }}>
+                  {[
+                    { w: 12, l: 15, label: '12×15m' },
+                    { w: 15, l: 20, label: '15×20m' },
+                    { w: 20, l: 30, label: '20×30m' }
+                  ].map((sz) => {
+                    const isSel = activeLotSize === sz.label;
+                    return (
+                      <motion.button
+                        key={sz.label}
+                        whileTap={{ scale: 0.95 }}
+                        onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                        onClick={() => handleLotSizeChange(sz.w, sz.l, sz.label)}
+                        style={{
+                          position: 'relative',
+                          padding: '3px 8px',
+                          borderRadius: '9999px',
+                          border: 'none',
+                          background: 'transparent',
+                          color: isSel ? 'var(--on-accent)' : 'var(--label)',
+                          fontSize: '11px',
+                          fontWeight: isSel ? 700 : 500,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                          zIndex: 1
+                        }}
+                      >
+                        {isSel && (
+                          <motion.div
+                            layoutId="activeLotSizePill"
+                            transition={SPRING_TACTILE}
+                            style={{
+                              position: 'absolute',
+                              inset: 0,
+                              borderRadius: '9999px',
+                              background: 'var(--accent)',
+                              border: '1.5px solid #072D59',
+                              boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+                              zIndex: -1
+                            }}
+                          />
+                        )}
+                        <span className="font-mono tabular-nums">{sz.label}</span>
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              </div>
 
-            <motion.button
-              whileTap={{ scale: 0.95 }}
-              onPointerDown={() => proceduralAudio.playTaptic('medium')}
-              onClick={() => {
-                if (!engine) return;
-                const cmd = AutoZoningService.createAutoDevelopAllLotsCommand(engine);
-                if (cmd) engine.executeCommand(cmd);
-              }}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '4px 10px',
-                borderRadius: '9999px',
-                background: 'rgba(52, 199, 89, 0.14)',
-                border: '1px solid rgba(52, 199, 89, 0.4)',
-                color: '#248A3D',
-                fontSize: '11px',
-                fontWeight: 600,
-                cursor: 'pointer'
-              }}
-              title="Bangun Seluruh Kavling Kosong Secara Otomatis"
-            >
-              <Sparkles size={12} />
-              <span>Bangun Otomatis</span>
-            </motion.button>
+              <div style={{ width: '1px', height: '20px', background: 'var(--hairline)' }} />
 
-            <button
-              onClick={() => setActiveTool('select')}
-              onPointerDown={() => proceduralAudio.playTaptic('light')}
-              style={{ width: '22px', height: '22px', borderRadius: '50%', background: 'var(--fill-control)', border: 'none', color: 'var(--label-tertiary)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
-            >
-              <X size={12} />
-            </button>
+              <motion.button
+                whileTap={{ scale: 0.95 }}
+                onPointerDown={() => proceduralAudio.playTaptic('medium')}
+                onClick={() => {
+                  if (!engine) return;
+                  const cmd = AutoZoningService.createAutoDevelopAllLotsCommand(engine);
+                  if (cmd) engine.executeCommand(cmd);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '5px 12px',
+                  borderRadius: '9999px',
+                  background: 'var(--good-subtle)',
+                  border: '1px solid var(--good-border)',
+                  color: 'var(--good-ink)',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  whiteSpace: 'nowrap',
+                  cursor: 'pointer'
+                }}
+                title="Bangun Seluruh Kavling Kosong Secara Otomatis"
+              >
+                <Sparkles size={12} />
+                <span>Bangun Otomatis</span>
+              </motion.button>
+            </div>
           </motion.div>
         )}
 
@@ -911,6 +971,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
         {activeTool === 'demolish' && (
           <motion.div
             key="subtoolbar-demolish"
+            className="arscity-glass-bar"
             initial={{ opacity: 0, scale: 0.94, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: 16 }}
@@ -921,16 +982,14 @@ export const BottomToolbar: React.FC = React.memo(() => {
               gap: '10px',
               padding: '8px 16px',
               borderRadius: '9999px',
-              background: 'rgba(239, 68, 68, 0.14)',
-              border: '1.5px solid rgba(239, 68, 68, 0.45)',
-              backdropFilter: 'blur(20px)',
-              boxShadow: '0 8px 32px rgba(239, 68, 68, 0.20)',
-              color: '#dc2626',
+              border: '1.5px solid var(--bad-border)',
+              boxShadow: '0 6px 20px rgba(7, 45, 89, 0.18)',
+              color: 'var(--bad-ink)',
               fontSize: '12px',
               fontWeight: 600,
             }}
           >
-            <Trash2 size={15} className="text-red-500 animate-pulse" />
+            <Trash2 size={15} style={{ color: 'var(--bad-ink)', flexShrink: 0 }} />
             <span>Mode Buldoser: Klik gedung, jalan, pohon, atau alur sungai untuk menghancurkan</span>
             <button
               onClick={() => setActiveTool('select')}
@@ -938,9 +997,9 @@ export const BottomToolbar: React.FC = React.memo(() => {
                 marginLeft: '6px',
                 padding: '3px 10px',
                 borderRadius: '8px',
-                background: 'rgba(239, 68, 68, 0.15)',
-                border: '1px solid rgba(239, 68, 68, 0.3)',
-                color: '#b91c1c',
+                background: 'var(--bad-surface)',
+                border: '1px solid var(--bad-border)',
+                color: 'var(--bad-ink)',
                 cursor: 'pointer',
                 fontSize: '11px',
                 fontWeight: 700,

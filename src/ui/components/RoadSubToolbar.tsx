@@ -40,7 +40,7 @@ export const RoadSubToolbar: React.FC = () => {
         }}
       >
         {/* Draw Mode Segmented Control */}
-        <div style={{ display: 'flex', alignItems: 'center', background: '#E2E8F0', borderRadius: '9999px', padding: '2px', border: '1px solid rgba(15, 23, 42, 0.06)' }}>
+        <div style={{ display: 'flex', alignItems: 'center', background: 'var(--fill-control)', borderRadius: '9999px', padding: '2px', border: '1px solid var(--border)' }}>
           <button
             onClick={() => handleModeChange('straight')}
             style={{
@@ -49,12 +49,12 @@ export const RoadSubToolbar: React.FC = () => {
               gap: '4px',
               padding: '4px 10px',
               borderRadius: '9999px',
-              border: 'none',
-              background: drawMode === 'straight' ? 'rgba(255, 255, 255, 0.95)' : 'transparent',
-              color: drawMode === 'straight' ? '#007AFF' : '#475569',
-              boxShadow: drawMode === 'straight' ? '0 1px 4px rgba(15, 23, 42, 0.12)' : 'none',
+              border: drawMode === 'straight' ? '1.5px solid #072D59' : '1.5px solid transparent',
+              background: drawMode === 'straight' ? '#FD6E8E' : 'transparent',
+              color: drawMode === 'straight' ? '#072D59' : 'var(--label)',
+              boxShadow: drawMode === 'straight' ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
               fontSize: '11px',
-              fontWeight: drawMode === 'straight' ? 700 : 500,
+              fontWeight: drawMode === 'straight' ? 700 : 600,
               cursor: 'pointer'
             }}
             title="Mode Garis Lurus"
@@ -71,12 +71,12 @@ export const RoadSubToolbar: React.FC = () => {
               gap: '4px',
               padding: '4px 10px',
               borderRadius: '9999px',
-              border: 'none',
-              background: drawMode === 'bezier' ? 'rgba(255, 255, 255, 0.95)' : 'transparent',
-              color: drawMode === 'bezier' ? '#007AFF' : '#475569',
-              boxShadow: drawMode === 'bezier' ? '0 1px 4px rgba(15, 23, 42, 0.12)' : 'none',
+              border: drawMode === 'bezier' ? '1.5px solid #072D59' : '1.5px solid transparent',
+              background: drawMode === 'bezier' ? '#FD6E8E' : 'transparent',
+              color: drawMode === 'bezier' ? '#072D59' : 'var(--label)',
+              boxShadow: drawMode === 'bezier' ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
               fontSize: '11px',
-              fontWeight: drawMode === 'bezier' ? 700 : 500,
+              fontWeight: drawMode === 'bezier' ? 700 : 600,
               cursor: 'pointer'
             }}
             title="Mode Kurva Lengkung (Bezier)"
@@ -90,7 +90,7 @@ export const RoadSubToolbar: React.FC = () => {
         <div style={{ width: '1px', height: '20px', background: 'var(--separator)' }} />
 
         {/* Road Type Chips */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
           {(Object.keys(ROAD_PROFILES) as RoadType[]).map((type) => {
             const profile = ROAD_PROFILES[type];
             const isSel = selectedType === type;
@@ -99,24 +99,25 @@ export const RoadSubToolbar: React.FC = () => {
               <button
                 key={type}
                 onClick={() => handleTypeChange(type)}
-                className={`ios-btn ${isSel ? 'ios-btn-primary' : ''}`}
+                className="ios-btn"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: '4px',
                   padding: '4px 10px',
                   borderRadius: '9999px',
-                  border: isSel ? '1.5px solid #007AFF' : '1px solid rgba(15, 23, 42, 0.08)',
-                  background: isSel ? 'rgba(10, 132, 255, 0.14)' : 'rgba(255, 255, 255, 0.85)',
-                  color: isSel ? '#007AFF' : '#475569',
+                  border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
+                  background: isSel ? '#FD6E8E' : 'var(--surface-raised)',
+                  color: isSel ? '#072D59' : 'var(--label)',
+                  boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
                   fontSize: '11px',
-                  fontWeight: isSel ? 700 : 500,
+                  fontWeight: isSel ? 700 : 600,
                   cursor: 'pointer'
                 }}
                 title={`${profile.name} (${profile.width}m) - ${profile.description}`}
               >
                 <span>{profile.name}</span>
-                <span className="font-mono tabular-nums" style={{ fontSize: '10px', opacity: 0.8 }}>
+                <span className="font-mono tabular-nums" style={{ fontSize: '10px', opacity: 0.85 }}>
                   {profile.width}m
                 </span>
               </button>
@@ -135,10 +136,11 @@ export const RoadSubToolbar: React.FC = () => {
                 gap: '4px',
                 fontSize: '12px',
                 fontWeight: 600,
-                color: isValid ? 'var(--good)' : 'var(--bad)',
+                color: isValid ? 'var(--good-ink)' : 'var(--bad-ink)',
                 padding: '4px 8px',
                 borderRadius: 'var(--radius-capsule)',
-                background: isValid ? 'rgba(52, 199, 89, 0.12)' : 'rgba(255, 59, 48, 0.12)'
+                background: isValid ? 'var(--good-subtle)' : 'var(--bad-surface)',
+                border: isValid ? '1px solid var(--good-border)' : '1px solid var(--bad-border)'
               }}
             >
               <span className="tabular-nums">{roadLength.toFixed(1)} m</span>

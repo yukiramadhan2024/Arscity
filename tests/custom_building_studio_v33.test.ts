@@ -240,8 +240,7 @@ describe('Arscity v3.3.0 - Studio CAD Architectural Overhaul & Procedural Massin
 
     it('ensures CustomBuildingStudioModal is the identical canonical export as CustomBuildingCreatorModal', async () => {
       const creatorModule = await import('../src/ui/components/CustomBuildingCreatorModal');
-      const studioModule = await import('../src/ui/components/CustomBuildingStudioModal');
-      expect(studioModule.CustomBuildingStudioModal).toBe(creatorModule.CustomBuildingCreatorModal);
+      expect(creatorModule.CustomBuildingStudioModal).toBe(creatorModule.CustomBuildingCreatorModal);
     });
   });
 });

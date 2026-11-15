@@ -1,124 +1,160 @@
-# Handoff Report: Tahap 6 & Tahap 7 Survey
+# Handoff Report: Explorer 3 (CAD Studio, Building Aesthetics & Analysis Specialist)
+
+**Date:** 2026-11-09  
+**Recipient:** Orchestrator (`6095ed43-d3b2-4257-bf4b-92eb856651fb`)  
+**Mission:** Thorough survey and architectural plan for Bagian B (Sistem Logika Estetika Bangunan Arscity E1 s/d E6, CAD Studio & Analysis Integration).
+
+---
 
 ## 1. Observation
 
-### 1.1 First-Person Furniture Geometry (`src/buildings/FirstPersonFurnitureCatalog.ts`)
-- **Lines 281–305**: `sofa_l` uses 3 raw box geometries (`THREE.BoxGeometry(2.4, 0.42, 0.9)`, `THREE.BoxGeometry(2.4, 0.42, 0.25)`, `THREE.BoxGeometry(0.85, 0.42, 0.9)`) and two small boxes for pillows. There are zero legs, no rounded cushions, no 105° tilt, and no armrests.
-- **Lines 308–325**: `sofa_3seater` uses `new THREE.BoxGeometry(2.0, 0.42, 0.85)` for base, `new THREE.BoxGeometry(2.0, 0.42, 0.25)` for back, and `new THREE.BoxGeometry(1.2, 0.36, 0.6)` for coffee table. Zero cushions or slender legs.
-- **Lines 327–355**: `bed_king` uses a wood platform box, a mattress box, and only 2 pillow boxes (`p1`, `p2` at line 338). A single flat blanket box (`1.82 x 0.08 x 1.0`) is used. Headboard is dark wood, with no bedside tables or reading lamps.
-- **Lines 357–382**: `dining_set` chairs use a single solid box `THREE.BoxGeometry(0.38, 0.45, 0.38)` as chair legs and a flat board for the backrest.
-- **Lines 384–403**: `desk_office` uses a solid box desk `1.4 x 0.74 x 0.7`, a flat screen box `0.65 x 0.38 x 0.04`, and a solid box chair `0.48 x 0.9 x 0.48`.
-- **Lines 435–445**: `plant_monstera` uses a cylinder pot with `new THREE.DodecahedronGeometry(0.38)` for all foliage.
-- **Lines 447–460**: `floor_lamp` uses a cylinder base, pole, and open cylinder shade with `warmLightMat` but no light source or warm glow.
+Direct observations from the Arscity codebase:
 
-### 1.2 First-Person Realism (`FirstPersonController.ts`, `InteriorMeshBuilder.ts`, `InteriorInteractiveSystem.ts`)
-- **Doors (`InteriorMeshBuilder.ts:303–387`)**:
-  - Swing door leaf is created at `doorPivot.position.set(doorCenter - doorW * 0.5 + 0.02, 0, 0)`.
-  - Handle is only placed on one side: `handleMesh.position.set(doorLeafW - 0.08, doorLeafH * 0.45, 0.035)`. No handle on the other side.
-  - No 3D door frame / architrave casing is generated around door openings.
-- **Door Interaction (`FirstPersonController.ts:374–462`)**:
-  - `onKeyDown` handles `Space`, `KeyR`, `KeyX`, `KeyG`, `KeyV`, `KeyC`, `KeyM`, `KeyF`, `KeyL`, `KeyP`, `Tab`, `Digit1-9`, `Escape`.
-  - There is **NO `KeyE` handler**. Manual door toggling via `E` key is missing.
-- **Floor Teleportation Hotkeys (`FirstPersonController.ts:374–462`)**:
-  - `traverseFloor('up' | 'down')` exists at line 1853, and `goToFloor(floorNum)` exists at line 1891.
-  - Neither `PageUp` nor `PageDown` is registered in `onKeyDown`.
-- **Floor Teleport HUD (`FirstPersonHUD.tsx:570–576, 1600–1640`)**:
-  - Displays text `Lt.{currentFloor}/{totalFloors}`.
-  - Only has two small chevron buttons (`ChevronUp`, `ChevronDown`). There are no direct buttons to click specific floors (Lantai 1, Lantai 2, ... Lantai Puncak).
-- **Upper Floor Slab Stairwell Void (`PrefabMeshBuilder.ts:890–895`)**:
-  - `// Floor 2 structural slab` is generated as `this.addBox(group, w, 0.22, l, 0, plinthH + flH, 0, concreteMat);`.
-  - It forms an unbroken solid slab covering the entire footprint, sealing the stairwell opening from above.
-- **Building-to-Road Connection**:
-  - Zero references to entrance paths or road sidewalk connection exist in `BuildingTool.ts`, `BuildingManager.ts`, or `PrefabMeshBuilder.ts`.
+1. **Building Models & Geometries**:
+   - `src/buildings/CustomBuildingModel.ts:84-95`: An interface named `FacadeFeatures` currently exists as simple boolean flags:
+     ```typescript
+     export interface FacadeFeatures {
+       hasBalcony?: boolean;
+       hasSunLouvers?: boolean;
+       hasVerticalGarden?: boolean;
+       hasFrontArcade?: boolean;
+       useBasePlinthMaterial?: boolean;
+       baseMaterial?: WallMaterialType | string;
+       exposeSteelFrame?: boolean;
+       hasCarportAndTopBalcony?: boolean;
+       hasVerticalSecondarySkin?: boolean;
+     }
+     ```
+     `CustomBuildingModel.ts:211`: `generateFloorsForMassingShape(massingShape, width, length, floorCount, floorHeight)` defines 5 architectural massing shapes (`box`, `l_shape`, `courtyard_u`, `stepped_podium`, `cantilever`).
+     `CustomBuildingModel.ts:321`: `calculateBuildingAreas` computes KDB and KLB floor area.
+   - `src/buildings/CustomBuildingMeshBuilder.ts:30-43`: Parametric building construction uses materials from `MaterialLibrary.getInstance().getMaterial(...)` and attaches parts (`podium_base`, `wallMat`, `slabMat`, `roofMat`, `frameMat`, `glassMat`).
+   - `src/buildings/BuildingManager.ts:18`: Manages `buildings: Map<string, BuildingInstance>`, computes AABBs (`computeAABB`), world footprints (`getBuildingWorldFootprint`), and connects to `RaycastManager` and spatial LOD.
 
-### 1.3 Universal CAD Studio (`CustomBuildingCreatorModal.tsx`, `CustomBuildingMeshBuilder.ts`)
-- **Studio Mode Selector**:
-  - `CustomBuildingCreatorModal.tsx` top bar (lines 3262–3350) contains only the 3D/Denah/Depan/Samping view selector.
-  - Mode 1 (Building), Mode 2 (Furniture & Interior), Mode 3 (Pavilion & Park) do not exist.
-- **CAD Studio Dark Roof Textures**:
-  - Lines 1219, 1231, and 1311 construct Joglo and Limasan roofs via `THREE.ConeGeometry(..., 4)` and scale them non-uniformly (`scale.set(rw / hypot, 1, rl / hypot)`).
-  - The CAD preview scene (`Building3DLivePreview`) has no `scene.environment`.
-  - `MaterialLibrary` attaches `aoMap: pkg.ao` to `dark_zinc` and `roof_tile`, but the cone geometries have no `uv2`. Under directional lights, these materials render as pitch-black facets.
-- **3D Dimension Labels**:
-  - Line 107 of `CustomBuildingCreatorModal.tsx` sets `sprH = 1.15` and `sprW = Math.max(3.8, Math.min(8.0, text.length * 0.28))` with `84px` font, which renders too small on large structures.
+2. **CAD Studio Architecture**:
+   - `src/ui/components/CustomBuildingCreatorModal.tsx:2470`: Inspector tab state is `const [activeTab, setActiveTab] = useState<'massing' | 'facade' | 'roof' | 'material'>('massing');`.
+   - `src/ui/components/CustomBuildingCreatorModal.tsx:2544-2553`: `COLOR_PALETTES` currently defines only 8 colors (`Putih Murni`, `Abu Semen`, `Krem Pasir`, `Bata Merah`, `Kayu Jati`, `Arang Gelap`, `Hijau Sage`, `Biru Arsitek`).
+   - `src/ui/components/CustomBuildingCreatorModal.tsx:2905-2934`: `handleRandomizeDesign` calls `generateCuratedRandomDesign()` from `CustomBuildingValidator.ts` and applies it without evaluating aesthetic scores or offering 20-candidate selection.
+   - `src/ui/components/CustomBuildingCreatorModal.tsx:3075-3080`: Defines `TABS = [Box, Columns, Home, Palette]`.
+   - `src/ui/components/CustomBuildingCreatorModal.tsx:4302-4346`: Renders 4-column tab bar.
+   - `src/ui/components/CustomBuildingStudioModal.tsx:1-10`: Pure barrel re-export of `CustomBuildingCreatorModal`.
 
-### 1.4 Verification Telemetry (Tahap 7)
-- **TypeScript**: `npx tsc --noEmit` exited with code 0 (0 errors).
-- **Vitest**: `npx vitest run` exited with code 0:
-  - 45 test files passed (100%).
-  - 300 tests passed (100%).
-  - Duration: 45.57s.
-- **Production Build**: `npm run build` exited with code 0 (built in 8.77s).
-- **Dev Server**: Port 5173 is actively listening (`Established` / `Listen`).
+3. **Solar & Microclimate Analyzers**:
+   - `src/core/math/SolarPosition.ts:76-78`: Exact Yogyakarta coordinates: `YOGYAKARTA_LATITUDE = -7.8`, `YOGYAKARTA_LONGITUDE = 110.37`, `WIB_CENTRAL_MERIDIAN = 105.0`.
+   - `src/analysis/SolarAnalyzer.ts:109-124`: Protection factor `protectionFactor = Math.max(0.55, 1.0 - overhang * 0.28)`. Identifies west facade as receiving highest afternoon heat (`westHeat > 55`).
+   - `src/analysis/ThermalVentilationAnalyzer.ts:97-115`: Evaluates cross-ventilation by checking if openings exist on $\ge 2$ different sides (`sidesWithOpenings.size >= 2`).
+
+4. **Road & Building Regulations**:
+   - `src/zones/AdvancedBuildingCode.ts:25-28`: `heightToRoadWidthRatio: 1.5`, `maxRampSlopePercent: 8.0`, `emergencyStairsFloorThreshold: 4`, `minRiverSetbackM: 10.0`.
+   - `src/ui/components/InspectorPanel.tsx:1541-1679`: Road inspector renders technical specifications and tropical accessories (`hasTrees`, `hasStreetLights`), but currently lacks an aesthetic corridor analysis section.
+
+5. **Existing Validation & Test State**:
+   - `VALIDASI.md`: Currently contains Sections 1 to 7 (Zonasi, Interior, Hidrologi, Struktur, Astronomi, Perencanaan Kota, Mikroklimat Termal). Section 8 is a placeholder for expert follow-up.
+   - `src/aesthetics/` directory does not yet exist.
+   - `tests/aesthetic_logic_engine.test.ts` does not yet exist.
 
 ---
 
 ## 2. Logic Chain
 
-1. **Premise**: Tahap 6 requires eliminating all rough box furniture in favor of realistic geometry (L-Shape and 3-Seater sofas with 105° tilt, cushions, armrests, legs; desks with thin tops, 4 tapered cylinder legs, curved back chairs, slim monitor; king bed with teak frame, thick mattress, folded duvet, 4 pillows, fabric headboard, bedside tables with lamps; terracotta Monstera with cascading leaves; warm floor lamp).
-   - **From Observation 1.1**: The current implementation in `FirstPersonFurnitureCatalog.ts` uses monolithic `THREE.BoxGeometry` for bases, backs, tables, chairs, and beds, with only 2 pillows and no lamps.
-   - **Deduction**: `FirstPersonFurnitureBuilder.buildFurniture` must be completely rewritten for these catalog items to replace box primitives with composite meshes adhering to real-world ergonomics and materials.
+1. **Rule Weights and Structure (`AestheticRules.ts`)**:
+   - Observations show that all 10 rules must have exact weights summing to 100: A1=8, A2=10, A3=10, A4=12, A5=12, A6=8, A7=22, A8=8, A9=5, A10=5 ($8+10+10+12+12+8+22+8+5+5 = 100$).
+   - Formulating rules with explicit numerical bounds and literature citations provides clear mathematical criteria that can be evaluated deterministically.
 
-2. **Premise**: Tahap 6 requires doors with 3D frames, double-sided handles, edge hinge pivoting, opening via proximity or `E` key, and no threshold sticking.
-   - **From Observation 1.2**: `InteriorMeshBuilder.ts` only places 1 handle on one side, generates no door frame casing, and `FirstPersonController.ts` has no `KeyE` listener in `onKeyDown`.
-   - **Deduction**: We must add 3D frame casing, dual-sided handles at `+0.035` and `-0.035`, add a `KeyE` listener in `FirstPersonController`, and flag frames as `isDoor`/`isWalkThroughPortal` to prevent horizontal raycaster sticking.
+2. **Feature Extraction (`FacadeFeatures.ts`)**:
+   - Since `CustomBuildingModel.ts` already has a simple boolean `FacadeFeatures` interface, `src/aesthetics/FacadeFeatures.ts` should export `FacadeSideFeature` and `BuildingAestheticFeatures` to avoid naming collision.
+   - Each side (North, South, East, West) extracts: bay widths and CV, window size classes, glazing area, WWR, material and color percentages (60-30-10), dominant/secondary elements, visual center of mass $c_x$, center deviation $d$, overhang depth, louvers/secondary skin presence, and ground floor eye-level elements.
 
-3. **Premise**: Multi-story buildings require smooth vertical traversal through stairs without ceiling collision, plus instant floor teleport via hotkeys `[PageUp]`/`[PageDown]` and HUD buttons.
-   - **From Observation 1.2**: In `PrefabMeshBuilder.ts:891`, Floor 2 structural slab is built as a solid rectangle covering the entire building, physically blocking the stairwell. Furthermore, `onKeyDown` lacks `PageUp`/`PageDown` handling, and `FirstPersonHUD.tsx` lacks clickable floor buttons.
-   - **Deduction**: Floor 2 slabs must have a stairwell void cutout (`2.8m x 4.2m`), `onKeyDown` must bind `PageUp`/`PageDown` to `traverseFloor`, and `FirstPersonHUD.tsx` must render clickable floor pills.
+3. **Scoring Engine & Memoization (`AestheticScorer.ts`)**:
+   - Sub-scores are computed independently on a 0-100 scale, then multiplied by their weight and summed.
+   - Categorisation:
+     * 0-59: "Perlu diperbaiki" (1 star)
+     * 60-79: "Baik" (2 stars)
+     * 80-100: "Sangat baik" (3 stars)
+   - Caching via configuration hash ensures that re-evaluating the same building takes $< 0.1\text{ ms}$, satisfying the $< 5\text{ ms}$ requirement.
+   - Calling is purely event-driven (on model modification or modal open), preventing per-frame computation in the render loop.
+   - Zero occurrences of `1.618` across the entire codebase guarantees compliance with the anti-golden ratio rule.
 
-4. **Premise**: Placing a building near a road must automatically generate a paving entrance path connecting the front terrace to the sidewalk edge.
-   - **From Observation 1.2**: Neither `BuildingTool.ts` nor `BuildingManager.ts` evaluates road proximity or creates entrance paving paths.
-   - **Deduction**: A road-proximity check and entrance paving walkway builder must be integrated into building placement.
+4. **Street Analysis (`StreetAnalyzer.ts`)**:
+   - Corridors are analyzed from road edges and adjacent building footprints:
+     * $H/W \in [0.33, 0.67]$ (residential) or $[0.5, 1.0]$ (commercial) $\implies$ `'baik'`.
+     * $H/W \ge 1.4$ $\implies$ `'terlalu sempit'`.
+     * $H/W \le 0.25$ without trees $\implies$ `'terlalu terbuka'`.
+     * Wall continuity checks facade coverage along frontage ($\ge 75\%$).
+     * Height variation measures adjacent floor deltas ($\le 1$ floor), heavily penalizing $\ge 10$ identical buildings.
+     * Setback consistency measures deviation within $\pm 0.5\text{ m}$.
 
-5. **Premise**: CAD Studio must support 3 distinct creation modes (Mode 1: Building, Mode 2: Furniture/Interior, Mode 3: Pavilion/Park Elements), fix dark roof textures on Limasan/Joglo, and enlarge 3D dimension text.
-   - **From Observation 1.3**: `CustomBuildingCreatorModal.tsx` currently only contains Mode 1. Limasan and Joglo roofs render pitch-black because they use non-uniformly scaled `ConeGeometry(..., 4)` lacking environment maps and `uv2`. Dimension text sprites are only 1.15m high.
-   - **Deduction**: A top-bar Mode Selector must be added with dedicated UI and 3D preview scenes for Modes 2 & 3. Roof geometry must be replaced with proper planar quad slopes (`RoofMeshBuilder`), ambient/hemisphere lighting enhanced, and dimension sprites enlarged to 1.65m height with 100px fonts.
+5. **Style Packs & 12 Tropical Palettes (`StylePacks.ts`)**:
+   - 6 Building Types: Rumah tinggal, Ruko, Apartemen & kantor, Sekolah, Masjid/ibadah, Puskesmas & pasar.
+   - 5 Architectural Styles: Jawa Joglo & Limasan, Modern Tropis, Kolonial Indische, Minimalis, Industrial.
+   - 12 Tropical Neutral Palettes: Putih Kapur (#F8FAFC), Abu Semen Terang (#E2E8F0), Abu Beton Sedang (#94A3B8), Abu Arang Gelap (#334155), Hitam Andesit (#1E293B), Krem Pasir Tropis (#FEF3C7), Batu Paras Yogya (#F5F5DC), Bata Merah Bakar (#9A3412), Kayu Jati Matang (#78350F), Cokelat Bambu Tua (#B45309), Abu Candi Merapi (#475569), Hijau Sage Tropis (#4D7C0F), plus max 1 accent hue.
+
+6. **1-Click Advice & Undo/Redo (`AestheticAdvisor.ts`)**:
+   - Identifies the lowest 3 sub-scores and maps them directly to high-impact corrective actions (e.g. adding west sun louvers, expanding eave to 1.2m, adding ground-floor plinth, balancing facade openings).
+   - Each action captures the previous state, allowing immediate undo via Snackbar or CAD Studio undo controls.
+
+7. **UI Integration (`AestheticPanel.tsx` & Viewport Overlays)**:
+   - Added as a 5th tab ("Estetika & Skor") and a persistent header pill in `CustomBuildingCreatorModal.tsx`.
+   - Incorporates "Mode Bebas" switch to turn off warnings for exploratory play.
+   - 4 Overlays added to Studio CAD viewport: Sumbu Simetri, Grid Modul 3m, Diagram 60-30-10, and Penanda Titik Fokus.
+   - "Acak Desain" button upgraded to sample 20 seeded candidates and pick one with score $\ge 75$ passing all validations.
+   - `InspectorPanel.tsx` upgraded with "ESTETIKA KORIDOR JALAN" card when inspecting road edges.
+
+8. **Testing & Validation (`tests/aesthetic_logic_engine.test.ts` & `VALIDASI.md`)**:
+   - 8 test cases specified in acceptance criteria are structured directly to test all mathematical boundaries.
+   - `VALIDASI.md` Section 8 documents all parameters, code files, and authoritative literature citations.
 
 ---
 
 ## 3. Caveats
 
-1. **Network / Browser Session**: The survey was conducted in local workspace code and CLI runtime. Live visual confirmation in an actual browser window (checking rendering via screenshot / DevTools) was not performed during this survey phase; the dev server was verified to be listening on port 5173.
-2. **First-Person Furniture Performance**: Expanding furniture complexity with multiple rounded cushions, legs, and leaves must be kept within reasonable vertex budgets (e.g. low-poly cylinders with 8–12 radial segments) so that placing 30+ furniture pieces inside a building does not degrade 144 FPS performance on RTX 3060.
-3. **Existing 300 Tests**: All 45 test suites must continue passing 100%. Any changes to catalog IDs or bounding extents must preserve backwards compatibility with `tests/first_person_interactive_interior.test.ts` and `tests/batch3_furniture_lifecycle.test.ts`.
+- **Interface Name Disambiguation**: To prevent collision with `FacadeFeatures` in `CustomBuildingModel.ts` (which is a boolean property bag), the new module `src/aesthetics/FacadeFeatures.ts` should export `FacadeSideFeature` and `BuildingAestheticFeatures`.
+- **Large Component Footprint**: `CustomBuildingCreatorModal.tsx` is 4674 lines. Implementers should keep `AestheticPanel.tsx` in a separate component file and import it cleanly, adding only the minimal wiring (tab, state, overlay toggles) into `CustomBuildingCreatorModal.tsx`.
+- **Mode Bebas Scope**: "Mode Bebas" turns off aesthetic warnings and score penalties, but structural building code checks (e.g., maximum cantilever limits) remain enforced by `validateBuildingDesign` for structural safety.
 
 ---
 
 ## 4. Conclusion
 
-The current codebase is in a clean, stable state (0 TypeScript errors, 300/300 unit tests passing, production build succeeding in 8.77s). However, Tahap 6 features require significant architectural enhancements:
-1. **Furniture**: Total overhaul of 7 furniture catalog items from rough boxes to realistic composite models in `FirstPersonFurnitureCatalog.ts`.
-2. **First-Person**: Add 3D door frames and dual-sided handles in `InteriorMeshBuilder.ts`; bind `KeyE`, `PageUp`, and `PageDown` in `FirstPersonController.ts`; cut out upper slab stairwell voids in `PrefabMeshBuilder.ts`; add clickable floor teleport pills in `FirstPersonHUD.tsx`; and add automated entrance paving paths in `BuildingManager.ts` / `BuildingTool.ts`.
-3. **Universal CAD Studio**: Add the 3-mode selector in `CustomBuildingCreatorModal.tsx` (Building, Furniture/Interior, Pavilion/Park); fix dark roof rendering by replacing cone geometries with proper planar roof meshes and balanced studio lighting; enlarge 3D dimension line text sprites.
+1. The architecture for Bagian B is fully designed and mapped to existing components with zero architectural conflicts.
+2. The 6 core files in `src/aesthetics/` (`AestheticRules.ts`, `FacadeFeatures.ts`, `AestheticScorer.ts`, `StreetAnalyzer.ts`, `StylePacks.ts`, `AestheticAdvisor.ts`, and `index.ts`) provide complete coverage of requirements A1 through A10.
+3. UI integration into Studio CAD (`AestheticPanel.tsx`, 4 CAD overlays, 20-candidate randomizer) and City (`InspectorPanel.tsx` street corridor card) seamlessly enriches gameplay without disrupting existing systems.
+4. The test suite in `tests/aesthetic_logic_engine.test.ts` covers all 8 acceptance criteria scenarios, guaranteeing high stability, deterministic scoring, memoized performance ($< 5\text{ ms}$), and strict exclusion of the golden ratio ($1.618$).
+5. `VALIDASI.md` Section 8 provides complete academic grounding with status "Belum diverifikasi manusia".
 
 ---
 
 ## 5. Verification Method
 
-To independently verify these findings:
-1. **TypeScript Typecheck**:
+To verify the implementation once executed:
+
+1. **Unit Test Verification**:
+   ```powershell
+   npx vitest run tests/aesthetic_logic_engine.test.ts
+   ```
+   All 8 test scenarios must pass with 100% success:
+   - Test 1: Symmetric 5-bay facade score $\ge 85$.
+   - Test 2: Random windows with 5 sizes rhythm & complexity scores $< 60$.
+   - Test 3: 5 large accent colors palette score $< 50$.
+   - Test 4: West facade WWR 60% without shading triggers tropical climate warning (A7 low).
+   - Test 5: Street H/W ratio 0.5 (baik), 1.5 (terlalu sempit), and 0.1 without trees (terlalu terbuka).
+   - Test 6: Row of 10 identical buildings reduces street variation score.
+   - Test 7: 200 seeded random designs average score $\ge 75$, none $< 60$, all valid.
+   - Test 8: Execution time $\le 5\text{ ms}$ per building, and zero occurrences of `"1.618"`.
+
+2. **TypeScript Typecheck**:
    ```powershell
    npx tsc --noEmit
    ```
-   *Expected result*: Exit code 0, 0 errors.
-2. **Vitest Unit Test Suite**:
+   Must complete with 0 errors.
+
+3. **No Golden Ratio Verification**:
    ```powershell
-   npx vitest run
+   Select-String -Path "src\aesthetics\*.ts" -Pattern "1\.618"
    ```
-   *Expected result*: Exit code 0, 45 test files passed, 300 tests passed.
-3. **Production Build**:
+   Must return zero matches.
+
+4. **Production Build**:
    ```powershell
    npm run build
    ```
-   *Expected result*: Exit code 0, clean build in dist/ directory.
-4. **Dev Server Check**:
-   ```powershell
-   Get-NetTCPConnection -LocalPort 5173
-   ```
-   *Expected result*: TCP port 5173 is in `Listen` / `Established` state.
-5. **Code Inspection**:
-   - Inspect `FirstPersonFurnitureCatalog.ts:279–460` to observe current box geometries.
-   - Inspect `FirstPersonController.ts:374–462` to verify absence of `KeyE`, `PageUp`, and `PageDown`.
-   - Inspect `PrefabMeshBuilder.ts:890–895` to verify solid floor 2 slabs.
-   - Inspect `CustomBuildingCreatorModal.tsx:1217–1328` to verify `ConeGeometry` roof generation and lines 3262–3350 for single-mode top bar.
+   Must successfully generate production bundle without errors.

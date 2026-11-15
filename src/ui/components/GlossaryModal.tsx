@@ -77,7 +77,7 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
                 style={{
                   width: '96px',
                   height: '52px',
-                  background: 'rgba(0, 122, 255, 0.15)',
+                  background: 'var(--info-subtle)',
                   border: '1.5px solid var(--accent)',
                   borderRadius: '6px',
                   display: 'flex',
@@ -85,12 +85,12 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
                   justifyContent: 'center'
                 }}
               >
-                <span style={{ fontSize: '11px', color: 'var(--accent)', fontWeight: 600 }}>
+                <span style={{ fontSize: '11px', color: 'var(--label)', fontWeight: 700 }}>
                   Tapak (≤ 60%)
                 </span>
               </div>
             </div>
-            <span style={{ fontSize: '10px', color: 'var(--good)', marginTop: '6px', fontWeight: 500 }}>
+            <span style={{ fontSize: '10px', color: 'var(--good-ink)', marginTop: '6px', fontWeight: 600 }}>
               Area Terbuka Hijau Resapan (≥ 40%)
             </span>
           </div>
@@ -140,8 +140,8 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
               <rect x="30" y="15" width="140" height="55" fill="none" stroke="#64748b" strokeWidth="1.5" rx="6" />
               <rect x="30" y="30" width="4" height="26" fill="#38bdf8" />
               <rect x="166" y="30" width="4" height="26" fill="#38bdf8" />
-              <path d="M 10 42 Q 50 30 100 42 T 190 42" fill="none" stroke="#007AFF" strokeWidth="2.5" />
-              <polygon points="186,38 194,42 186,46" fill="#007AFF" />
+              <path d="M 10 42 Q 50 30 100 42 T 190 42" fill="none" stroke="var(--accent)" strokeWidth="2.5" />
+              <polygon points="186,38 194,42 186,46" fill="var(--accent)" />
               <text x="56" y="80" fill="var(--label-secondary)" fontSize="10" fontWeight="500">
                 Sirkulasi Silang Alami
               </text>
@@ -198,21 +198,23 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
               style={{
                 width: '38px',
                 height: '38px',
-                borderRadius: '50%',
-                background: 'rgba(10, 132, 255, 0.12)',
+                borderRadius: '12px',
+                background: '#FD6E8E',
+                border: '1.5px solid #072D59',
+                boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0
               }}
             >
-              <BookOpen size={20} color="#007AFF" strokeWidth={2.2} />
+              <BookOpen size={20} color="#072D59" strokeWidth={2.2} />
             </div>
             <div>
-              <div id="glossary-modal-title" style={{ fontSize: '18px', fontWeight: 700, color: '#0F172A', letterSpacing: '-0.01em' }}>
+              <div id="glossary-modal-title" style={{ fontSize: '18px', fontWeight: 700, color: 'var(--label)', letterSpacing: '-0.01em' }}>
                 Glosarium Arsitektur & Tata Kota
               </div>
-              <div style={{ fontSize: '13px', color: '#475569', marginTop: '2px' }}>
+              <div style={{ fontSize: '13px', color: 'var(--label-secondary)', marginTop: '2px' }}>
                 Standar dan regulasi tata ruang tropis Indonesia
               </div>
             </div>
@@ -225,13 +227,13 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
               width: '32px',
               height: '32px',
               borderRadius: '50%',
-              background: '#FFFFFF',
-              border: '1px solid #CBD5E1',
+              background: 'var(--surface-raised)',
+              border: '1px solid var(--border)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
-              color: '#334155',
+              color: 'var(--label)',
               transition: 'all 0.15s ease'
             }}
           >
@@ -240,9 +242,9 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
         </div>
 
         {/* Search & Categories Bar */}
-        <div style={{ padding: '12px 18px', borderBottom: '1px solid #CBD5E1', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+        <div style={{ padding: '12px 18px', borderBottom: '1px solid var(--separator)', display: 'flex', flexDirection: 'column', gap: '8px' }}>
           <div style={{ position: 'relative', width: '100%' }}>
-            <Search size={14} strokeWidth={1.75} style={{ position: 'absolute', left: '10px', top: '9px', color: '#64748B' }} />
+            <Search size={14} strokeWidth={1.75} style={{ position: 'absolute', left: '10px', top: '9px', color: 'var(--label-secondary)' }} />
             <input
               type="text"
               placeholder="Cari istilah (KDB, KLB, GSB, Teritisan)..."
@@ -250,11 +252,11 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
               onChange={(e) => setSearchTerm(e.target.value)}
               style={{
                 width: '100%',
-                background: '#FFFFFF',
-                border: '1px solid #CBD5E1',
+                background: 'var(--surface-raised)',
+                border: '1px solid var(--border)',
                 borderRadius: '8px',
                 padding: '7px 10px 7px 32px',
-                color: '#0F172A',
+                color: 'var(--label)',
                 fontSize: '12px',
                 outline: 'none'
               }}
@@ -278,7 +280,7 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
         {/* Master - Detail Panes */}
         <div style={{ display: 'flex', flex: 1, overflow: 'hidden' }}>
           {/* Master List */}
-          <div style={{ width: '270px', borderRight: '1px solid #CBD5E1', overflowY: 'auto', padding: '10px' }}>
+          <div style={{ width: '270px', borderRight: '1px solid var(--separator)', overflowY: 'auto', padding: '10px' }}>
             <div className="inset-group" style={{ marginBottom: 0 }}>
               {filteredEntries.map((entry) => {
                 const isSelected = activeEntry.id === entry.id;
@@ -288,15 +290,15 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
                     onClick={() => setActiveEntry(entry)}
                     className="inset-row inset-row-clickable"
                     style={{
-                      background: isSelected ? 'rgba(0, 122, 255, 0.12)' : '#FFFFFF',
+                      background: isSelected ? 'var(--accent)' : 'transparent',
                       padding: '8px 12px'
                     }}
                   >
                     <div>
-                      <div style={{ fontSize: '12px', fontWeight: isSelected ? 700 : 500, color: isSelected ? '#007AFF' : '#0F172A' }}>
+                      <div style={{ fontSize: '12px', fontWeight: isSelected ? 700 : 500, color: isSelected ? '#072D59' : 'var(--label)' }}>
                         {entry.term}
                       </div>
-                      <div style={{ fontSize: '10px', color: '#64748B' }}>
+                      <div style={{ fontSize: '10px', color: isSelected ? 'rgba(7, 45, 89, 0.82)' : 'var(--label-secondary)' }}>
                         {entry.category}
                       </div>
                     </div>
@@ -310,17 +312,17 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
           <div style={{ flex: 1, padding: '16px 20px', overflowY: 'auto', background: 'transparent' }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontSize: '17px', fontWeight: 600, color: '#0F172A' }}>
+                <span style={{ fontSize: '17px', fontWeight: 600, color: 'var(--label)' }}>
                   {activeEntry.term}
                 </span>
                 {activeEntry.abbreviation && (
                   <span
                     style={{
                       padding: '2px 8px',
-                      background: 'rgba(0, 122, 255, 0.12)',
+                      background: 'var(--accent-subtle)',
                       borderRadius: '6px',
                       fontSize: '11px',
-                      color: '#007AFF',
+                      color: 'var(--label)',
                       fontWeight: 600
                     }}
                   >
@@ -328,7 +330,7 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
                   </span>
                 )}
               </div>
-              <span style={{ fontSize: '11px', color: '#64748B' }}>{activeEntry.category}</span>
+              <span style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>{activeEntry.category}</span>
             </div>
 
             {/* Illustration */}
@@ -341,19 +343,19 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
               <div
                 style={{
                   padding: '8px 12px',
-                  background: '#FFFFFF',
-                  border: '1px solid #CBD5E1',
+                  background: 'var(--surface-raised)',
+                  border: '1px solid var(--border)',
                   borderRadius: '8px',
                   marginBottom: '12px',
                   fontSize: '12px',
-                  color: '#0F172A',
-                  fontFamily: 'monospace',
+                  color: 'var(--label)',
+                  fontFamily: 'var(--font-mono)',
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px'
                 }}
               >
-                <Ruler size={13} strokeWidth={1.75} style={{ color: '#007AFF' }} />
+                <Ruler size={13} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />
                 <span>{activeEntry.formula}</span>
               </div>
             )}
@@ -361,17 +363,17 @@ export const GlossaryModal: React.FC<GlossaryModalProps> = ({ isOpen, onClose, i
             {/* Definition */}
             <div style={{ marginBottom: '14px' }}>
               <div className="inset-header" style={{ padding: '0 0 4px 0' }}>DEFINISI</div>
-              <p style={{ fontSize: '13px', lineHeight: 1.5, color: '#0F172A' }}>
+              <p style={{ fontSize: '13px', lineHeight: 1.5, color: 'var(--label)' }}>
                 {activeEntry.definition}
               </p>
             </div>
 
             {/* Tropical Context */}
             <div>
-              <div className="inset-header" style={{ padding: '0 0 4px 0', color: '#007AFF' }}>
+              <div className="inset-header" style={{ padding: '0 0 4px 0', color: 'var(--info-ink)' }}>
                 PENERAPAN DI IKLIM TROPIS
               </div>
-              <p style={{ fontSize: '12px', lineHeight: 1.5, color: '#475569' }}>
+              <p style={{ fontSize: '12px', lineHeight: 1.5, color: 'var(--label-secondary)' }}>
                 {activeEntry.tropicalContext}
               </p>
             </div>

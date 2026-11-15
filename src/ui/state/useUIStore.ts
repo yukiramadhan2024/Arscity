@@ -16,14 +16,10 @@ export type CameraMode = 'orbit' | 'first_person' | 'cinematic_drone' | 'drone' 
 export type ModalId =
   | 'glossary'
   | 'styles'
-  | 'missions'
-  | 'tutorial'
   | 'saveLoad'
   | 'settings'
   | 'customBuildingStudio'
-  | 'loadTest'
   | 'realWorldExport'
-  | 'quiz'
   | 'help';
 
 interface UIState {
@@ -61,6 +57,12 @@ interface UIState {
   setCameraMode: (mode: CameraMode) => void;
   active2DFloorIndex: number;
   set2DFloorIndex: (index: number) => void;
+  sectionCutMode: 'none' | 'floor_plan' | 'section_vertical' | 'vertical_x' | 'vertical_z';
+  verticalCutOffset: number;
+  setSectionCut: (
+    mode: 'none' | 'floor_plan' | 'section_vertical' | 'vertical_x' | 'vertical_z',
+    offset?: number
+  ) => void;
   isDroneTour: boolean;
   toggleDroneTour: () => void;
 
@@ -136,9 +138,6 @@ interface UIState {
   highContrast: boolean;
   setHighContrast: (val: boolean) => void;
 
-  showOnboarding: boolean;
-  setShowOnboarding: (val: boolean) => void;
-
   inspectorVisible: boolean;
   setInspectorVisible: (val: boolean) => void;
 
@@ -157,12 +156,6 @@ interface UIState {
   setShowGlossary: (val: boolean) => void;
   showStyles: boolean;
   setShowStyles: (val: boolean) => void;
-  /** @deprecated Deprecated in v4.0: missions feature removed; retained for unit test backward compatibility */
-  showMissions: boolean;
-  /** @deprecated Deprecated in v4.0: missions feature removed; retained for unit test backward compatibility */
-  setShowMissions: (val: boolean) => void;
-  showTutorial: boolean;
-  setShowTutorial: (val: boolean) => void;
 
   // Polish modals & modes
   showSaveLoad: boolean;
@@ -190,10 +183,6 @@ interface UIState {
   activeTerrainMode: 'raise' | 'lower' | 'flatten' | 'river';
   setActiveTerrainMode: (mode: 'raise' | 'lower' | 'flatten' | 'river') => void;
 
-  // Milestone T3 Load Test Modal
-  showLoadTest: boolean;
-  setShowLoadTest: (val: boolean) => void;
-
   // Milestone T6: Real-World CAD/3D Exporter & Underlay modal
   showRealWorldExport: boolean;
   setShowRealWorldExport: (val: boolean) => void;
@@ -202,11 +191,13 @@ interface UIState {
   isWalkMode: boolean;
   toggleWalkMode: () => void;
 
-  // Milestone T7: Architectural Pre/Post Quiz
-  /** @deprecated Deprecated in v4.0: quiz feature removed; retained for unit test backward compatibility */
-  showQuiz: boolean;
-  /** @deprecated Deprecated in v4.0: quiz feature removed; retained for unit test backward compatibility */
-  setShowQuiz: (val: boolean) => void;
+  // First-Person Hands-Free & X-Ray Phasing modes
+  fpHandsFreeMode: boolean;
+  setFpHandsFreeMode: (val: boolean) => void;
+  toggleFpHandsFreeMode: () => void;
+  fpGhostWalkXRay: boolean;
+  setFpGhostWalkXRay: (val: boolean) => void;
+  toggleFpGhostWalkXRay: () => void;
 
   // Authentication & Screen Navigation
   isLoggedIn: boolean;
@@ -242,7 +233,6 @@ interface UIState {
 }
 
 const STORAGE_KEY_SETTINGS = 'arscity_ios27_settings';
-const STORAGE_KEY_ONBOARDING = 'arscity_ios27_onboarded';
 const STORAGE_KEY_AUTH = 'arscity_auth_session';
 
 const loadSavedAuth = () => {
@@ -282,7 +272,6 @@ const initialCameraBobbing: boolean = savedSettings.cameraBobbing !== false;
 const initialHighContrast: boolean = !!savedSettings.highContrast;
 const initialMousepadSensitivity: number = typeof savedSettings.mousepadSensitivity === 'number' ? savedSettings.mousepadSensitivity : 1.0;
 const initialGraphicsQuality: GraphicsQuality = savedSettings.graphicsQuality || 'ultra';
-const hasOnboarded = typeof window !== 'undefined' ? localStorage.getItem(STORAGE_KEY_ONBOARDING) === 'true' : true;
 
 const applyThemeTokensToDOM = (
   theme: 'light' | 'dark',
@@ -486,6 +475,25 @@ export const useUIStore = create<UIState>((set, get) => {
 
     cameraMode: 'orbit',
     active2DFloorIndex: 0,
+    sectionCutMode: 'none',
+    verticalCutOffset: 0,
+    setSectionCut: (mode, offset) => {
+      const nextOffset = offset !== undefined && Number.isFinite(offset) ? offset : get().verticalCutOffset;
+      const engine = get().engine;
+      if (engine && engine.sectionCutManager) {
+        const selectedBld = engine.buildingManager?.getSelectedBuilding?.();
+        const center = selectedBld
+          ? selectedBld.position.clone()
+          : engine.cameraController.target.clone();
+        engine.sectionCutManager.updateCenter(center);
+        engine.sectionCutManager.setCutOffset(nextOffset);
+        engine.sectionCutManager.setCutMode(mode);
+        if (mode === 'vertical_x' || mode === 'vertical_z' || mode === 'section_vertical') {
+          engine.sectionCutManager.visualizerGroup.visible = true;
+        }
+      }
+      set({ sectionCutMode: mode, verticalCutOffset: nextOffset });
+    },
     set2DFloorIndex: (index: number) => {
       const safeIndex = Number.isFinite(index) ? Math.max(0, Math.floor(index)) : 0;
       if (get().active2DFloorIndex === safeIndex) return;
@@ -497,6 +505,7 @@ export const useUIStore = create<UIState>((set, get) => {
     },
     setCameraMode: (mode) => {
       const engine = get().engine;
+      const enteringFirstPerson = mode === 'first_person' || mode === 'fps';
       if (engine) {
         if (mode === '2d') {
           if (!engine.is2DPlanMode) {
@@ -510,8 +519,11 @@ export const useUIStore = create<UIState>((set, get) => {
       set({
         cameraMode: mode,
         isTopDown: mode === '2d',
-        isWalkMode: mode === 'first_person' || mode === 'fps',
-        isDroneTour: mode === 'cinematic_drone' || mode === 'drone'
+        isWalkMode: enteringFirstPerson,
+        isDroneTour: mode === 'cinematic_drone' || mode === 'drone',
+        ...(enteringFirstPerson
+          ? { fpHandsFreeMode: true, fpGhostWalkXRay: false }
+          : { fpGhostWalkXRay: false })
       });
     },
 
@@ -520,6 +532,34 @@ export const useUIStore = create<UIState>((set, get) => {
       const current = get().cameraMode;
       const nextMode = current === 'first_person' ? 'orbit' : 'first_person';
       get().setCameraMode(nextMode);
+    },
+
+    fpHandsFreeMode: true,
+    setFpHandsFreeMode: (val) => {
+      const next = Boolean(val);
+      set({ fpHandsFreeMode: next });
+      const engine = get().engine;
+      const fp = engine?.firstPersonController;
+      if (fp && fp.fpHandsFreeMode !== next && typeof fp.setHandsFreeMode === 'function') {
+        fp.setHandsFreeMode(next);
+      }
+    },
+    toggleFpHandsFreeMode: () => {
+      get().setFpHandsFreeMode(!get().fpHandsFreeMode);
+    },
+
+    fpGhostWalkXRay: false,
+    setFpGhostWalkXRay: (val) => {
+      const next = Boolean(val);
+      set({ fpGhostWalkXRay: next });
+      const engine = get().engine;
+      const fp = engine?.firstPersonController;
+      if (fp && fp.fpGhostWalkXRay !== next && typeof fp.toggleGhostWalkXRay === 'function') {
+        fp.toggleGhostWalkXRay(next);
+      }
+    },
+    toggleFpGhostWalkXRay: () => {
+      get().setFpGhostWalkXRay(!get().fpGhostWalkXRay);
     },
 
     isDroneTour: false,
@@ -737,18 +777,6 @@ export const useUIStore = create<UIState>((set, get) => {
       saveSettings();
     },
 
-    showOnboarding: !hasOnboarded,
-    setShowOnboarding: (showOnboarding) => {
-      set({ showOnboarding });
-      if (!showOnboarding) {
-        try {
-          localStorage.setItem(STORAGE_KEY_ONBOARDING, 'true');
-        } catch (e) {
-          // Ignore
-        }
-      }
-    },
-
     inspectorVisible: true,
     setInspectorVisible: (inspectorVisible) => set({ inspectorVisible }),
 
@@ -762,15 +790,11 @@ export const useUIStore = create<UIState>((set, get) => {
         activeModal: id,
         showGlossary: id === 'glossary',
         showStyles: id === 'styles',
-        showMissions: id === 'missions',
-        showTutorial: id === 'tutorial',
         showSaveLoad: id === 'saveLoad',
         showSettings: id === 'settings',
         showCustomBuildingStudio: id === 'customBuildingStudio',
         isCustomBuildingModalOpen: id === 'customBuildingStudio',
-        showLoadTest: id === 'loadTest',
         showRealWorldExport: id === 'realWorldExport',
-        showQuiz: id === 'quiz',
         showHelp: id === 'help',
       });
     },
@@ -779,15 +803,11 @@ export const useUIStore = create<UIState>((set, get) => {
         activeModal: null,
         showGlossary: false,
         showStyles: false,
-        showMissions: false,
-        showTutorial: false,
         showSaveLoad: false,
         showSettings: false,
         showCustomBuildingStudio: false,
         isCustomBuildingModalOpen: false,
-        showLoadTest: false,
         showRealWorldExport: false,
-        showQuiz: false,
         showHelp: false,
       });
     },
@@ -811,20 +831,6 @@ export const useUIStore = create<UIState>((set, get) => {
       if (val) get().openModal('styles');
       else if (get().activeModal === 'styles') get().closeModal();
       else set({ showStyles: false });
-    },
-
-    showMissions: false,
-    setShowMissions: (val) => {
-      if (val) get().openModal('missions');
-      else if (get().activeModal === 'missions') get().closeModal();
-      else set({ showMissions: false });
-    },
-
-    showTutorial: false,
-    setShowTutorial: (val) => {
-      if (val) get().openModal('tutorial');
-      else if (get().activeModal === 'tutorial') get().closeModal();
-      else set({ showTutorial: false });
     },
 
     showSaveLoad: false,
@@ -863,25 +869,11 @@ export const useUIStore = create<UIState>((set, get) => {
       }
     },
 
-    showLoadTest: false,
-    setShowLoadTest: (val) => {
-      if (val) get().openModal('loadTest');
-      else if (get().activeModal === 'loadTest') get().closeModal();
-      else set({ showLoadTest: false });
-    },
-
     showRealWorldExport: false,
     setShowRealWorldExport: (val) => {
       if (val) get().openModal('realWorldExport');
       else if (get().activeModal === 'realWorldExport') get().closeModal();
       else set({ showRealWorldExport: false });
-    },
-
-    showQuiz: false,
-    setShowQuiz: (val) => {
-      if (val) get().openModal('quiz');
-      else if (get().activeModal === 'quiz') get().closeModal();
-      else set({ showQuiz: false });
     },
 
     graphicsQuality: initialGraphicsQuality,

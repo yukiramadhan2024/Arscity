@@ -102,7 +102,7 @@ describe('Snackbar Feedback System (Apple HIG & Taptic Feedback)', () => {
       expect(items[0].count).toBe(1);
     });
 
-    it('creates distinct items if groupKey differs', () => {
+    it('creates fresh item and supersedes previous when groupKey differs', () => {
       showSnackbar({
         groupKey: 'place_bld_villa',
         variant: 'success',
@@ -116,40 +116,32 @@ describe('Snackbar Feedback System (Apple HIG & Taptic Feedback)', () => {
       });
 
       const items = useSnackbarStore.getState().items;
-      expect(items.length).toBe(2);
-      expect(items[0].groupKey).toBe('place_bld_villa');
-      expect(items[1].groupKey).toBe('place_tree_palem');
+      expect(items.length).toBe(1);
+      expect(items[0].groupKey).toBe('place_tree_palem');
+      expect(items[0].title).toBe('Pohon Palem Raja Ditempatkan');
     });
   });
 
-  describe('Queue Constraints (Maksimal 2 Kapsul)', () => {
-    it('caps active capsules at 2 and shifts out the oldest when 3rd enters', () => {
+  describe('Queue Constraints (Maksimal 1 Kapsul - Menimpa Pesan Sebelumnya)', () => {
+    it('caps active capsules at 1 and supersedes previous snackbar when new enters', () => {
       showSnackbar({
         groupKey: 'action_1',
         variant: 'info',
         title: 'Aksi Pertama'
       });
+      expect(useSnackbarStore.getState().items.length).toBe(1);
+      expect(useSnackbarStore.getState().items[0].title).toBe('Aksi Pertama');
+
+      // Masuk aksi ke-2: harus menimpa aksi pertama
       showSnackbar({
         groupKey: 'action_2',
         variant: 'info',
         title: 'Aksi Kedua'
       });
 
-      expect(useSnackbarStore.getState().items.length).toBe(2);
-      expect(useSnackbarStore.getState().items[0].title).toBe('Aksi Pertama');
-      expect(useSnackbarStore.getState().items[1].title).toBe('Aksi Kedua');
-
-      // Masuk aksi ke-3: harus geser keluar aksi pertama
-      showSnackbar({
-        groupKey: 'action_3',
-        variant: 'warning',
-        title: 'Aksi Ketiga'
-      });
-
       const items = useSnackbarStore.getState().items;
-      expect(items.length).toBe(2);
+      expect(items.length).toBe(1);
       expect(items[0].title).toBe('Aksi Kedua');
-      expect(items[1].title).toBe('Aksi Ketiga');
     });
   });
 

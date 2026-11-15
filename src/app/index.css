@@ -23,9 +23,14 @@
   box-shadow: 0 14px 36px rgba(7, 45, 89, 0.28);
   color: var(--label-on-navy);
   --label: var(--label-on-navy);
+  --label-secondary: #B8E3F8;
+  --label-tertiary: #8CCCF0;
+  --label-muted: rgba(219, 242, 252, 0.78);
+  --surface-raised: #0B3B73;
   --border: var(--border-on-navy);
   --fill-control: rgba(219, 242, 252, 0.12);
   --fill-control-hover: rgba(219, 242, 252, 0.20);
+  --btn-3d-shadow-color: #8CD3F5;
 }
 
 :root {
@@ -117,7 +122,8 @@
   --label-secondary: #133F6E;
   --label-tertiary: #1A4B84;
   --icon: #0A2E5B;
-  --on-accent: #FFFFFF;
+  --on-accent: #072D59;
+  --btn-3d-shadow-color: #072D59;
 
   /* ---------- FILLS & SOFT ELEVATIONS ---------- */
   --separator: rgba(7, 26, 56, 0.14);
@@ -132,16 +138,25 @@
   --accent: #FD6E8E;
   --accent-rgb: 253, 110, 142;
   --accent-hover: #F45579;
-  --accent-subtle: rgba(253, 110, 142, 0.16);
+  --accent-subtle: rgba(253, 110, 142, 0.18);
   --shadow-accent: 0 4px 12px rgba(7, 45, 89, 0.08);
   --info: #0A2E5B;
   --info-rgb: 10, 46, 91;
+  --info-ink: #0369A1;
+  --info-subtle: rgba(14, 165, 233, 0.14);
   --good: #10B981;
   --good-rgb: 16, 185, 129;
+  --good-ink: #047857;
+  --good-subtle: rgba(16, 185, 129, 0.14);
+  --good-border: rgba(5, 150, 105, 0.38);
   --warn: #F59E0B;
   --warn-rgb: 245, 158, 11;
+  --warn-ink: #B45309;
   --bad: #EF4444;
   --bad-rgb: 239, 68, 68;
+  --bad-ink: #B91C1C;
+  --bad-surface: rgba(239, 68, 68, 0.12);
+  --bad-border: rgba(220, 38, 38, 0.35);
 
   /* ---------- SPATIAL GLASS MATERIAL (Seal Blue Frosted Glass) ---------- */
   --glass-base: 219, 242, 252;
@@ -176,7 +191,7 @@
 
   --lab-pill-bg: rgba(7, 45, 89, 0.08);
   --lab-pill-active-bg: #FD6E8E;
-  --lab-pill-active-text: #FFFFFF;
+  --lab-pill-active-text: #072D59;
   --lab-pill-active-shadow: 0 4px 12px rgba(7, 45, 89, 0.08);
 
   /* ---------- RADIUS (Concentric Hierarchy) ---------- */
@@ -265,7 +280,8 @@
   --label-secondary: #0F3D75;
   --label-tertiary: #1A4B84;
   --icon: #072D59;
-  --on-accent: #FFFFFF;
+  --on-accent: #072D59;
+  --btn-3d-shadow-color: #072D59;
 
   --separator: rgba(7, 45, 89, 0.14);
   --hairline: rgba(7, 45, 89, 0.16);
@@ -278,16 +294,25 @@
   --accent: #FD6E8E;
   --accent-rgb: 253, 110, 142;
   --accent-hover: #F45579;
-  --accent-subtle: rgba(253, 110, 142, 0.16);
+  --accent-subtle: rgba(253, 110, 142, 0.18);
   --shadow-accent: 0 4px 12px rgba(7, 45, 89, 0.08);
   --info: #072D59;
   --info-rgb: 7, 45, 89;
+  --info-ink: #0369A1;
+  --info-subtle: rgba(14, 165, 233, 0.14);
   --good: #10B981;
   --good-rgb: 16, 185, 129;
+  --good-ink: #047857;
+  --good-subtle: rgba(16, 185, 129, 0.14);
+  --good-border: rgba(5, 150, 105, 0.38);
   --warn: #F59E0B;
   --warn-rgb: 245, 158, 11;
+  --warn-ink: #B45309;
   --bad: #EF4444;
   --bad-rgb: 239, 68, 68;
+  --bad-ink: #B91C1C;
+  --bad-surface: rgba(239, 68, 68, 0.12);
+  --bad-border: rgba(220, 38, 38, 0.35);
 
   --glass-base: 219, 242, 252;
   --glass-blur: 24px;
@@ -319,7 +344,7 @@
 
   --lab-pill-bg: rgba(7, 45, 89, 0.08);
   --lab-pill-active-bg: #FD6E8E;
-  --lab-pill-active-text: #FFFFFF;
+  --lab-pill-active-text: #072D59;
   --lab-pill-active-shadow: 0 4px 12px rgba(7, 45, 89, 0.08);
 
   color-scheme: light;
@@ -352,7 +377,8 @@
   --label-secondary: #B8E3F8;
   --label-tertiary: #8CCCF0;
   --icon: #DBF2FC;
-  --on-accent: #FFFFFF;
+  --on-accent: #072D59;
+  --btn-3d-shadow-color: #8CD3F5;
 
   --separator: rgba(219, 242, 252, 0.22);
   --hairline: rgba(219, 242, 252, 0.22);
@@ -365,16 +391,25 @@
   --accent: #FD6E8E;
   --accent-rgb: 253, 110, 142;
   --accent-hover: #FF85A0;
-  --accent-subtle: rgba(253, 110, 142, 0.22);
+  --accent-subtle: rgba(253, 110, 142, 0.26);
   --shadow-accent: 0 4px 12px rgba(7, 45, 89, 0.08);
   --info: #DBF2FC;
   --info-rgb: 219, 242, 252;
+  --info-ink: #7DD3FC;
+  --info-subtle: rgba(56, 189, 248, 0.20);
   --good: #30D158;
   --good-rgb: 48, 209, 88;
+  --good-ink: #6EE7B7;
+  --good-subtle: rgba(48, 209, 88, 0.20);
+  --good-border: rgba(110, 231, 183, 0.45);
   --warn: #FF9F0A;
   --warn-rgb: 255, 159, 10;
+  --warn-ink: #FCD34D;
   --bad: #FF453A;
   --bad-rgb: 255, 69, 58;
+  --bad-ink: #FCA5A5;
+  --bad-surface: rgba(239, 68, 68, 0.22);
+  --bad-border: rgba(252, 165, 165, 0.45);
 
   --glass-base: 7, 45, 89;
   --specular-alpha: 0.25;
@@ -404,7 +439,7 @@
 
   --lab-pill-bg: rgba(219, 242, 252, 0.14);
   --lab-pill-active-bg: #FD6E8E;
-  --lab-pill-active-text: #FFFFFF;
+  --lab-pill-active-text: #072D59;
   --lab-pill-active-shadow: 0 4px 12px rgba(7, 45, 89, 0.08);
 
   color-scheme: dark;
@@ -424,6 +459,13 @@
   border: 1px solid var(--border-glass);
   box-shadow: var(--shadow-glass);
   color: var(--label);
+  --btn-3d-shadow-color: #8CD3F5;
+}
+
+.arscity-glass-bar input::placeholder,
+.modal-sheet input::placeholder {
+  color: var(--label-muted);
+  opacity: 1;
 }
 
 /* HIGH CONTRAST MODE */
@@ -543,34 +585,8 @@ html, body, #root {
 
 /* ====================================================
    LABORATORIUM ANALISIS UNIFIED DESIGN SYSTEM STANDARD
-   Clean, light frosted translucent glass, soft specular highlights,
-   circular blue badges, white inset containers, and pill controls.
+   Light & Dark tokens already defined under :root, [data-theme="light"], and [data-theme="dark"] above.
    ==================================================== */
-:root,
-html[data-theme="light"],
-[data-theme="light"] {
-  --lab-card-bg: rgba(219, 242, 252, 0.90);
-  --lab-card-blur: 24px;
-  --lab-card-saturate: 180%;
-  --lab-card-border: 1px solid rgba(7, 45, 89, 0.22);
-  --lab-card-radius: 24px;
-  --lab-card-shadow: 0 12px 32px rgba(7, 45, 89, 0.18);
-
-  --lab-badge-bg: rgba(253, 110, 142, 0.16);
-  --lab-badge-icon: #FD6E8E;
-  --lab-title-color: #072D59;
-  --lab-subtitle-color: #0F3D75;
-
-  --lab-section-bg: rgba(255, 255, 255, 0.72);
-  --lab-section-border: 1px solid rgba(7, 45, 89, 0.16);
-  --lab-section-radius: 18px;
-  --lab-section-divider: transparent;
-
-  --lab-pill-bg: rgba(7, 45, 89, 0.08);
-  --lab-pill-active-bg: #FD6E8E;
-  --lab-pill-active-text: #FFFFFF;
-  --lab-pill-active-shadow: 0 4px 12px rgba(7, 45, 89, 0.08);
-}
 
 .interactive {
   pointer-events: auto;
@@ -619,7 +635,7 @@ html[data-theme="light"],
 .inset-group {
   background: var(--lab-section-bg);
   border-radius: var(--lab-section-radius);
-  box-shadow: 0 4px 16px -4px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  box-shadow: 0 4px 16px -4px rgba(7, 45, 89, 0.08);
   overflow: hidden;
   border: var(--lab-section-border);
   margin-bottom: 12px;
@@ -685,7 +701,7 @@ html[data-theme="light"],
   border-radius: 9999px;
   position: relative;
   gap: 3px;
-  border: 1px solid rgba(255, 255, 255, 0.6);
+  border: 1px solid var(--border);
 }
 
 .segmented-item {
@@ -862,7 +878,7 @@ input[type="range"].ios-slider:focus-visible {
   color: #072D59;
   font-weight: 800;
   border: 2px solid #072D59;
-  box-shadow: 3px 4px 0px #072D59;
+  box-shadow: 3px 4px 0px var(--btn-3d-shadow-color, #072D59);
   border-radius: 9999px;
   transition: transform 0.10s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.10s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.10s ease;
 }
@@ -873,14 +889,14 @@ input[type="range"].ios-slider:focus-visible {
 
 .ios-btn-primary:active {
   transform: translate(2px, 3px);
-  box-shadow: 1px 1px 0px #072D59;
+  box-shadow: 1px 1px 0px var(--btn-3d-shadow-color, #072D59);
 }
 
 /* ====================================================
    3D PASTEL BUTTON DESIGN SYSTEM (SOLID RETRO-CHUNKY BEVELS)
    Exact match to Arscity 3D reference:
    - Thick solid dark navy border (#072D59)
-   - Solid unblurred hard-edge offset shadow (#072D59)
+   - Solid unblurred hard-edge offset shadow (Navy on light panels, Seal Blue #8CD3F5 on Navy panels)
    - Tactile mechanical press depression on click
    ==================================================== */
 .btn-3d-pastel-pink {
@@ -888,7 +904,7 @@ input[type="range"].ios-slider:focus-visible {
   color: #072D59;
   font-weight: 800;
   border: 2.5px solid #072D59;
-  box-shadow: 4px 5px 0px #072D59;
+  box-shadow: 4px 5px 0px var(--btn-3d-shadow-color, #072D59);
   border-radius: 9999px;
   cursor: pointer;
   display: inline-flex;
@@ -905,15 +921,24 @@ input[type="range"].ios-slider:focus-visible {
 
 .btn-3d-pastel-pink:active {
   transform: translate(3px, 4px);
-  box-shadow: 1px 1px 0px #072D59;
+  box-shadow: 1px 1px 0px var(--btn-3d-shadow-color, #072D59);
+}
+
+.btn-3d-pastel-pink:focus-visible,
+.btn-3d-pastel-navy:focus-visible,
+.btn-3d-pastel-navy-sm:focus-visible,
+.btn-3d-pastel-navy-card:focus-visible,
+.btn-3d-pastel-light:focus-visible {
+  outline: 3px solid var(--accent, #FD6E8E);
+  outline-offset: 3px;
 }
 
 .btn-3d-pastel-navy {
-  background: #072D59;
+  background: linear-gradient(180deg, #0A3566 0%, #072D59 100%);
   color: #DBF2FC;
   font-weight: 700;
-  border: 2.5px solid #041B38;
-  box-shadow: 4px 5px 0px #041B38;
+  border: 2.5px solid #072D59;
+  box-shadow: 4px 5px 0px #8CD3F5;
   border-radius: 9999px;
   cursor: pointer;
   display: inline-flex;
@@ -930,7 +955,46 @@ input[type="range"].ios-slider:focus-visible {
 
 .btn-3d-pastel-navy:active {
   transform: translate(3px, 4px);
-  box-shadow: 1px 1px 0px #041B38;
+  box-shadow: 1px 1px 0px #8CD3F5;
+}
+
+.btn-3d-pastel-navy-sm {
+  background: linear-gradient(180deg, #103B6B 0%, #072D59 100%);
+  color: #DBF2FC;
+  font-weight: 700;
+  border: 2px solid #072D59;
+  box-shadow: 3px 4px 0px #8CD3F5;
+  border-radius: 9999px;
+  cursor: pointer;
+  transition: transform 0.10s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.10s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.10s ease;
+  user-select: none;
+}
+
+.btn-3d-pastel-navy-sm:hover {
+  filter: brightness(1.06);
+}
+
+.btn-3d-pastel-navy-sm:active {
+  transform: translate(2px, 3px);
+  box-shadow: 1px 1px 0px #8CD3F5;
+}
+
+.btn-3d-pastel-navy-card {
+  background: linear-gradient(180deg, #0A3566 0%, #072D59 100%);
+  color: #DBF2FC;
+  border: 2.5px solid #072D59;
+  box-shadow: 4px 5px 0px #8CD3F5;
+  cursor: pointer;
+  transition: transform 0.10s cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 0.10s cubic-bezier(0.2, 0.8, 0.2, 1), filter 0.10s ease;
+}
+
+.btn-3d-pastel-navy-card:hover {
+  filter: brightness(1.05);
+}
+
+.btn-3d-pastel-navy-card:active {
+  transform: translate(3px, 4px);
+  box-shadow: 1px 1px 0px #8CD3F5;
 }
 
 .btn-3d-pastel-light {
@@ -938,7 +1002,7 @@ input[type="range"].ios-slider:focus-visible {
   color: #072D59;
   font-weight: 700;
   border: 2px solid #072D59;
-  box-shadow: 3px 4px 0px #072D59;
+  box-shadow: 3px 4px 0px var(--btn-3d-shadow-color, #072D59);
   border-radius: 16px;
   cursor: pointer;
   display: inline-flex;
@@ -956,7 +1020,7 @@ input[type="range"].ios-slider:focus-visible {
 
 .btn-3d-pastel-light:active {
   transform: translate(2px, 3px);
-  box-shadow: 1px 1px 0px #072D59;
+  box-shadow: 1px 1px 0px var(--btn-3d-shadow-color, #072D59);
 }
 
 .ios-btn-destructive {
@@ -971,7 +1035,18 @@ input[type="range"].ios-slider:focus-visible {
   color: #FFFFFF;
 }
 
-.icon-btn {
+[data-theme="dark"] .ios-btn-destructive {
+  background: rgba(239, 68, 68, 0.18);
+  color: #FCA5A5;
+  border: 1px solid rgba(252, 165, 165, 0.45);
+}
+
+[data-theme="dark"] .ios-btn-destructive:hover {
+  background: #DC2626;
+  color: #FFFFFF;
+}
+
+.icon-btn:not([class*="btn-3d-"]) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1170,8 +1245,9 @@ input[type="range"].ios-slider:focus-visible {
 
 .side-dock-btn.active {
   background: var(--accent);
-  color: var(--on-accent);
-  box-shadow: var(--shadow-accent);
+  color: #072D59;
+  border: 1.5px solid #072D59;
+  box-shadow: 2px 2px 0px var(--btn-3d-shadow-color, #8CD3F5);
   transform: scale(1.06);
 }
 
@@ -1312,6 +1388,10 @@ input[type="range"].ios-slider:focus-visible {
   color: var(--lab-title-color);
 }
 
+[data-theme="dark"] .modal-sheet {
+  --btn-3d-shadow-color: #8CD3F5;
+}
+
 .modal-sheet-header {
   padding: 18px 22px 12px 22px;
   background: transparent;
@@ -1358,9 +1438,14 @@ input[type="range"].ios-slider:focus-visible {
   box-shadow: var(--shadow-surface-boundary) !important;
   color: var(--label-on-navy);
   --label: var(--label-on-navy);
+  --label-secondary: #B8E3F8;
+  --label-tertiary: #8CCCF0;
+  --label-muted: rgba(219, 242, 252, 0.78);
+  --surface-raised: #0B3B73;
   --border: var(--border-on-navy);
   --fill-control: rgba(219, 242, 252, 0.12);
   --fill-control-hover: rgba(219, 242, 252, 0.20);
+  --btn-3d-shadow-color: #8CD3F5;
 }
 
 .side-dock-container.arscity-navy-panel {
@@ -1370,9 +1455,14 @@ input[type="range"].ios-slider:focus-visible {
   border: 1px solid rgba(219, 242, 252, 0.22);
   color: #DBF2FC;
   --label: #DBF2FC;
+  --label-secondary: #B8E3F8;
+  --label-tertiary: #8CCCF0;
+  --label-muted: rgba(219, 242, 252, 0.78);
+  --surface-raised: #0B3B73;
   --border: rgba(219, 242, 252, 0.22);
   --fill-control: rgba(219, 242, 252, 0.12);
   --fill-control-hover: rgba(219, 242, 252, 0.22);
+  --btn-3d-shadow-color: #8CD3F5;
 }
 
 /* ====================================================
@@ -1559,7 +1649,7 @@ input[type="range"].ios-slider:focus-visible {
 }
 
 .custom-select-trigger:focus-visible {
-  box-shadow: 0 0 0 2px var(--accent-subtle), 0 0 0 4px var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
 }
 
 .custom-select-option:hover {
@@ -1607,4 +1697,82 @@ input[type="range"].ios-slider:focus-visible {
     bottom: 74px !important;
   }
 }
+
+/* ====================================================
+   WORLDHUBMODAL: MATTE PASTEL SOLID FOLDER CARDS (FIX 1)
+   ==================================================== */
+.wh-folders-stage .gf-root {
+  isolation: isolate;
+}
+
+/* Remove blurred glass shadows */
+.wh-folders-stage .gf-shadow {
+  display: none !important;
+}
+
+/* Top Back Tab Colors */
+.wh-folders-stage > :nth-child(1) .gf-back {
+  background: #072D59 !important; /* Navy Blue solid tab */
+  box-shadow: none;
+}
+.wh-folders-stage > :nth-child(2) .gf-back {
+  background: #FD6E8E !important; /* Crimson Pink solid tab */
+  box-shadow: none;
+}
+.wh-folders-stage > :nth-child(3) .gf-back {
+  background: #072D59 !important; /* Navy Blue solid tab */
+  box-shadow: none;
+}
+
+/* Hide all abstract canvas textures, glossy sheens, and SVG rims */
+.wh-folders-stage .gf-art,
+.wh-folders-stage .gf-back-sheen,
+.wh-folders-stage .gf-spec,
+.wh-folders-stage .gf-tint,
+.wh-folders-stage .gf-front-rim {
+  display: none !important;
+}
+
+/* Front Main Body: Matte Pastel Seal Blue Solid */
+.wh-folders-stage .gf-front {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+  background: #DBF2FC !important;
+  border: 1.5px solid rgba(7, 45, 89, 0.18) !important;
+  border-radius: 16px !important;
+  clip-path: none;
+  box-shadow: 0 4px 16px rgba(7, 45, 89, 0.08);
+}
+
+/* Crisp Navy Blue Labels */
+.wh-folders-stage .gf-title {
+  color: #072D59;
+  font-weight: 700;
+}
+.wh-folders-stage .gf-meta {
+  color: rgba(7, 45, 89, 0.72);
+  font-weight: 600;
+}
+
+/* Remove corner '...' and '+' buttons; full surface is clickable via .gf-hit */
+.wh-folders-stage .gf-key {
+  display: none !important;
+}
+
+/* Sheet Files: Clean Matte Paper Sheet */
+.wh-folders-stage .gf-sheet {
+  background: #FFFFFF;
+  border: 1.5px solid rgba(7, 45, 89, 0.14);
+  border-radius: 12px;
+  box-shadow: 0 4px 12px rgba(7, 45, 89, 0.06);
+}
+.wh-folders-stage .gf-sheet-name {
+  color: #072D59;
+  font-weight: 700;
+}
+.wh-folders-stage .gf-sheet-meta {
+  color: rgba(7, 45, 89, 0.65);
+  font-weight: 600;
+}
+
 

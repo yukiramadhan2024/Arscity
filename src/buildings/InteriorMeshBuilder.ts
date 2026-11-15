@@ -9,6 +9,97 @@ export class InteriorMeshBuilder {
     return MaterialLibrary.getInstance().getMaterial(type, { color });
   }
 
+  private static computeStairwellMetrics(building: BuildingInstance, plinthH: number) {
+    const totalFloors = Math.max(1, building.floorCount || 1);
+    const flH = building.floorHeight || 3.8;
+    const effW = building.subParts?.main_tower?.partWidth ?? building.width ?? 12;
+    const stairW = 2.8;
+    const stairL = 4.2;
+    const halfW = stairW * 0.5;
+    const halfL = stairL * 0.5;
+    const coreX = -Math.max(1.2, Math.min(effW * 0.35, effW * 0.22));
+    const coreZ = 0;
+    const runLength = 3.2;
+    const flightW = 1.25;
+    const flightX = coreX - 0.68;
+
+    const localMinX = coreX - halfW;
+    const localMaxX = coreX + halfW;
+    const localMinZ = coreZ - halfL;
+    const localMaxZ = coreZ + halfL;
+    const localFlightMinX = flightX - 0.81;
+    const localFlightMaxX = flightX + 0.81;
+    const localFlightMinZ = coreZ - runLength * 0.5 - 0.5;
+    const localFlightMaxZ = coreZ + runLength * 0.5 + 0.5;
+
+    const rot = building.rotationY || 0;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const bx = building.position?.x ?? 0;
+    const bz = building.position?.z ?? 0;
+    const worldCenterX = bx + (cos * coreX - sin * coreZ);
+    const worldCenterZ = bz + (sin * coreX + cos * coreZ);
+    const halfExtentX = Math.abs(cos) * halfW + Math.abs(sin) * halfL;
+    const halfExtentZ = Math.abs(sin) * halfW + Math.abs(cos) * halfL;
+
+    return {
+      totalFloors,
+      flH,
+      plinthH,
+      coreX,
+      coreZ,
+      runLength,
+      flightW,
+      flightX,
+      localMinX,
+      localMaxX,
+      localMinZ,
+      localMaxZ,
+      localFlightMinX,
+      localFlightMaxX,
+      localFlightMinZ,
+      localFlightMaxZ,
+      minX: worldCenterX - halfExtentX,
+      maxX: worldCenterX + halfExtentX,
+      minZ: worldCenterZ - halfExtentZ,
+      maxZ: worldCenterZ + halfExtentZ,
+    };
+  }
+
+  public static computeStairZones(building: BuildingInstance, plinthH: number = 0.35): StairZone[] {
+    const stairZones: StairZone[] = [];
+    const m = this.computeStairwellMetrics(building, plinthH);
+    if (m.totalFloors <= 1) return stairZones;
+
+    for (let fl = 0; fl < m.totalFloors - 1; fl++) {
+      const baseFloorY = m.plinthH + fl * m.flH;
+      const topFloorY = m.plinthH + (fl + 1) * m.flH;
+      const zone: StairZone = {
+        minX: m.minX,
+        maxX: m.maxX,
+        minZ: m.minZ,
+        maxZ: m.maxZ,
+        direction: 'z',
+        floorHeight: m.flH,
+        totalFloors: m.totalFloors,
+        floorIndex: fl,
+        baseFloorY,
+        topFloorY,
+      };
+      (zone as any).localMinX = m.localMinX;
+      (zone as any).localMaxX = m.localMaxX;
+      (zone as any).localMinZ = m.localMinZ;
+      (zone as any).localMaxZ = m.localMaxZ;
+      (zone as any).localFlightMinX = m.localFlightMinX;
+      (zone as any).localFlightMaxX = m.localFlightMaxX;
+      (zone as any).localFlightMinZ = m.localFlightMinZ;
+      (zone as any).localFlightMaxZ = m.localFlightMaxZ;
+      (zone as any).coreX = m.coreX;
+      stairZones.push(zone);
+    }
+    return stairZones;
+  }
+
   /**
    * Builds continuous 3D flight of stairs with landings, handrails, and elevator shaft
    * connecting Floor 1 -> Floor 2 -> ... Floor 18.
@@ -20,17 +111,17 @@ export class InteriorMeshBuilder {
   ): { stairGroup: THREE.Group; stairZones: StairZone[] } {
     const stairGroup = new THREE.Group();
     stairGroup.name = `Stairwell_${building.id}`;
-    const stairZones: StairZone[] = [];
+    const stairZones = this.computeStairZones(building, plinthH);
 
-    const totalFloors = Math.max(1, building.floorCount || 1);
-    if (totalFloors <= 1) {
+    const metrics = this.computeStairwellMetrics(building, plinthH);
+    if (metrics.totalFloors <= 1) {
       building.userData = building.userData || {};
       building.userData.stairZones = stairZones;
       building.stairZones = stairZones;
       return { stairGroup, stairZones };
     }
 
-    const flH = building.floorHeight || 3.8;
+    const { totalFloors, flH, coreX, coreZ, runLength, flightW, flightX } = metrics;
     const woodMat = this.getMaterial('wood_slat', '#78350f');
     const concreteMat = this.getMaterial('concrete_board', '#94a3b8');
     const steelMat = this.getMaterial('frame');
@@ -38,68 +129,16 @@ export class InteriorMeshBuilder {
     const ledMat = this.getMaterial('warm_light');
     const indicatorMat = this.getMaterial('indicator_led');
 
-    // Consistent Stairwell circulation zone (2.8m width x 4.2m length)
-    const stairW = 2.8;
-    const stairL = 4.2;
-    const halfW = stairW * 0.5; // 1.4m
-    const halfL = stairL * 0.5; // 2.1m
-
-    // Offset position inside building footprint
-    const coreX = -Math.max(1.2, Math.min(building.width * 0.35, (building.width || 12) * 0.22));
-    const coreZ = 0;
-
-    // Local coordinates
-    const localMinX = coreX - halfW;
-    const localMaxX = coreX + halfW;
-    const localMinZ = coreZ - halfL;
-    const localMaxZ = coreZ + halfL;
-
-    // World coordinates taking rotation into account
-    const rot = building.rotationY || 0;
-    const cos = Math.cos(rot);
-    const sin = Math.sin(rot);
-    const worldCenterX = building.position.x + (cos * coreX - sin * coreZ);
-    const worldCenterZ = building.position.z + (sin * coreX + cos * coreZ);
-    const halfExtentX = Math.abs(cos) * halfW + Math.abs(sin) * halfL;
-    const halfExtentZ = Math.abs(sin) * halfW + Math.abs(cos) * halfL;
-
-    const minX = worldCenterX - halfExtentX;
-    const maxX = worldCenterX + halfExtentX;
-    const minZ = worldCenterZ - halfExtentZ;
-    const maxZ = worldCenterZ + halfExtentZ;
-
     for (let fl = 0; fl < totalFloors - 1; fl++) {
-      const baseFloorY = plinthH + fl * flH;
-      const topFloorY = plinthH + (fl + 1) * flH;
-
-      // 1. Register StairZone for FirstPersonController physical climbing
-      const zone: StairZone = {
-        minX,
-        maxX,
-        minZ,
-        maxZ,
-        direction: 'z',
-        floorHeight: flH,
-        totalFloors,
-        floorIndex: fl,
-        baseFloorY,
-        topFloorY
-      };
-      // Store local bounds for precise local relative climbing calculation
-      (zone as any).localMinX = localMinX;
-      (zone as any).localMaxX = localMaxX;
-      (zone as any).localMinZ = localMinZ;
-      (zone as any).localMaxZ = localMaxZ;
-      stairZones.push(zone);
+      const zone = stairZones[fl];
+      const baseFloorY = zone.baseFloorY;
+      const topFloorY = zone.topFloorY;
 
       // 2. 3D Flight of Steps (16 treads & risers per floor)
       const flightGroup = new THREE.Group();
       flightGroup.position.set(0, 0, 0);
 
       const stepCount = 16;
-      const runLength = 3.2; // 3.2m run inside 4.2m zone
-      const flightW = 1.25;
-      const flightX = coreX - 0.68;
       const riserH = flH / stepCount;
       const treadD = runLength / stepCount; // 0.20m tread
 
@@ -205,15 +244,19 @@ export class InteriorMeshBuilder {
     const group = new THREE.Group();
     group.name = `FloorInterior_L${layout.floorIndex}`;
 
-    const wallMat = this.getMaterial('plaster', '#f1f5f9');
-    const woodMat = this.getMaterial('wood_slat', '#78350f');
-    const tileMat = this.getMaterial('concrete', '#e2e8f0');
-    const bathTileMat = this.getMaterial('concrete', '#94a3b8');
-    const darkWoodMat = this.getMaterial('wood_slat', '#451a03');
-    const fabricMat = this.getMaterial('plaster', '#cbd5e1');
-    const fabricBlue = this.getMaterial('plaster', '#3b82f6');
-    const stainlessMat = this.getMaterial('metal', '#cbd5e1');
-    const darkSteelMat = this.getMaterial('frame');
+    // Japandi & Modern Tropical Architectural Material Palette (Natural Teak, Oat Linen, Honed Terrazzo)
+    const wallMat = this.getMaterial('plaster', '#F4F1EA');
+    const woodMat = this.getMaterial('wood_slat', '#DEC09A');
+    const darkWoodMat = this.getMaterial('wood_slat', '#A57E57');
+    const tileMat = this.getMaterial('terrazzo', '#F2EFE8');
+    const bathTileMat = this.getMaterial('terrazzo', '#DEDAD2');
+    const fabricMat = this.getMaterial('fabric', '#E7DFD2');
+    const accentFabricMat = this.getMaterial('fabric', '#C9BFB0');
+    const rugMat = this.getMaterial('fabric', '#DDD5C7');
+    const ceramicMat = this.getMaterial('tile', '#EAE4D8');
+    const foliageMat = this.getMaterial('grass', '#4D6E48');
+    const stainlessMat = this.getMaterial('metal', '#C8CDD3');
+    const darkSteelMat = this.getMaterial('frame', '#1F2937');
     const glassMat = this.getMaterial('glass');
     const ledWarm = this.getMaterial('warm_light');
 
@@ -222,7 +265,7 @@ export class InteriorMeshBuilder {
     );
     const doorType: InteractiveDoorType = isCommercial ? 'sliding' : 'swing';
 
-    // 1. Build Interior Partition Walls with 2.2m Open Doorways
+    // 1. Build Interior Partition Walls with 8cm Warm Teak Skirting & 2.2m Doorways
     for (const wall of layout.walls) {
       const p1 = wall.start;
       const p2 = wall.end;
@@ -233,18 +276,30 @@ export class InteriorMeshBuilder {
       const angle = Math.atan2(dir.y, dir.x);
       const th = wall.thickness || 0.15;
       const h = wall.height || floorHeight;
+      const skirtingH = 0.08;
 
       if (!wall.doorOpening) {
         // Solid partition wall
         const geo = new THREE.BoxGeometry(len, h, th);
+        MaterialLibrary.applyWorldScaleUVs(geo, 3.0);
         const mesh = new THREE.Mesh(geo, wallMat);
-        mesh.userData = { surfaceType: 'wall', buildingId };
+        mesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
         const mid = new THREE.Vector2().addVectors(p1, p2).multiplyScalar(0.5);
         mesh.position.set(mid.x, baseY + h * 0.5, mid.y);
         mesh.rotation.y = -angle;
         mesh.castShadow = true;
         mesh.receiveShadow = true;
         group.add(mesh);
+
+        // 8cm Warm Teak Floor Skirting Baseboard
+        const skirtGeo = new THREE.BoxGeometry(len, skirtingH, th + 0.024);
+        MaterialLibrary.applyWorldScaleUVs(skirtGeo, 3.0);
+        const skirtMesh = new THREE.Mesh(skirtGeo, woodMat);
+        skirtMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+        skirtMesh.position.set(mid.x, baseY + skirtingH * 0.5, mid.y);
+        skirtMesh.rotation.y = -angle;
+        skirtMesh.receiveShadow = true;
+        group.add(skirtMesh);
       } else {
         // Wall with door opening (standard 2.2m height)
         const op = wall.doorOpening;
@@ -260,30 +315,50 @@ export class InteriorMeshBuilder {
         subGroup.position.set(p1.x, baseY, p1.y);
         subGroup.rotation.y = -angle;
 
-        // Left wall slice
+        // Left wall slice + skirting
         if (leftLen > 0.05) {
           const lGeo = new THREE.BoxGeometry(leftLen, h, th);
+          MaterialLibrary.applyWorldScaleUVs(lGeo, 3.0);
           const lMesh = new THREE.Mesh(lGeo, wallMat);
+          lMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
           lMesh.position.set(leftLen * 0.5, h * 0.5, 0);
           lMesh.castShadow = true;
           lMesh.receiveShadow = true;
           subGroup.add(lMesh);
+
+          const lSkirtGeo = new THREE.BoxGeometry(leftLen, skirtingH, th + 0.024);
+          MaterialLibrary.applyWorldScaleUVs(lSkirtGeo, 3.0);
+          const lSkirt = new THREE.Mesh(lSkirtGeo, woodMat);
+          lSkirt.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+          lSkirt.position.set(leftLen * 0.5, skirtingH * 0.5, 0);
+          subGroup.add(lSkirt);
         }
 
-        // Right wall slice
+        // Right wall slice + skirting
         if (rightLen > 0.05) {
           const rGeo = new THREE.BoxGeometry(rightLen, h, th);
+          MaterialLibrary.applyWorldScaleUVs(rGeo, 3.0);
           const rMesh = new THREE.Mesh(rGeo, wallMat);
+          rMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
           rMesh.position.set(len - rightLen * 0.5, h * 0.5, 0);
           rMesh.castShadow = true;
           rMesh.receiveShadow = true;
           subGroup.add(rMesh);
+
+          const rSkirtGeo = new THREE.BoxGeometry(rightLen, skirtingH, th + 0.024);
+          MaterialLibrary.applyWorldScaleUVs(rSkirtGeo, 3.0);
+          const rSkirt = new THREE.Mesh(rSkirtGeo, woodMat);
+          rSkirt.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+          rSkirt.position.set(len - rightLen * 0.5, skirtingH * 0.5, 0);
+          subGroup.add(rSkirt);
         }
 
         // Top Lintel above door
         if (lintelH > 0.05) {
           const lintelGeo = new THREE.BoxGeometry(doorW, lintelH, th);
+          MaterialLibrary.applyWorldScaleUVs(lintelGeo, 3.0);
           const lintelMesh = new THREE.Mesh(lintelGeo, wallMat);
+          lintelMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
           lintelMesh.position.set(doorCenter, doorH + lintelH * 0.5, 0);
           lintelMesh.castShadow = true;
           lintelMesh.receiveShadow = true;
@@ -295,32 +370,35 @@ export class InteriorMeshBuilder {
         const doorLeafH = doorH - 0.02;
 
         if (doorType === 'swing') {
-          // 3D Door Frame (Jambs & Header)
-          const frameMat = darkSteelMat;
-          const jambGeo = new THREE.BoxGeometry(0.04, doorH, th + 0.02);
+          // 3D Warm Teak Architectural Door Frame (Jambs & Header Casing)
+          const frameMat = woodMat;
+          const jambGeo = new THREE.BoxGeometry(0.05, doorH, th + 0.036);
           const jambL = new THREE.Mesh(jambGeo, frameMat);
-          jambL.position.set(doorCenter - doorW * 0.5 + 0.02, doorH * 0.5, 0);
+          jambL.userData = { xrayRole: 'door', buildingId };
+          jambL.position.set(doorCenter - doorW * 0.5 + 0.025, doorH * 0.5, 0);
           subGroup.add(jambL);
           const jambR = new THREE.Mesh(jambGeo, frameMat);
-          jambR.position.set(doorCenter + doorW * 0.5 - 0.02, doorH * 0.5, 0);
+          jambR.userData = { xrayRole: 'door', buildingId };
+          jambR.position.set(doorCenter + doorW * 0.5 - 0.025, doorH * 0.5, 0);
           subGroup.add(jambR);
-          const headerGeo = new THREE.BoxGeometry(doorW, 0.04, th + 0.02);
+          const headerGeo = new THREE.BoxGeometry(doorW + 0.02, 0.05, th + 0.036);
           const headerMesh = new THREE.Mesh(headerGeo, frameMat);
-          headerMesh.position.set(doorCenter, doorH - 0.02, 0);
+          headerMesh.userData = { xrayRole: 'door', buildingId };
+          headerMesh.position.set(doorCenter, doorH - 0.025, 0);
           subGroup.add(headerMesh);
 
           // HINGED SWING DOOR: Pivot group at the jamb edge
           const doorPivot = new THREE.Group();
           doorPivot.name = 'DoorPivot';
-          doorPivot.userData = { isAnimated: true };
+          doorPivot.userData = { isAnimated: true, xrayRole: 'door', buildingId };
           doorPivot.position.set(doorCenter - doorW * 0.5 + 0.02, 0, 0);
 
-          const leafGeo = new THREE.BoxGeometry(doorLeafW, doorLeafH, 0.04);
+          const leafGeo = new THREE.BoxGeometry(doorLeafW, doorLeafH, 0.042);
           const leafMesh = new THREE.Mesh(leafGeo, darkWoodMat);
           leafMesh.name = 'DoorLeafMesh';
-          leafMesh.userData = { isAnimated: true };
+          leafMesh.userData = { isAnimated: true, xrayRole: 'door', buildingId };
           leafMesh.position.set(doorLeafW * 0.5, doorLeafH * 0.5, 0);
-          leafMesh.castShadow = true;
+          leafMesh.castShadow = false;
           doorPivot.add(leafMesh);
 
           // Metal door handle (both sides: front and back)
@@ -367,7 +445,7 @@ export class InteriorMeshBuilder {
           leftMesh.name = 'SlideDoorLeft';
           leftMesh.userData = { isAnimated: true };
           leftMesh.position.set(-halfLeafW * 0.5, doorLeafH * 0.5, 0);
-          leftMesh.castShadow = true;
+          leftMesh.castShadow = false;
           slideGroup.add(leftMesh);
 
           const rightGeo = new THREE.BoxGeometry(halfLeafW, doorLeafH, 0.03);
@@ -375,7 +453,7 @@ export class InteriorMeshBuilder {
           rightMesh.name = 'SlideDoorRight';
           rightMesh.userData = { isAnimated: true };
           rightMesh.position.set(halfLeafW * 0.5, doorLeafH * 0.5, 0);
-          rightMesh.castShadow = true;
+          rightMesh.castShadow = false;
           slideGroup.add(rightMesh);
 
           // Sleek vertical aluminium handles
@@ -439,14 +517,15 @@ export class InteriorMeshBuilder {
       shape.closePath();
 
       const floorGeo = new THREE.ShapeGeometry(shape);
+      MaterialLibrary.applyWorldScaleUVs(floorGeo, 3.0);
       const customFloorMat = overrideFloorMaterial
         ? this.getMaterial(overrideFloorMaterial, overrideFloorColor)
         : null;
       const floorMat = customFloorMat || (room.type === 'bathroom' ? bathTileMat : tileMat);
       const floorMesh = new THREE.Mesh(floorGeo, floorMat);
-      floorMesh.userData = { surfaceType: 'floor', buildingId };
+      floorMesh.userData = { surfaceType: 'floor', xrayRole: 'floor', buildingId };
       floorMesh.rotation.x = -Math.PI * 0.5;
-      floorMesh.position.y = baseY + 0.004; // Flush ceramic finish above slab so placed furniture (+0.01m) never sinks
+      floorMesh.position.y = baseY + 0.004; // Flush honed terrazzo finish above slab so placed furniture (+0.01m) never sinks
       if (floorMat && 'polygonOffset' in floorMat) {
         floorMat.polygonOffset = true;
         floorMat.polygonOffsetFactor = -1;
@@ -458,16 +537,16 @@ export class InteriorMeshBuilder {
       const lp = room.labelPosition;
 
       // -------------------------------------------------------------
-      // CEILING FIXTURES: Tropical Ceiling Fan & Smart Downlight
+      // CEILING FIXTURES: Tropical Ceiling Fan, Warm 2700K Cove Strip & Downlight
       // -------------------------------------------------------------
       if (room.type !== 'bathroom') {
         const fanGroup = new THREE.Group();
         fanGroup.position.set(lp.x, baseY + floorHeight - 0.25, lp.y);
 
         // Motor & Rod
-        const motorMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.14, 12), darkWoodMat);
+        const motorMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.12, 12), woodMat);
         fanGroup.add(motorMesh);
-        const rodMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 8), darkSteelMat);
+        const rodMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.22, 8), darkSteelMat);
         rodMesh.position.y = 0.11;
         fanGroup.add(rodMesh);
 
@@ -487,8 +566,14 @@ export class InteriorMeshBuilder {
         fanGroup.add(bladesGroup);
         group.add(fanGroup);
 
-        // Recessed Ceiling Downlight
-        const lightMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.04, 12), ledWarm);
+        // Warm 2700K Recessed Ceiling Cove Light Accent
+        const coveSpanW = Math.min(3.2, Math.max(1.0, (maxX - minX) * 0.58));
+        const coveStrip = new THREE.Mesh(new THREE.BoxGeometry(coveSpanW, 0.016, 0.035), ledWarm);
+        coveStrip.position.set(lp.x, baseY + floorHeight - 0.015, lp.y);
+        group.add(coveStrip);
+
+        // Recessed Architectural Downlight Trim
+        const lightMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.025, 16), ledWarm);
         lightMesh.position.set(lp.x, baseY + floorHeight - 0.02, lp.y);
         group.add(lightMesh);
 
@@ -513,55 +598,74 @@ export class InteriorMeshBuilder {
       }
 
       // -------------------------------------------------------------
-      // A. BEDROOM (Kamar Tidur)
+      // A. BEDROOM (Kamar Tidur Japandi & Fluted Teak Headboard)
       // -------------------------------------------------------------
       if (room.type === 'bedroom') {
-        // Wooden Bed Platform
-        const bedMesh = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.45, 2.1), woodMat);
-        bedMesh.position.set(lp.x, baseY + 0.225, lp.y);
-        bedMesh.castShadow = true;
-        group.add(bedMesh);
+        const legGeo = new THREE.CylinderGeometry(0.025, 0.018, 0.18, 8);
+        [[-0.82, -0.95], [0.82, -0.95], [-0.82, 0.95], [0.82, 0.95]].forEach(([lx, lz]) => {
+          const leg = new THREE.Mesh(legGeo, darkWoodMat);
+          leg.position.set(lp.x + lx, baseY + 0.09, lp.y + lz);
+          group.add(leg);
+        });
 
-        // White Mattress
-        const mattressMesh = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.2, 2.0), fabricMat);
-        mattressMesh.position.set(lp.x, baseY + 0.55, lp.y);
+        // Low Teak Bed Plinth & Fluted Headboard
+        const bedFrame = new THREE.Mesh(new THREE.BoxGeometry(1.86, 0.14, 2.12), woodMat);
+        bedFrame.position.set(lp.x, baseY + 0.25, lp.y);
+        group.add(bedFrame);
+
+        const headboard = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.92, 0.08), darkWoodMat);
+        headboard.position.set(lp.x, baseY + 0.64, lp.y - 1.02);
+        group.add(headboard);
+
+        // Oat Linen Mattress, Pillows & Taupe Throw Blanket
+        const mattressMesh = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.22, 1.98), fabricMat);
+        mattressMesh.position.set(lp.x, baseY + 0.43, lp.y + 0.02);
         group.add(mattressMesh);
 
-        // Pillows & Folded Blanket
-        const pillow1 = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.1, 0.4), fabricMat);
-        pillow1.position.set(lp.x - 0.45, baseY + 0.7, lp.y - 0.65);
-        group.add(pillow1);
-        const pillow2 = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.1, 0.4), fabricMat);
-        pillow2.position.set(lp.x + 0.45, baseY + 0.7, lp.y - 0.65);
-        group.add(pillow2);
+        [-0.44, 0.44].forEach((px) => {
+          const pillow = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.11, 0.38), ceramicMat);
+          pillow.position.set(lp.x + px, baseY + 0.59, lp.y - 0.68);
+          group.add(pillow);
+        });
 
-        const blanket = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.08, 0.9), fabricBlue);
-        blanket.position.set(lp.x, baseY + 0.69, lp.y + 0.55);
+        const blanket = new THREE.Mesh(new THREE.BoxGeometry(1.74, 0.06, 0.85), accentFabricMat);
+        blanket.position.set(lp.x, baseY + 0.56, lp.y + 0.52);
         group.add(blanket);
 
-        // Bedside Nightstand & Lamp
-        const nightstand = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.55, 0.45), darkWoodMat);
-        nightstand.position.set(lp.x + 1.25, baseY + 0.275, lp.y - 0.65);
+        // Cylindrical Teak Nightstand & Warm Linen Table Lamp
+        const nightstand = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.46, 16), woodMat);
+        nightstand.position.set(lp.x + 1.24, baseY + 0.23, lp.y - 0.72);
         group.add(nightstand);
 
-        const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 0.35, 12), ledWarm);
-        lamp.position.set(lp.x + 1.25, baseY + 0.725, lp.y - 0.65);
-        group.add(lamp);
+        const lampBase = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.11, 0.14, 12), ceramicMat);
+        lampBase.position.set(lp.x + 1.24, baseY + 0.53, lp.y - 0.72);
+        group.add(lampBase);
 
-        // Tall Wardrobe
-        const wardrobe = new THREE.Mesh(new THREE.BoxGeometry(1.4, 2.2, 0.6), darkWoodMat);
-        wardrobe.position.set(lp.x - 1.2, baseY + 1.1, lp.y + 0.6);
-        wardrobe.castShadow = true;
+        const lampShade = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 0.2, 16), ledWarm);
+        lampShade.position.set(lp.x + 1.24, baseY + 0.68, lp.y - 0.72);
+        group.add(lampShade);
+
+        // Minimalist Louvered Teak Wardrobe along side
+        const wardrobe = new THREE.Mesh(new THREE.BoxGeometry(1.25, 2.1, 0.55), woodMat);
+        wardrobe.position.set(lp.x - 1.22, baseY + 1.05, lp.y + 0.52);
         group.add(wardrobe);
 
-        // Study Desk & Chair
-        const desk = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.75, 0.6), woodMat);
-        desk.position.set(lp.x + 1.1, baseY + 0.375, lp.y + 0.6);
-        group.add(desk);
+        // Slim Study Console & Tapered Chair
+        const deskTop = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.04, 0.55), woodMat);
+        deskTop.position.set(lp.x + 1.08, baseY + 0.74, lp.y + 0.65);
+        group.add(deskTop);
+        [-0.5, 0.5].forEach((dx) => {
+          const dLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.014, 0.72, 8), darkSteelMat);
+          dLeg.position.set(lp.x + 1.08 + dx, baseY + 0.36, lp.y + 0.65);
+          group.add(dLeg);
+        });
 
-        const chair = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.85, 0.45), darkSteelMat);
-        chair.position.set(lp.x + 1.1, baseY + 0.425, lp.y + 0.1);
-        group.add(chair);
+        const chairSeat = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.05, 16), fabricMat);
+        chairSeat.position.set(lp.x + 1.08, baseY + 0.44, lp.y + 0.16);
+        group.add(chairSeat);
+        const chairBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 0.05), darkWoodMat);
+        chairBack.position.set(lp.x + 1.08, baseY + 0.66, lp.y + 0.34);
+        group.add(chairBack);
 
         InteriorInteractiveSystem.getInstance().registerSeat({
           id: `Seat_${buildingId}_L${layout.floorIndex}_bed_chair`,
@@ -569,38 +673,51 @@ export class InteriorMeshBuilder {
           buildingId,
           floorIndex: layout.floorIndex,
           worldPosition: new THREE.Vector3(
-            buildingWorldPos.x + lp.x + 1.1,
+            buildingWorldPos.x + lp.x + 1.08,
             buildingWorldPos.y + baseY + 0.45,
-            buildingWorldPos.z + lp.y + 0.1
+            buildingWorldPos.z + lp.y + 0.16
           ),
-          facingAngle: 0,
+          facingAngle: Math.PI,
           label: 'Kursi Belajar'
         });
       }
       // -------------------------------------------------------------
-      // B. DINING ROOM (Ruang Makan)
+      // B. DINING ROOM (Ruang Makan Kayu Jati & Linen Minimalis)
       // -------------------------------------------------------------
       else if (room.type === 'dining') {
-        const dinTable = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.75, 0.9), woodMat);
-        dinTable.position.set(lp.x, baseY + 0.375, lp.y);
-        dinTable.castShadow = true;
-        group.add(dinTable);
+        const tableTop = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.05, 0.92), woodMat);
+        tableTop.position.set(lp.x, baseY + 0.74, lp.y);
+        group.add(tableTop);
 
-        const runner = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.02, 0.35), fabricBlue);
-        runner.position.set(lp.x, baseY + 0.76, lp.y);
+        const legGeo = new THREE.CylinderGeometry(0.032, 0.02, 0.72, 8);
+        [[-0.72, -0.36], [0.72, -0.36], [-0.72, 0.36], [0.72, 0.36]].forEach(([lx, lz]) => {
+          const leg = new THREE.Mesh(legGeo, darkWoodMat);
+          leg.position.set(lp.x + lx, baseY + 0.36, lp.y + lz);
+          group.add(leg);
+        });
+
+        const runner = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.012, 0.32), accentFabricMat);
+        runner.position.set(lp.x, baseY + 0.77, lp.y);
         group.add(runner);
 
+        const vase = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.22, 12), ceramicMat);
+        vase.position.set(lp.x, baseY + 0.88, lp.y);
+        group.add(vase);
+
         const chairOffsets = [
-          [-0.45, -0.68],
-          [0.45, -0.68],
-          [-0.45, 0.68],
-          [0.45, 0.68]
+          [-0.44, -0.66, 0],
+          [0.44, -0.66, 0],
+          [-0.44, 0.66, Math.PI],
+          [0.44, 0.66, Math.PI]
         ];
-        chairOffsets.forEach(([cx, cz], idx) => {
-          const ch = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.84, 0.42), darkWoodMat);
-          ch.position.set(lp.x + cx, baseY + 0.42, lp.y + cz);
-          ch.castShadow = true;
-          group.add(ch);
+        chairOffsets.forEach(([cx, cz, rot], idx) => {
+          const pad = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.42), fabricMat);
+          pad.position.set(lp.x + cx, baseY + 0.44, lp.y + cz);
+          group.add(pad);
+
+          const chBack = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.36, 0.045), darkWoodMat);
+          chBack.position.set(lp.x + cx, baseY + 0.64, lp.y + cz + (cz > 0 ? 0.18 : -0.18));
+          group.add(chBack);
 
           InteriorInteractiveSystem.getInstance().registerSeat({
             id: `Seat_${buildingId}_L${layout.floorIndex}_diningroom_${idx}`,
@@ -612,63 +729,92 @@ export class InteriorMeshBuilder {
               buildingWorldPos.y + baseY + 0.45,
               buildingWorldPos.z + lp.y + cz
             ),
-            facingAngle: 0,
+            facingAngle: rot,
             label: `Kursi Makan ${idx + 1}`
           });
         });
 
-        // Sideboard Buffet Cabinet
-        const sideboard = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.85, 0.45), darkWoodMat);
-        sideboard.position.set(lp.x, baseY + 0.425, Math.min(maxZ - 0.35, lp.y + 1.25));
+        // Slim Fluted Teak Sideboard Credenza
+        const sideboard = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.78, 0.42), darkWoodMat);
+        sideboard.position.set(lp.x, baseY + 0.39, Math.min(maxZ - 0.38, lp.y + 1.25));
         group.add(sideboard);
       }
       // -------------------------------------------------------------
-      // C. LIVING ROOM (Ruang Tamu / Keluarga)
+      // C. LIVING ROOM (Modern Tropical & Japandi Lounge)
       // -------------------------------------------------------------
       else if (room.type === 'living_room') {
-        // Modern L-Shape / 3-Seater Sofa with backrest and cushions
-        const sofaBase = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.45, 0.9), fabricMat);
-        sofaBase.position.set(lp.x, baseY + 0.225, lp.y - 0.4);
-        sofaBase.castShadow = true;
-        group.add(sofaBase);
-
-        // Sofa Backrest
-        const sofaBack = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.45, 0.25), fabricMat);
-        sofaBack.position.set(lp.x, baseY + 0.675, lp.y - 0.725);
-        group.add(sofaBack);
-
-        // Sofa L-Shape return
-        const sofaLReturn = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.45, 1.2), fabricMat);
-        sofaLReturn.position.set(lp.x - 0.75, baseY + 0.225, lp.y + 0.65);
-        group.add(sofaLReturn);
-
-        // Decorative Sofa Pillows
-        const cushion1 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.35, 0.15), fabricBlue);
-        cushion1.position.set(lp.x + 0.65, baseY + 0.625, lp.y - 0.52);
-        group.add(cushion1);
-        const cushion2 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.35, 0.15), fabricBlue);
-        cushion2.position.set(lp.x - 0.65, baseY + 0.625, lp.y - 0.52);
-        group.add(cushion2);
-
-        // Floor Rug
-        const rug = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.02, 1.6), this.getMaterial('plaster', '#e2e8f0'));
-        rug.position.set(lp.x + 0.1, baseY + 0.03, lp.y + 0.5);
+        // Textured Oat Woven Floor Rug
+        const rug = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.018, 1.8), rugMat);
+        rug.position.set(lp.x, baseY + 0.012, lp.y + 0.25);
+        rug.receiveShadow = true;
         group.add(rug);
 
-        // Wooden Coffee Table
-        const coffeeTable = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.38, 0.6), woodMat);
-        coffeeTable.position.set(lp.x + 0.1, baseY + 0.19, lp.y + 0.5);
-        coffeeTable.castShadow = true;
-        group.add(coffeeTable);
+        // Teak Plinth Sofa Frame + Tapered Legs
+        const sofaPlinth = new THREE.Mesh(new THREE.BoxGeometry(2.44, 0.08, 0.92), woodMat);
+        sofaPlinth.position.set(lp.x, baseY + 0.2, lp.y - 0.45);
+        group.add(sofaPlinth);
 
-        // Flat TV Cabinet & Screen
-        const tvCabinet = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.5, 0.45), darkWoodMat);
-        tvCabinet.position.set(lp.x + 0.1, baseY + 0.25, lp.y + 1.5);
-        group.add(tvCabinet);
+        const sofaLegGeo = new THREE.CylinderGeometry(0.025, 0.018, 0.16, 8);
+        [[-1.12, -0.82], [1.12, -0.82], [-1.12, -0.08], [1.12, -0.08]].forEach(([sx, sz]) => {
+          const sLeg = new THREE.Mesh(sofaLegGeo, darkWoodMat);
+          sLeg.position.set(lp.x + sx, baseY + 0.08, lp.y + sz);
+          group.add(sLeg);
+        });
 
-        const tvScreen = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.8, 0.05), darkSteelMat);
-        tvScreen.position.set(lp.x + 0.1, baseY + 0.95, lp.y + 1.5);
-        group.add(tvScreen);
+        // Plush Oat-Linen Seat & Backrest Cushions
+        [-0.76, 0, 0.76].forEach((cx) => {
+          const seatPad = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.16, 0.82), fabricMat);
+          seatPad.position.set(lp.x + cx, baseY + 0.32, lp.y - 0.43);
+          group.add(seatPad);
+
+          const backPad = new THREE.Mesh(new THREE.BoxGeometry(0.72, 0.38, 0.22), fabricMat);
+          backPad.position.set(lp.x + cx, baseY + 0.56, lp.y - 0.76);
+          backPad.rotation.x = 0.08;
+          group.add(backPad);
+        });
+
+        // Sculpted Armrests & Greige Throw Cushions
+        [-1.15, 1.15].forEach((ax) => {
+          const arm = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.34, 0.88), woodMat);
+          arm.position.set(lp.x + ax, baseY + 0.4, lp.y - 0.45);
+          group.add(arm);
+        });
+
+        [-0.82, 0.82].forEach((px) => {
+          const cushion = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.32, 0.13), accentFabricMat);
+          cushion.position.set(lp.x + px, baseY + 0.52, lp.y - 0.58);
+          cushion.rotation.z = px > 0 ? -0.14 : 0.14;
+          group.add(cushion);
+        });
+
+        // Rounded Organic Teak Coffee Table with Stoneware Vase
+        const coffeeTop = new THREE.Mesh(new THREE.CylinderGeometry(0.54, 0.54, 0.04, 24), woodMat);
+        coffeeTop.position.set(lp.x, baseY + 0.36, lp.y + 0.48);
+        group.add(coffeeTop);
+        const coffeeBase = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.34, 0.34, 16), darkWoodMat);
+        coffeeBase.position.set(lp.x, baseY + 0.17, lp.y + 0.48);
+        group.add(coffeeBase);
+        const potVase = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.085, 0.18, 12), ceramicMat);
+        potVase.position.set(lp.x + 0.12, baseY + 0.47, lp.y + 0.46);
+        group.add(potVase);
+
+        // Low Slatted Teak Credenza (only if room depth allows clear front clearance)
+        const credenzaZ = Math.min(maxZ - 0.35, lp.y + 1.48);
+        if (credenzaZ - (lp.y + 0.48) > 0.75) {
+          const credenza = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.48, 0.42), darkWoodMat);
+          credenza.position.set(lp.x, baseY + 0.24, credenzaZ);
+          group.add(credenza);
+        }
+
+        // Corner Ceramic Tropical Planter
+        const cornerX = Math.min(maxX - 0.45, lp.x + 1.55);
+        const cornerZ = Math.max(minZ + 0.45, lp.y - 0.5);
+        const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.15, 0.38, 14), ceramicMat);
+        pot.position.set(cornerX, baseY + 0.19, cornerZ);
+        group.add(pot);
+        const canopy = new THREE.Mesh(new THREE.DodecahedronGeometry(0.28, 0), foliageMat);
+        canopy.position.set(cornerX, baseY + 0.62, cornerZ);
+        group.add(canopy);
 
         InteriorInteractiveSystem.getInstance().registerSeat({
           id: `Seat_${buildingId}_L${layout.floorIndex}_living_sofa`,
@@ -678,14 +824,14 @@ export class InteriorMeshBuilder {
           worldPosition: new THREE.Vector3(
             buildingWorldPos.x + lp.x,
             buildingWorldPos.y + baseY + 0.45,
-            buildingWorldPos.z + lp.y - 0.4
+            buildingWorldPos.z + lp.y - 0.43
           ),
           facingAngle: 0,
-          label: 'Sofa Tamu'
+          label: 'Sofa Ruang Tamu'
         });
       }
       // -------------------------------------------------------------
-      // D. RETAIL STOREFRONT (Toko Ruko / Kasir & Rak Pajangan)
+      // D. RETAIL STOREFRONT (Boutique Ritel Kayu Jati & Terazo)
       // -------------------------------------------------------------
       else if (room.type === 'retail_storefront') {
         const roomW = Math.max(3.0, maxX - minX);
@@ -693,43 +839,39 @@ export class InteriorMeshBuilder {
         const cx = (minX + maxX) * 0.5;
         const cz = (minZ + maxZ) * 0.5;
 
-        // Cashier Counter (Meja Kasir) near front/side
-        const counterW = Math.min(2.2, roomW * 0.45);
-        const counter = new THREE.Mesh(new THREE.BoxGeometry(counterW, 0.98, 0.68), darkWoodMat);
-        counter.position.set(cx - roomW * 0.22, baseY + 0.49, cz + roomL * 0.18);
-        counter.castShadow = true;
+        const counterW = Math.min(2.1, roomW * 0.44);
+        const counter = new THREE.Mesh(new THREE.BoxGeometry(counterW, 0.94, 0.64), darkWoodMat);
+        counter.position.set(cx - roomW * 0.22, baseY + 0.47, cz + roomL * 0.18);
         group.add(counter);
+        const counterTop = new THREE.Mesh(new THREE.BoxGeometry(counterW + 0.08, 0.05, 0.7), tileMat);
+        counterTop.position.set(cx - roomW * 0.22, baseY + 0.965, cz + roomL * 0.18);
+        group.add(counterTop);
 
-        // Cashier POS Register Monitor
-        const posMonitor = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.35, 0.08), darkSteelMat);
-        posMonitor.position.set(cx - roomW * 0.22, baseY + 1.18, cz + roomL * 0.18);
-        group.add(posMonitor);
-
-        // Display Shelves / Rak Pajangan along both left & right perimeter
-        const rackLen = Math.min(3.4, roomL * 0.55);
+        // Perimeter Modular Shelving (Matte Frame + Teak Shelves)
+        const rackLen = Math.min(3.2, roomL * 0.52);
         [-1, 1].forEach((side) => {
-          const rx = cx + side * Math.max(0.9, roomW * 0.38);
-          const rackBase = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.85, rackLen), darkSteelMat);
-          rackBase.position.set(rx, baseY + 0.925, cz - roomL * 0.05);
-          rackBase.castShadow = true;
-          group.add(rackBase);
+          const rx = cx + side * Math.max(0.95, roomW * 0.4);
+          const rackPostL = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.9, 0.05), darkSteelMat);
+          rackPostL.position.set(rx, baseY + 0.95, cz - roomL * 0.05 - rackLen * 0.45);
+          group.add(rackPostL);
+          const rackPostR = new THREE.Mesh(new THREE.BoxGeometry(0.05, 1.9, 0.05), darkSteelMat);
+          rackPostR.position.set(rx, baseY + 0.95, cz - roomL * 0.05 + rackLen * 0.45);
+          group.add(rackPostR);
 
-          // Color-coded merchandise tiers on display shelf
           for (let shelfIdx = 0; shelfIdx < 3; shelfIdx++) {
-            const plank = new THREE.Mesh(new THREE.BoxGeometry(0.54, 0.06, rackLen), woodMat);
-            plank.position.set(rx, baseY + 0.45 + shelfIdx * 0.55, cz - roomL * 0.05);
+            const plank = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.04, rackLen), woodMat);
+            plank.position.set(rx, baseY + 0.48 + shelfIdx * 0.56, cz - roomL * 0.05);
             group.add(plank);
           }
         });
 
-        // Central Island Merchandising Table
-        const displayIsland = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.82, 1.4), tileMat);
-        displayIsland.position.set(cx + roomW * 0.08, baseY + 0.41, cz - roomL * 0.05);
-        displayIsland.castShadow = true;
+        // Central Honed Terrazzo Merchandising Island
+        const displayIsland = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.8, 1.35), tileMat);
+        displayIsland.position.set(cx + roomW * 0.08, baseY + 0.4, cz - roomL * 0.05);
         group.add(displayIsland);
       }
       // -------------------------------------------------------------
-      // E. CAFE DINING & BAR (Konter Bar Kopi + Meja Bistro Pengunjung)
+      // E. CAFE DINING & BAR (Slow Bar Kayu Jati + Meja Bistro Bundar)
       // -------------------------------------------------------------
       else if (room.type === 'cafe_dining') {
         const roomW = Math.max(3.5, maxX - minX);
@@ -737,28 +879,34 @@ export class InteriorMeshBuilder {
         const cx = (minX + maxX) * 0.5;
         const cz = (minZ + maxZ) * 0.5;
 
-        // Espresso & Cashier Bar Counter
-        const barCounter = new THREE.Mesh(new THREE.BoxGeometry(Math.min(2.8, roomW * 0.55), 1.05, 0.72), darkWoodMat);
-        barCounter.position.set(cx, baseY + 0.525, cz - roomL * 0.25);
-        barCounter.castShadow = true;
+        const barW = Math.min(2.8, roomW * 0.55);
+        const barCounter = new THREE.Mesh(new THREE.BoxGeometry(barW, 0.98, 0.7), darkWoodMat);
+        barCounter.position.set(cx, baseY + 0.49, cz - roomL * 0.25);
         group.add(barCounter);
+        const barSlab = new THREE.Mesh(new THREE.BoxGeometry(barW + 0.1, 0.05, 0.78), tileMat);
+        barSlab.position.set(cx, baseY + 1.005, cz - roomL * 0.25);
+        group.add(barSlab);
 
-        const espressoMachine = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.48, 0.45), stainlessMat);
-        espressoMachine.position.set(cx - 0.5, baseY + 1.29, cz - roomL * 0.25);
+        const espressoMachine = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.4, 0.4), stainlessMat);
+        espressoMachine.position.set(cx - 0.5, baseY + 1.23, cz - roomL * 0.25);
         group.add(espressoMachine);
 
-        // Two Bistro Dining Tables with Paired Visitor Chairs
         const bistroOffsets = [-1.1, 1.1];
         bistroOffsets.forEach((bx, idx) => {
-          const table = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.75, 16), woodMat);
-          table.position.set(cx + bx, baseY + 0.375, cz + roomL * 0.16);
-          table.castShadow = true;
-          group.add(table);
+          const tableTop = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 0.04, 20), woodMat);
+          tableTop.position.set(cx + bx, baseY + 0.74, cz + roomL * 0.16);
+          group.add(tableTop);
+          const tableStem = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.18, 0.72, 12), darkSteelMat);
+          tableStem.position.set(cx + bx, baseY + 0.36, cz + roomL * 0.16);
+          group.add(tableStem);
 
-          [-0.65, 0.65].forEach((czOff, cIdx) => {
-            const chair = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.82, 0.42), darkSteelMat);
-            chair.position.set(cx + bx, baseY + 0.41, cz + roomL * 0.16 + czOff);
-            group.add(chair);
+          [-0.68, 0.68].forEach((czOff, cIdx) => {
+            const seatPad = new THREE.Mesh(new THREE.CylinderGeometry(0.21, 0.21, 0.05, 14), fabricMat);
+            seatPad.position.set(cx + bx, baseY + 0.44, cz + roomL * 0.16 + czOff);
+            group.add(seatPad);
+            const chBack = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.32, 0.04), darkWoodMat);
+            chBack.position.set(cx + bx, baseY + 0.62, cz + roomL * 0.16 + czOff + (czOff > 0 ? 0.18 : -0.18));
+            group.add(chBack);
 
             InteriorInteractiveSystem.getInstance().registerSeat({
               id: `Seat_${buildingId}_L${layout.floorIndex}_cafe_${idx}_${cIdx}`,
@@ -770,40 +918,44 @@ export class InteriorMeshBuilder {
                 buildingWorldPos.y + baseY + 0.45,
                 buildingWorldPos.z + cz + roomL * 0.16 + czOff
               ),
-              facingAngle: 0,
+              facingAngle: czOff > 0 ? Math.PI : 0,
               label: `Kursi Kafe ${idx * 2 + cIdx + 1}`
             });
           });
         });
       }
       // -------------------------------------------------------------
-      // F. LOBBY & RECEPTION (Meja Resepsionis Utama + Bangku Tunggu)
+      // F. LOBBY & RECEPTION (Minimalist Architectural Gallery Lobby)
       // -------------------------------------------------------------
       else if (room.type === 'lobby_reception') {
         const roomW = Math.max(3.5, maxX - minX);
         const cx = (minX + maxX) * 0.5;
         const cz = (minZ + maxZ) * 0.5;
 
-        // Reception Desk with Dual Monitors
-        const recW = Math.min(3.2, roomW * 0.45);
-        const receptionDesk = new THREE.Mesh(new THREE.BoxGeometry(recW, 1.05, 0.8), darkWoodMat);
-        receptionDesk.position.set(cx, baseY + 0.525, cz - 0.5);
-        receptionDesk.castShadow = true;
+        const recW = Math.min(2.8, roomW * 0.42);
+        const receptionDesk = new THREE.Mesh(new THREE.BoxGeometry(recW, 0.98, 0.72), darkWoodMat);
+        receptionDesk.position.set(cx, baseY + 0.49, minZ + 1.05);
         group.add(receptionDesk);
 
-        const recTop = new THREE.Mesh(new THREE.BoxGeometry(recW + 0.1, 0.08, 0.9), tileMat);
-        recTop.position.set(cx, baseY + 1.08, cz - 0.5);
+        const recTop = new THREE.Mesh(new THREE.BoxGeometry(recW + 0.1, 0.06, 0.8), tileMat);
+        recTop.position.set(cx, baseY + 1.01, minZ + 1.05);
         group.add(recTop);
 
-        const recMon = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.38, 0.06), darkSteelMat);
-        recMon.position.set(cx, baseY + 1.32, cz - 0.5);
-        group.add(recMon);
+        const conciergeLamp = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 0.24, 12), ledWarm);
+        conciergeLamp.position.set(cx + recW * 0.32, baseY + 1.16, minZ + 1.05);
+        group.add(conciergeLamp);
 
-        // Visitor Waiting Bench (without living-room TV)
-        const waitBench = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.45, 0.7), fabricBlue);
-        waitBench.position.set(cx, baseY + 0.225, cz + 1.15);
-        waitBench.castShadow = true;
-        group.add(waitBench);
+        // Linen Gallery Waiting Sofa Bench + Woven Rug
+        const lobbyRug = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.015, 1.4), rugMat);
+        lobbyRug.position.set(cx, baseY + 0.01, cz + 0.85);
+        group.add(lobbyRug);
+
+        const waitBase = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.14, 0.76), woodMat);
+        waitBase.position.set(cx, baseY + 0.22, cz + 0.85);
+        group.add(waitBase);
+        const waitCushion = new THREE.Mesh(new THREE.BoxGeometry(1.94, 0.16, 0.72), fabricMat);
+        waitCushion.position.set(cx, baseY + 0.37, cz + 0.85);
+        group.add(waitCushion);
 
         InteriorInteractiveSystem.getInstance().registerSeat({
           id: `Seat_${buildingId}_L${layout.floorIndex}_lobby_wait`,
@@ -813,31 +965,35 @@ export class InteriorMeshBuilder {
           worldPosition: new THREE.Vector3(
             buildingWorldPos.x + cx,
             buildingWorldPos.y + baseY + 0.45,
-            buildingWorldPos.z + cz + 1.15
+            buildingWorldPos.z + cz + 0.85
           ),
           facingAngle: 0,
-          label: 'Bangku Tunggu Lobi'
+          label: 'Bangku Galeri Lobi'
         });
       }
       // -------------------------------------------------------------
-      // G. CONFERENCE ROOM (Meja Rapat Eksekutif + Layar Presentasi)
+      // G. CONFERENCE ROOM (Meja Rapat Kayu Jati & Kursi Linen)
       // -------------------------------------------------------------
       else if (room.type === 'conference_room') {
         const roomW = Math.max(3.0, maxX - minX);
         const cx = (minX + maxX) * 0.5;
         const cz = (minZ + maxZ) * 0.5;
 
-        const meetTable = new THREE.Mesh(new THREE.BoxGeometry(Math.min(3.0, roomW * 0.65), 0.76, 1.25), darkWoodMat);
-        meetTable.position.set(cx, baseY + 0.38, cz);
-        meetTable.castShadow = true;
-        group.add(meetTable);
+        const meetTableTop = new THREE.Mesh(new THREE.BoxGeometry(Math.min(3.0, roomW * 0.65), 0.05, 1.2), woodMat);
+        meetTableTop.position.set(cx, baseY + 0.74, cz);
+        group.add(meetTableTop);
+        const meetPedestal = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.72, 0.45), darkWoodMat);
+        meetPedestal.position.set(cx, baseY + 0.36, cz);
+        group.add(meetPedestal);
 
-        // Meeting Chairs (6 seats)
         [-0.85, 0, 0.85].forEach((mx, idx) => {
-          [-0.85, 0.85].forEach((mz, sideIdx) => {
-            const chair = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.9, 0.45), darkSteelMat);
-            chair.position.set(cx + mx, baseY + 0.45, cz + mz);
-            group.add(chair);
+          [-0.82, 0.82].forEach((mz, sideIdx) => {
+            const seatPad = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.06, 0.42), fabricMat);
+            seatPad.position.set(cx + mx, baseY + 0.44, cz + mz);
+            group.add(seatPad);
+            const chBack = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.42, 0.05), darkSteelMat);
+            chBack.position.set(cx + mx, baseY + 0.68, cz + mz + (mz > 0 ? 0.19 : -0.19));
+            group.add(chBack);
 
             if (idx === 1 && sideIdx === 0) {
               InteriorInteractiveSystem.getInstance().registerSeat({
@@ -857,12 +1013,12 @@ export class InteriorMeshBuilder {
           });
         });
 
-        const screen = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.95, 0.06), darkSteelMat);
-        screen.position.set(cx, baseY + 1.55, minZ + 0.22);
+        const screen = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.9, 0.04), darkSteelMat);
+        screen.position.set(cx, baseY + 1.52, minZ + 0.22);
         group.add(screen);
       }
       // -------------------------------------------------------------
-      // H. OFFICE WORKSTATION (Deretan Meja Kerja Bermonitor)
+      // H. OFFICE WORKSTATION (Studio Kerja Minimalis)
       // -------------------------------------------------------------
       else if (room.type === 'office_workstation') {
         const roomW = Math.max(3.2, maxX - minX);
@@ -872,18 +1028,25 @@ export class InteriorMeshBuilder {
 
         for (let c = 0; c < cols; c++) {
           const offsetX = cols === 2 ? (c === 0 ? -roomW * 0.22 : roomW * 0.22) : 0;
-          const desk = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.75, 0.8), woodMat);
-          desk.position.set(cx + offsetX, baseY + 0.375, cz);
-          desk.castShadow = true;
-          group.add(desk);
+          const deskTop = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.04, 0.76), woodMat);
+          deskTop.position.set(cx + offsetX, baseY + 0.74, cz);
+          group.add(deskTop);
+          [-0.72, 0.72].forEach((lx) => {
+            const deskFrame = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.72, 0.68), darkSteelMat);
+            deskFrame.position.set(cx + offsetX + lx, baseY + 0.36, cz);
+            group.add(deskFrame);
+          });
 
-          const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.42, 0.05), darkSteelMat);
-          monitor.position.set(cx + offsetX, baseY + 0.96, cz - 0.18);
+          const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.36, 0.03), darkSteelMat);
+          monitor.position.set(cx + offsetX, baseY + 0.98, cz - 0.18);
           group.add(monitor);
 
-          const chair = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.9, 0.5), darkSteelMat);
-          chair.position.set(cx + offsetX, baseY + 0.45, cz + 0.62);
-          group.add(chair);
+          const chSeat = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.06, 0.44), fabricMat);
+          chSeat.position.set(cx + offsetX, baseY + 0.44, cz + 0.62);
+          group.add(chSeat);
+          const chBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.44, 0.05), darkSteelMat);
+          chBack.position.set(cx + offsetX, baseY + 0.68, cz + 0.82);
+          group.add(chBack);
 
           InteriorInteractiveSystem.getInstance().registerSeat({
             id: `Seat_${buildingId}_L${layout.floorIndex}_ws_${c}`,
@@ -895,46 +1058,53 @@ export class InteriorMeshBuilder {
               buildingWorldPos.y + baseY + 0.45,
               buildingWorldPos.z + cz + 0.62
             ),
-            facingAngle: 0,
-            label: `Kursi Workstation ${c + 1}`
+            facingAngle: Math.PI,
+            label: `Kursi Studio ${c + 1}`
           });
         }
       }
       // -------------------------------------------------------------
-      // C. KITCHEN & DINING (Dapur & Ruang Makan)
+      // I. KITCHEN & DINING (Dapur Terazo & Meja Makan Kayu)
       // -------------------------------------------------------------
       else if (room.type === 'kitchen') {
-        // Kitchen counter set with sink & faucet
-        const counterMesh = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.85, 0.65), tileMat);
-        counterMesh.position.set(lp.x - 0.6, baseY + 0.425, lp.y);
-        counterMesh.castShadow = true;
-        group.add(counterMesh);
+        const islandBase = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.86, 0.66), darkWoodMat);
+        islandBase.position.set(lp.x - 0.6, baseY + 0.43, lp.y);
+        group.add(islandBase);
 
-        const sinkMesh = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.05, 0.45), stainlessMat);
-        sinkMesh.position.set(lp.x - 0.6, baseY + 0.875, lp.y);
+        const counterTop = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.05, 0.72), tileMat);
+        counterTop.position.set(lp.x - 0.6, baseY + 0.885, lp.y);
+        group.add(counterTop);
+
+        const sinkMesh = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.03, 0.44), stainlessMat);
+        sinkMesh.position.set(lp.x - 0.6, baseY + 0.915, lp.y);
         group.add(sinkMesh);
 
-        // Refrigerator
-        const fridge = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.85, 0.7), stainlessMat);
+        const fridge = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.85, 0.68), ceramicMat);
         fridge.position.set(lp.x - 1.8, baseY + 0.925, lp.y);
         group.add(fridge);
 
-        // Dining Table with 4 Chairs
-        const dinTable = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.75, 0.85), woodMat);
-        dinTable.position.set(lp.x + 1.1, baseY + 0.375, lp.y);
-        group.add(dinTable);
+        const dinTableTop = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.045, 0.85), woodMat);
+        dinTableTop.position.set(lp.x + 1.1, baseY + 0.74, lp.y);
+        group.add(dinTableTop);
+        [[-0.58, -0.34], [0.58, -0.34], [-0.58, 0.34], [0.58, 0.34]].forEach(([tx, tz]) => {
+          const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.018, 0.72, 8), darkWoodMat);
+          leg.position.set(lp.x + 1.1 + tx, baseY + 0.36, lp.y + tz);
+          group.add(leg);
+        });
 
-        // 4 Dining Chairs
         const chairOffsets = [
-          [-0.45, -0.65],
-          [0.45, -0.65],
-          [-0.45, 0.65],
-          [0.45, 0.65]
+          [-0.45, -0.64, 0],
+          [0.45, -0.64, 0],
+          [-0.45, 0.64, Math.PI],
+          [0.45, 0.64, Math.PI]
         ];
-        chairOffsets.forEach(([cx, cz], idx) => {
-          const ch = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.82, 0.4), darkWoodMat);
-          ch.position.set(lp.x + 1.1 + cx, baseY + 0.41, lp.y + cz);
-          group.add(ch);
+        chairOffsets.forEach(([cx, cz, rot], idx) => {
+          const seatPad = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.05, 0.4), fabricMat);
+          seatPad.position.set(lp.x + 1.1 + cx, baseY + 0.44, lp.y + cz);
+          group.add(seatPad);
+          const backPad = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.34, 0.04), darkWoodMat);
+          backPad.position.set(lp.x + 1.1 + cx, baseY + 0.64, lp.y + cz + (cz > 0 ? 0.18 : -0.18));
+          group.add(backPad);
 
           InteriorInteractiveSystem.getInstance().registerSeat({
             id: `Seat_${buildingId}_L${layout.floorIndex}_dining_${idx}`,
@@ -946,55 +1116,99 @@ export class InteriorMeshBuilder {
               buildingWorldPos.y + baseY + 0.45,
               buildingWorldPos.z + lp.y + cz
             ),
-            facingAngle: 0,
+            facingAngle: rot,
             label: `Kursi Makan ${idx + 1}`
           });
         });
       }
       // -------------------------------------------------------------
-      // D. BATHROOM (Kamar Mandi / Toilet)
+      // J. BATHROOM (Kamar Mandi Travertine Minimalis)
       // -------------------------------------------------------------
       else if (room.type === 'bathroom') {
-        // WC Ceramic Toilet
-        const wcMesh = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.65), wallMat);
-        wcMesh.position.set(lp.x, baseY + 0.225, lp.y - 0.4);
-        wcMesh.castShadow = true;
+        const wcMesh = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.42, 0.6), ceramicMat);
+        wcMesh.position.set(lp.x, baseY + 0.21, lp.y - 0.4);
         group.add(wcMesh);
 
-        // Glass Shower Partition
-        const showerGlass = new THREE.Mesh(new THREE.BoxGeometry(0.04, 2.0, 0.9), glassMat);
+        const vanity = new THREE.Mesh(new THREE.BoxGeometry(0.68, 0.78, 0.42), woodMat);
+        vanity.position.set(lp.x - 0.45, baseY + 0.39, lp.y + 0.35);
+        group.add(vanity);
+        const basin = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.15, 0.1, 14), ceramicMat);
+        basin.position.set(lp.x - 0.45, baseY + 0.83, lp.y + 0.35);
+        group.add(basin);
+
+        const showerGlass = new THREE.Mesh(new THREE.BoxGeometry(0.03, 2.0, 0.9), glassMat);
         showerGlass.position.set(lp.x + 0.55, baseY + 1.0, lp.y + 0.3);
         group.add(showerGlass);
       }
       // -------------------------------------------------------------
-      // E. CORRIDOR / OFFICE / COMMERCIAL / GENERIC
+      // K. TERRACE / PENDOPO OPEN PAVILION (Teras Santai Kayu & Tanaman)
       // -------------------------------------------------------------
-      else {
-        // Workstation or Waiting Lounge
-        const desk = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.75, 0.7), woodMat);
-        desk.position.set(lp.x, baseY + 0.375, lp.y);
-        group.add(desk);
+      else if (room.type === 'terrace') {
+        const benchPlinth = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.16, 0.68), woodMat);
+        benchPlinth.position.set(lp.x - 0.5, baseY + 0.24, lp.y);
+        group.add(benchPlinth);
+        const benchPad = new THREE.Mesh(new THREE.BoxGeometry(1.68, 0.12, 0.62), fabricMat);
+        benchPad.position.set(lp.x - 0.5, baseY + 0.38, lp.y);
+        group.add(benchPad);
 
-        const monitor = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.4, 0.05), darkSteelMat);
-        monitor.position.set(lp.x, baseY + 0.95, lp.y - 0.15);
-        group.add(monitor);
+        const teaTable = new THREE.Mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.04, 18), woodMat);
+        teaTable.position.set(lp.x + 0.72, baseY + 0.4, lp.y);
+        group.add(teaTable);
+        const teaLeg = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.14, 0.38, 12), darkWoodMat);
+        teaLeg.position.set(lp.x + 0.72, baseY + 0.19, lp.y);
+        group.add(teaLeg);
 
-        const chair = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.85, 0.5), darkSteelMat);
-        chair.position.set(lp.x, baseY + 0.425, lp.y + 0.55);
-        group.add(chair);
+        const planterPot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.17, 0.42, 14), ceramicMat);
+        planterPot.position.set(lp.x + 1.38, baseY + 0.21, lp.y);
+        group.add(planterPot);
+        const planterLeaf = new THREE.Mesh(new THREE.DodecahedronGeometry(0.3, 0), foliageMat);
+        planterLeaf.position.set(lp.x + 1.38, baseY + 0.68, lp.y);
+        group.add(planterLeaf);
 
         InteriorInteractiveSystem.getInstance().registerSeat({
-          id: `Seat_${buildingId}_L${layout.floorIndex}_office_chair`,
-          type: 'chair',
+          id: `Seat_${buildingId}_L${layout.floorIndex}_terrace_bench`,
+          type: 'sofa',
+          buildingId,
+          floorIndex: layout.floorIndex,
+          worldPosition: new THREE.Vector3(
+            buildingWorldPos.x + lp.x - 0.5,
+            buildingWorldPos.y + baseY + 0.45,
+            buildingWorldPos.z + lp.y
+          ),
+          facingAngle: 0,
+          label: 'Bangku Teras Pendopo'
+        });
+      }
+      // -------------------------------------------------------------
+      // L. CORRIDOR / SERVICE / GENERIC (Gallery Console & Potted Foliage)
+      // -------------------------------------------------------------
+      else {
+        const benchBase = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.16, 0.48), woodMat);
+        benchBase.position.set(lp.x, baseY + 0.24, lp.y);
+        group.add(benchBase);
+        const benchCushion = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.08, 0.44), fabricMat);
+        benchCushion.position.set(lp.x, baseY + 0.36, lp.y);
+        group.add(benchCushion);
+
+        const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.14, 0.36, 12), ceramicMat);
+        pot.position.set(lp.x + 0.95, baseY + 0.18, lp.y);
+        group.add(pot);
+        const leaf = new THREE.Mesh(new THREE.DodecahedronGeometry(0.24, 0), foliageMat);
+        leaf.position.set(lp.x + 0.95, baseY + 0.55, lp.y);
+        group.add(leaf);
+
+        InteriorInteractiveSystem.getInstance().registerSeat({
+          id: `Seat_${buildingId}_L${layout.floorIndex}_hall_bench`,
+          type: 'sofa',
           buildingId,
           floorIndex: layout.floorIndex,
           worldPosition: new THREE.Vector3(
             buildingWorldPos.x + lp.x,
             buildingWorldPos.y + baseY + 0.45,
-            buildingWorldPos.z + lp.y + 0.55
+            buildingWorldPos.z + lp.y
           ),
           facingAngle: 0,
-          label: 'Kursi Kerja'
+          label: 'Bangku Galeri'
         });
       }
     }

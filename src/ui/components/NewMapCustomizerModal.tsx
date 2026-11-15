@@ -467,7 +467,11 @@ export const NewMapCustomizerModal: React.FC = () => {
 
     try {
       await engine.initializeCustomMap(config);
-      setActiveMap('custom_map_active', config.cityName);
+      const resolvedId =
+        engine.activeCityId && engine.activeCityId !== 'custom_map_active'
+          ? engine.activeCityId
+          : `map_${Date.now()}`;
+      setActiveMap(resolvedId, config.cityName);
       useUIStore.setState({
         isLoggedIn: true,
         currentScreen: 'game',
@@ -895,7 +899,7 @@ export const NewMapCustomizerModal: React.FC = () => {
                     background: previewProjection === 'isometric' ? '#FD6E8E' : 'transparent',
                     color: previewProjection === 'isometric' ? '#072D59' : '#DBF2FC',
                     border: previewProjection === 'isometric' ? '1.5px solid #072D59' : '1.5px solid transparent',
-                    boxShadow: previewProjection === 'isometric' ? '2px 2px 0px #072D59' : 'none',
+                    boxShadow: previewProjection === 'isometric' ? '2px 2px 0px #8CD3F5' : 'none',
                   }}
                 >
                   Isometrik
@@ -908,7 +912,7 @@ export const NewMapCustomizerModal: React.FC = () => {
                     background: previewProjection === 'plan2d' ? '#FD6E8E' : 'transparent',
                     color: previewProjection === 'plan2d' ? '#072D59' : '#DBF2FC',
                     border: previewProjection === 'plan2d' ? '1.5px solid #072D59' : '1.5px solid transparent',
-                    boxShadow: previewProjection === 'plan2d' ? '2px 2px 0px #072D59' : 'none',
+                    boxShadow: previewProjection === 'plan2d' ? '2px 2px 0px #8CD3F5' : 'none',
                   }}
                 >
                   Denah 2D

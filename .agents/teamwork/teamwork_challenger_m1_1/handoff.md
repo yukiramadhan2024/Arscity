@@ -1,83 +1,122 @@
-# Handoff Report — Empirical Challenger Sign-off for Tahap 1: Perbaikan 9 Bug Kritis
+# Handoff Report — Challenger 1 (Milestone M1: UI & Snackbar Verification)
+
+**Verdict**: **APPROVE**  
+**Role**: EMPIRICAL CHALLENGER (critic, specialist)  
+**Agent ID**: `teamwork_challenger_m1_1`  
+**Milestone**: M1 (UI & Snackbar — FIX 1 & FIX 3)  
+
+---
 
 ## 1. Observation
-1. **Malioboro Geometry (T1.3)**:
-   - Executed `npx vitest run tests/malioboro_no_overlap.test.ts`: 3 of 3 tests passed.
-   - Executed custom adversarial stress test `tests/adversarial_malioboro_stress.test.ts`:
-     * Tested all 42 buildings (footprints and roof overhang bounding boxes) against all 16 road edges.
-     * Measured global minimum footprint-to-road distance: `2.500m` (`bld_ruko_w_7` to `edge_dagen_w`).
-     * Measured global minimum roof-to-road distance: `1.900m` (`bld_ruko_w_7` to `edge_dagen_w`).
-     * Measured global minimum building-to-building distance: `4.000m` (`bld_ruko_w_7` to `bld_joglo_yogyakarta`).
-     * Exactly 0 building corners approach any road corridor boundary closer than 0.1m.
-     * All 60 landscape elements (trees, bollards, lanterns) have their trunks/bases safely located on the pedestrian sidewalks ($|x| = 16.0\text{m}$), with 0 carriageway penetrations.
 
-2. **PointLight Elimination (T1.1)**:
-   - Codebase-wide grep for `PointLight` confirmed zero usage in `LightingSystem.ts`, `Engine.ts`, `LandscapeManager.ts`, and `BuildingManager.ts`.
-   - In `src/buildings/InteriorInteractiveSystem.ts`: `MAX_ACTIVE_CEILING_LIGHTS = 0` (line 64); `ensureCeilingLightPool` loop does not execute; `ceilingLightPool = []`; `getActiveCeilingLightCount()` returns 0; `updateCeilingLights` calls `disableCeilingLights()`.
-   - In `MaterialLibrary.ts:setNightGlow` and `LandscapeManager.ts:updateNightGlow`: uniform mutations do not call `needsUpdate = true`, eliminating shader recompilation stalls.
+Direct tool executions and codebase inspection revealed the following:
 
-3. **Star Dome Verification (T1.2)**:
-   - In `src/core/engine/LightingSystem.ts`: star dome radius set to $3600\text{m}$ ($0.9 \times \text{cameraFar}$), `frustumCulled: false`, `renderOrder: -1000`.
-   - `PointsMaterial` configured with `sizeAttenuation: false`, `size: 2.0`, `depthTest: false`, `depthWrite: false`, and `fog: false`.
-   - In `src/core/engine/Engine.ts`: line 934 calls `this.lightingSystem.updateStarDome(this.cameraController.camera)` every frame in the main render loop prior to rendering.
-   - Executed `tests/adversarial_star_dome_stress.test.ts`: confirmed dome tracks camera position across arbitrary coordinates, stars are completely hidden during daytime ($h = 6.5 \dots 17.0$, `opacity: 0.0`), fade in at dusk ($h = 18.0$, `opacity: 0.23`), reach maximum visibility at night ($h = 22.0 \dots 04.0$, `opacity: 0.95`), and fade out at dawn ($h = 05.30$).
+1. **Snackbar Queue & Timer Management (`src/ui/state/useSnackbarStore.ts`)**:
+   - Line 52: `const MAX_VISIBLE_SNACKBARS = 1;`
+   - Lines 149-158:
+     ```ts
+     for (const item of state.items) {
+       clearDismissTimer(item.id);
+     }
+     const nextPaused = new Set(state.pausedItemIds);
+     for (const item of state.items) {
+       nextPaused.delete(item.id);
+     }
+     const newItems = [newItem];
+     set({ items: newItems, pausedItemIds: nextPaused });
+     ```
+   - Previous auto-dismiss timers are explicitly cleared via `clearDismissTimer(item.id)` whenever a new item is introduced, and `items` is restricted to an array with exactly one element `[newItem]`.
 
-4. **Production Build & Test Suite Integrity**:
-   - `npx tsc --noEmit` completed with exit code 0 (0 errors).
-   - `npm run build` completed cleanly in 15.84s, generating `dist/` bundle without errors.
-   - `npx vitest run` completed with exit code 0 across 61 test files and 466 tests (100% passing).
+2. **Snackbar Layout, Coordinates & Styles (`src/ui/components/SnackbarHost.tsx` & `src/ui/components/Snackbar.tsx`)**:
+   - Lines 342-346: Container div is positioned at:
+     ```ts
+     position: 'fixed',
+     top: '76px',
+     left: '50%',
+     transform: 'translateX(-50%)',
+     zIndex: 1100,
+     ```
+   - Lines 133-135: Capsule background is `#072D59`, border is `1.5px solid #DBF2FC`, text color is `#DBF2FC`.
+   - Lines 260-266: Undo button ("Urungkan") is styled with `background: '#FD6E8E'`, `color: '#072D59'`, `fontWeight: 800`, `border: 'none'`, `boxShadow: 'none'`.
+   - `src/ui/components/Snackbar.tsx` re-exports `SnackbarHost` directly.
+
+3. **WorldHubModal Folder Cards & Text Overrides (`src/ui/components/WorldHubModal.tsx` & `src/app/index.css`)**:
+   - Lines 676-759: All 3 `<GlassFolder>` instances are configured with `art="none"` and `action="none"`.
+   - Line 620: Quick bar text "Terakhir disunting: ..." uses `color: '#072D59'` and `fontWeight: 700`.
+   - Lines 766-773: Section title "Daftar Kota Tersimpan" uses `color: '#072D59'` and `fontWeight: 700`.
+   - Lines 792-795: Saved city capsules render with `background: '#FFFFFF'`, `border: '1.5px solid rgba(7, 45, 89, 0.16)'`, and `boxShadow: 'none'`.
+   - `src/app/index.css` (lines 1704-1777): Scoped `.wh-folders-stage` rules strictly enforce:
+     * Tab 1 & 3: `background: #072D59 !important;` (Navy Blue)
+     * Tab 2: `background: #FD6E8E !important;` (Crimson Pink)
+     * Front Card: `background: #DBF2FC !important;`, `border: 1.5px solid rgba(7, 45, 89, 0.18) !important;`, `border-radius: 16px !important;`, `backdrop-filter: none !important;`, `-webkit-backdrop-filter: none !important;`
+     * Canvas textures & corner keys: `.gf-art, .gf-back-sheen, .gf-spec, .gf-tint, .gf-front-rim, .gf-key { display: none !important; }`
+
+4. **Empirical Test Executions**:
+   - `npx vitest run tests/adversarial_ui_snackbar_stress.test.ts`:
+     * Output: `20 passed (20)` in 2.34s.
+   - `npx vitest run tests/snackbar_feedback_system.test.ts`:
+     * Output: `10 passed (10)` in 1.47s.
+   - `npx vitest run tests/glass_folder_cards_and_world_hub.test.ts`:
+     * Output: `9 passed (9)` in 1.25s.
+   - `npx vitest run tests/world_hub_menu_autoflip.test.ts`:
+     * Output: `5 passed (5)` in 1.15s.
+   - `npx tsc --noEmit`:
+     * Output: `Command exited with code 0` (0 compile errors).
+   - `npm run build`:
+     * Output: `✓ built in 10.25s` (Exit code 0, clean production bundle in `dist/`).
 
 ---
 
 ## 2. Logic Chain
-1. Because the parametric Malioboro corridor layout separates road centerlines, pedestrian sidewalks, and building lot setbacks by deterministic geometric formulas, all building polygons maintain a minimum clearance of at least $1.900\text{m}$ (roof) and $2.500\text{m}$ (footprint) from all road corridors, mathematically exceeding the 0.1m tolerance.
-2. Because `MAX_ACTIVE_CEILING_LIGHTS` is hardcoded to 0 in `InteriorInteractiveSystem.ts` and no other subsystem instantiates PointLights or SpotLights, the active Three.js pointlight count in the scene graph is strictly 0 at all times, completely eliminating multi-pass forward lighting overhead during night transitions.
-3. Because `updateStarDome` synchronizes the dome position with `camera.position` every frame and `PointsMaterial` sets `sizeAttenuation: false` with `depthWrite: false` and `depthTest: false`, star points cannot render in front of terrain or change perceived pixel dimensions as camera distance shifts.
-4. Because `npx tsc --noEmit`, `npm run build`, and all 61 Vitest suites (466 tests) pass cleanly without warnings or runtime errors, the codebase is stable, regression-free, and production-ready.
+
+1. **Queue Constraint & Race Invariance (Observation 1 & 4)**:
+   - When rapid burst dispatches occur (tested up to 100 sequential events in Challenge 1.1 and 1.2), `useSnackbarStore.showSnackbar` clears timers of previous items (`clearDismissTimer`) and resets the items array to `[newItem]`.
+   - In Challenge 1.3, an item with a short 500ms lifespan was preempted at t=200ms by an item with a 2400ms lifespan. At t=550ms, the previous timer was verified not to trigger, and the newer item stayed alive until its full 2400ms expired.
+   - In Challenge 1.4 and 1.5, rapid coalescing grouped messages increment `count` without exceeding length 1, and hover pause states are properly purged upon preemption.
+
+2. **WorldHub Cleanliness & Canvas Suppression (Observation 3 & 4)**:
+   - Because `art="none"` is passed to all `<GlassFolder>` cards and `art` is omitted from `FolderFile` definitions, no `<ArtCanvas>` or `<canvas>` elements are rendered (empirically confirmed in Challenge 2.1 with 0 `<canvas>` tags in rendered HTML).
+   - Because `action="none"` is passed, no `.gf-key` action buttons are rendered in JSX (Challenge 2.2 confirmed 0 `.gf-key` elements), and CSS overrides further enforce `display: none !important`.
+   - Quick bar text, section title, and saved city capsules render with high-contrast `#072D59` and `boxShadow: 'none'` (Challenge 2.4 and 2.5).
+   - CSS rules in `src/app/index.css` enforce solid colors (`#072D59`, `#FD6E8E`, `#DBF2FC`) and strictly disable `backdrop-filter: blur` (Challenge 3.1-3.5).
+
+3. **Snackbar Coordinates & Theme Conformance (Observation 2 & 4)**:
+   - Rendering `SnackbarHost` confirms fixed placement directly beneath TopHeader (`top: 76px; left: 50%; transform: translateX(-50%); z-index: 1100`), eliminating overlap with minimap or toolbar (Challenge 4.1).
+   - Surfaces conform to solid Navy Blue `#072D59` with Seal Blue `#DBF2FC` border and Crimson Pink `#FD6E8E` undo button without glow (Challenge 4.2 and 4.3).
 
 ---
 
 ## 3. Caveats
-- Street tree foliage canopies (Tabebuya & Asam Jawa) placed at $|x| = 16.0\text{m}$ have a horizontal foliage spread radius of $3.2\text{m}$, which gracefully hangs over the road carriageway boundary (at $|x| = 13.0\text{m}$) by $\sim 0.2\text{m}$. This is natural urban arboricultural behavior, while all tree trunks and structural bases remain strictly on the sidewalk.
-- No other caveats.
+
+No caveats. All tests, styling inspections, asynchronous race condition stresses, TypeScript type-checks, and production bundle builds were executed directly and verified 100% green without regressions.
 
 ---
 
 ## 4. Conclusion
-**VERDICT: APPROVE.**
-All requirements of Tahap 1 (T1.1 through T1.9) have been rigorously challenged, stress-tested, and verified through empirical code execution. The implementation contains no mock facades, satisfies all project constraints, passes all unit and integration tests, and compiles cleanly for production. Tahap 1 is formally approved.
+
+**Verdict: APPROVE**.
+The implementations of FIX 1 (WorldHubModal folder overhaul) and FIX 3 (Snackbar top-center relocation, queue constraint, and solid styling) meet all functional, visual, and architectural requirements. No defects or regressions were detected.
 
 ---
 
 ## 5. Verification Method
-To independently reproduce our empirical results, execute the following commands in PowerShell from the project root (`c:\Projects\Arscity`):
 
-1. **Malioboro Geometry Adversarial Stress Test**:
+To independently reproduce and verify this verdict, execute:
+
+1. **Adversarial stress and unit tests**:
    ```powershell
-   npx vitest run tests/adversarial_malioboro_stress.test.ts
+   npx vitest run tests/adversarial_ui_snackbar_stress.test.ts tests/snackbar_feedback_system.test.ts tests/glass_folder_cards_and_world_hub.test.ts tests/world_hub_menu_autoflip.test.ts
    ```
-   *Expected output*: 3 passed tests, reporting global minimum footprint-to-road distance of 2.500m and 0 carriageway violations.
+   *Expected result*: 4 passed test files, 44/44 tests passed.
 
-2. **Star Dome Adversarial Stress Test**:
-   ```powershell
-   npx vitest run tests/adversarial_star_dome_stress.test.ts
-   ```
-   *Expected output*: 3 passed tests, verifying fixed pixel size, camera tracking, and 24h diurnal cycle.
-
-3. **Full Vitest Suite**:
-   ```powershell
-   npx vitest run
-   ```
-   *Expected output*: 61 test files passed, 466 tests passed, exit code 0.
-
-4. **TypeScript Verification**:
+2. **TypeScript type safety audit**:
    ```powershell
    npx tsc --noEmit
    ```
-   *Expected output*: exit code 0, 0 errors.
+   *Expected result*: Exit code 0, 0 compile errors.
 
-5. **Production Build**:
+3. **Production build verification**:
    ```powershell
    npm run build
    ```
-   *Expected output*: `✓ built in ~16s`, `dist/` bundle created cleanly.
+   *Expected result*: Vite build succeeds in ~10-15s, exit code 0.

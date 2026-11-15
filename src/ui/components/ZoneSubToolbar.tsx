@@ -70,10 +70,10 @@ export const ZoneSubToolbar: React.FC = () => {
                   gap: '6px',
                   padding: '4px 10px',
                   borderRadius: '9999px',
-                  background: isSel ? 'var(--accent)' : 'transparent',
-                  border: isSel ? '1.5px solid var(--accent)' : '1px solid var(--border)',
+                  background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
+                  border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
                   color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                  boxShadow: isSel ? 'var(--shadow-accent)' : 'none',
+                  boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
                   cursor: 'pointer'
                 }}
                 title={`${rule.name} (KDB maks ${rule.maxKDB}%, KLB ${rule.maxKLB})`}
@@ -117,10 +117,10 @@ export const ZoneSubToolbar: React.FC = () => {
                   style={{
                     padding: '3px 8px',
                     borderRadius: '9999px',
-                    border: 'none',
+                    border: isSel ? '1px solid #072D59' : '1px solid transparent',
                     background: isSel ? 'var(--accent)' : 'transparent',
-                    color: isSel ? 'var(--on-accent)' : 'var(--label-secondary)',
-                    boxShadow: isSel ? 'var(--shadow-accent)' : 'none',
+                    color: isSel ? 'var(--on-accent)' : 'var(--label)',
+                    boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
                     fontSize: '11px',
                     fontWeight: isSel ? 700 : 500,
                     cursor: 'pointer'
@@ -167,10 +167,11 @@ export const ZoneSubToolbar: React.FC = () => {
             padding: '4px 10px',
             borderRadius: '9999px',
             background: 'var(--accent)',
-            border: '1px solid var(--accent)',
+            border: '1.5px solid #072D59',
             color: 'var(--on-accent)',
+            boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
             fontSize: '11px',
-            fontWeight: 600,
+            fontWeight: 700,
             cursor: 'pointer'
           }}
           title="Bangun Seluruh Kavling Kosong Secara Otomatis"

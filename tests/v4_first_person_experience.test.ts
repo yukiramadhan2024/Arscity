@@ -744,16 +744,16 @@ describe('Tahap 3 (T3.1 - T3.6): Enam Logika Pengalaman Mode Pejalan Kaki', () =
       // Simulate player pressing W (forward key)
       (controller as any).keysDown.add('KeyW');
 
-      // 4 steps of 0.1s -> ~1.2m (< 1.8m)
-      for (let i = 0; i < 4; i++) {
-        controller.update(0.1);
+      // 8 steps of 0.05s (0.4s total, respecting safeDt = 0.05s clamp) -> ~1.2m (< 1.8m)
+      for (let i = 0; i < 8; i++) {
+        controller.update(0.05);
       }
       expect(playFootstepSpy).not.toHaveBeenCalled();
       expect(controller.traversedDistance).toBeGreaterThan(0.8);
 
-      // 3 more steps of 0.1s -> traverses additional 1.2m (total > 2.0m > 1.8m threshold)
-      for (let i = 0; i < 3; i++) {
-        controller.update(0.1);
+      // 6 more steps of 0.05s (0.3s more -> total > 2.0m > 1.8m threshold)
+      for (let i = 0; i < 6; i++) {
+        controller.update(0.05);
       }
       expect(playFootstepSpy).toHaveBeenCalledTimes(1);
 

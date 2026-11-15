@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { applyWindShader, applyFoliageSubsurfaceShader } from '../materials/WindShader';
+import { ProceduralTextureGen } from '../materials/ProceduralTextureGen';
 import type { RoadEdge, RoadProfile } from './RoadTypes';
 import type { RoadGraph } from './RoadGraph';
 import type { RoadManager } from './RoadManager';
+import type { Terrain } from '../world/Terrain';
 
 export interface RoadPropPlacementContext {
   edge: RoadEdge;
@@ -19,6 +21,8 @@ export interface RoadPropPlacementContext {
   startRadius: number;
   endRadius: number;
   roadManager?: RoadManager;
+  terrain?: Terrain;
+  sidewalkStepAboveAsphalt?: number;
 }
 
 export class RoadPropPlacer {
@@ -26,11 +30,32 @@ export class RoadPropPlacer {
   private static lightPoleMat: THREE.MeshStandardMaterial | null = null;
   private static lampGlowMat: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial | null = null;
   private static bulbGeom: THREE.BufferGeometry | null = null;
+  private static lightConeGeom: THREE.BufferGeometry | null = null;
+  private static lightConeMat: THREE.MeshBasicMaterial | null = null;
+  private static groundPoolGeom: THREE.BufferGeometry | null = null;
+  private static groundPoolMat: THREE.MeshBasicMaterial | null = null;
+  private static currentNightGlowFactor: number = 0;
+  private static registeredGlowMeshes: Set<THREE.Object3D> = new Set();
 
   private static treeTrunkGeom: THREE.BufferGeometry | null = null;
   private static treeTrunkMat: THREE.MeshStandardMaterial | null = null;
   private static treeFoliageGeom: THREE.BufferGeometry | null = null;
   private static treeFoliageMat: THREE.MeshStandardMaterial | null = null;
+
+  private static bollardPostGeom: THREE.BufferGeometry | null = null;
+  private static bollardGlowGeom: THREE.BufferGeometry | null = null;
+  private static bollardPostMat: THREE.MeshStandardMaterial | null = null;
+  private static bollardGlowMat: THREE.MeshBasicMaterial | null = null;
+
+  private static benchWoodGeom: THREE.BufferGeometry | null = null;
+  private static benchIronGeom: THREE.BufferGeometry | null = null;
+  private static benchWoodMat: THREE.MeshStandardMaterial | null = null;
+  private static benchIronMat: THREE.MeshStandardMaterial | null = null;
+
+  private static planterSoilGeom: THREE.BufferGeometry | null = null;
+  private static planterCurbGeom: THREE.BufferGeometry | null = null;
+  private static planterSoilMat: THREE.MeshStandardMaterial | null = null;
+  private static planterCurbMat: THREE.MeshStandardMaterial | null = null;
 
   /**
    * Calculates lateral offset for corridor props (trees, lamps, bollards, benches)
@@ -51,34 +76,63 @@ export class RoadPropPlacer {
       profile,
       graph,
       group,
-      points,
       normals,
       effectiveGroundY,
       segments,
       startRadius,
       endRadius,
-      roadManager
+      roadManager,
+      terrain
     } = ctx;
 
-    const halfWidth = profile.width * 0.5;
     const swWidth = profile.sidewalkWidth || 0;
     const lateralOffset = RoadPropPlacer.calculateLateralOffset(profile.width, swWidth);
+    const sidewalkStep =
+      ctx.sidewalkStepAboveAsphalt ?? Math.max(0.10, (profile.curbHeight || 0.16) - 0.06);
 
-    // 1. Street Lights, Companion Bollards, and Park Benches
+    const sampleAtT = (t: number): { norm: THREE.Vector3; gy: number; isBridge: boolean } => {
+      const clampedT = THREE.MathUtils.clamp(t, 0, 1);
+      const exactIdx = clampedT * segments;
+      const i0 = Math.min(segments, Math.floor(exactIdx));
+      const i1 = Math.min(segments, i0 + 1);
+      const frac = exactIdx - i0;
+
+      const norm = new THREE.Vector3().lerpVectors(normals[i0], normals[i1], frac);
+      norm.y = 0;
+      if (norm.lengthSq() < 1e-6) norm.copy(normals[i0]);
+      else norm.normalize();
+
+      const gy = THREE.MathUtils.lerp(effectiveGroundY[i0], effectiveGroundY[i1], frac);
+      const isBridge = Boolean(
+        ctx.isBridgeSample && (ctx.isBridgeSample[i0] || (frac > 0.05 && ctx.isBridgeSample[i1]))
+      );
+      return { norm, gy, isBridge };
+    };
+
+    const resolvePropY = (_wx: number, _wz: number, lerpedGy: number, _onBridge: boolean): number => {
+      return lerpedGy + sidewalkStep;
+    };
+
+    // 1. Street Lights, Companion Bollards, and Park Benches (All Instanced)
     const lightTransforms: THREE.Matrix4[] = [];
+    const lightPoolTransforms: THREE.Matrix4[] = [];
+    const bollardTransforms: THREE.Matrix4[] = [];
+    const benchTransforms: THREE.Matrix4[] = [];
     if (profile.hasStreetLights && profile.lightSpacing > 0) {
-      let d = Math.max(startRadius + 3.0, profile.lightSpacing * 0.5);
-      while (d < edge.length - endRadius - 3.0) {
-        const t = d / edge.length;
-        const pt = graph.sampleBezier(edge.controlPoints, t);
-        const segIdx = Math.min(segments, Math.floor(t * segments));
-        const norm = normals[segIdx];
-        const gy = effectiveGroundY[segIdx];
+      const poleOffset =
+        profile.width * 0.5 +
+        (swWidth > 0 ? Math.min(0.95, Math.max(0.55, swWidth * 0.28)) : 0.65);
+      const poolOffset = Math.max(0, poleOffset - 1.35);
 
-        // Street light position (positive normal)
-        const lightOffset = lateralOffset;
-        const lightPos = pt.clone().addScaledVector(norm, lightOffset);
-        lightPos.y = gy + (profile.curbHeight || 0.16);
+      const tryPlaceStreetLight = (distAlong: number, side: 1 | -1, withSidewalkProps: boolean): void => {
+        if (distAlong < startRadius + 3.0 || distAlong >= edge.length - endRadius - 3.0) return;
+        const t = distAlong / edge.length;
+        const pt = graph.sampleBezier(edge.controlPoints, t);
+        const { norm, gy, isBridge } = sampleAtT(t);
+        if (side === -1 && isBridge && swWidth <= 0) return;
+
+        const lightPos = pt.clone().addScaledVector(norm, side * poleOffset);
+        lightPos.y = resolvePropY(lightPos.x, lightPos.z, gy, isBridge);
 
         // Check if lightPos falls on another road's asphalt
         const lightOverlapsOtherRoad = roadManager
@@ -87,37 +141,69 @@ export class RoadPropPlacer {
 
         if (!lightOverlapsOtherRoad) {
           const m = new THREE.Matrix4();
-          m.makeRotationY(Math.atan2(norm.x, norm.z));
+          // +Z arm/lantern head points inward toward the road centerline (-side * norm)
+          m.makeRotationY(Math.atan2(-side * norm.x, -side * norm.z));
           m.setPosition(lightPos);
           lightTransforms.push(m);
 
+          // Ground pool matrix sits slightly toward the lane under the lantern head while keeping lightPos.y invariant
+          const poolPos = pt.clone().addScaledVector(norm, side * poolOffset);
+          poolPos.y = lightPos.y;
+
+          const dt = Math.min(0.05, 1.5 / Math.max(edge.length, 1));
+          const tBack = THREE.MathUtils.clamp(t - dt, 0, 1);
+          const tAhead = THREE.MathUtils.clamp(t + dt, 0, 1);
+          const pBack = graph.sampleBezier(edge.controlPoints, tBack);
+          pBack.y = sampleAtT(tBack).gy;
+          const pAhead = graph.sampleBezier(edge.controlPoints, tAhead);
+          pAhead.y = sampleAtT(tAhead).gy;
+          const tangentSlope = pAhead.sub(pBack);
+          if (tangentSlope.lengthSq() < 1e-6) {
+            tangentSlope.set(-norm.z, 0, norm.x);
+          }
+          tangentSlope.normalize();
+          const localZ = norm.clone().setY(0).normalize();
+          const localY = new THREE.Vector3().crossVectors(localZ, tangentSlope).normalize();
+          if (localY.y < 0) localY.negate();
+          const localX = new THREE.Vector3().crossVectors(localY, localZ).normalize();
+          const pm = new THREE.Matrix4().makeBasis(localX, localY, localZ);
+          pm.setPosition(poolPos);
+          lightPoolTransforms.push(pm);
+
           // Add companion bollard light nearby on sidewalk
-          if (swWidth > 0 && d + 6 < edge.length - endRadius - 2.0) {
+          if (withSidewalkProps && swWidth > 0 && distAlong + 6 < edge.length - endRadius - 2.0) {
             const bollardOffset = lateralOffset;
             const bollardPos = pt.clone().addScaledVector(norm, bollardOffset);
-            bollardPos.y = gy + (profile.curbHeight || 0.16);
+            bollardPos.y = resolvePropY(bollardPos.x, bollardPos.z, gy, isBridge);
 
             const bollardOverlaps = roadManager
               ? roadManager.isPointOnRoadAsphalt(bollardPos.x, bollardPos.z, 0.4, edge.id)
               : false;
 
             if (!bollardOverlaps) {
-              group.add(RoadPropPlacer.createBollardLight(bollardPos));
+              const bm = new THREE.Matrix4();
+              bm.setPosition(bollardPos);
+              bollardTransforms.push(bm);
             }
           }
         }
+      };
+
+      let d = Math.max(startRadius + 3.0, profile.lightSpacing * 0.5);
+      while (d < edge.length - endRadius - 3.0) {
+        tryPlaceStreetLight(d, 1, true);
+        // Stagger opposite side along the opposite curb so carriageway lanes are bathed cleanly from both edges
+        tryPlaceStreetLight(d + profile.lightSpacing * 0.5, -1, false);
 
         // Add park bench between light intervals
         if (swWidth >= 2.5 && d + profile.lightSpacing * 0.4 < edge.length - endRadius - 2.0) {
           const benchT = (d + profile.lightSpacing * 0.4) / edge.length;
           const benchBase = graph.sampleBezier(edge.controlPoints, benchT);
-          const benchSegIdx = Math.min(segments, Math.floor(benchT * segments));
-          const benchNorm = normals[benchSegIdx];
-          const benchGy = effectiveGroundY[benchSegIdx];
+          const { norm: benchNorm, gy: benchGy, isBridge: benchBridge } = sampleAtT(benchT);
 
           const benchOffset = lateralOffset;
           const benchPos = benchBase.clone().addScaledVector(benchNorm, benchOffset);
-          benchPos.y = benchGy + (profile.curbHeight || 0.16);
+          benchPos.y = resolvePropY(benchPos.x, benchPos.z, benchGy, benchBridge);
 
           const benchOverlaps = roadManager
             ? roadManager.isPointOnRoadAsphalt(benchPos.x, benchPos.z, 0.4, edge.id)
@@ -125,7 +211,10 @@ export class RoadPropPlacer {
 
           if (!benchOverlaps) {
             const rotY = Math.atan2(benchNorm.x, benchNorm.z) + Math.PI;
-            group.add(RoadPropPlacer.createParkBench(benchPos, rotY));
+            const bm = new THREE.Matrix4();
+            bm.makeRotationY(rotY);
+            bm.setPosition(benchPos);
+            benchTransforms.push(bm);
           }
         }
 
@@ -133,26 +222,24 @@ export class RoadPropPlacer {
       }
     }
 
-    // 2. Trees and Planter Pits (negative normal flank)
+    // 2. Trees and Planter Pits (negative normal flank, both Instanced)
     const treeTransforms: THREE.Matrix4[] = [];
+    const planterTransforms: THREE.Matrix4[] = [];
     if (profile.hasTrees && profile.treeSpacing > 0 && swWidth > 0) {
       let d = Math.max(startRadius + 3.0, profile.treeSpacing * 0.7);
       while (d < edge.length - endRadius - 3.0) {
         const t = d / edge.length;
         const pt = graph.sampleBezier(edge.controlPoints, t);
-        const segIdx = Math.min(segments, Math.floor(t * segments));
-        const norm = normals[segIdx];
-        const gy = effectiveGroundY[segIdx];
+        const { norm, gy, isBridge: onBridgeSpan } = sampleAtT(t);
 
         const treeOffset = -lateralOffset;
         const treePos = pt.clone().addScaledVector(norm, treeOffset);
-        treePos.y = gy + (profile.curbHeight || 0.16);
+        treePos.y = resolvePropY(treePos.x, treePos.z, gy, onBridgeSpan);
 
         // Check if treePos falls on another road's asphalt
         const treeOverlapsOtherRoad = roadManager
           ? roadManager.isPointOnRoadAsphalt(treePos.x, treePos.z, 0.4, edge.id)
           : false;
-        const onBridgeSpan = Boolean(ctx.isBridgeSample && ctx.isBridgeSample[segIdx]);
 
         if (!treeOverlapsOtherRoad && !onBridgeSpan) {
           const scale = 0.95 + ((Math.floor(d) * 31) % 5) * 0.05;
@@ -162,7 +249,9 @@ export class RoadPropPlacer {
           treeTransforms.push(m);
 
           // Tree Planter Pit around every tree
-          group.add(RoadPropPlacer.createTreePlanterPit(treePos));
+          const pm = new THREE.Matrix4();
+          pm.setPosition(treePos);
+          planterTransforms.push(pm);
         }
 
         d += profile.treeSpacing;
@@ -170,10 +259,19 @@ export class RoadPropPlacer {
     }
 
     if (lightTransforms.length > 0) {
-      RoadPropPlacer.addInstancedLights(group, lightTransforms);
+      RoadPropPlacer.addInstancedLights(group, lightTransforms, lightPoolTransforms);
+    }
+    if (bollardTransforms.length > 0) {
+      RoadPropPlacer.addInstancedBollards(group, bollardTransforms);
+    }
+    if (benchTransforms.length > 0) {
+      RoadPropPlacer.addInstancedBenches(group, benchTransforms);
     }
     if (treeTransforms.length > 0) {
       RoadPropPlacer.addInstancedTrees(group, treeTransforms);
+    }
+    if (planterTransforms.length > 0) {
+      RoadPropPlacer.addInstancedPlanterPits(group, planterTransforms);
     }
   }
 
@@ -220,6 +318,19 @@ export class RoadPropPlacer {
     bulb.translate(0, 4.95, 1.0);
     this.bulbGeom = bulb;
 
+    // Soft downward volumetric hood glow cone under lantern head
+    const cone = new THREE.ConeGeometry(1.5, 3.8, 16, 1, true);
+    cone.translate(0, 3.05, 1.0);
+    cone.userData.isSharedGeometry = true;
+    this.lightConeGeom = cone;
+
+    // Radial Ground Light Pool Decal (radius 7.5m, diameter 15m, +0.03m over sidewalk/asphalt)
+    const pool = new THREE.PlaneGeometry(15.0, 15.0);
+    pool.rotateX(-Math.PI / 2);
+    pool.translate(0, 0.03, 0.0);
+    pool.userData.isSharedGeometry = true;
+    this.groundPoolGeom = pool;
+
     // Ornate Heritage Green Paint (Malioboro Yogyakarta signature color)
     this.lightPoleMat = new THREE.MeshStandardMaterial({
       color: 0x14532d,
@@ -229,11 +340,39 @@ export class RoadPropPlacer {
 
     this.lampGlowMat = new THREE.MeshStandardMaterial({
       color: 0x334155,
-      emissive: new THREE.Color(0xfef08a),
-      emissiveIntensity: 0.05,
+      emissive: new THREE.Color(0xffb84d),
+      emissiveIntensity: 0.0,
       roughness: 0.25,
       metalness: 0.1
     });
+
+    const coneTex = ProceduralTextureGen.getStreetlightConeTexture(128, 256);
+    this.lightConeMat = new THREE.MeshBasicMaterial({
+      map: coneTex,
+      color: 0xffe099,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    this.lightConeMat.userData.isSharedMaterial = true;
+
+    const poolTex = ProceduralTextureGen.getStreetlightPoolTexture(256);
+    this.groundPoolMat = new THREE.MeshBasicMaterial({
+      map: poolTex,
+      color: 0xfde68a,
+      transparent: true,
+      opacity: 0.0,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      depthTest: true,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.groundPoolMat.userData.isSharedMaterial = true;
 
     // 2. Tropical Umbrella Shade Tree (Pohon Trembesi Malioboro Multi-Cluster)
     const baseTrunk = new THREE.CylinderGeometry(0.24, 0.42, 2.8, 8);
@@ -331,7 +470,84 @@ export class RoadPropPlacer {
       roughness: 0.78,
       metalness: 0.02
     });
+    this.treeFoliageMat.userData.isSharedMaterial = true;
     applyFoliageSubsurfaceShader(this.treeFoliageMat);
+
+    // Mark shared street light & tree geometries/materials
+    this.lightPoleGeom.userData.isSharedGeometry = true;
+    this.bulbGeom.userData.isSharedGeometry = true;
+    this.lightPoleMat.userData.isSharedMaterial = true;
+    this.lampGlowMat.userData.isSharedMaterial = true;
+    this.treeTrunkGeom.userData.isSharedGeometry = true;
+    this.treeTrunkMat.userData.isSharedMaterial = true;
+    this.treeFoliageGeom.userData.isSharedGeometry = true;
+
+    // 3. Cached Companion Bollard Light
+    this.bollardPostGeom = new THREE.CylinderGeometry(0.08, 0.08, 0.85, 10);
+    this.bollardPostGeom.translate(0, 0.425, 0);
+    this.bollardPostGeom.userData.isSharedGeometry = true;
+
+    this.bollardGlowGeom = new THREE.CylinderGeometry(0.07, 0.07, 0.15, 10);
+    this.bollardGlowGeom.translate(0, 0.75, 0);
+    this.bollardGlowGeom.userData.isSharedGeometry = true;
+
+    this.bollardPostMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4, metalness: 0.8 });
+    this.bollardPostMat.userData.isSharedMaterial = true;
+    this.bollardGlowMat = new THREE.MeshBasicMaterial({ color: 0xffedd5 });
+    this.bollardGlowMat.userData.isSharedMaterial = true;
+
+    // 4. Cached Park Bench (Merged Wood & Iron)
+    const seatG = new THREE.BoxGeometry(1.6, 0.06, 0.45);
+    seatG.translate(0, 0.45, 0);
+    const backG = new THREE.BoxGeometry(1.6, 0.35, 0.05);
+    backG.translate(0, 0.72, -0.2);
+    this.benchWoodGeom = mergeGeometries([seatG, backG], false) || seatG;
+    seatG.dispose();
+    backG.dispose();
+    this.benchWoodGeom.userData.isSharedGeometry = true;
+
+    const leg1G = new THREE.BoxGeometry(0.08, 0.45, 0.42);
+    leg1G.translate(-0.65, 0.225, 0);
+    const leg2G = new THREE.BoxGeometry(0.08, 0.45, 0.42);
+    leg2G.translate(0.65, 0.225, 0);
+    this.benchIronGeom = mergeGeometries([leg1G, leg2G], false) || leg1G;
+    leg1G.dispose();
+    leg2G.dispose();
+    this.benchIronGeom.userData.isSharedGeometry = true;
+
+    this.benchWoodMat = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.65 });
+    this.benchWoodMat.userData.isSharedMaterial = true;
+    this.benchIronMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4, metalness: 0.8 });
+    this.benchIronMat.userData.isSharedMaterial = true;
+
+    // 5. Cached Tree Planter Pit (Soil + Merged 4 Concrete Curbs)
+    this.planterSoilGeom = new THREE.PlaneGeometry(1.8, 1.8);
+    this.planterSoilGeom.rotateX(-Math.PI / 2);
+    this.planterSoilGeom.translate(0, 0.01, 0);
+    this.planterSoilGeom.userData.isSharedGeometry = true;
+
+    const pitSize = 2.0;
+    const curbT = 0.12;
+    const curbH = 0.14;
+    const c1 = new THREE.BoxGeometry(pitSize, curbH, curbT);
+    c1.translate(0, curbH * 0.5, pitSize * 0.5);
+    const c2 = new THREE.BoxGeometry(pitSize, curbH, curbT);
+    c2.translate(0, curbH * 0.5, -pitSize * 0.5);
+    const c3 = new THREE.BoxGeometry(curbT, curbH, pitSize);
+    c3.translate(pitSize * 0.5, curbH * 0.5, 0);
+    const c4 = new THREE.BoxGeometry(curbT, curbH, pitSize);
+    c4.translate(-pitSize * 0.5, curbH * 0.5, 0);
+    this.planterCurbGeom = mergeGeometries([c1, c2, c3, c4], false) || c1;
+    c1.dispose();
+    c2.dispose();
+    c3.dispose();
+    c4.dispose();
+    this.planterCurbGeom.userData.isSharedGeometry = true;
+
+    this.planterSoilMat = new THREE.MeshStandardMaterial({ color: 0x3f2e21, roughness: 0.95 });
+    this.planterSoilMat.userData.isSharedMaterial = true;
+    this.planterCurbMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
+    this.planterCurbMat.userData.isSharedMaterial = true;
   }
 
   /**
@@ -340,42 +556,99 @@ export class RoadPropPlacer {
    */
   public static setNightGlow(factor: number): void {
     this.initMaterials();
-    if (!this.lampGlowMat) return;
-
     const clamped = THREE.MathUtils.clamp(factor, 0, 1);
-    if ('emissiveIntensity' in this.lampGlowMat) {
-      const mat = this.lampGlowMat as THREE.MeshStandardMaterial;
-      mat.emissiveIntensity = clamped * 2.5;
-      mat.emissive.setHex(0xfef08a);
-      mat.color.lerpColors(new THREE.Color(0x334155), new THREE.Color(0xfef08a), clamped);
-    } else {
-      (this.lampGlowMat as any).color.setHex(clamped > 0 ? 0xfef08a : 0x334155);
+    this.currentNightGlowFactor = clamped;
+    const isNightActive = clamped > 0.01;
+
+    if (this.lampGlowMat) {
+      if ('emissiveIntensity' in this.lampGlowMat) {
+        const mat = this.lampGlowMat as THREE.MeshStandardMaterial;
+        mat.emissive.setHex(isNightActive ? 0xffb84d : 0x000000);
+        mat.emissiveIntensity = isNightActive ? clamped * 2.0 : 0.0;
+        mat.color.lerpColors(new THREE.Color(0x334155), new THREE.Color(0xffe099), clamped);
+      } else {
+        (this.lampGlowMat as any).color.setHex(isNightActive ? 0xffe099 : 0x334155);
+      }
+    }
+
+    if (this.lightConeMat) {
+      this.lightConeMat.opacity = isNightActive ? clamped * 0.22 : 0.0;
+    }
+
+    if (this.groundPoolMat) {
+      this.groundPoolMat.opacity = isNightActive ? clamped * 0.28 : 0.0;
+    }
+
+    if (this.bollardGlowMat) {
+      this.bollardGlowMat.color.lerpColors(new THREE.Color(0x334155), new THREE.Color(0xffe099), clamped);
+    }
+
+    for (const obj of this.registeredGlowMeshes) {
+      // Prune detached objects whose root group has been cleared
+      let hasParent = obj.parent !== null;
+      if (hasParent) {
+        obj.visible = isNightActive;
+      } else {
+        this.registeredGlowMeshes.delete(obj);
+      }
     }
   }
 
   /**
-   * InstancedMesh for streetlights along road corridor
+   * InstancedMesh for streetlights along road corridor (including under-hood glow cones & ground light pools)
    */
-  public static addInstancedLights(group: THREE.Group, transforms: THREE.Matrix4[]): void {
+  public static addInstancedLights(
+    group: THREE.Group,
+    transforms: THREE.Matrix4[],
+    poolTransforms?: THREE.Matrix4[]
+  ): void {
     if (transforms.length === 0) return;
     this.initMaterials();
 
     const count = transforms.length;
+    const isNightActive = this.currentNightGlowFactor > 0.01;
+
     const instancedPoles = new THREE.InstancedMesh(this.lightPoleGeom!, this.lightPoleMat!, count);
+    instancedPoles.name = 'StreetLightPoles';
     instancedPoles.castShadow = true;
 
     const instancedBulbs = new THREE.InstancedMesh(this.bulbGeom!, this.lampGlowMat!, count);
+    instancedBulbs.name = 'StreetLightBulbs';
+    instancedBulbs.visible = isNightActive;
+
+    const instancedCones = new THREE.InstancedMesh(this.lightConeGeom!, this.lightConeMat!, count);
+    instancedCones.name = 'StreetLightGlowCones';
+    instancedCones.castShadow = false;
+    instancedCones.receiveShadow = false;
+    instancedCones.visible = isNightActive;
+
+    const instancedPools = new THREE.InstancedMesh(this.groundPoolGeom!, this.groundPoolMat!, count);
+    instancedPools.name = 'StreetLightGroundPools';
+    instancedPools.castShadow = false;
+    instancedPools.receiveShadow = false;
+    instancedPools.renderOrder = 2;
+    instancedPools.visible = isNightActive;
 
     for (let i = 0; i < count; i++) {
       instancedPoles.setMatrixAt(i, transforms[i]);
       instancedBulbs.setMatrixAt(i, transforms[i]);
+      instancedCones.setMatrixAt(i, transforms[i]);
+      instancedPools.setMatrixAt(i, poolTransforms && poolTransforms[i] ? poolTransforms[i] : transforms[i]);
     }
 
     instancedPoles.instanceMatrix.needsUpdate = true;
     instancedBulbs.instanceMatrix.needsUpdate = true;
+    instancedCones.instanceMatrix.needsUpdate = true;
+    instancedPools.instanceMatrix.needsUpdate = true;
 
     group.add(instancedPoles);
     group.add(instancedBulbs);
+    group.add(instancedCones);
+    group.add(instancedPools);
+
+    this.registeredGlowMeshes.add(instancedBulbs);
+    this.registeredGlowMeshes.add(instancedCones);
+    this.registeredGlowMeshes.add(instancedPools);
   }
 
   /**
@@ -409,6 +682,7 @@ export class RoadPropPlacer {
   public static createStreetLight(position: THREE.Vector3, rotationY: number): THREE.Group {
     this.initMaterials();
 
+    const isNightActive = this.currentNightGlowFactor > 0.01;
     const group = new THREE.Group();
     group.position.copy(position);
     group.rotation.y = rotationY;
@@ -418,7 +692,24 @@ export class RoadPropPlacer {
     group.add(poleMesh);
 
     const bulb = new THREE.Mesh(this.bulbGeom!, this.lampGlowMat!);
+    bulb.name = 'StreetLightBulb';
+    bulb.visible = isNightActive;
     group.add(bulb);
+
+    const cone = new THREE.Mesh(this.lightConeGeom!, this.lightConeMat!);
+    cone.name = 'StreetLightGlowCones';
+    cone.visible = isNightActive;
+    group.add(cone);
+
+    const pool = new THREE.Mesh(this.groundPoolGeom!, this.groundPoolMat!);
+    pool.name = 'StreetLightGroundPools';
+    pool.renderOrder = 2;
+    pool.visible = isNightActive;
+    group.add(pool);
+
+    this.registeredGlowMeshes.add(bulb);
+    this.registeredGlowMeshes.add(cone);
+    this.registeredGlowMeshes.add(pool);
 
     return group;
   }
@@ -443,93 +734,115 @@ export class RoadPropPlacer {
     return group;
   }
 
+  public static addInstancedBollards(group: THREE.Group, transforms: THREE.Matrix4[]): void {
+    if (transforms.length === 0) return;
+    this.initMaterials();
+
+    const count = transforms.length;
+    const posts = new THREE.InstancedMesh(this.bollardPostGeom!, this.bollardPostMat!, count);
+    posts.castShadow = false;
+    const glows = new THREE.InstancedMesh(this.bollardGlowGeom!, this.bollardGlowMat!, count);
+    glows.castShadow = false;
+
+    for (let i = 0; i < count; i++) {
+      posts.setMatrixAt(i, transforms[i]);
+      glows.setMatrixAt(i, transforms[i]);
+    }
+    posts.instanceMatrix.needsUpdate = true;
+    glows.instanceMatrix.needsUpdate = true;
+    group.add(posts);
+    group.add(glows);
+  }
+
+  public static addInstancedBenches(group: THREE.Group, transforms: THREE.Matrix4[]): void {
+    if (transforms.length === 0) return;
+    this.initMaterials();
+
+    const count = transforms.length;
+    const wood = new THREE.InstancedMesh(this.benchWoodGeom!, this.benchWoodMat!, count);
+    wood.castShadow = true;
+    const iron = new THREE.InstancedMesh(this.benchIronGeom!, this.benchIronMat!, count);
+    iron.castShadow = false;
+
+    for (let i = 0; i < count; i++) {
+      wood.setMatrixAt(i, transforms[i]);
+      iron.setMatrixAt(i, transforms[i]);
+    }
+    wood.instanceMatrix.needsUpdate = true;
+    iron.instanceMatrix.needsUpdate = true;
+    group.add(wood);
+    group.add(iron);
+  }
+
+  public static addInstancedPlanterPits(group: THREE.Group, transforms: THREE.Matrix4[]): void {
+    if (transforms.length === 0) return;
+    this.initMaterials();
+
+    const count = transforms.length;
+    const soils = new THREE.InstancedMesh(this.planterSoilGeom!, this.planterSoilMat!, count);
+    soils.castShadow = false;
+    soils.receiveShadow = true;
+    const curbs = new THREE.InstancedMesh(this.planterCurbGeom!, this.planterCurbMat!, count);
+    curbs.castShadow = false;
+    curbs.receiveShadow = true;
+
+    for (let i = 0; i < count; i++) {
+      soils.setMatrixAt(i, transforms[i]);
+      curbs.setMatrixAt(i, transforms[i]);
+    }
+    soils.instanceMatrix.needsUpdate = true;
+    curbs.instanceMatrix.needsUpdate = true;
+    group.add(soils);
+    group.add(curbs);
+  }
+
   public static createBollardLight(pos: THREE.Vector3): THREE.Group {
+    this.initMaterials();
     const g = new THREE.Group();
     g.position.copy(pos);
 
-    const postMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4, metalness: 0.8 });
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 0.85, 12), postMat);
-    post.position.y = 0.425;
-    post.castShadow = true;
+    const post = new THREE.Mesh(this.bollardPostGeom!, this.bollardPostMat!);
+    post.castShadow = false;
     g.add(post);
 
-    const glow = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.07, 0.07, 0.15, 12),
-      new THREE.MeshBasicMaterial({ color: 0xffedd5 })
-    );
-    glow.position.y = 0.75;
+    const glow = new THREE.Mesh(this.bollardGlowGeom!, this.bollardGlowMat!);
+    glow.castShadow = false;
     g.add(glow);
 
     return g;
   }
 
   public static createParkBench(pos: THREE.Vector3, rotY: number = 0): THREE.Group {
+    this.initMaterials();
     const g = new THREE.Group();
     g.position.copy(pos);
     g.rotation.y = rotY;
 
-    const wood = new THREE.MeshStandardMaterial({ color: 0x78350f, roughness: 0.65 });
-    const iron = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4, metalness: 0.8 });
+    const wood = new THREE.Mesh(this.benchWoodGeom!, this.benchWoodMat!);
+    wood.castShadow = true;
+    g.add(wood);
 
-    // Seat
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.06, 0.45), wood);
-    seat.position.y = 0.45;
-    seat.castShadow = true;
-    g.add(seat);
-
-    // Backrest
-    const back = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.35, 0.05), wood);
-    back.position.set(0, 0.72, -0.2);
-    back.castShadow = true;
-    g.add(back);
-
-    // Legs
-    const leg1 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.45, 0.42), iron);
-    leg1.position.set(-0.65, 0.225, 0);
-    g.add(leg1);
-
-    const leg2 = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.45, 0.42), iron);
-    leg2.position.set(0.65, 0.225, 0);
-    g.add(leg2);
+    const iron = new THREE.Mesh(this.benchIronGeom!, this.benchIronMat!);
+    iron.castShadow = false;
+    g.add(iron);
 
     return g;
   }
 
   public static createTreePlanterPit(pos: THREE.Vector3): THREE.Group {
+    this.initMaterials();
     const g = new THREE.Group();
     g.position.copy(pos);
 
-    const curbMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
-    const soilMat = new THREE.MeshStandardMaterial({ color: 0x3f2e21, roughness: 0.95 });
-
-    const soil = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.8), soilMat);
-    soil.rotateX(-Math.PI / 2);
-    soil.position.y = 0.01;
+    const soil = new THREE.Mesh(this.planterSoilGeom!, this.planterSoilMat!);
+    soil.castShadow = false;
+    soil.receiveShadow = true;
     g.add(soil);
 
-    const pitSize = 2.0;
-    const curbT = 0.12;
-    const curbH = 0.14;
-
-    const b1 = new THREE.Mesh(new THREE.BoxGeometry(pitSize, curbH, curbT), curbMat);
-    b1.position.set(0, curbH * 0.5, pitSize * 0.5);
-    b1.castShadow = true;
-    g.add(b1);
-
-    const b2 = new THREE.Mesh(new THREE.BoxGeometry(pitSize, curbH, curbT), curbMat);
-    b2.position.set(0, curbH * 0.5, -pitSize * 0.5);
-    b2.castShadow = true;
-    g.add(b2);
-
-    const b3 = new THREE.Mesh(new THREE.BoxGeometry(curbT, curbH, pitSize), curbMat);
-    b3.position.set(pitSize * 0.5, curbH * 0.5, 0);
-    b3.castShadow = true;
-    g.add(b3);
-
-    const b4 = new THREE.Mesh(new THREE.BoxGeometry(curbT, curbH, pitSize), curbMat);
-    b4.position.set(-pitSize * 0.5, curbH * 0.5, 0);
-    b4.castShadow = true;
-    g.add(b4);
+    const curbs = new THREE.Mesh(this.planterCurbGeom!, this.planterCurbMat!);
+    curbs.castShadow = false;
+    curbs.receiveShadow = true;
+    g.add(curbs);
 
     return g;
   }

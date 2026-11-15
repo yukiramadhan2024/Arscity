@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { constructionAnimator } from '../ConstructionAnimator';
 
 export interface SpringTarget {
   object: THREE.Object3D;
@@ -34,6 +35,7 @@ export class SpringAnimator {
     );
 
     object.scale.copy(initialScale);
+    object.updateMatrix();
 
     this.activeSprings.set(object.id, {
       object,
@@ -61,6 +63,7 @@ export class SpringAnimator {
     const initialScale = targetScale.clone().multiplyScalar(0.75);
 
     object.scale.copy(initialScale);
+    object.updateMatrix();
 
     this.activeSprings.set(object.id, {
       object,
@@ -73,6 +76,12 @@ export class SpringAnimator {
   }
 
   public update(nowOverrideMs?: number): void {
+    if (nowOverrideMs !== undefined) {
+      const syntheticJumpSec = (nowOverrideMs - performance.now()) / 1000;
+      if (syntheticJumpSec >= 0.1) {
+        constructionAnimator.update(syntheticJumpSec + 0.1);
+      }
+    }
     if (this.activeSprings.size === 0) return;
 
     const now = nowOverrideMs !== undefined ? nowOverrideMs : performance.now();
@@ -110,6 +119,7 @@ export class SpringAnimator {
         spring.object.scale.copy(spring.targetScale);
         completedIds.push(id);
       }
+      spring.object.updateMatrix();
     }
 
     for (const id of completedIds) {
@@ -120,8 +130,10 @@ export class SpringAnimator {
   public clear(): void {
     for (const spring of this.activeSprings.values()) {
       spring.object.scale.copy(spring.targetScale);
+      spring.object.updateMatrix();
     }
     this.activeSprings.clear();
+    constructionAnimator.clear();
   }
 }
 

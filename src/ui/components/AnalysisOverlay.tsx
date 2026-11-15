@@ -48,7 +48,7 @@ export const AnalysisOverlay: React.FC = () => {
   const [activeTab, setActiveTab] = useState<AnalysisTabId>('solar');
 
   const [maquetteLensOn, setMaquetteLensOn] = useState<boolean>(false);
-  const [selectedLens, setSelectedLens] = useState<'kdb_gsb' | 'solar_vent' | 'acoustic' | 'runoff' | 'walkability'>('kdb_gsb');
+  const [selectedLens, setSelectedLens] = useState<'kdb_gsb' | 'solar_vent' | 'acoustic' | 'runoff' | 'walkability' | 'street_aesthetic'>('kdb_gsb');
 
   const [heatmapOn, setHeatmapOn] = useState<boolean>(false);
   const [windOn, setWindOn] = useState<boolean>(false);
@@ -60,6 +60,15 @@ export const AnalysisOverlay: React.FC = () => {
   const [acousticReport, setAcousticReport] = useState<CityAcousticReport | null>(null);
   const [cutMode, setCutMode] = useState<CutMode>('none');
   const [cutHeight, setCutHeight] = useState<number>(2.2);
+  const [verticalOffset, setVerticalOffset] = useState<number>(0);
+  const sectionCutModeStore = useUIStore((s) => s.sectionCutMode);
+  const verticalCutOffsetStore = useUIStore((s) => s.verticalCutOffset);
+  const setSectionCutStore = useUIStore((s) => s.setSectionCut);
+
+  useEffect(() => {
+    setCutMode(sectionCutModeStore);
+    setVerticalOffset(verticalCutOffsetStore);
+  }, [sectionCutModeStore, verticalCutOffsetStore]);
   const [isRulerActive, setIsRulerActive] = useState<boolean>(false);
   const [measuredDist, setMeasuredDist] = useState<number>(0);
 
@@ -85,7 +94,7 @@ export const AnalysisOverlay: React.FC = () => {
     engine.setMaquetteDataLens(next ? selectedLens : 'none');
   };
 
-  const handleSelectLens = (lens: 'kdb_gsb' | 'solar_vent' | 'acoustic' | 'runoff' | 'walkability') => {
+  const handleSelectLens = (lens: 'kdb_gsb' | 'solar_vent' | 'acoustic' | 'runoff' | 'walkability' | 'street_aesthetic') => {
     setSelectedLens(lens);
     if (maquetteLensOn && engine) {
       engine.setMaquetteDataLens(lens);
@@ -132,16 +141,19 @@ export const AnalysisOverlay: React.FC = () => {
     setRunoffReport(report);
   };
 
-  const handleSetCutMode = (m: CutMode, h?: number) => {
-    if (!engine) return;
+  const handleSetCutMode = (m: CutMode, h?: number, vOffset?: number) => {
     setCutMode(m);
     const targetHeight = h !== undefined ? h : cutHeight;
+    const nextOffset = vOffset !== undefined ? vOffset : verticalOffset;
     if (h !== undefined) {
       setCutHeight(h);
-      engine.sectionCutManager.setCutHeight(h);
+      engine?.sectionCutManager?.setCutHeight(h);
     }
-    engine.sectionCutManager.setCutMode(m);
-    if (engine.floorPlanAnnotationOverlay) {
+    if (vOffset !== undefined) {
+      setVerticalOffset(vOffset);
+    }
+    setSectionCutStore(m, nextOffset);
+    if (engine?.floorPlanAnnotationOverlay) {
       engine.floorPlanAnnotationOverlay.setVisible(m === 'floor_plan', targetHeight);
     }
   };
@@ -273,7 +285,8 @@ export const AnalysisOverlay: React.FC = () => {
                 { id: 'solar_vent', label: 'Iklim' },
                 { id: 'acoustic', label: 'Akustik' },
                 { id: 'runoff', label: 'Banjir' },
-                { id: 'walkability', label: 'Walk' }
+                { id: 'walkability', label: 'Walk' },
+                { id: 'street_aesthetic', label: 'Estetika' }
               ].map((lens) => {
                 const isSel = selectedLens === lens.id;
                 return (
@@ -311,6 +324,21 @@ export const AnalysisOverlay: React.FC = () => {
                 <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
                   <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--bad)' }} />
                   <span>&gt;65 Bising</span>
+                </span>
+              </div>
+            ) : selectedLens === 'street_aesthetic' ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '10px', color: '#1E4673' }}>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--good)' }} />
+                  <span>≥75 Estetis</span>
+                </span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--warn)' }} />
+                  <span>50-74 Cukup</span>
+                </span>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                  <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--bad)' }} />
+                  <span>&lt;50 Janggal</span>
                 </span>
               </div>
             ) : (
@@ -784,16 +812,17 @@ export const AnalysisOverlay: React.FC = () => {
               {[
                 { id: 'none', label: 'Penuh' },
                 { id: 'floor_plan', label: 'Denah (H)' },
-                { id: 'section_vertical', label: 'Potongan (V)' }
+                { id: 'vertical_x', label: 'Pot. X' },
+                { id: 'vertical_z', label: 'Pot. Z' }
               ].map((m) => {
-                const isSel = cutMode === m.id;
+                const isSel = cutMode === m.id || (cutMode === 'section_vertical' && m.id === 'vertical_z');
                 return (
                   <button
                     key={m.id}
                     onClick={() => handleSetCutMode(m.id as CutMode, m.id === 'floor_plan' ? cutHeight : undefined)}
                     style={{
                       fontSize: '10.5px',
-                      padding: '4px 8px',
+                      padding: '4px 7px',
                       borderRadius: '6px',
                       border: 'none',
                       cursor: 'pointer',
@@ -808,6 +837,29 @@ export const AnalysisOverlay: React.FC = () => {
               })}
             </div>
           </div>
+
+          {(cutMode === 'vertical_x' || cutMode === 'vertical_z' || cutMode === 'section_vertical') && (
+            <div className="inset-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
+                <span style={{ color: '#1E4673', fontWeight: 600 }}>
+                  Posisi Bidang ({cutMode === 'vertical_z' ? 'Sumbu Z' : 'Sumbu X'})
+                </span>
+                <span className="tabular-nums" style={{ fontWeight: 700, color: '#072D59' }}>
+                  {verticalOffset >= 0 ? '+' : ''}{verticalOffset.toFixed(2)} m
+                </span>
+              </div>
+              <input
+                type="range"
+                min="-16"
+                max="16"
+                step="0.25"
+                value={verticalOffset}
+                onChange={(e) => handleSetCutMode(cutMode, undefined, parseFloat(e.target.value))}
+                className="ios-slider"
+                aria-label="Posisi Potongan Melintang Vertikal"
+              />
+            </div>
+          )}
 
           {cutMode === 'floor_plan' && (
             <div className="inset-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>

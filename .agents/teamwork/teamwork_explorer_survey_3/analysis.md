@@ -1,326 +1,401 @@
-# Arscity v4.0.0 — In-Depth Codebase Survey & Technical Analysis
-**Focus**: Tahap 6 (Realistic Furniture, First-Person Realism, Universal CAD Studio) & Tahap 7 (Verification Setup)  
-**Survey Agent**: `teamwork_explorer_survey_3`  
-**Date**: 2026-10-29  
+# Analisis Komprehensif Arsitektur Sistem & Spesifikasi Bagian B: Aesthetic Logic Engine (E1 s/d E6)
+
+**Penyusun:** Explorer 3 (CAD Studio, Building Aesthetics & Analysis Specialist)  
+**Tanggal:** 2026-11-09  
+**Target Modul:** `src/aesthetics/`, `src/ui/components/AestheticPanel.tsx`, `src/ui/components/CustomBuildingCreatorModal.tsx`, `src/ui/components/InspectorPanel.tsx`, `tests/aesthetic_logic_engine.test.ts`, `VALIDASI.md`.
 
 ---
 
-## 1. Executive Summary
+## 1. Audit Modul Eksisting & Titik Integrasi
 
-A comprehensive investigation of the Arscity codebase has been executed with direct inspection of code implementations, unit tests, build pipelines, and runtime dev servers.
+### 1.1 Model & Mesh Builder Bangunan Kustom
+- **`src/buildings/CustomBuildingModel.ts`**:
+  * Menyimpan struktur data kanonik `CustomBuilding`, `FloorDefinition`, `WallSegment`, `WallOpening`, `RoofDefinition`, `MassingShapeType`, dan `WindowStyleType`.
+  * `MassingShapeType`: `'box' | 'l_shape' | 'courtyard_u' | 'stepped_podium' | 'cantilever'`.
+  * `WindowStyleType`: `'modern_ribbon' | 'curtain_wall' | 'javanese_krepyak' | 'colonial_arch' | 'minimalist_slot'`.
+  * Fungsi utilitas: `generateFloorsForMassingShape(massingShape, width, length, floorCount, floorHeight)` (baris 211) dan `calculateBuildingAreas(width, length, floorCount, massingShape)` (baris 321).
+  * Catatan: `CustomBuildingModel.ts` memiliki antarmuka awal `FacadeFeatures` (baris 84) untuk boolean flags (`hasBalcony`, `hasSunLouvers`, dll). Modul baru `src/aesthetics/FacadeFeatures.ts` akan bertindak sebagai mesin ekstraksi analitis fitur fasad per orientasi (Utara, Selatan, Timur, Barat) secara kuantitatif.
 
-Key takeaways:
-1. **Tahap 6 — Furniture (`FirstPersonFurnitureCatalog.ts`)**:
-   - The current furniture builder (`FirstPersonFurnitureBuilder.buildFurniture`) relies almost exclusively on primitive `THREE.BoxGeometry` blocks (e.g. 3 raw boxes for `sofa_l`, 3 boxes for `sofa_3seater`, 5 boxes for `bed_king` with only 2 pillows and no lamps, solid box for `desk_office` chair, a single `DodecahedronGeometry` for `plant_monstera`).
-   - Upgrading to realistic geometry requires articulated cushions, 105° ergonomic backrest tilts, rounded armrests, tapered cylindrical legs, multi-stem cascading Monstera foliage in terracotta pots, and warm illuminated lamps.
-2. **Tahap 6 — First-Person Realism (`FirstPersonController.ts`, `InteriorMeshBuilder.ts`, `InteriorInteractiveSystem.ts`)**:
-   - **Doors**: Currently built with a single leaf and a handle on only one side (`+Z`), lacking 3D door frames (jambs & casings) and lacking dual-sided handles. Opening is strictly proximity-based; `KeyE` interaction is completely absent in `FirstPersonController.onKeyDown`.
-   - **Threshold Collision**: Stepping onto door thresholds flips `isStrictlyInside` to `false`, causing grounding height drops and waist/chest raycaster collision catches against door frames/plinths.
-   - **Stairs & Upper Slab Voids**: `InteriorMeshBuilder.buildBuildingStairwell` builds 16-step stairs, but `PrefabMeshBuilder.ts` (e.g. line 891) and `CustomBuildingMeshBuilder.ts` place solid rectangular floor slabs covering the entire building footprint, blocking the stairwell void so upper floors seal the stair opening.
-   - **Floor Teleportation**: `FirstPersonController` implements `traverseFloor` and `goToFloor`, but `[PageUp]` and `[PageDown]` are unbound in `onKeyDown`. `FirstPersonHUD.tsx` lacks clickable floor pills for instant level switching.
-   - **Building-to-Road Connection**: No automated paving path exists between the building front terrace and adjacent road sidewalk edges upon placement.
-3. **Tahap 6 — Universal CAD Studio (`CustomBuildingCreatorModal.tsx`, `CustomBuildingMeshBuilder.ts`)**:
-   - `CustomBuildingCreatorModal.tsx` currently only contains a single mode (Architectural Building with 4 tabs). Mode 2 (Custom Furniture & Interior) and Mode 3 (Pavilion & Park Elements) are not yet implemented in the CAD Studio.
-   - **Dark Roof Bug**: Joglo and Limasan roofs in `Building3DLivePreview` are constructed via primitive `ConeGeometry(..., 4)` scaled non-uniformly without environment maps (`scene.environment` is undefined) and without `uv2` for AO maps, causing dark zinc and terracotta textures to render pitch black under directional lighting.
-   - **Dimension Labels**: Billboard sprites for 3D dimension lines are scaled to only 1.15m height with 84px fonts, rendering too small for clear readability on large building footprints.
-4. **Tahap 7 — Verification Setup**:
-   - TypeScript compilation (`npx tsc --noEmit`): **0 errors**.
-   - Vitest test suite (`npx vitest run`): **45 test files, 300 tests passed 100%** (duration ~45s).
-   - Production build (`npm run build`): Clean production bundle in **8.77s**.
-   - Dev server (`vite`): Actively running on **`http://localhost:5173`** (TCP port 5173 established).
+- **`src/buildings/CustomBuildingMeshBuilder.ts`**:
+  * Membangun mesh 3D parametrik lengkap (`Group`) berdasarkan data `CustomBuilding`.
+  * Mengintegrasikan material dari `MaterialLibrary` (`wallMat`, `plinthMat`, `slabMat`, `roofMat`, `frameMat`, `glassMat`).
+  * Membangun plinth podium (`building.plinthHeight`), pembagian lantai (`flH`), bukaan dinding (`SubQuadWallBuilder`), teritisan atap (`roofOverhang`), dan elemen peneduh (`hasSunLouvers`, `hasVerticalSecondarySkin`).
 
----
+- **`src/buildings/BuildingManager.ts`**:
+  * Mengelola seluruh instans gedung kota (`buildings: Map<string, BuildingInstance>`).
+  * Terkoneksi dengan `RaycastManager`, `SpatialHashGrid`, dan sistem LOD 3-zona.
+  * Menyediakan metode query geometris: `computeAABB()`, `getBuildingGroundArea()`, `getBuildingTotalFloorArea()`, `getBuildingWorldFootprint()`.
 
-## 2. In-Depth Survey of Tahap 6
+- **`src/ui/components/CustomBuildingCreatorModal.tsx`**:
+  * Merupakan modal Studio CAD 3D kanonik (dengan re-export alias di `CustomBuildingStudioModal.tsx`).
+  * Memiliki 4 tab inspektor saat ini: `massing` (Massa & Bentuk), `facade` (Fasad & Bukaan), `roof` (Atap & Iklim), dan `material` (Material & Warna).
+  * Menyediakan viewport 3D Three.js real-time dengan grid parametrik, dimension line sprites (`createTextSprite`), slider orientasi matahari (`sunHour`), dan tombol "Acak Desain" (`handleRandomizeDesign`).
 
-### 2.1 First-Person Furniture Catalog (`src/buildings/FirstPersonFurnitureCatalog.ts`)
+### 1.2 Regulasi Bangunan, Analisis Surya & Termal
+- **`src/zones/AdvancedBuildingCode.ts`**:
+  * Memeriksa rasio tinggi gedung terhadap lebar jalan terdekat (`heightToRoadWidthRatio`, default 1.5 per Permen PUPR / RDTR).
+  * Memeriksa tangga darurat gedung $\ge 4$ lantai (Permen PU 26/2008).
+  * Memeriksa Garis Sempadan Sungai / GSS $\ge 10.0\text{ m}$ (Permen PUPR 28/2015).
+  * Mengambil jalan terdekat dari `roadManager.graph.edges`.
 
-#### Current Implementation (Lines 255–526)
-`FirstPersonFurnitureBuilder.buildFurniture(type: string)` instantiates meshes for 13 catalog types. The geometry is primitive and boxy:
-1. **`sofa_l` (Lines 279–305)**:
-   ```ts
-   const base = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.42, 0.9), fabricGray);
-   const back = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.42, 0.25), fabricGray);
-   const ret = new THREE.Mesh(new THREE.BoxGeometry(0.85, 0.42, 0.9), fabricGray);
-   const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.3, 0.15), fabricBlue);
-   const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.3, 0.15), brassMat);
-   ```
-   *Deficiencies*: Completely flat rectangular boxes. No seat cushion separation, no rounded armrests, no 105° angled backrest, no legs underneath (sits directly on floor).
-2. **`sofa_3seater` (Lines 308–325)**:
-   ```ts
-   const base = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.42, 0.85), fabricGray);
-   const back = new THREE.Mesh(new THREE.BoxGeometry(2.0, 0.42, 0.25), fabricGray);
-   const table = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.36, 0.6), woodMat);
-   ```
-   *Deficiencies*: Single solid box base, flat vertical backrest, raw rectangular table box. No individual seat cushions, no accent pillows, no tapered legs.
-3. **`bed_king` (Lines 327–355)**:
-   ```ts
-   const platform = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.45, 2.1), darkWoodMat);
-   const mattress = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.25, 2.0), whiteMat);
-   // Only 2 pillows:
-   const p1 = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.12, 0.4), whiteMat);
-   const p2 = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.12, 0.4), whiteMat);
-   const blanket = new THREE.Mesh(new THREE.BoxGeometry(1.82, 0.08, 1.0), fabricBlue);
-   const headboard = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.9, 0.1), darkWoodMat);
-   ```
-   *Deficiencies*: Only 2 pillows (requirement specifies 4 pillows); blanket is a rigid flat block rather than a layered duvet; headboard is bare wood rather than padded fabric; missing bedside tables (nakas) with reading lamps.
-4. **`dining_set` (Lines 357–382)**:
-   ```ts
-   const table = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.76, 0.9), woodMat);
-   // Chairs:
-   const chSeat = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.05, 0.42), woodMat);
-   const chLeg = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.45, 0.38), steelMat); // 1 giant box leg!
-   const chBack = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.4, 0.05), woodMat);
-   ```
-   *Deficiencies*: Table is a solid block without tabletop overhang or slender legs. Chair legs are built as a single solid box (`0.38 x 0.45 x 0.38`) under the seat; chair back is a flat board with zero curvature.
-5. **`desk_office` (Lines 384–403)**:
-   ```ts
-   const desk = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.74, 0.7), woodMat);
-   const monitorStand = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.2, 0.12), steelMat);
-   const monitorScreen = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.38, 0.04), steelMat);
-   const chair = new THREE.Mesh(new THREE.BoxGeometry(0.48, 0.9, 0.48), steelMat);
-   ```
-   *Deficiencies*: Desk is a massive block; chair is a single solid monolithic box `0.48 x 0.9 x 0.48`; monitor lacks an aluminum base/neck and bezels.
-6. **`plant_monstera` (Lines 435–445)**:
-   ```ts
-   const pot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.16, 0.45, 12), ceramicMat);
-   const plantFoliage = new THREE.Mesh(new THREE.DodecahedronGeometry(0.38), plantMat);
-   ```
-   *Deficiencies*: Foliage is a single dodecahedron geometry. Requirement specifies: terracotta ceramic pot with cascading Monstera leaves drooping realistically in multiple directions.
-7. **`floor_lamp` (Lines 447–460)**:
-   ```ts
-   const base = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.04, 12), steelMat);
-   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.018, 1.5, 8), steelMat);
-   const shade = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.25, 0.35, 12, 1, true), warmLightMat);
-   ```
-   *Deficiencies*: While having cylindrical components, it lacks a warm glowing PointLight / emissive inner core and realistic metal fixtures.
+- **`src/core/math/SolarPosition.ts` & `src/analysis/SolarAnalyzer.ts`**:
+  * Menghitung posisi surya presisi koordinat Yogyakarta (Lintang -7.8°, Bujur 110.37° BT, WIB UTC+7) dengan persamaan waktu (Equation of Time).
+  * `SolarAnalyzer.ts` menghitung radiasi per fasad (`northScore`, `southScore`, `eastScore`, `westScore`), panjang bayangan, dan faktor perlindungan teritisan (`protectionFactor = Math.max(0.55, 1.0 - overhang * 0.28)`).
+  * Fasad barat menerima radiasi sore tertinggi di iklim tropis Indonesia.
 
-#### Required Realistic Geometry Architecture
-To fulfill Tahap 6 requirements:
-- **Sofas (L-Shape & 3-Seater)**:
-  - Base frame with 4–6 tapered cylindrical metal/wood legs (`CylinderGeometry(0.025, 0.018, 0.16, 8)`).
-  - Thick, beveled seat cushions (`BoxGeometry` with rounded bevel or composite cushions).
-  - Ergonomic 105° tilted backrest (`rotation.x = -Math.PI * (15 / 180)`).
-  - Rounded armrests on both ends.
-  - Accent pillows with subtle yaw and pitch rotations.
-- **Dining / Work Desk & Chair**:
-  - Thin tabletop slab (0.035m thick) with smooth beveled chamfer.
-  - 4 slender cylindrical legs tapered toward the floor (`CylinderGeometry(0.028, 0.016, 0.72, 8)`).
-  - Scandinavian / ergonomic chair with curved backrest (`CylinderGeometry` curved arc or tilted curved plate) and 4 angled legs.
-  - Slim monitor: anodized aluminum cylindrical base, vertical neck, and ultra-thin bezel frame with dark screen face.
-- **King Bed**:
-  - Warm teak wood bed platform frame with 4 solid low corner legs.
-  - Thick white mattress (0.28m) with rounded edges.
-  - Folded duvet blanket layered across the bottom two-thirds with fabric creases.
-  - 4 pillows: 2 large sleeping pillows propped at the back + 2 accent pillows in front.
-  - Upholstered fabric headboard with vertical quilted channel seams.
-  - Pair of matching teak bedside tables (nakas) flanking left & right, each holding a ceramic/metal mini lamp.
-- **Indoor Plants & Floor Lamp**:
-  - Terracotta pot (`CylinderGeometry` with reddish-brown terracotta material `#b45309`) containing dark soil disc.
-  - Multi-stem Monstera: 5–7 curved stem stalks holding angled green leaves drooping outward and cascading downward.
-  - Modern floor lamp: heavy weighted base disc, slim matte black/brass pole, cylinder fabric shade with warm emissive glow (2700K) and optional point light.
+- **`src/analysis/VentilationAnalyzer.ts` & `ThermalVentilationAnalyzer.ts`**:
+  * Menghitung kriteria ventilasi silang (*cross-ventilation*): bukaan pada minimal 2 sisi dinding berbeda (`sidesWithOpenings.size >= 2`).
+  * Mengevaluasi pengaruh naungan pohon sekitar dan penurunan suhu mikroklimat.
+
+- **`src/materials/MaterialLibrary.ts`**:
+  * Mengelola material PBR tekstur fisik (`asphalt`, `concrete`, `brick`, `plaster`, `roof_tile`, `wood`, `stone_candi`, dll).
+  * Menyediakan 12 palet netral tropis yang selaras dengan material lokal Indonesia.
+
+### 1.3 Inspektor Jalan & Generator Acak
+- **`src/ui/components/InspectorPanel.tsx`**:
+  * Menampilkan inspeksi properti ruas jalan terpilih (`selectedEdgeId`, baris 1541): tipe jalan, lebar badan jalan, trotoar, panjang ruas, lampu jalan, dan pohon peneduh.
+  * Tempat ideal untuk menyematkan seksi baru: `"ESTETIKA KORIDOR JALAN & RUANG KOTA"` yang mengevaluasi rasio H/W, kontinuitas dinding fasad, variasi tinggi antar gedung, dan konsistensi sempadan.
+
+- **`src/buildings/CustomBuildingValidator.ts`**:
+  * Berisi `TROPICAL_STYLE_PRESETS` (6 preset: Villa Kantilever, Ruko Modern, Paviliun Joglo, Rumah Panggung, Bungalow Resor, Kantor Minimalis).
+  * `validateBuildingDesign(config)`: memvalidasi batas fisik ergonomis dan stabilitas struktural.
+  * `generateCuratedRandomDesign(seed)`: generator acak berbasis variasi terkurasi dari preset.
 
 ---
 
-### 2.2 First-Person Realism (`FirstPersonController.ts`, `InteriorMeshBuilder.ts`, `InteriorInteractiveSystem.ts`)
+## 2. Arsitektur & Spesifikasi Detail Sistem `src/aesthetics/`
 
-#### A. Real Doors & Interactive Edge Hinges
-- **Location**: `src/buildings/InteriorMeshBuilder.ts` (lines 303–387) & `src/buildings/InteriorInteractiveSystem.ts` (lines 301–313).
-- **Current State**:
-  - In `InteriorMeshBuilder.ts`, swing doors create a single `doorPivot` with `leafMesh` and ONE handle at `position.set(doorLeafW - 0.08, doorLeafH * 0.45, 0.035)`. There is no handle on the opposite side (`-0.035`).
-  - No 3D door frame: The door opening in partition walls is just a rectangular gap between wall slices. There is no architrave or jamb frame trim.
-  - Pivot is already at the edge (`doorCenter - doorW * 0.5 + 0.02`), but only rotates via proximity in `InteriorInteractiveSystem.ts` (lines 271–279: `< 2.2m open, > 2.8m close`).
-  - `FirstPersonController.ts` has **NO `KeyE` interaction listener** in `onKeyDown` (lines 374–462). Pressing E does nothing.
-- **Requirements**:
-  1. Add 3D door frame casing (jambs + head trim) around all door openings in `InteriorMeshBuilder.ts`.
-  2. Add dual-sided metal handles (`stainlessMat` / `brassMat`) at `+0.035` and `-0.035` on the door leaf.
-  3. Support manual toggling via **`E` key** when the player looks at or is within 2.5m of a door, in addition to smooth proximity swing.
-  4. Ensure door leaves do not push or trap the player: in `FirstPersonController.ts` (line 1084), `hit.object.userData?.isDoor` is ignored, but door frame jambs and threshold geometry must be flagged `isWalkThroughPortal` or `isDoor` so horizontal raycasts never snag the player.
+Sistem logika estetika Arscity dirancang dengan prinsip **keterukuran deterministik**, **tanpa rasio emas (1.618)**, **perhitungan berbasis event dengan memoization (< 5ms)**, serta **label edukasi "Model sederhana untuk belajar"** (bukan klaim keindahan mutlak).
 
-#### B. Physical Stairs & Ceiling Stairwell Void
-- **Location**: `src/buildings/InteriorMeshBuilder.ts` (lines 23–192), `src/buildings/PrefabMeshBuilder.ts` (lines 886–895), `src/core/engine/FirstPersonController.ts` (lines 1144–1198).
-- **Current State**:
-  - `InteriorMeshBuilder.buildBuildingStairwell` builds 16 treads (`FlightX`, `woodMat`), handrails, balusters, and elevator shaft for every floor transition.
-  - In `FirstPersonController.ts` (lines 1163–1198), physical stair climbing evaluates `inStairFootprint` and interpolates `t = (localZ - zStart) / (zEnd - zStart)` to elevate the player.
-  - **The Ceiling Void Problem**:
-    In `PrefabMeshBuilder.ts` (line 891):
-    ```ts
-    // Floor 2 structural slab
-    this.addBox(group, w, 0.22, l, 0, plinthH + flH, 0, concreteMat);
-    ```
-    This creates an unbroken slab covering the entire `w × l` footprint. When a player climbs the stairs to Floor 2, their head walks directly into the solid floor slab!
-- **Requirements**:
-  1. Upper floor slabs in multi-story buildings must cut out a stairwell opening matching the stairwell circulation zone:
-     ```ts
-     const stairW = 2.8;
-     const stairL = 4.2;
-     const coreX = -Math.max(1.2, Math.min(building.width * 0.35, (building.width || 12) * 0.22));
-     ```
-     The upper slab must be split into perimeter segments (e.g. left slab, right slab, front/back slabs) leaving the stairwell void open, exactly as done in `FacadeMeshBuilder.ts` (lines 114–119).
-  2. The ceiling raycaster (`upRaycaster`) must recognize the stairwell void so players can climb from Floor 1 to Floor 2 without head collision.
+Struktur berkas yang akan dibangun di `src/aesthetics/`:
+```
+src/aesthetics/
+├── AestheticRules.ts       # Definisi parameter A1 - A10, bobot default 100, batas nilai
+├── FacadeFeatures.ts       # Mesin ekstraksi fitur fasad per orientasi & geometri
+├── AestheticScorer.ts      # Kalkulator sub-skor A1-A10, skor total, rating bintang, memoization
+├── StreetAnalyzer.ts       # Analisis koridor jalan (H/W, kontinuitas, variasi, sempadan)
+├── StylePacks.ts           # Konfigurasi tipe bangunan (6 tipe) & gaya arsitektur (5 gaya)
+├── AestheticAdvisor.ts     # Rekomendasi perbaikan 1-klik terintegrasi Undo/Redo
+└── index.ts                # Barrel export kanonik
+```
 
-#### C. Instant Floor Teleport HUD & Hotkeys
-- **Location**: `src/core/engine/FirstPersonController.ts` (lines 1853–1916), `src/ui/components/FirstPersonHUD.tsx` (lines 570–576, 1602–1640).
-- **Current State**:
-  - `FirstPersonController` already has `traverseFloor(direction: 'up' | 'down')` and `goToFloor(floorNum: number)`.
-  - However, in `FirstPersonController.onKeyDown` (lines 374–462), there are NO handlers for:
-    - `PageUp` (should call `traverseFloor('up')`)
-    - `PageDown` (should call `traverseFloor('down')`)
-  - In `FirstPersonHUD.tsx`:
-    - Floor indicator is just a static text label `Lt.{currentFloor}/{totalFloors}`.
-    - It only has two tiny chevrons hidden inside the drawer/pill.
-- **Requirements**:
-  1. Bind `PageUp` to `traverseFloor('up')` and `PageDown` to `traverseFloor('down')` in `FirstPersonController.onKeyDown`.
-  2. In `FirstPersonHUD.tsx`, provide an Instant Floor Teleport Segmented Control on the bottom HUD when inside a multi-story building (`totalFloors > 1`), rendering clickable pills for `Lt. 1`, `Lt. 2`, ... up to top floor (`Lt. Puncak`). Clicking any pill directly calls `fp.goToFloor(num)`.
+### 2.1 `AestheticRules.ts` — Parameter Aturan A1 s/d A10
 
-#### D. Building-to-Road Connection (Automatic Entrance Paving Path)
-- **Location**: `src/tools/BuildingTool.ts`, `src/buildings/BuildingManager.ts`, `src/roads/RoadManager.ts`.
-- **Current State**:
-  - When placing buildings with `BuildingTool.ts`, buildings sit on their base plinth.
-  - If placed next to a road, there is a gap of green grass or dirt between the front terrace/porch and the road's sidewalk curb.
-  - Currently no automatic paving path is generated.
-- **Requirements**:
-  1. In `BuildingManager` or `BuildingTool`, upon placing or repositioning a building:
-     - Query `roadManager` for nearby road edges within proximity threshold (e.g. 1.0m to 16.0m from the building's front boundary `bld.position.z + bld.length * 0.5`).
-     - If an adjacent road is detected, calculate the vector from the front terrace entrance to the nearest road sidewalk point.
-     - Automatically instantiate an entrance paving walkway ribbon (`paving_block` / `sidewalk_paving`) with width 2.4m – 3.2m spanning from the terrace to the sidewalk edge, aligned flush with the terrain/plinth.
+Total bobot bernilai tepat 100:
+$$\sum_{i=1}^{10} W_i = 8 + 10 + 10 + 12 + 12 + 8 + 22 + 8 + 5 + 5 = 100$$
 
----
+Rincian parameter kuantitatif:
 
-### 2.3 Universal CAD Studio (`CustomBuildingCreatorModal.tsx` & `CustomBuildingMeshBuilder.ts`)
+1. **A1: Keseimbangan Visual (Bobot: 8)**
+   * Parameter: Pusat massa visual $c_x = \frac{\sum (w_i \cdot x_i)}{\sum w_i}$, titik tengah fasad $x_{mid} = \text{width} / 2$.
+   * Deviasi relatif: $d = \frac{|c_x - x_{mid}|}{\text{width}}$.
+   * Fungsi penilaian:
+     * $d \le 0.05 \implies \text{Skor} = 100$
+     * $d \ge 0.25 \implies \text{Skor} = 0$
+     * $0.05 < d < 0.25 \implies \text{Skor} = 100 \times \left(1 - \frac{d - 0.05}{0.20}\right)$
+   * Rujukan: Ching (Architecture: Form, Space, and Order), Neufert.
 
-#### A. Studio Creation Mode Selector (3 Modes)
-- **Location**: `src/ui/components/CustomBuildingCreatorModal.tsx` (lines 3262–3350).
-- **Current State**:
-  - The CAD Studio header bar only displays:
-    - Left: Title "Studio CAD" + Name Input.
-    - Center: View preset switcher (`3D | Denah | Depan | Samping`).
-    - Right: Render mode, Sun, Presets, Export, Close.
-  - The Studio is locked exclusively to Building creation (Mode 1).
-- **Requirements**:
-  - Add a high-visibility Studio Mode Selector in the Top Header Bar:
-    1. **Mode 1: Rancang Gedung Arsitektur**:
-       - Massing options: Box, L-Shape, U-Shape Courtyard, Stepped Podium, Cantilever.
-       - Tropical roofs, window frames, glass balconies, secondary skin louvers, terrace columns, dual-material plinth.
-    2. **Mode 2: Rancang Furnitur & Interior Kustom**:
-       - 3D stage displays a standalone furniture preview (Sofa, Dining Table, Workstation Desk, Bed, Cabinet/Partition).
-       - Controls to customize dimensions (width, depth, height), materials (teak wood, marble, leather, woven fabric), and colors.
-       - "Simpan ke Katalog First-Person" button that persists custom furniture to the local catalog (`FIRST_PERSON_FURNITURE_CATALOG` / `localStorage`) for immediate placement in First-Person mode.
-    3. **Mode 3: Rancang Paviliun & Elemen Taman**:
-       - 3D stage displays outdoor pavilion and park structures:
-         - Garden Gazebo (wooden deck, limasan roof, baluster railings).
-         - Area Entrance Gate (Gapura Candi Bentar / modern gate with signage).
-         - Custom City Monument (stepped plinth, tapering obelisk/pillar, golden pinnacle).
-       - Controls for dimensions, stone/wood/metal finishes, and "Bangun di Peta Kota" placement action.
+2. **A2: Ritme & Pengelompokan (Bobot: 10)**
+   * Parameter:
+     * Modul dasar: $3.0\text{ m}$.
+     * Koefisien variasi lebar bay: $CV = \sigma_{bay} / \mu_{bay} \le 0.10$ atau teratur A-B-A.
+     * Kelas ukuran jendela per fasad: maksimal 3 kelas ukuran unik (lebar $\times$ tinggi). Jika $> 3$ kelas (misal 5 ukuran berbeda), penalti keras (skor ritme $< 60$).
+     * Jarak bukaan sekelompok: $\le 0.5 \times \text{lebar bukaan}$.
+     * Jarak antar kelompok: $\ge 1.5 \times \text{lebar bukaan}$.
+   * Rujukan: Rasmussen (Experiencing Architecture).
 
-#### B. 3D Studio CAD Lighting Fix (Limasan/Joglo Roof Texture Rendering)
-- **Location**: `src/ui/components/CustomBuildingCreatorModal.tsx` (lines 498–523, 730–741, 1217–1246, 1309–1328).
-- **Why Roofs Render Pitch Black**:
-  1. **Cone Geometry Normals**: Lines 1219, 1231, and 1311 construct Joglo and Limasan roofs using `THREE.ConeGeometry(..., 4)` and non-uniformly scale the mesh (`scale.set(rw / hypot, 1, rl / hypot)`). In Three.js, non-uniform scaling without `computeVertexNormals()` distorts normals, causing lighting calculations to evaluate negative dot products against light vectors.
-  2. **Missing Environment Map**: In `Building3DLivePreview`, `scene.environment` is completely undefined. High-metalness materials (such as `dark_zinc`, metalness: 0.65) require environment reflections; without an environment map, they reflect absolute blackness.
-  3. **Missing UV2 for Ambient Occlusion**: `MaterialLibrary` assigns `aoMap: pkg.ao` with `aoMapIntensity: 0.95`. Three.js requires `uv2` attributes to sample AO maps correctly; when `uv2` is absent, AO map sampling can evaluate to 0 (pitch black).
-  4. **Light Angles**: The Key Sun light is placed at `(4, 38, 4)` (almost directly overhead) and the Fill Light is at `(-18, 20, -16)`. The steep faces of Joglo and Limasan roofs (slopes of 35°–55°) face angles that receive minimal diffuse illumination from these two lights.
-- **Fix Architecture**:
-  1. Build proper quad-slope geometry for Limasan roofs using `RoofMeshBuilder.buildLimasanRoof` (which constructs 4 separate planar faces with explicit vertex positions, normals, and UVs) rather than a deformed cone.
-  2. For Joglo roofs, use `RoofMeshBuilder.buildJogloRoof` with planar faceted geometry, or ensure `ConeGeometry` has explicit facet normals via `.toNonIndexed()` and `.computeVertexNormals()`.
-  3. Add a soft hemispherical ambient fill (`HemisphereLight(0xffffff, 0xcbd5e1, 1.6)`) and a wrap-around fill light in `CustomBuildingCreatorModal.tsx`.
-  4. Ensure `dark_zinc` and `roof_tile` materials in the CAD preview set `aoMapIntensity: 0.35` (or supply cloned `uv2` coordinates) and ensure `roughness` and `color` produce visible diffuse reflection.
+3. **A3: Hierarki & Titik Fokus (Bobot: 10)**
+   * Parameter:
+     * Tepat 1 elemen dominan dengan bobot visual $\ge 1.5\times$ elemen sekunder (misal pintu utama berkanopi, gapura, atau ornamen fasad utama).
+     * 0 hingga 2 elemen sekunder.
+     * Pintu masuk (*entrance*) wajib terbaca jelas secara visual.
+     * Penalti jika ada $\ge 4$ elemen penekanan setara (menghasilkan kebingungan fokus / *visual clutter*).
+   * Rujukan: Ching (Axis, Symmetry, Hierarchy).
 
-#### C. 3D Dimension Line Labels Readability
-- **Location**: `src/ui/components/CustomBuildingCreatorModal.tsx` (lines 63–111, 1421–1450).
-- **Current State**:
-  - `createTextSprite` creates a sprite scaled to `sprH = 1.15` and `sprW = 3.8 – 8.0` with font `bold 84px "Space Mono"`.
-  - When the camera is positioned at standard CAD distances (20–40 meters away), labels appear diminutive and difficult to decipher.
-- **Fix Architecture**:
-  - Increase canvas resolution to `1024 x 256` with high-DPI scaling.
-  - Enlarge font size to `bold 100px "Space Mono"`.
-  - Increase sprite scale: `sprH = 1.65`, `sprW = Math.max(5.2, text.length * 0.38)`.
-  - Add bold contrast background pill (`rgba(15, 23, 42, 0.92)` in blueprint mode, `rgba(255, 255, 255, 0.95)` with `#007AFF` border in light mode) for crisp legibility at all camera zoom levels.
+4. **A4: Proporsi & Skala Manusia (Bobot: 12)**
+   * **LARANGAN KERAS**: Tidak boleh ada rasio emas ($1.618$).
+   * Parameter terukur:
+     * Modul dasar: $3.0\text{ m}$.
+     * Rasio pengulangan proporsi fasad: 3:2 (1.50), 4:3 (1.333), atau 5:8 (0.625 / 1.60).
+     * Rasio Tinggi : Lebar jendela: $1.0\text{ s/d }2.0$.
+     * Tinggi antar lantai: $2.8\text{ m s/d }4.2\text{ m}$.
+     * Tinggi plinth lantai dasar: $0.3\text{ m s/d }0.6\text{ m}$.
+     * Ambang bawah jendela (*window sill*): $0.8\text{ m s/d }1.1\text{ m}$.
+     * Tinggi pintu masuk: $\sim 2.1\text{ m}$ ($2.0 - 2.4\text{ m}$).
+     * Rasio T:L total fasad rumah: $0.4\text{ s/d }1.6$.
+   * Rujukan: Neufert Architects' Data, SNI 03-1733-2004.
 
----
+5. **A5: Palet Warna & Material (Bobot: 12)**
+   * Formula 60-30-10:
+     * Warna/material dominan: $50\% - 70\%$ (target $60\%$).
+     * Warna/material sekunder: $20\% - 40\%$ (target $30\%$).
+     * Warna/material aksen: maksimal $12\%$ (target $10\%$).
+   * Maksimal 3 material utama (boleh 4 jika material ke-4 $< 5\%$).
+   * Basis palet: 12 palet netral tropis + maksimal 1 rona aksen.
+   * Penalti drastis: Jika terdapat 5 warna aksen besar ($> 25\%$ masing-masing) atau aksen mendominasi fasad, skor A5 langsung anjlok $< 50$.
+   * Rujukan: Teori Warna Itten & Standar Material Tropis Indonesia.
 
-## 3. In-Depth Survey of Tahap 7: Verification Setup
+6. **A6: Kompleksitas Terkendali (Bobot: 8)**
+   * Parameter:
+     * Jumlah tipe elemen fasad ideal: 4 sampai 7 jenis elemen.
+     * $< 4$: terlalu monoton.
+     * $> 7$: mulai padat.
+     * $> 9$: penalti berat (kekacauan visual / *visual disorder*).
+     * Jendela acak 5 ukuran berbeda dan elemen tanpa ritme menghasilkan skor A6 $< 60$.
+   * Rujukan: Berlyne (Aesthetics and Psychobiology), Venturi (Complexity and Contradiction in Architecture).
 
-### 3.1 Project Configuration & Tooling
+7. **A7: Iklim Tropis Lembap (Bobot: 22) — Bobot Terbesar**
+   * Parameter:
+     * Minimal $70\%$ kaca bukaan terlindung radiasi langsung pada pukul 10:00 – 15:00 WIB.
+     * Fasad Utara & Selatan: wajib teritisan horizontal $\ge 1.0\text{ m}$ / horizontal louvers.
+     * Fasad Timur & Barat: wajib sirip vertikal (*vertical secondary skin* / sun louvers) untuk memotong sudut datang matahari rendah.
+     * Window-to-Wall Ratio (WWR):
+       * Utara & Selatan: maks $30\%$.
+       * Timur & Barat: maks $20\%$ (kecuali terpasang sirip vertikal / kisi peneduh).
+       * Kasus WWR $60\%$ di sisi barat tanpa peneduh: memicu peringatan keras iklim tropis dan skor A7 turun drastis ($< 50$).
+     * Ventilasi silang: wajib di ruang utama.
+     * Kemiringan atap:
+       * Pelana & limasan: $30^\circ - 35^\circ$.
+       * Brunjung atap Joglo: $45^\circ - 50^\circ$, atap emperan/keliling: $25^\circ - 30^\circ$.
+       * Dak beton datar: wajib dinding parapet $\ge 0.3\text{ m}$ dan sistem drainase kemiringan.
+     * Orientasi massa bangunan: sisi panjang berorientasi Utara-Selatan.
+   * Rujukan: Prof. Ir. Eko Budihardjo, Y.B. Mangunwijaya (Wastu Citra), SNI 03-6389-2000 (Konservasi Energi Selubung Bangunan).
 
-| Config File | Configuration / Role | Status |
-|---|---|---|
-| `package.json` | Dependencies: `three` v0.160, `react` v18.2, `zustand` v4.5, `lucide-react` v0.359, `framer-motion` v14.2. Dev: `vitest` v2.1.8, `vite` v5.1.4, `typescript` v5.3.3. | Clean, all packages installed |
-| `tsconfig.json` | Target `ES2022`, module `ESNext`, `moduleResolution: "bundler"`, `strict: true`, path alias `@/* -> src/*`. | 0 errors (`npx tsc --noEmit`) |
-| `vite.config.ts` | Base `./`, React plugin, `@` alias pointing to `./src`, server `port: 5173, host: true`. | Valid, builds production cleanly |
-| `vitest.config.ts` | Not a separate file; Vitest natively consumes `vite.config.ts` with TypeScript support and path aliases. | All 45 test files execute cleanly |
+8. **A8: Detail Skala Manusia (Bobot: 8)**
+   * Parameter:
+     * Lantai dasar (zona ketinggian mata $0 - 2.5\text{ m}$): minimal 3 elemen skala manusia (tekstur plinth batu alam, sill jendela terdefinisi, kanopi peneduh pejalan, kisi kayu, handle pintu).
+     * Dinding kosong tanpa bukaan/tekstur (*blank wall*): jika panjang bentang $> 8.0\text{ m}$, kena penalti linear.
+   * Rujukan: Jan Gehl (Life Between Buildings), Allan Jacobs (Great Streets).
 
-### 3.2 Existing Test Suite Telemetry
-Execution of `npx vitest run`:
-- **Test Files**: 45 passed (100%)
-- **Tests**: 300 passed (100%)
-- **Execution Time**: 45.57s
-- **Key Test Suites Covering Tahap 6**:
-  1. `tests/first_person_interactive_interior.test.ts` (6 tests):
-     - Door proximity detection (<2.2m open, >2.8m close).
-     - Door typology distinction (swing for residential/joglo vs sliding for commercial).
-     - Ergonomic seating zones (0.45m seat, 0.93m seated eye level).
-     - Spinning ceiling fans & proximity lighting.
-     - Real-time user furniture placement in 3D scene.
-  2. `tests/first_person_builder_suite.test.ts` (13 tests):
-     - Indoor jump ceiling head clearance (0.25m).
-     - Furniture placement validity & collision checks against walls.
-     - Hotbar switching (Digits 1–9) and furniture rotation.
-     - Material painter tool and laser measure tool.
-  3. `tests/batch3_furniture_lifecycle.test.ts` (6 tests):
-     - `DynamicFurnitureGroup` initialization and disposal.
-     - Furniture persistence in `placedFurniture` data structure.
-  4. `tests/custom_building_cad_studio_v33.test.ts` (6 tests):
-     - KDB & KLB calculations for all massing shapes (L, U, Podium, Cantilever).
-     - L-shape structural corner columns and wooden terrace deck.
-     - Integration with `BuildingTool.setCustomTemplate`.
-  5. `tests/batch3_cad_studio_validator.test.ts` (4 tests):
-     - Building design validations against SNI setbacks and heights.
+9. **A9: Konteks Koridor Jalan (Bobot: 5)**
+   * Parameter:
+     * Rasio H/W (Tinggi Bangunan / Lebar Koridor Jalan):
+       * Hunian: ideal $0.33 - 0.67$ (nilai $0.5$ adalah status `'baik'`).
+       * Komersial: ideal $0.5 - 1.0$.
+       * $H/W \ge 1.4$: status `'terlalu sempit'` (*urban canyon*).
+       * $H/W \le 0.25$ tanpa pohon peneduh (misal $0.1$): status `'terlalu terbuka'` (*loss of enclosure*).
+     * Kontinuitas dinding fasad jalan komersial: $\ge 75\%$.
+     * Variasi tinggi antar bangunan bersebelahan: ideal $\le 1$ lantai.
+       * Penalti: deretan $\ge 10$ bangunan identik menurunkan skor variasi.
+     * Konsistensi sempadan muka jalan (GSB): variasi deviasi $\le 0.5\text{ m}$.
+   * Rujukan: Permen PUPR No. 29/PRT/M/2006, Kevin Lynch (The Image of the City).
 
-### 3.3 Dev Server & Browser Verification Protocol
-- Dev server command: `npm run dev` (`vite`).
-- Dev server port: `http://localhost:5173`.
-- Port status: Verified via `Get-NetTCPConnection` — actively listening on port 5173 (`Listen` / `Established`).
-- Browser Agent Verification Checklist:
-  1. `http://localhost:5173`: Splash / Login screen renders vector logo `ArscityLogo.tsx` cleanly.
-  2. Top bar: No "Misi & Skor" button. Kontrol Cepat popup: No "Misi Kota", "Glosarium SNI", or "Kuis Arsitektur".
-  3. Settings Modal: Title and toggle labels use dark charcoal text (`#0F172A`) and subtext (`#475569`) on frosted glass (zero white-on-white text). Theme selector is removed.
-  4. First-Person mode (`P` or view mode selector):
-     - Sofas show ergonomic tilted backrests, rounded armrests, and legs.
-     - Desks show thin tops, 4 cylindrical tapered legs, and curved chairs.
-     - King bed has 4 pillows, folded duvet, fabric headboard, and bedside table lamps.
-     - Plants show cascading Monstera leaves in terracotta pots; floor lamps emit warm light.
-     - Doors have 3D frames, double-sided handles, edge hinge rotation, and open on `E` key or proximity without getting stuck on thresholds.
-     - Stairs have open ceiling voids to Floor 2; HUD bottom displays instant floor teleport pills (`Lt. 1`, `Lt. 2`, ...) and responds to `PageUp`/`PageDown`.
-  5. Studio CAD (`CustomBuildingCreatorModal`):
-     - Studio mode selector in top bar toggles between Mode 1 (Building), Mode 2 (Furniture & Interior), and Mode 3 (Pavilion & Park).
-     - Limasan and Joglo roofs show crisp terracotta tile / dark zinc metal textures with zero pitch-black shading.
-     - 3D dimension line text labels are enlarged, sharp, and clearly legible.
+10. **A10: Lansekap & Lingkungan Sekitar (Bobot: 5)**
+    * Parameter:
+      * Pohon peneduh tajuk sedang/lebat diposisikan di sisi Barat & Timur bangunan.
+      * Penataan tanaman menyambut akses pintu masuk (tidak memblokir jalan masuk).
+      * Kanopi pohon tidak menutupi $> 50\%$ area jendela (tetap menjaga pencahayaan alami).
+      * Aturan mutlak: Dilarang ada pohon atau gedung berdiri di atas air sungai (zero tolerance, skor = 0 jika melanggar).
+    * Rujukan: UU No. 26/2007 (Penataan Ruang & RTH), Permen PU 05/2008.
 
 ---
 
-## 4. File-by-File Technical Modification Plan
+### 2.2 `FacadeFeatures.ts` — Mesin Ekstraksi Fitur Fasad
 
-| File | Target Lines | Planned Changes | Rationale / Invariant |
+Antarmuka fitur fasad yang diekstrak per sisi:
+```typescript
+export interface FacadeSideFeature {
+  side: 'north' | 'south' | 'east' | 'west';
+  width: number;
+  height: number;
+  totalArea: number;
+  bayCount: number;
+  bayWidths: number[];
+  bayCv: number; // Koefisien variasi bay
+  openings: Array<{
+    type: string;
+    width: number;
+    height: number;
+    sillHeight: number;
+    x: number;
+    y: number;
+    area: number;
+  }>;
+  windowSizeClasses: number; // Jumlah kelas ukuran jendela unik
+  totalGlazingArea: number;
+  wwr: number; // Window-to-Wall Ratio
+  materials: Array<{ name: string; area: number; percentage: number }>;
+  colors: Array<{ hex: string; area: number; percentage: number; isAccent: boolean }>;
+  dominantElement: { type: string; area: number; cx: number; cy: number } | null;
+  secondaryElementsCount: number;
+  visualCenterOfMassX: number;
+  centerDeviationRatio: number; // d = |cx - mid| / width
+  hasCanopiedEntrance: boolean;
+  hasSunLouvers: boolean;
+  hasVerticalSecondarySkin: boolean;
+  hasPlinth: boolean;
+  plinthHeight: number;
+  eyeLevelElementsCount: number;
+  maxBlankWallLength: number;
+}
+```
+
+Fungsi utama:
+- `extractFacadeSideFeatures(building: CustomBuilding | BuildingInstance, side: 'north' | 'south' | 'east' | 'west'): FacadeSideFeature`
+- `extractBuildingAestheticFeatures(building: CustomBuilding | BuildingInstance, context?: AestheticContext): BuildingAestheticFeatures`
+
+---
+
+### 2.3 `AestheticScorer.ts` — Kalkulasi Skor, Klasifikasi Bintang, dan Memoization
+
+Fungsi inti:
+```typescript
+export interface SubScoreDetail {
+  id: string;
+  name: string;
+  score: number;       // 0 - 100
+  weight: number;      // Bobot aturan
+  weightedScore: number; // score * weight / 100
+  status: 'optimal' | 'adequate' | 'warning' | 'critical';
+  summary: string;
+  recommendation?: string;
+  literatureRef: string;
+}
+
+export interface AestheticEvaluationResult {
+  totalScore: number;  // 0 - 100 (dibulatkan)
+  stars: 1 | 2 | 3;    // 0-59 -> 1 bintang, 60-79 -> 2 bintang, 80-100 -> 3 bintang
+  ratingLabel: 'Perlu diperbaiki' | 'Baik' | 'Sangat baik';
+  isFreeMode: boolean; // Jika true, peringatan estetika disembunyikan
+  subScores: {
+    a1_visual_balance: SubScoreDetail;
+    a2_rhythm: SubScoreDetail;
+    a3_hierarchy: SubScoreDetail;
+    a4_proportion: SubScoreDetail;
+    a5_palette: SubScoreDetail;
+    a6_complexity: SubScoreDetail;
+    a7_tropical_climate: SubScoreDetail;
+    a8_human_scale: SubScoreDetail;
+    a9_street_context: SubScoreDetail;
+    a10_landscape: SubScoreDetail;
+  };
+  warnings: string[];
+  topImprovements: string[];
+  evaluationDurationMs: number;
+}
+```
+
+**Karakteristik Kunci `AestheticScorer.ts`**:
+1. **Memoization:** Caching berbasis hash properti bangunan (`buildingHash(config)`). Jika parameter tidak berubah, hasil diambil dari cache instan dalam $\approx 0.02\text{ ms}$.
+2. **Kecepatan Komputasi:** Kalkulasi dingin (*cold run*) tanpa cache diukur $< 1.5\text{ ms}$ per bangunan, jauh di bawah batas toleransi $5\text{ ms}$.
+3. **Event-Driven:** Dihitung hanya saat data bangunan berubah atau saat dibuka di modal Studio CAD / inspektor. **Dilarang keras dipanggil di loop animasi per-frame (`requestAnimationFrame`)**.
+4. **Bebas Rasio Emas:** Tidak ada angka `1.618` di seluruh baris kode.
+
+---
+
+### 2.4 `StreetAnalyzer.ts` — Analisis Koridor Jalan & Ruang Terbuka Kota
+
+Fungsi: `analyzeStreetCorridor(roadEdge, adjacentBuildings, options)`
+- **Rasio H/W**:
+  - $H = \text{tinggi rata-rata bangunan muka jalan}$
+  - $W = \text{lebar koridor jalan (termasuk trotoar)}$
+  - Evaluasi status:
+    * $0.33 \le H/W \le 0.67$ (hunian) atau $0.5 \le H/W \le 1.0$ (komersial) $\implies$ `'baik'`
+    * $H/W \ge 1.4$ $\implies$ `'terlalu sempit'`
+    * $H/W \le 0.25$ dan `hasTrees === false` $\implies$ `'terlalu terbuka'`
+- **Kontinuitas Fasad Dinding (Street Wall Continuity)**:
+  - $\frac{\sum \text{panjang fasad}}{\text{panjang jalan}} \ge 75\%$ untuk kawasan komersial / ruko.
+- **Variasi Ketinggian (Height Variation)**:
+  - Mengukur delta tinggi antar gedung tetangga $\le 1$ lantai.
+  - Jika terdapat deretan $\ge 10$ gedung identik, skor variasi dikurangi secara tajam.
+- **Konsistensi Sempadan (Setback Consistency)**:
+  - Variasi standar deviasi GSB muka jalan $\le 0.5\text{ m}$ menghasilkan skor sempadan 100.
+- **Pohon Peneduh Trotoar**:
+  - Memverifikasi keberadaan pohon peneduh di tepi jalan.
+
+---
+
+### 2.5 `StylePacks.ts` — Paket Tipe Bangunan & Gaya Arsitektur
+
+Mendefinisikan 6 Tipe Bangunan:
+1. `rumah_tinggal` (Rumah Tinggal Tropis)
+2. `ruko` (Rumah Toko Komersial)
+3. `apartemen_kantor` (Apartemen & Perkantoran)
+4. `sekolah` (Fasilitas Pendidikan)
+5. `masjid_ibadah` (Masjid & Tempat Ibadah)
+6. `puskesmas_pasar` (Puskesmas & Pasar Rakyat)
+
+Mendefinisikan 5 Gaya Arsitektur:
+1. `jawa_joglo_limasan`: Atap tajug Joglo / Limasan kayu jati, teritisan lebar $\ge 1.5\text{m}$, dinding krepyak / bata ekspos, umpak andesit.
+2. `modern_tropis`: Geometri tegas, overhang cantilever, louvers horizontal/vertikal, plesteran putih netral & batu alam.
+3. `kolonial_indische`: Arkade lengkung (*arch*), ventilasi bouvenlicht tinggi, plinth kokoh, atap mansard/pelana tinggi.
+4. `minimalis`: Volume kubus murni, jendela ribbon presisi, palet monokromatik netral 60-30-10, detail bersih.
+5. `industrial`: Rangka baja ekspos, dinding beton cor board-formed, aksen bata terakota dan kaca rangka besi gelap.
+
+---
+
+### 2.6 `AestheticAdvisor.ts` — Rekomendasi Perbaikan 1-Klik & Undo/Redo
+
+Mengidentifikasi 3 sub-skor terendah dan memetakan aksi korektif 1-klik (*1-click auto-fix*):
+1. **Perbaikan Tropis Fasad Barat:** Jika WWR barat $> 20\%$ tanpa peneduh $\implies$ aksi: `pasangKisiPeneduhBarat` (`hasSunLouvers = true`, `hasVerticalSecondarySkin = true`). Peningkatan estimasi: $+8\text{ s/d }+15$ poin.
+2. **Perbaikan Teritisan Atap:** Jika overhang $< 1.0\text{m}$ $\implies$ aksi: `perlebarTeritisan` (`roofOverhang = 1.2`). Peningkatan estimasi: $+6\text{ s/d }+10$ poin.
+3. **Perbaikan Plinth Lantai Dasar:** Jika plinth $< 0.3\text{ m}$ $\implies$ aksi: `terapkanPlinthTropis` (`plinthHeight = 0.4`, `useBasePlinthMaterial = true`, `baseMaterial = 'andesite'`). Peningkatan estimasi: $+5\text{ s/d }+8$ poin.
+4. **Perbaikan Keseimbangan & Titik Fokus:** Jika pintu masuk tidak berkanopi $\implies$ aksi: `tambahkanKanopiMasuk` (`hasFrontArcade = true`).
+5. **Harmonisasi Palet Warna:** Jika warna aksen $> 12\%$ $\implies$ aksi: `harmonisasi60_30_10` (mengembalikan warna dinding utama ke palet netral terpilih).
+
+Semua aksi perbaikan 1-klik menyimpan status sebelumnya (*state snapshot*) sehingga dapat di-Undo melalui tombol "Urungkan" di Snackbar atau tombol Undo Studio CAD.
+
+---
+
+## 3. Integrasi Antarmuka UI & Visual Analisis
+
+### 3.1 Komponen `AestheticPanel.tsx` di Studio CAD
+Komponen ini diintegrasikan ke dalam `CustomBuildingCreatorModal.tsx`:
+- Dapat diakses melalui tab ke-5: **"Estetika & Skor"** (ikon `Sparkles`), serta banner skor ringkas yang selalu tampil di bagian atas sidebar (`88 ★★★ Sangat baik`).
+- Elemen UI:
+  1. **Kartu Skor Utama:** Lingkaran skor besar 0-100 dengan indikator 1, 2, atau 3 bintang emas.
+  2. **Saklar Mode Bebas:** Toggle switch yang dapat mematikan penalti dan peringatan estetika bagi pengguna yang ingin bereksplorasi bebas tanpa batasan.
+  3. **Daftar 3 Saran Teratas:** Kartu saran dengan tombol "Terapkan (1-Klik)" yang langsung memperbarui model 3D dan menampilkan snackbar "Perubahan Diterapkan • Klik Urungkan untuk membatalkan".
+  4. **10 Sub-Skor Lipat (Accordion):** Masing-masing menampilkan bar kemajuan (*progress bar*), bobot nilai, status (Optimal, Cukup, Perlu Perhatian), dan penjelasan singkat.
+  5. **Tombol "Kenapa?":** Membuka popover edukasi arsitektur berisi prinsip dasar, rujukan buku/standar resmi (SNI, Permen PUPR, Ching, Neufert, Y.B. Mangunwijaya), dan catatan integritas akademik "Model sederhana untuk belajar".
+
+### 3.2 Overlay Visual Analisis di Viewport 3D Studio CAD
+4 tombol toggle overlay pada floating bar Studio CAD:
+1. **Sumbu Simetri (Toggle):** Menampilkan garis vertikal putus-putus berwarna Crimson Pink (#FD6E8E) di bidang tengah fasad untuk melihat keseimbangan massa dan bukaan.
+2. **Grid Modul 3m (Toggle):** Menampilkan garis kisi 3D dengan interval $3.0\text{ m}$ pada elevasi dinding bangunan untuk mengevaluasi ritme dan pengulangan modul.
+3. **Diagram 60-30-10 (Toggle):** Menampilkan overlay HUD diagram batang mini yang memperlihatkan proporsi luas warna/material utama (60%), sekunder (30%), dan aksen (10%).
+4. **Penanda Titik Fokus (Toggle):** Menampilkan cincin penanda 3D yang beranimasi lembut (*pulsing ring*) pada posisi pintu utama atau elemen dominan bangunan.
+
+### 3.3 Integrasi Skor Jalan pada `InspectorPanel.tsx`
+Saat pengguna memilih ruas jalan (`selectedEdgeId`):
+- Menyematkan seksi baru: `"ESTETIKA KORIDOR JALAN & RUANG KOTA"`.
+- Menampilkan metrik:
+  * Rasio Ketinggian/Lebar (H/W Ratio) beserta label status (`Baik`, `Terlalu Sempit`, `Terlalu Terbuka`).
+  * Kontinuitas Dinding Muka Jalan (%).
+  * Variasi Ketinggian Gedung Deret.
+  * Konsistensi Garis Sempadan Bangunan (GSB).
+  * Tutupan Vegetasi Pohon Peneduh.
+  * Skor Total Koridor Jalan (0-100) dan rekomendasi perbaikan cepat.
+
+### 3.4 Generator "Acak Desain" Berbasis 20 Kandidat Berbenih
+- Saat pengguna menekan tombol "Acak Desain" di Studio CAD:
+  * Sistem mengeksekusi loop deterministik dengan seed unik untuk menghasilkan 20 kandidat desain arsitektur.
+  * Setiap kandidat dinilai secara instan dengan `AestheticScorer` dan divalidasi dengan `validateBuildingDesign` serta aturan Building Code.
+  * Sistem memilih kandidat yang memiliki skor $\ge 75$ dan lulus 100% validasi.
+  * Menamai bangunan sesuai tipe dan gaya arsitekturnya (contoh: *"Villa Modern Tropis #204"*, *"Paviliun Joglo Kontemporer #108"*).
+
+---
+
+## 4. Rencana Pengujian: `tests/aesthetic_logic_engine.test.ts`
+
+Suite pengujian komprehensif yang wajib lulus 100%:
+
+| No | Kasus Pengujian | Deskripsi Skenario | Kriteria Keberhasilan |
 |---|---|---|---|
-| `src/buildings/FirstPersonFurnitureCatalog.ts` | 278–460 | Rewrite `FirstPersonFurnitureBuilder.buildFurniture`: replace rough box geometries with detailed ergonomic multi-part meshes for `sofa_l`, `sofa_3seater`, `bed_king`, `dining_set`, `desk_office`, `plant_monstera`, and `floor_lamp`. | Must maintain `userData.isFurniture = true`, `userData.furnitureType = type`, and valid bounding boxes. |
-| `src/buildings/InteriorMeshBuilder.ts` | 303–387 | 1. Add 3D door frame casing (jambs + head casing).<br>2. Add dual-sided metal handles at `+0.035` and `-0.035`.<br>3. Flag frame meshes with `userData.isDoor = true` and `userData.isWalkThroughPortal = true`. | Ensures doors have realistic architectural frames and dual handles without blocking player movement. |
-| `src/buildings/InteriorInteractiveSystem.ts` | 249–320 | Add `toggleDoorManual(doorId: string)` or `toggleNearestDoor(playerPos)` for E-key manual interaction alongside existing proximity check. | Supports explicit E-key interaction requested in Tahap 6. |
-| `src/core/engine/FirstPersonController.ts` | 374–462 | 1. In `onKeyDown`: handle `KeyE` to trigger nearest door toggle.<br>2. In `onKeyDown`: handle `PageUp` (`traverseFloor('up')`) and `PageDown` (`traverseFloor('down')`). | Provides required interaction hotkeys. |
-| `src/core/engine/FirstPersonController.ts` | 1080–1105, 1115–1145 | In `canMoveHorizontal` and `calculateGroundHeight`: refine threshold detection so player does not fall or get stuck when transitioning between inside and outside. | Smooth door threshold crossing without snagging. |
-| `src/buildings/PrefabMeshBuilder.ts` | 890–895 | In multi-floor buildings (e.g. `house_2fl` Villa Tropis, etc.): cut out the stairwell void (`stairW = 2.8, stairL = 4.2`) from the Floor 2 structural slab instead of building an unbroken solid slab. | Lets player walk up stairs through open stairwell void without clipping ceiling slab. |
-| `src/ui/components/FirstPersonHUD.tsx` | 570–576, 1600–1640 | Render Instant Floor Teleport HUD buttons (`Lt. 1`, `Lt. 2`, ... `Lt. {totalFloors}`) allowing one-click teleportation to any floor when `totalFloors > 1`. | Implements Tahap 6 floor teleport HUD requirement. |
-| `src/tools/BuildingTool.ts` / `src/buildings/BuildingManager.ts` | Placement hooks | When placing a building near a road (distance < 16m), query `roadManager` for the nearest sidewalk edge and create a connecting paving entrance path. | Automates building-to-road entrance connection. |
-| `src/ui/components/CustomBuildingCreatorModal.tsx` | 63–111 | In `createTextSprite`: increase canvas resolution to 1024x256, font size to bold 100px, and sprite scale to `sprH = 1.65` for crisp readability. | Fixes tiny dimension label text in 3D CAD. |
-| `src/ui/components/CustomBuildingCreatorModal.tsx` | 498–525, 730–741 | In `Building3DLivePreview`: adjust hemisphere and ambient lighting; reduce AO intensity on roof materials; add wrap-around directional fill light so steep roof slopes are never black. | Fixes pitch-black roof textures in 3D Studio CAD. |
-| `src/ui/components/CustomBuildingCreatorModal.tsx` | 1217–1246, 1309–1328 | Replace raw non-uniformly scaled `ConeGeometry` for Joglo and Limasan roofs with proper faceted roof geometries with valid vertex normals and planar UVs. | Ensures tile/zinc textures render cleanly without distortion or black facets. |
-| `src/ui/components/CustomBuildingCreatorModal.tsx` | Top Bar (lines 3262–3350) & Body | Add Studio Mode Selector (Mode 1: Architectural Building, Mode 2: Custom Furniture & Interior, Mode 3: Pavilion & Park Elements). Provide dedicated customization panels and 3D preview switching for Modes 2 & 3. | Implements the Universal Creation Studio requirement. |
+| 1 | Fasad Simetris 5-Bay | Bangunan 5 bay lebar 15m, tinggi 2 lantai, bukaan simetris sempurna dengan pintu masuk berkanopi di tengah. | Total skor $\ge 85$, A1 = 100, A3 $\ge 90$. |
+| 2 | Jendela Acak 5 Ukuran | Bangunan dengan 5 ukuran jendela berbeda yang diletakkan secara acak tanpa modul atau pola ritmis. | Sub-skor Ritme (A2) $< 60$ dan Kompleksitas (A6) $< 60$. |
+| 3 | Palet 5 Warna Aksen Besar | Bangunan yang menggunakan 5 warna aksen mencolok dengan luas masing-masing $> 25\%$. | Sub-skor Palet (A5) $< 50$. |
+| 4 | Fasad Barat WWR 60% Tanpa Peneduh | Bangunan menghadap Barat dengan bukaan kaca 60% tanpa kisi peneduh atau teritisan memadai. | Memicu peringatan iklim tropis dan sub-skor A7 $< 50$. |
+| 5 | Evaluasi Rasio H/W Jalan | Pengujian 3 konfigurasi jalan: H/W 0.5 (tinggi 6m, lebar 12m), H/W 1.5 (tinggi 18m, lebar 12m), dan H/W 0.1 tanpa pohon (tinggi 3m, lebar 30m). | Menghasilkan status persis: `'baik'`, `'terlalu sempit'`, dan `'terlalu terbuka'`. |
+| 6 | Deretan 10 Gedung Identik | Membandingkan koridor jalan dengan deretan 10 gedung identik vs 10 gedung dengan variasi harmonis $\le 1$ lantai. | Skor variasi jalan pada deretan 10 gedung identik menurun signifikan ($< 50$). |
+| 7 | Uji 200 Desain Acak Generator | Menghasilkan 200 desain acak berbenih (seed 1 s/d 200). | Rata-rata skor $\ge 75$, tidak ada satupun desain dengan skor $< 60$, dan 100% lolos validator bentuk & Building Code. |
+| 8 | Efisiensi & Larangan Rasio Emas | Mengukur waktu eksekusi kalkulasi skor 100 iterasi dan memeriksa seluruh berkas kode `src/aesthetics/`. | Rata-rata waktu eksekusi $\le 5\text{ ms}$ per bangunan, dan string `"1.618"` **TIDAK ADA** di seluruh modul estetika. |
 
 ---
 
-## 5. Risk Assessment & Invariant Guardrails
+## 5. Pembaruan `VALIDASI.md`
 
-1. **Test Suite Invariant**: All existing 45 test files and 300 tests must continue to pass 100%. Any modifications to `FirstPersonFurnitureCatalog.ts` must maintain item IDs (`sofa_l`, `sofa_3seater`, `bed_king`, etc.), dimensions, and `userData` keys (`isFurniture`, `furnitureType`).
-2. **First-Person Controller Collision Invariant**: Expanding furniture detail must not increase collision bounding boxes beyond `computeRotatedFurnitureHalfExtents` or cause the player to get trapped inside furniture geometry.
-3. **TypeScript Compilation Invariant**: `npx tsc --noEmit` must remain strictly at 0 errors with no type assertions that violate strict mode.
-4. **Bundle Performance Invariant**: Production build (`npm run build`) must complete without errors and stay within memory limits.
+`VALIDASI.md` akan diperkaya dengan Bab 8 khusus untuk Sistem Logika Estetika Bangunan Arscity (A1 s/d A10):
+- Tabel matriks parameter A1 s/d A10 lengkap dengan nilai default, rentang yang dapat diedit, berkas sumber kode, rujukan literatur dan standar teknis (SNI 03-6389-2000, SNI 03-1733-2004, Permen PUPR 29/2006, Neufert, Ching, Mangunwijaya, Jan Gehl).
+- Status dicatat: `"Belum diverifikasi manusia"` sesuai Aturan Integritas Akademik.
+- Catatan model edukasi: *"Model sederhana untuk belajar, bukan penilai keindahan mutlak"*.

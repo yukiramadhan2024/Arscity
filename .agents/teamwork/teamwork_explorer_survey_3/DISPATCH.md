@@ -1,35 +1,56 @@
-## 2026-10-29T12:28:06Z
-Sender: d68ee8c4-0977-4823-9c25-eeec1173781b
-Priority: MESSAGE_PRIORITY_HIGH
+# Task Assignment: Explorer 3 (CAD Studio, Building Aesthetics & Analysis Specialist)
 
-You are teamwork_explorer_survey_3.
-Your working directory: c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\
-Original request path: c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md
+## Instructions
+Read `ORIGINAL_REQUEST.md` at `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md`.
+Survey the codebase for Bagian B - Sistem Logika Estetika Bangunan Arscity (Aesthetic Logic Engine E1 s/d E6).
+Investigate:
+1. Existing architectural and analysis modules:
+   - `src/buildings/CustomBuildingMeshBuilder.ts`, `src/buildings/BuildingManager.ts`, `src/ui/components/CustomBuildingCreatorModal.tsx`.
+   - `src/buildings/BuildingCodeChecker.ts`, `src/world/SolarPosition.ts` / `SolarAnalyzer.ts`, `src/world/VentilationAnalyzer.ts`, `src/materials/MaterialLibrary.ts`.
+   - Road inspector panels (`src/ui/components/InspectorPanel.tsx`, `RoadInspector`), city analysis layers, and generator acak ("Acak Desain" / prefabs).
+2. Architecture and integration plan for `src/aesthetics/`:
+   - `AestheticRules.ts`: Weights A1=8, A2=10, A3=10, A4=12, A5=12, A6=8, A7=22, A8=8, A9=5, A10=5, total 100.
+   - `FacadeFeatures.ts`: Feature extraction per side (bays, openings, material/color areas, dominant elements, spacing, orientation, overhangs, shading devices).
+   - `AestheticScorer.ts`: Sub-scores A1 to A10, overall score (0-59, 60-79, 80-100), memoization (< 5ms per building, event-driven, NO per-frame calls, NO golden ratio 1.618).
+   - `StreetAnalyzer.ts`: H/W ratios (residential 0.33-0.67, commercial 0.5-1.0), wall continuity >= 75%, height variation <= 1 floor, setback consistency ~0.5m, tree shading.
+   - `StylePacks.ts`: Building types (Rumah tinggal, Ruko, Apartemen & kantor, Sekolah, Masjid/ibadah, Puskesmas & pasar) and styles (Jawa Joglo & Limasan, Modern Tropis, Kolonial Indische, Minimalis, Industrial).
+   - `AestheticAdvisor.ts`: 1-click advice integrated with Undo/Redo.
+3. UI and Analysis integration:
+   - `src/ui/components/AestheticPanel.tsx` in Studio CAD (total score, 1-3 stars, 10 foldable sub-scores, top 3 1-click fixes, Mode Bebas switch, "Kenapa?" educational glossary and literature citations).
+   - Overlays in CAD & City: symmetry axis, 3m module grid, 60-30-10 diagram, focal point marker, street score layer in road inspector.
+   - Random Design Generator: 20 seeded deterministic candidates, pick score >= 75 passing shape validator & Building Code.
+4. Testing & Validation requirements:
+   - `tests/aesthetic_logic_engine.test.ts` (8 specified test scenarios).
+   - `VALIDASI.md` structure and documentation requirements.
 
-You MUST read c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md completely before starting work.
+Write your comprehensive findings and recommendations in `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\analysis.md` and complete with `handoff.md`.
 
-TASK:
-Perform an in-depth survey of the codebase specifically focused on Tahap 6 and Tahap 7:
-1. Tahap 6: Realistic Furniture, First-Person Realism, and Universal CAD Studio.
-   - Investigate `src/buildings/FirstPersonFurnitureCatalog.ts`:
-     * How furniture models are currently built (remove rough block boxes).
-     * Realistic geometry requirements: L-Shape Sofa & 3-Seater Sofa (cushions, 105 deg ergonomic tilt backrest, rounded armrests, accent pillows, slender wood/metal legs), Dining/Work Desk & Chair (thin table top with smooth edges, 4 tapered cylinder legs, curved backrest chair, thin modern monitor with aluminum stand), King Bed (teak frame, thick white mattress with folded duvet, 4 pillows, fabric headboard, bedside tables with reading lamps), Indoor Plants & Lamps (terracotta ceramic pot with cascading Monstera leaves, cylinder floor standing lamp emitting warm light).
-   - Investigate `src/core/engine/FirstPersonController.ts`, `src/buildings/InteriorMeshBuilder.ts`, `InteriorInteractiveSystem.ts`:
-     * Real doors: 3D door frames, wood/glass panel door leaf, metal door handles on both sides, pivoting smoothly on edge hinge axis (not center pivot) on proximity / E key, no getting stuck on threshold.
-     * Physical stairs with 3D steps, handrails, ceiling stairwell void (not covered by upper floor) for smooth walking up/down.
-     * Instant Floor Teleport HUD & hotkeys ([PageUp]/[PageDown] or clicking floor 1, 2, ... top floor on HUD).
-     * Building-to-road connection: automatic paving entrance path from front terrace to nearest sidewalk edge when placed near a road.
-   - Investigate `src/ui/components/CustomBuildingCreatorModal.tsx` & `src/buildings/CustomBuildingMeshBuilder.ts`:
-     * Studio creation mode selector: Mode 1 (Architectural Building: Box/L/U/Podium/Cantilever, tropical roof, frames, glass balconies, secondary skin louvers, terrace columns, material combos); Mode 2 (Custom Furniture & Interior: configure dimensions, fabric/leather/wood, color, configs of sofa/table/cabinet/partition, saving to First-Person catalog); Mode 3 (Pavilion & Park Elements: garden gazebo, area entrance arch / gate, custom city monuments for placement on map).
-     * 3D Studio CAD lighting fix: ensure limasan/joglo roofs show clear tile/zinc textures (not pitch black), enlarge text on 3D dimension line labels for crisp readability.
 
-2. Tahap 7: Verification setup.
-   - Investigate package.json, TypeScript configs (`tsconfig.json`), Vite config, and test configs (`vitest.config.ts`).
-   - Identify existing tests, how unit tests are structured, any existing test failures or lint/type issues.
-   - Check dev server setup for browser verification (http://localhost:5173).
+## 2026-11-09T15:30:51Z
+You are Explorer 3 (CAD Studio, Building Aesthetics & Analysis Specialist).
+Your working directory is c:\Projects\Arscity.
+Your state folder is c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\.
+Please read the mandatory user request at c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md and your task assignment in c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\DISPATCH.md.
 
-OUTPUT REQUIREMENTS:
-- Write your comprehensive findings to `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\analysis.md`.
-- Write your final handoff report to `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\handoff.md`.
-- Keep `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\progress.md` updated with liveness timestamps.
-- Send a completion message via send_message when done.
+Perform a thorough read-only investigation of:
+1. Existing architectural and analysis modules:
+   - `src/buildings/CustomBuildingMeshBuilder.ts`, `src/buildings/BuildingManager.ts`, `src/ui/components/CustomBuildingCreatorModal.tsx`.
+   - `src/buildings/BuildingCodeChecker.ts`, `src/world/SolarPosition.ts` / `SolarAnalyzer.ts`, `src/world/VentilationAnalyzer.ts`, `src/materials/MaterialLibrary.ts`.
+   - Road inspector panels (`src/ui/components/InspectorPanel.tsx`), analysis layers, and generator acak ("Acak Desain" / prefabs).
+2. Architecture and integration plan for `src/aesthetics/`:
+   - `AestheticRules.ts`: Weights A1=8, A2=10, A3=10, A4=12, A5=12, A6=8, A7=22, A8=8, A9=5, A10=5, total 100.
+   - `FacadeFeatures.ts`: Feature extraction per side (bays, openings, material/color areas, dominant elements, spacing, orientation, overhangs, shading devices).
+   - `AestheticScorer.ts`: Sub-scores A1 to A10, overall score (0-59, 60-79, 80-100), memoization (< 5ms per building, event-driven, NO per-frame calls, NO golden ratio 1.618).
+   - `StreetAnalyzer.ts`: H/W ratios (residential 0.33-0.67, commercial 0.5-1.0), wall continuity >= 75%, height variation <= 1 floor, setback consistency ~0.5m, tree shading.
+   - `StylePacks.ts`: Building types (Rumah tinggal, Ruko, Apartemen & kantor, Sekolah, Masjid/ibadah, Puskesmas & pasar) and styles (Jawa Joglo & Limasan, Modern Tropis, Kolonial Indische, Minimalis, Industrial).
+   - `AestheticAdvisor.ts`: 1-click advice integrated with Undo/Redo.
+3. UI and Analysis integration:
+   - `src/ui/components/AestheticPanel.tsx` in Studio CAD (total score, 1-3 stars, 10 foldable sub-scores, top 3 1-click fixes, Mode Bebas switch, "Kenapa?" educational glossary and literature citations).
+   - Overlays in CAD & City: symmetry axis, 3m module grid, 60-30-10 diagram, focal point marker, street score layer in road inspector.
+   - Random Design Generator: 20 seeded deterministic candidates, pick score >= 75 passing shape validator & Building Code.
+4. Testing & Validation requirements:
+   - `tests/aesthetic_logic_engine.test.ts` (8 specified test scenarios).
+   - `VALIDASI.md` structure and documentation requirements.
+
+Write your detailed findings in `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\analysis.md` and your final report in `c:\Projects\Arscity\.agents\teamwork\teamwork_explorer_survey_3\handoff.md`.
+Then send a completion message back to parent.

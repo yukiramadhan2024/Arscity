@@ -14,19 +14,53 @@ import type { LandscapeItem } from './LandscapeManager';
  */
 export class AestheticLandscapeBuilder {
   /**
-   * Helper to safely merge an array of geometries or fallback to the first one
+   * Helper to safely merge an array of geometries or fallback cleanly.
+   * Normalizes indexed/non-indexed buffers and mismatched attribute sets so
+   * Three.js mergeGeometries never silently bails out across mixed primitives.
    */
   private static safeMerge(geometries: THREE.BufferGeometry[]): THREE.BufferGeometry {
     if (geometries.length === 0) return new THREE.BoxGeometry(0.1, 0.1, 0.1);
     if (geometries.length === 1) return geometries[0];
-    const merged = mergeGeometries(geometries, false);
+
+    const hasIndexed = geometries.some((g) => g.index !== null);
+    const hasNonIndexed = geometries.some((g) => g.index === null);
+    const needNonIndexed = hasIndexed && hasNonIndexed;
+
+    // Intersect attribute keys so all geometries share identical attribute schemas
+    let commonAttrs: Set<string> | null = null;
+    for (const g of geometries) {
+      const keys = Object.keys(g.attributes);
+      if (commonAttrs === null) {
+        commonAttrs = new Set(keys);
+      } else {
+        for (const k of Array.from(commonAttrs)) {
+          if (!keys.includes(k)) commonAttrs.delete(k);
+        }
+      }
+    }
+
+    const prepared: THREE.BufferGeometry[] = [];
+    for (const g of geometries) {
+      const work = needNonIndexed && g.index !== null ? g.toNonIndexed() : g;
+      if (work !== g) g.dispose();
+      if (commonAttrs) {
+        for (const attr of Object.keys(work.attributes)) {
+          if (!commonAttrs.has(attr)) {
+            work.deleteAttribute(attr);
+          }
+        }
+      }
+      prepared.push(work);
+    }
+
+    const merged = mergeGeometries(prepared, false);
     if (merged) {
-      for (const g of geometries) {
+      for (const g of prepared) {
         g.dispose();
       }
       return merged;
     }
-    return geometries[0];
+    return prepared[0];
   }
 
   /**
@@ -174,12 +208,16 @@ export class AestheticLandscapeBuilder {
     c5.translate(rad * 0.45, 4.4 * s, rad * 0.2);
 
     const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4, c5]);
-    const canopyMat = new THREE.MeshStandardMaterial({
-      color: isPink ? 0x4a7c59 : 0xddb46c, // Subdued tropical foliage green & warm subdued golden floral
-      roughness: 0.75,
-      metalness: 0.02,
+    const canopyKey = isPink ? 'aesthetic_tabebuya_canopy_pink' : 'aesthetic_tabebuya_canopy_gold';
+    const canopyMat = matLib.getPooledStandardMaterial(canopyKey, () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: isPink ? 0x4a7c59 : 0xddb46c, // Subdued tropical foliage green & warm subdued golden floral
+        roughness: 0.75,
+        metalness: 0.02,
+      });
+      applyFoliageSubsurfaceShader(mat);
+      return mat;
     });
-    applyFoliageSubsurfaceShader(canopyMat);
 
     const canopyMesh = new THREE.Mesh(canopyGeom, canopyMat);
     canopyMesh.castShadow = true;
@@ -189,16 +227,18 @@ export class AestheticLandscapeBuilder {
     // Fallen petal carpet disc
     const petalGeom = new THREE.CylinderGeometry(rad * 0.88, rad * 0.92, 0.02, 16);
     petalGeom.translate(0, 0.01, 0);
-    const petalMat = new THREE.MeshStandardMaterial({
+    const petalKey = isPink ? 'aesthetic_tabebuya_petal_pink' : 'aesthetic_tabebuya_petal_gold';
+    const petalMat = matLib.getPooledStandardMaterial(petalKey, () => new THREE.MeshStandardMaterial({
       color: isPink ? 0x3e6b4b : 0xede0b8,
       roughness: 0.88,
       metalness: 0.02,
       transparent: true,
       opacity: 0.65,
-    });
+    }));
     const petalMesh = new THREE.Mesh(petalGeom, petalMat);
     petalMesh.name = 'PetalMesh';
     petalMesh.userData = { isDetail: true };
+    petalMesh.castShadow = false;
     petalMesh.receiveShadow = true;
     group.add(petalMesh);
   }
@@ -254,12 +294,15 @@ export class AestheticLandscapeBuilder {
     c4.translate(-rad * 0.25, 3.7 * s, -rad * 0.7);
 
     const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4]);
-    const canopyMat = new THREE.MeshStandardMaterial({
-      color: 0xef4444, // Sunset red-orange
-      roughness: 0.78,
-      metalness: 0.02,
+    const canopyMat = matLib.getPooledStandardMaterial('aesthetic_flamboyan_canopy', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xef4444, // Sunset red-orange
+        roughness: 0.78,
+        metalness: 0.02,
+      });
+      applyFoliageSubsurfaceShader(mat);
+      return mat;
     });
-    applyFoliageSubsurfaceShader(canopyMat);
 
     const canopyMesh = new THREE.Mesh(canopyGeom, canopyMat);
     canopyMesh.castShadow = true;
@@ -269,16 +312,17 @@ export class AestheticLandscapeBuilder {
     // Red petal scatter carpet
     const petalGeom = new THREE.CylinderGeometry(rad * 0.95, rad * 1.0, 0.02, 16);
     petalGeom.translate(0, 0.01, 0);
-    const petalMat = new THREE.MeshStandardMaterial({
+    const petalMat = matLib.getPooledStandardMaterial('aesthetic_flamboyan_petal', () => new THREE.MeshStandardMaterial({
       color: 0xfb923c,
       roughness: 0.85,
       metalness: 0.02,
       transparent: true,
       opacity: 0.75,
-    });
+    }));
     const petalMesh = new THREE.Mesh(petalGeom, petalMat);
     petalMesh.name = 'PetalMesh';
     petalMesh.userData = { isDetail: true };
+    petalMesh.castShadow = false;
     petalMesh.receiveShadow = true;
     group.add(petalMesh);
   }
@@ -321,12 +365,15 @@ export class AestheticLandscapeBuilder {
     l3.translate(0.1 * s, 2.6 * s, -0.7 * s);
 
     const leafGeom = this.safeMerge([l1, l2, l3]);
-    const leafMat = new THREE.MeshStandardMaterial({
-      color: 0x166534, // Deep glossy tropical green
-      roughness: 0.70,
-      metalness: 0.05,
+    const leafMat = matLib.getPooledStandardMaterial('aesthetic_frangipani_leaf', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x166534, // Deep glossy tropical green
+        roughness: 0.70,
+        metalness: 0.05,
+      });
+      applyWindShader(mat);
+      return mat;
     });
-    applyWindShader(leafMat);
 
     const leafMesh = new THREE.Mesh(leafGeom, leafMat);
     leafMesh.castShadow = true;
@@ -354,14 +401,15 @@ export class AestheticLandscapeBuilder {
     }
 
     const flowerGeom = this.safeMerge(flowerGeoms);
-    const flowerMat = new THREE.MeshStandardMaterial({
+    const flowerMat = matLib.getPooledStandardMaterial('aesthetic_frangipani_flower', () => new THREE.MeshStandardMaterial({
       color: 0xfffbeb,
       emissive: 0xfef08a,
       emissiveIntensity: 0.35,
       roughness: 0.5,
       metalness: 0.05,
-    });
+    }));
     const flowerMesh = new THREE.Mesh(flowerGeom, flowerMat);
+    flowerMesh.castShadow = false;
     group.add(flowerMesh);
   }
 
@@ -413,12 +461,15 @@ export class AestheticLandscapeBuilder {
     c4.translate(-rad * 0.25, 5.2 * s, -rad * 0.6);
 
     const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4]);
-    const canopyMat = new THREE.MeshStandardMaterial({
-      color: 0x1b4332, // Deep ancient forest green
-      roughness: 0.76,
-      metalness: 0.02,
+    const canopyMat = matLib.getPooledStandardMaterial('aesthetic_banyan_canopy', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x1b4332, // Deep ancient forest green
+        roughness: 0.76,
+        metalness: 0.02,
+      });
+      applyFoliageSubsurfaceShader(mat);
+      return mat;
     });
-    applyFoliageSubsurfaceShader(canopyMat);
 
     const canopyMesh = new THREE.Mesh(canopyGeom, canopyMat);
     canopyMesh.castShadow = true;
@@ -479,36 +530,88 @@ export class AestheticLandscapeBuilder {
     frameMesh.receiveShadow = true;
     group.add(frameMesh);
 
-    // Cascading magenta-purple bougainvillea vine mass
-    const vineGeoms: THREE.BufferGeometry[] = [];
-    const vine1 = new THREE.DodecahedronGeometry(0.9, 1);
-    vine1.scale(1.4, 0.6, 1.2);
-    vine1.translate(0, h + 0.35, 0);
-    vineGeoms.push(vine1);
+    // Dense green climbing foliage massing along posts and overhead pergola rafters
+    const foliageGeoms: THREE.BufferGeometry[] = [];
+    const canopyPad1 = new THREE.DodecahedronGeometry(0.65, 1);
+    canopyPad1.scale(1.9, 0.42, 1.35);
+    canopyPad1.translate(-0.15, h + 0.28, -0.1);
+    foliageGeoms.push(canopyPad1);
 
-    const vine2 = new THREE.DodecahedronGeometry(0.75, 1);
-    vine2.translate(-w / 2 + 0.2, h - 0.2, -l / 2 + 0.2);
-    vineGeoms.push(vine2);
+    const canopyPad2 = new THREE.DodecahedronGeometry(0.55, 1);
+    canopyPad2.scale(1.6, 0.38, 1.25);
+    canopyPad2.translate(0.28, h + 0.30, 0.25);
+    foliageGeoms.push(canopyPad2);
 
-    const vine3 = new THREE.DodecahedronGeometry(0.75, 1);
-    vine3.translate(w / 2 - 0.2, h - 0.2, l / 2 - 0.2);
-    vineGeoms.push(vine3);
+    // Climbing leafy sleeves hugging posts
+    for (const [px, py, pz, r] of [
+      [-w / 2 + 0.12, h * 0.62, -l / 2 + 0.14, 0.26],
+      [-w / 2 + 0.14, h * 0.85, 0.05, 0.28],
+      [w / 2 - 0.12, h * 0.58, l / 2 - 0.14, 0.25],
+      [w / 2 - 0.14, h * 0.84, -0.1, 0.27],
+    ] as const) {
+      const sleeve = new THREE.DodecahedronGeometry(r, 1);
+      sleeve.scale(0.95, 1.8, 0.95);
+      sleeve.translate(px, py, pz);
+      foliageGeoms.push(sleeve);
+    }
 
-    const vine4 = new THREE.DodecahedronGeometry(0.65, 1);
-    vine4.translate(-w / 2 + 0.25, 1.8, -l / 2 + 0.2);
-    vineGeoms.push(vine4);
-
-    const vine5 = new THREE.DodecahedronGeometry(0.65, 1);
-    vine5.translate(w / 2 - 0.25, 1.8, l / 2 - 0.2);
-    vineGeoms.push(vine5);
-
-    const vineGeom = this.safeMerge(vineGeoms);
-    const vineMat = new THREE.MeshStandardMaterial({
-      color: 0xd946ef, // Vivid bougainvillea magenta
-      roughness: 0.72,
-      metalness: 0.02,
+    const foliageGeom = this.safeMerge(foliageGeoms);
+    const foliageMat = matLib.getPooledStandardMaterial('aesthetic_bougainvillea_foliage', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x2f6e32,
+        roughness: 0.78,
+        metalness: 0.02,
+      });
+      applyWindShader(mat);
+      return mat;
     });
-    applyWindShader(vineMat);
+    const foliageMesh = new THREE.Mesh(foliageGeom, foliageMat);
+    foliageMesh.castShadow = true;
+    foliageMesh.receiveShadow = true;
+    group.add(foliageMesh);
+
+    // Fine scattered bougainvillea magenta flower bract clusters (0.14m - 0.22m radius, never giant spheres)
+    const blossomGeoms: THREE.BufferGeometry[] = [];
+    const blossomCoords: Array<[number, number, number, number, number]> = [
+      // Overhead canopy blooms
+      [-0.95, h + 0.36, -0.55, 0.19, 0.3],
+      [-0.45, h + 0.44, -0.20, 0.21, 0.8],
+      [0.10, h + 0.46, 0.05, 0.22, 1.4],
+      [0.65, h + 0.40, 0.38, 0.18, 2.0],
+      [0.98, h + 0.32, -0.35, 0.17, 2.5],
+      [-0.70, h + 0.22, 0.45, 0.16, 0.5],
+      [0.35, h + 0.35, -0.62, 0.18, 1.1],
+      [-0.15, h + 0.28, 0.60, 0.17, 1.9],
+      [0.82, h + 0.24, 0.62, 0.15, 2.8],
+      // Left post cascading blooms
+      [-w / 2 + 0.18, h * 0.90, -l / 2 + 0.22, 0.18, 0.4],
+      [-w / 2 + 0.22, h * 0.72, -l / 2 + 0.18, 0.16, 1.2],
+      [-w / 2 + 0.14, h * 0.54, -l / 2 + 0.25, 0.15, 2.1],
+      [-w / 2 + 0.20, h * 0.88, l / 2 - 0.20, 0.16, 0.9],
+      // Right post cascading blooms
+      [w / 2 - 0.18, h * 0.88, l / 2 - 0.22, 0.18, 1.5],
+      [w / 2 - 0.20, h * 0.68, l / 2 - 0.16, 0.16, 2.3],
+      [w / 2 - 0.15, h * 0.50, l / 2 - 0.22, 0.14, 0.7],
+      [w / 2 - 0.18, h * 0.86, -l / 2 + 0.22, 0.16, 1.7],
+    ];
+    for (const [bx, by, bz, br, rot] of blossomCoords) {
+      const b = new THREE.IcosahedronGeometry(br, 0);
+      b.scale(1.15, 0.78, 1.05);
+      b.rotateY(rot);
+      b.translate(bx, by, bz);
+      blossomGeoms.push(b);
+    }
+
+    const vineGeom = this.safeMerge(blossomGeoms);
+    const vineMat = matLib.getPooledStandardMaterial('aesthetic_bougainvillea_vine', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xd946ef, // Vivid bougainvillea magenta bracts
+        roughness: 0.72,
+        metalness: 0.02,
+      });
+      applyWindShader(mat);
+      return mat;
+    });
 
     const vineMesh = new THREE.Mesh(vineGeom, vineMat);
     vineMesh.castShadow = true;
@@ -574,22 +677,25 @@ export class AestheticLandscapeBuilder {
     }
 
     const mergedCulms = this.safeMerge(culmGeoms);
-    const bambooMat = new THREE.MeshStandardMaterial({
+    const bambooMat = matLib.getPooledStandardMaterial('aesthetic_yellow_bamboo_culm', () => new THREE.MeshStandardMaterial({
       color: 0xeab308, // Architectural yellow bamboo
       roughness: 0.55,
       metalness: 0.08,
-    });
+    }));
     const culmMesh = new THREE.Mesh(mergedCulms, bambooMat);
     culmMesh.castShadow = true;
     group.add(culmMesh);
 
     const mergedLeaves = this.safeMerge(leafGeoms);
-    const leafMat = new THREE.MeshStandardMaterial({
-      color: 0x84cc16,
-      roughness: 0.75,
-      metalness: 0.02,
+    const leafMat = matLib.getPooledStandardMaterial('aesthetic_yellow_bamboo_leaf', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x84cc16,
+        roughness: 0.75,
+        metalness: 0.02,
+      });
+      applyWindShader(mat);
+      return mat;
     });
-    applyWindShader(leafMat);
     const leafMesh = new THREE.Mesh(mergedLeaves, leafMat);
     leafMesh.castShadow = true;
     group.add(leafMesh);
@@ -597,17 +703,21 @@ export class AestheticLandscapeBuilder {
     // Integrated bottom uplight in planter box (glows at night)
     const uplightGeom = new THREE.CylinderGeometry(0.08, 0.08, 0.05, 8);
     uplightGeom.translate(0, boxH + 0.02, 0);
-    const uplightMat = new THREE.MeshStandardMaterial({
-      color: 0xffedd5,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.2,
-      metalness: 0.8,
+    const uplightMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_uplight_ffb347', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffedd5,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.2,
+        metalness: 0.8,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xffb347, isSharedMaterial: true };
+      return mat;
     });
-    uplightMat.userData = { isNightGlow: true, nightColor: 0xffb347 };
 
     const uplightMesh = new THREE.Mesh(uplightGeom, uplightMat);
     uplightMesh.userData = { isNightGlow: true, nightColor: 0xffb347 };
+    uplightMesh.castShadow = false;
     group.add(uplightMesh);
   }
 
@@ -643,12 +753,13 @@ export class AestheticLandscapeBuilder {
     }
 
     const mergedPads = this.safeMerge(padGeoms);
-    const padMat = new THREE.MeshStandardMaterial({
+    const padMat = matLib.getPooledStandardMaterial('aesthetic_lotus_pad', () => new THREE.MeshStandardMaterial({
       color: 0x15803d,
       roughness: 0.65,
       metalness: 0.02,
-    });
+    }));
     const padMesh = new THREE.Mesh(mergedPads, padMat);
+    padMesh.castShadow = false;
     group.add(padMesh);
 
     // 5 Blossoming pink/white lotus flowers
@@ -669,14 +780,15 @@ export class AestheticLandscapeBuilder {
     }
 
     const mergedFlowers = this.safeMerge(blossomGeoms);
-    const flowerMat = new THREE.MeshStandardMaterial({
+    const flowerMat = matLib.getPooledStandardMaterial('aesthetic_lotus_flower', () => new THREE.MeshStandardMaterial({
       color: 0xfce7f3, // Soft pink petals
       emissive: 0xf472b6,
       emissiveIntensity: 0.25,
       roughness: 0.5,
       metalness: 0.02,
-    });
+    }));
     const flowerMesh = new THREE.Mesh(mergedFlowers, flowerMat);
+    flowerMesh.castShadow = false;
     group.add(flowerMesh);
   }
 
@@ -718,12 +830,15 @@ export class AestheticLandscapeBuilder {
     c2.translate(rad * 0.55, 4.4 * s, -rad * 0.3);
 
     const canopyGeom = this.safeMerge([c0, c1, c2]);
-    const canopyMat = new THREE.MeshStandardMaterial({
-      color: 0x4d7c0f, // Tamarind olive green
-      roughness: 0.78,
-      metalness: 0.02,
+    const canopyMat = matLib.getPooledStandardMaterial('aesthetic_asam_jawa_canopy', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x4d7c0f, // Tamarind olive green
+        roughness: 0.78,
+        metalness: 0.02,
+      });
+      applyFoliageSubsurfaceShader(mat);
+      return mat;
     });
-    applyFoliageSubsurfaceShader(canopyMat);
 
     const canopyMesh = new THREE.Mesh(canopyGeom, canopyMat);
     canopyMesh.castShadow = true;
@@ -808,17 +923,21 @@ export class AestheticLandscapeBuilder {
     }
 
     const uplightGeom = this.safeMerge(uplightGeoms);
-    const uplightMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.3,
-      metalness: 0.8,
+    const uplightMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_fixture_ffe4b5', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x334155,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.3,
+        metalness: 0.8,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xffe4b5, isSharedMaterial: true };
+      return mat;
     });
-    uplightMat.userData = { isNightGlow: true, nightColor: 0xffe4b5 };
 
     const uplightMesh = new THREE.Mesh(uplightGeom, uplightMat);
     uplightMesh.userData = { isNightGlow: true, nightColor: 0xffe4b5 };
+    uplightMesh.castShadow = false;
     group.add(uplightMesh);
   }
 
@@ -848,17 +967,21 @@ export class AestheticLandscapeBuilder {
     ringGeom.rotateX(Math.PI / 2);
     ringGeom.translate(0, 0.71, 0);
 
-    const ringMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.1,
-      metalness: 0.9,
+    const ringMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_ring_fbbf24', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.1,
+        metalness: 0.9,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xfbbf24, isSharedMaterial: true };
+      return mat;
     });
-    ringMat.userData = { isNightGlow: true, nightColor: 0x38bdf8 };
 
     const ringMesh = new THREE.Mesh(ringGeom, ringMat);
-    ringMesh.userData = { isNightGlow: true, nightColor: 0x38bdf8 };
+    ringMesh.userData = { isNightGlow: true, nightColor: 0xfbbf24 };
+    ringMesh.castShadow = false;
     group.add(ringMesh);
   }
 
@@ -892,17 +1015,21 @@ export class AestheticLandscapeBuilder {
     l2.translate(1.0, 0.1, -1.0);
 
     const lightGeom = this.safeMerge([l1, l2]);
-    const lightMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.3,
-      metalness: 0.8,
+    const lightMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_fixture_ffb347', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x334155,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.3,
+        metalness: 0.8,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xffb347, isSharedMaterial: true };
+      return mat;
     });
-    lightMat.userData = { isNightGlow: true, nightColor: 0xffb347 };
 
     const lightMesh = new THREE.Mesh(lightGeom, lightMat);
     lightMesh.userData = { isNightGlow: true, nightColor: 0xffb347 };
+    lightMesh.castShadow = false;
     group.add(lightMesh);
   }
 
@@ -949,19 +1076,23 @@ export class AestheticLandscapeBuilder {
     // Central glowing acrylic core (Gunungan internal life tree glow)
     const coreGeom = new THREE.BoxGeometry(1.2, 3.4, 0.06);
     coreGeom.translate(0, 2.5, 0);
-    const coreMat = new THREE.MeshStandardMaterial({
-      color: 0xffedd5,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.3,
-      metalness: 0.1,
-      transparent: true,
-      opacity: 0.90,
+    const coreMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_core_ffb347', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffedd5,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.3,
+        metalness: 0.1,
+        transparent: true,
+        opacity: 0.90,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xffb347, isSharedMaterial: true };
+      return mat;
     });
-    coreMat.userData = { isNightGlow: true, nightColor: 0xffb347 };
 
     const coreMesh = new THREE.Mesh(coreGeom, coreMat);
     coreMesh.userData = { isNightGlow: true, nightColor: 0xffb347 };
+    coreMesh.castShadow = false;
     group.add(coreMesh);
   }
 
@@ -1018,14 +1149,15 @@ export class AestheticLandscapeBuilder {
     }
 
     const mergedJets = this.safeMerge(jetGeoms);
-    const jetMat = new THREE.MeshStandardMaterial({
+    const jetMat = matLib.getPooledStandardMaterial('aesthetic_fountain_jet', () => new THREE.MeshStandardMaterial({
       color: 0xe0f2fe,
       roughness: 0.1,
       metalness: 0.1,
       transparent: true,
       opacity: 0.82,
-    });
+    }));
     const jetMesh = new THREE.Mesh(mergedJets, jetMat);
+    jetMesh.castShadow = false;
     group.add(jetMesh);
 
     // Underwater pool lighting ring (glowing turquoise/amber at night)
@@ -1033,17 +1165,21 @@ export class AestheticLandscapeBuilder {
     lampGeom.rotateX(Math.PI / 2);
     lampGeom.translate(0, 0.45, 0);
 
-    const lampMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.2,
-      metalness: 0.5,
+    const lampMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_pool_lamp_fbbf24', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xfbbf24,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.2,
+        metalness: 0.5,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xfbbf24, isSharedMaterial: true };
+      return mat;
     });
-    lampMat.userData = { isNightGlow: true, nightColor: 0x38bdf8 };
 
     const lampMesh = new THREE.Mesh(lampGeom, lampMat);
-    lampMesh.userData = { isNightGlow: true, nightColor: 0x38bdf8 };
+    lampMesh.userData = { isNightGlow: true, nightColor: 0xfbbf24 };
+    lampMesh.castShadow = false;
     group.add(lampMesh);
   }
 
@@ -1103,17 +1239,21 @@ export class AestheticLandscapeBuilder {
     }
 
     const mergedDials = this.safeMerge(dialGeoms);
-    const dialMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.3,
-      metalness: 0.1,
+    const dialMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_dial_ffedd5', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.3,
+        metalness: 0.1,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xffedd5, isSharedMaterial: true };
+      return mat;
     });
-    dialMat.userData = { isNightGlow: true, nightColor: 0xffedd5 };
 
     const dialMesh = new THREE.Mesh(mergedDials, dialMat);
     dialMesh.userData = { isNightGlow: true, nightColor: 0xffedd5 };
+    dialMesh.castShadow = false;
     group.add(dialMesh);
   }
 
@@ -1147,7 +1287,7 @@ export class AestheticLandscapeBuilder {
     const mergedBollards = this.safeMerge(bollardGeoms);
     const terrazzoMat = matLib.getMaterial('terrazzo');
     const bollardMesh = new THREE.Mesh(mergedBollards, terrazzoMat);
-    bollardMesh.castShadow = true;
+    bollardMesh.castShadow = false;
     bollardMesh.receiveShadow = true;
     group.add(bollardMesh);
 
@@ -1177,7 +1317,7 @@ export class AestheticLandscapeBuilder {
     const mergedSlats = this.safeMerge(slatGeoms);
     const woodMat = matLib.getMaterial('wood', { color: 0x854d0e });
     const slatMesh = new THREE.Mesh(mergedSlats, woodMat);
-    slatMesh.castShadow = true;
+    slatMesh.castShadow = false;
     benchGroup.add(slatMesh);
 
     group.add(benchGroup);
@@ -1218,6 +1358,7 @@ export class AestheticLandscapeBuilder {
     const catenaryCurve = new THREE.CatmullRomCurve3(curvePoints);
     const cableGeom = new THREE.TubeGeometry(catenaryCurve, 24, 0.015, 6, false);
     const cableMesh = new THREE.Mesh(cableGeom, postMat);
+    cableMesh.castShadow = false;
     group.add(cableMesh);
 
     // 10 hanging teardrop Edison glass bulbs
@@ -1233,17 +1374,21 @@ export class AestheticLandscapeBuilder {
     }
 
     const mergedBulbs = this.safeMerge(bulbGeoms);
-    const bulbMat = new THREE.MeshStandardMaterial({
-      color: 0xffedd5,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.2,
-      metalness: 0.1,
+    const bulbMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_bulb_ffe4b5', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffedd5,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.2,
+        metalness: 0.1,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xffe4b5, isSharedMaterial: true };
+      return mat;
     });
-    bulbMat.userData = { isNightGlow: true, nightColor: 0xffe4b5 };
 
     const bulbMesh = new THREE.Mesh(mergedBulbs, bulbMat);
     bulbMesh.userData = { isNightGlow: true, nightColor: 0xffe4b5 };
+    bulbMesh.castShadow = false;
     group.add(bulbMesh);
   }
 
@@ -1369,22 +1514,26 @@ export class AestheticLandscapeBuilder {
     const mergedStone = this.safeMerge(stoneGeoms);
     const stoneMat = matLib.getMaterial('stone_candi');
     const stoneMesh = new THREE.Mesh(mergedStone, stoneMat);
-    stoneMesh.castShadow = true;
+    stoneMesh.castShadow = false;
     stoneMesh.receiveShadow = true;
     group.add(stoneMesh);
 
     const mergedLights = this.safeMerge(lightGeoms);
-    const lightMat = new THREE.MeshStandardMaterial({
-      color: 0xffedd5,
-      emissive: 0x000000,
-      emissiveIntensity: 0,
-      roughness: 0.3,
-      metalness: 0.1,
+    const lightMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_chamber_ffb347', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffedd5,
+        emissive: 0x000000,
+        emissiveIntensity: 0,
+        roughness: 0.3,
+        metalness: 0.1,
+      });
+      mat.userData = { isNightGlow: true, nightColor: 0xffb347, isSharedMaterial: true };
+      return mat;
     });
-    lightMat.userData = { isNightGlow: true, nightColor: 0xffb347 };
 
     const lightMesh = new THREE.Mesh(mergedLights, lightMat);
     lightMesh.userData = { isNightGlow: true, nightColor: 0xffb347 };
+    lightMesh.castShadow = false;
     group.add(lightMesh);
   }
 
@@ -1490,7 +1639,7 @@ export class AestheticLandscapeBuilder {
     const chairGeom = this.safeMerge(chairGeoms);
     const chairMat = matLib.getMaterial('wood', { color: 0x78350f });
     const chairMesh = new THREE.Mesh(chairGeom, chairMat);
-    chairMesh.castShadow = true;
+    chairMesh.castShadow = false;
     group.add(chairMesh);
   }
 

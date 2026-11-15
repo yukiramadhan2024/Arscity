@@ -38,7 +38,8 @@ export class RoofEquipmentBuilder {
     mat: THREE.Material,
     rotX: number = 0,
     rotY: number = 0,
-    rotZ: number = 0
+    rotZ: number = 0,
+    castShadow: boolean = true
   ): THREE.Mesh {
     const geom = new THREE.BoxGeometry(w, h, d);
     MaterialLibrary.applyWorldScaleUVs(geom, 2.0);
@@ -50,7 +51,7 @@ export class RoofEquipmentBuilder {
     }
     geom.translate(x, y, z);
     const mesh = new THREE.Mesh(geom, mat);
-    mesh.castShadow = true;
+    mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;
@@ -68,7 +69,8 @@ export class RoofEquipmentBuilder {
     mat: THREE.Material,
     rotX: number = 0,
     rotY: number = 0,
-    rotZ: number = 0
+    rotZ: number = 0,
+    castShadow: boolean = true
   ): THREE.Mesh {
     const geom = new THREE.CylinderGeometry(rTop, rBottom, height, radialSegments);
     MaterialLibrary.applyWorldScaleUVs(geom, 1.5);
@@ -80,7 +82,7 @@ export class RoofEquipmentBuilder {
     }
     geom.translate(x, y, z);
     const mesh = new THREE.Mesh(geom, mat);
-    mesh.castShadow = true;
+    mesh.castShadow = castShadow;
     mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;
@@ -147,10 +149,10 @@ export class RoofEquipmentBuilder {
       const tieThick = 0.04;
       [0.45, 0.95].forEach((frac) => {
         const ringY = currentY + standH * frac;
-        this.addBox(group, standW, tieThick, tieThick, x, ringY, z - halfW, steelMat);
-        this.addBox(group, standW, tieThick, tieThick, x, ringY, z + halfW, steelMat);
-        this.addBox(group, tieThick, tieThick, standW, x - halfW, ringY, z, steelMat);
-        this.addBox(group, tieThick, tieThick, standW, x + halfW, ringY, z, steelMat);
+        this.addBox(group, standW, tieThick, tieThick, x, ringY, z - halfW, steelMat, 0, 0, 0, false);
+        this.addBox(group, standW, tieThick, tieThick, x, ringY, z + halfW, steelMat, 0, 0, 0, false);
+        this.addBox(group, tieThick, tieThick, standW, x - halfW, ringY, z, steelMat, 0, 0, 0, false);
+        this.addBox(group, tieThick, tieThick, standW, x + halfW, ringY, z, steelMat, 0, 0, 0, false);
       });
 
       // Top Support Platform Grate
@@ -160,10 +162,10 @@ export class RoofEquipmentBuilder {
       const ladderW = 0.32;
       const rungs = Math.floor(standH / 0.28);
       const ladderZ = z + halfW + 0.05;
-      this.addBox(group, 0.03, standH, 0.03, x - ladderW * 0.5, currentY + standH * 0.5, ladderZ, steelMat);
-      this.addBox(group, 0.03, standH, 0.03, x + ladderW * 0.5, currentY + standH * 0.5, ladderZ, steelMat);
+      this.addBox(group, 0.03, standH, 0.03, x - ladderW * 0.5, currentY + standH * 0.5, ladderZ, steelMat, 0, 0, 0, false);
+      this.addBox(group, 0.03, standH, 0.03, x + ladderW * 0.5, currentY + standH * 0.5, ladderZ, steelMat, 0, 0, 0, false);
       for (let r = 1; r <= rungs; r++) {
-        this.addBox(group, ladderW, 0.025, 0.025, x, currentY + r * 0.26, ladderZ, steelMat);
+        this.addBox(group, ladderW, 0.025, 0.025, x, currentY + r * 0.26, ladderZ, steelMat, 0, 0, 0, false);
       }
 
       currentY += standH + 0.05;
@@ -176,19 +178,19 @@ export class RoofEquipmentBuilder {
     // Domed Top Lid & Inspection Cover Knob
     const domeH = radius * 0.28;
     this.addCylinder(group, radius * 0.85, radius, domeH, 16, x, currentY + tankH + domeH * 0.5, z, tankMat);
-    this.addCylinder(group, radius * 0.35, radius * 0.38, 0.10, 12, x, currentY + tankH + domeH + 0.05, z, darkMetal);
+    this.addCylinder(group, radius * 0.35, radius * 0.38, 0.10, 12, x, currentY + tankH + domeH + 0.05, z, darkMetal, 0, 0, 0, false);
 
     // C. Discharge & Inlet Piping with Shutoff Ball Valve
     const pipeDiam = 0.04;
     const pipeLen = tankH * 0.85;
     const pipeX = x + radius + 0.05;
     // Vertical discharge downpipe
-    this.addCylinder(group, pipeDiam, pipeDiam, pipeLen, 8, pipeX, bodyCenterY, z, steelMat);
+    this.addCylinder(group, pipeDiam, pipeDiam, pipeLen, 8, pipeX, bodyCenterY, z, steelMat, 0, 0, 0, false);
     // Upper elbow into tank
-    this.addBox(group, 0.12, pipeDiam, pipeDiam, x + radius, currentY + tankH * 0.85, z, steelMat);
+    this.addBox(group, 0.12, pipeDiam, pipeDiam, x + radius, currentY + tankH * 0.85, z, steelMat, 0, 0, 0, false);
     // Red Ball Valve Handle
-    this.addBox(group, 0.08, 0.04, 0.08, pipeX, currentY + 0.35, z, darkMetal);
-    this.addBox(group, 0.12, 0.02, 0.03, pipeX + 0.04, currentY + 0.38, z, valveRed);
+    this.addBox(group, 0.08, 0.04, 0.08, pipeX, currentY + 0.35, z, darkMetal, 0, 0, 0, false);
+    this.addBox(group, 0.12, 0.02, 0.03, pipeX + 0.04, currentY + 0.38, z, valveRed, 0, 0, 0, false);
   }
 
   // =========================================================================
@@ -234,8 +236,8 @@ export class RoofEquipmentBuilder {
     for (let c = 0; c < cols; c++) {
       const cx = startX + c * (pW + 0.04);
       // Front & rear leg posts
-      this.addBox(group, 0.04, railHeightFront, 0.04, cx, y + railHeightFront * 0.5, z + totalL * 0.45, frameMat);
-      this.addBox(group, 0.04, railHeightRear, 0.04, cx, y + railHeightRear * 0.5, z - totalL * 0.45, frameMat);
+      this.addBox(group, 0.04, railHeightFront, 0.04, cx, y + railHeightFront * 0.5, z + totalL * 0.45, frameMat, 0, 0, 0, false);
+      this.addBox(group, 0.04, railHeightRear, 0.04, cx, y + railHeightRear * 0.5, z - totalL * 0.45, frameMat, 0, 0, 0, false);
     }
 
     // 2. Solar Modules
@@ -246,9 +248,9 @@ export class RoofEquipmentBuilder {
         const py = y + railHeightFront + (rows - 1 - r) * (pL * Math.sin(tilt) / rows) + 0.08;
 
         // Anodized aluminum frame border
-        this.addBox(group, pW, 0.04, pL, px, py, pz, frameMat, rotX, 0, 0);
+        this.addBox(group, pW, 0.04, pL, px, py, pz, frameMat, rotX, 0, 0, false);
         // Active silicon PV wafer top plane
-        this.addBox(group, pW - 0.05, 0.02, pL - 0.05, px, py + 0.02, pz, solarMat, rotX, 0, 0);
+        this.addBox(group, pW - 0.05, 0.02, pL - 0.05, px, py + 0.02, pz, solarMat, rotX, 0, 0, false);
       }
     }
   }
@@ -288,8 +290,8 @@ export class RoofEquipmentBuilder {
     this.addBox(group, w, h, l, x, cabinetBaseY + h * 0.5, z, cabinetMat);
 
     // 3. Side Intake Louver Recesses
-    this.addBox(group, w * 0.88, h * 0.65, 0.04, x, cabinetBaseY + h * 0.5, z + l * 0.505, darkMetal);
-    this.addBox(group, w * 0.88, h * 0.65, 0.04, x, cabinetBaseY + h * 0.5, z - l * 0.505, darkMetal);
+    this.addBox(group, w * 0.88, h * 0.65, 0.04, x, cabinetBaseY + h * 0.5, z + l * 0.505, darkMetal, 0, 0, 0, false);
+    this.addBox(group, w * 0.88, h * 0.65, 0.04, x, cabinetBaseY + h * 0.5, z - l * 0.505, darkMetal, 0, 0, 0, false);
 
     // 4. Circular Top Discharge Fan Cowls with Mesh Grilles
     const fanRadius = 0.38;
@@ -299,19 +301,19 @@ export class RoofEquipmentBuilder {
     if (dualFan) {
       const fanSpacing = w * 0.28;
       // Left Fan
-      this.addCylinder(group, fanRadius, fanRadius * 1.05, fanH, 16, x - fanSpacing, topY + fanH * 0.5, z, darkMetal);
-      this.addCylinder(group, fanRadius * 0.88, fanRadius * 0.88, 0.02, 16, x - fanSpacing, topY + fanH + 0.01, z, steelMat);
+      this.addCylinder(group, fanRadius, fanRadius * 1.05, fanH, 16, x - fanSpacing, topY + fanH * 0.5, z, darkMetal, 0, 0, 0, false);
+      this.addCylinder(group, fanRadius * 0.88, fanRadius * 0.88, 0.02, 16, x - fanSpacing, topY + fanH + 0.01, z, steelMat, 0, 0, 0, false);
       // Right Fan
-      this.addCylinder(group, fanRadius, fanRadius * 1.05, fanH, 16, x + fanSpacing, topY + fanH * 0.5, z, darkMetal);
-      this.addCylinder(group, fanRadius * 0.88, fanRadius * 0.88, 0.02, 16, x + fanSpacing, topY + fanH + 0.01, z, steelMat);
+      this.addCylinder(group, fanRadius, fanRadius * 1.05, fanH, 16, x + fanSpacing, topY + fanH * 0.5, z, darkMetal, 0, 0, 0, false);
+      this.addCylinder(group, fanRadius * 0.88, fanRadius * 0.88, 0.02, 16, x + fanSpacing, topY + fanH + 0.01, z, steelMat, 0, 0, 0, false);
     } else {
       // Single Center Fan
-      this.addCylinder(group, fanRadius * 1.15, fanRadius * 1.20, fanH, 16, x, topY + fanH * 0.5, z, darkMetal);
-      this.addCylinder(group, fanRadius * 1.02, fanRadius * 1.02, 0.02, 16, x, topY + fanH + 0.01, z, steelMat);
+      this.addCylinder(group, fanRadius * 1.15, fanRadius * 1.20, fanH, 16, x, topY + fanH * 0.5, z, darkMetal, 0, 0, 0, false);
+      this.addCylinder(group, fanRadius * 1.02, fanRadius * 1.02, 0.02, 16, x, topY + fanH + 0.01, z, steelMat, 0, 0, 0, false);
     }
 
     // 5. Electrical Disconnect Switch Box on side
-    this.addBox(group, 0.08, 0.28, 0.22, x + w * 0.505, cabinetBaseY + h * 0.6, z - l * 0.2, steelMat);
+    this.addBox(group, 0.08, 0.28, 0.22, x + w * 0.505, cabinetBaseY + h * 0.6, z - l * 0.2, steelMat, 0, 0, 0, false);
   }
 
   // =========================================================================
@@ -335,13 +337,13 @@ export class RoofEquipmentBuilder {
       const vx = startX + i * spacing;
 
       // Square flashing roof deck curb
-      this.addBox(group, 0.55, 0.12, 0.55, vx, y + 0.06, z, darkMetal);
+      this.addBox(group, 0.55, 0.12, 0.55, vx, y + 0.06, z, darkMetal, 0, 0, 0, false);
       // Cylindrical collar throat
-      this.addCylinder(group, 0.22, 0.24, 0.28, 12, vx, y + 0.12 + 0.14, z, steelMat);
+      this.addCylinder(group, 0.22, 0.24, 0.28, 12, vx, y + 0.12 + 0.14, z, steelMat, 0, 0, 0, false);
       // Aerodynamic spherical ribbed turbine rotor head
-      this.addCylinder(group, 0.35, 0.24, 0.38, 16, vx, y + 0.12 + 0.28 + 0.19, z, steelMat);
+      this.addCylinder(group, 0.35, 0.24, 0.38, 16, vx, y + 0.12 + 0.28 + 0.19, z, steelMat, 0, 0, 0, false);
       // Dome finial apex
-      this.addCylinder(group, 0.05, 0.26, 0.10, 12, vx, y + 0.12 + 0.28 + 0.38 + 0.05, z, steelMat);
+      this.addCylinder(group, 0.05, 0.26, 0.10, 12, vx, y + 0.12 + 0.28 + 0.38 + 0.05, z, steelMat, 0, 0, 0, false);
     }
   }
 
@@ -357,13 +359,13 @@ export class RoofEquipmentBuilder {
     const collarMat = this.getMaterial('concrete_board', '#64748b');
 
     // Square flashing collar
-    this.addBox(group, radius * 2.8, 0.08, radius * 2.8, x, y + 0.04, z, collarMat);
+    this.addBox(group, radius * 2.8, 0.08, radius * 2.8, x, y + 0.04, z, collarMat, 0, 0, 0, false);
     // Vertical duct stack
-    this.addCylinder(group, radius, radius, height, 12, x, y + 0.08 + height * 0.5, z, darkMetal);
+    this.addCylinder(group, radius, radius, height, 12, x, y + 0.08 + height * 0.5, z, darkMetal, 0, 0, 0, false);
     // Overhanging mushroom umbrella hood cap
     const capR = radius * 1.8;
     const capH = 0.16;
-    this.addCylinder(group, 0.08, capR, capH, 12, x, y + 0.08 + height + capH * 0.5, z, darkMetal);
+    this.addCylinder(group, 0.08, capR, capH, 12, x, y + 0.08 + height + capH * 0.5, z, darkMetal, 0, 0, 0, false);
   }
 
   // =========================================================================
@@ -431,17 +433,17 @@ export class RoofEquipmentBuilder {
     // 2. Hinged insulated steel cover lid with drip edge lip
     this.addBox(group, w + 0.08, 0.06, l + 0.08, x, y + coamingH + 0.03, z, frameMat);
     // Safety grab handle
-    this.addBox(group, 0.22, 0.04, 0.04, x, y + coamingH + 0.08, z + 0.25, steelMat);
+    this.addBox(group, 0.22, 0.04, 0.04, x, y + coamingH + 0.08, z + 0.25, steelMat, 0, 0, 0, false);
 
     // 3. Safety grab rail posts around hatch
     const railH = 0.90;
     const railR = 0.03;
-    this.addBox(group, railR, railH, railR, x - w * 0.6, y + railH * 0.5, z - l * 0.6, steelMat);
-    this.addBox(group, railR, railH, railR, x + w * 0.6, y + railH * 0.5, z - l * 0.6, steelMat);
-    this.addBox(group, railR, railH, railR, x - w * 0.6, y + railH * 0.5, z + l * 0.6, steelMat);
+    this.addBox(group, railR, railH, railR, x - w * 0.6, y + railH * 0.5, z - l * 0.6, steelMat, 0, 0, 0, false);
+    this.addBox(group, railR, railH, railR, x + w * 0.6, y + railH * 0.5, z - l * 0.6, steelMat, 0, 0, 0, false);
+    this.addBox(group, railR, railH, railR, x - w * 0.6, y + railH * 0.5, z + l * 0.6, steelMat, 0, 0, 0, false);
     // Connecting safety top rail
-    this.addBox(group, w * 1.2, railR, railR, x, y + railH, z - l * 0.6, steelMat);
-    this.addBox(group, railR, railR, l * 1.2, x - w * 0.6, y + railH, z, steelMat);
+    this.addBox(group, w * 1.2, railR, railR, x, y + railH, z - l * 0.6, steelMat, 0, 0, 0, false);
+    this.addBox(group, railR, railR, l * 1.2, x - w * 0.6, y + railH, z, steelMat, 0, 0, 0, false);
   }
 
   // =========================================================================
@@ -465,8 +467,8 @@ export class RoofEquipmentBuilder {
 
     // 1. Triangular Stand Frame
     const legH = 0.55;
-    this.addBox(group, 0.04, legH, 0.04, x - collectorW * 0.45, y + legH * 0.5, z - collectorL * 0.4, steelMat);
-    this.addBox(group, 0.04, legH, 0.04, x + collectorW * 0.45, y + legH * 0.5, z - collectorL * 0.4, steelMat);
+    this.addBox(group, 0.04, legH, 0.04, x - collectorW * 0.45, y + legH * 0.5, z - collectorL * 0.4, steelMat, 0, 0, 0, false);
+    this.addBox(group, 0.04, legH, 0.04, x + collectorW * 0.45, y + legH * 0.5, z - collectorL * 0.4, steelMat, 0, 0, 0, false);
 
     // 2. Horizontal Insulated Storage Cylinder Tank on top
     const tankRadius = 0.24;
@@ -480,7 +482,7 @@ export class RoofEquipmentBuilder {
     const panelY = y + legH * 0.5 + 0.10;
     const panelZ = z + 0.20;
     this.addBox(group, collectorW, 0.06, collectorL, x, panelY, panelZ, darkMetal, -tilt, 0, 0);
-    this.addBox(group, collectorW - 0.08, 0.02, collectorL - 0.08, x, panelY + 0.035, panelZ, solarMat, -tilt, 0, 0);
+    this.addBox(group, collectorW - 0.08, 0.02, collectorL - 0.08, x, panelY + 0.035, panelZ, solarMat, -tilt, 0, 0, false);
   }
 
   // =========================================================================
@@ -497,27 +499,27 @@ export class RoofEquipmentBuilder {
     const darkMetal = this.getMaterial('dark_metal', '#334155');
 
     // Base mounting tripod plate
-    this.addBox(group, 0.45, 0.04, 0.45, x, y + 0.02, z, darkMetal);
+    this.addBox(group, 0.45, 0.04, 0.45, x, y + 0.02, z, darkMetal, 0, 0, 0, false);
 
     if (type === 'parabola') {
       // Mast post
       const mastH = 1.25;
-      this.addCylinder(group, 0.03, 0.03, mastH, 8, x, y + mastH * 0.5, z, steelMat);
+      this.addCylinder(group, 0.03, 0.03, mastH, 8, x, y + mastH * 0.5, z, steelMat, 0, 0, 0, false);
 
       // Angled satellite dish reflector
       const dishR = 0.42;
       const dishY = y + mastH;
       const dishTilt = 38 * (Math.PI / 180);
-      this.addCylinder(group, dishR, dishR * 0.2, 0.08, 16, x, dishY, z, steelMat, dishTilt, 0, 0);
+      this.addCylinder(group, dishR, dishR * 0.2, 0.08, 16, x, dishY, z, steelMat, dishTilt, 0, 0, false);
       // LNB Feed horn arm
-      this.addBox(group, 0.02, 0.02, 0.35, x, dishY + 0.12, z + 0.16, darkMetal, dishTilt * 0.5, 0, 0);
+      this.addBox(group, 0.02, 0.02, 0.35, x, dishY + 0.12, z + 0.16, darkMetal, dishTilt * 0.5, 0, 0, false);
     } else {
       // Tall Communication Mast with Guy Struts
       const mastH = 3.6;
-      this.addCylinder(group, 0.04, 0.04, mastH, 8, x, y + mastH * 0.5, z, steelMat);
+      this.addCylinder(group, 0.04, 0.04, mastH, 8, x, y + mastH * 0.5, z, steelMat, 0, 0, 0, false);
       // Omni cross element at peak
-      this.addBox(group, 0.65, 0.02, 0.02, x, y + mastH, z, steelMat);
-      this.addBox(group, 0.02, 0.02, 0.65, x, y + mastH, z, steelMat);
+      this.addBox(group, 0.65, 0.02, 0.02, x, y + mastH, z, steelMat, 0, 0, 0, false);
+      this.addBox(group, 0.02, 0.02, 0.65, x, y + mastH, z, steelMat, 0, 0, 0, false);
     }
   }
 
@@ -584,10 +586,10 @@ export class RoofEquipmentBuilder {
     const copingThick = parapetThick + copingOverhang * 2;
     const copingY = baseY + slabThick + parapetH + copingH * 0.5;
 
-    this.addBox(group, rw + copingOverhang * 2, copingH, copingThick, 0, copingY, rl * 0.5 - parapetThick * 0.5, copingMat);
-    this.addBox(group, rw + copingOverhang * 2, copingH, copingThick, 0, copingY, -rl * 0.5 + parapetThick * 0.5, copingMat);
-    this.addBox(group, copingThick, copingH, sideParapetL, rw * 0.5 - parapetThick * 0.5, copingY, 0, copingMat);
-    this.addBox(group, copingThick, copingH, sideParapetL, -rw * 0.5 + parapetThick * 0.5, copingY, 0, copingMat);
+    this.addBox(group, rw + copingOverhang * 2, copingH, copingThick, 0, copingY, rl * 0.5 - parapetThick * 0.5, copingMat, 0, 0, 0, false);
+    this.addBox(group, rw + copingOverhang * 2, copingH, copingThick, 0, copingY, -rl * 0.5 + parapetThick * 0.5, copingMat, 0, 0, 0, false);
+    this.addBox(group, copingThick, copingH, sideParapetL, rw * 0.5 - parapetThick * 0.5, copingY, 0, copingMat, 0, 0, 0, false);
+    this.addBox(group, copingThick, copingH, sideParapetL, -rw * 0.5 + parapetThick * 0.5, copingY, 0, copingMat, 0, 0, 0, false);
 
     // 5. Drainage Scupper Outlets & Rainwater Collection Box
     if (hasScuppers) {
@@ -597,7 +599,7 @@ export class RoofEquipmentBuilder {
       const scupperX = rw * 0.5 - parapetThick * 0.5;
       const scupperZ = rl * 0.5 - 0.45;
       // Collector hopper box on outside
-      this.addBox(group, 0.22, 0.28, 0.22, scupperX + parapetThick * 0.5 + 0.11, scupperY, scupperZ, darkMetal);
+      this.addBox(group, 0.22, 0.28, 0.22, scupperX + parapetThick * 0.5 + 0.11, scupperY, scupperZ, darkMetal, 0, 0, 0, false);
     }
   }
 
@@ -612,6 +614,42 @@ export class RoofEquipmentBuilder {
     roofY: number,
     roofType: string = 'flat'
   ): void {
+    const resolvedRoof = (roofType || building.roofType || 'flat').toLowerCase();
+    // Pitched, vernacular, and vaulted roofs never carry flat-roof mechanical equipment decks
+    if (resolvedRoof !== 'flat' && resolvedRoof !== 'flat_parapet') {
+      return;
+    }
+
+    const pk = (building.presetKey || '').toLowerCase();
+    const arch = (building.archetype || '').toLowerCase();
+    const excludedKeywords = [
+      'joglo',
+      'pendopo',
+      'mosque',
+      'masjid',
+      'temple',
+      'pura',
+      'cathedral',
+      'gereja',
+      'vihara',
+      'klenteng',
+      'gazebo',
+      'monument',
+      'monumen',
+      'bridge',
+      'jembatan',
+      'flyover',
+      'telecom',
+      'bts',
+      'water_clarifier',
+      'substation',
+      'stilt',
+      'kampung',
+    ];
+    if (excludedKeywords.some((kw) => pk.includes(kw) || arch.includes(kw))) {
+      return;
+    }
+
     // Deterministic pseudo-random seed per building
     const seed = Math.abs(
       building.id.split('').reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) | 0, 0) ^

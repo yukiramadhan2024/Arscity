@@ -5,6 +5,7 @@ import { RaycastManager } from '../core/engine/RaycastManager';
 import { proceduralAudio } from '../audio/ProceduralAudio';
 import { RoadMaterialHelper } from '../roads/RoadMaterialHelper';
 import { showSnackbar } from '../ui/state/useSnackbarStore';
+import { constructionAnimator } from '../core/ConstructionAnimator';
 
 export class RoadTool {
   public static readonly SNAP_RADIUS = 8.0;
@@ -154,9 +155,7 @@ export class RoadTool {
     for (const node of this.roadManager.graph.nodes.values()) {
       if (node.connectedEdgeIds.length === 0) continue;
       const isDeadEnd = node.connectedEdgeIds.length === 1;
-      const groundY = this.roadManager.terrain
-        ? Math.max(0, this.roadManager.terrain.getHeightAt(node.position.x, node.position.z))
-        : 0;
+      const groundY = Math.max(-0.1, this.getTerrainYAt(node.position.x, node.position.z));
 
       const markerHolder = new THREE.Group();
       markerHolder.name = isDeadEnd ? `DeadEndSnap_${node.id}` : `JunctionSnap_${node.id}`;
@@ -199,10 +198,21 @@ export class RoadTool {
           boxMesh.rotation.y = Math.atan2(outgoingTan.x, outgoingTan.z);
 
           // Dashed continuation preview line extending 14m along outgoing road direction
-          const dashPts = [
-            new THREE.Vector3(0, 0.04, 0),
-            new THREE.Vector3(outgoingTan.x * 14.0, 0.04, outgoingTan.z * 14.0)
-          ];
+          const dashPts: THREE.Vector3[] = [];
+          const guideSteps = 7;
+          for (let g = 0; g <= guideSteps; g++) {
+            const distAlong = (g / guideSteps) * 14.0;
+            const wx = node.position.x + outgoingTan.x * distAlong;
+            const wz = node.position.z + outgoingTan.z * distAlong;
+            const wy = Math.max(-0.1, this.getTerrainYAt(wx, wz));
+            dashPts.push(
+              new THREE.Vector3(
+                outgoingTan.x * distAlong,
+                wy - groundY + 0.08,
+                outgoingTan.z * distAlong
+              )
+            );
+          }
           const dashGeom = new THREE.BufferGeometry().setFromPoints(dashPts);
           const dashMat = new THREE.LineDashedMaterial({
             color: 0xfd6e8e,
@@ -394,6 +404,12 @@ export class RoadTool {
             this.activeRoadType,
             alignedControlPts
           );
+          if (edge && typeof this.roadManager.getEdgeGroup === 'function') {
+            const edgeGroup = this.roadManager.getEdgeGroup(edge.id);
+            if (edgeGroup && !constructionAnimator.isAnimating(edgeGroup)) {
+              constructionAnimator.animateRoadConstruction(edgeGroup, { duration: 0.60 });
+            }
+          }
           proceduralAudio.playPlaceRoad();
           proceduralAudio.playPlacementChord();
 
@@ -446,6 +462,12 @@ export class RoadTool {
             const p2 = new THREE.Vector3().lerpVectors(this.midControlPoint, p3, 0.35);
 
             const edge = this.roadManager.addRoad(p0, p3, this.activeRoadType, [p0, p1, p2, p3]);
+            if (edge && typeof this.roadManager.getEdgeGroup === 'function') {
+              const edgeGroup = this.roadManager.getEdgeGroup(edge.id);
+              if (edgeGroup && !constructionAnimator.isAnimating(edgeGroup)) {
+                constructionAnimator.animateRoadConstruction(edgeGroup, { duration: 0.60 });
+              }
+            }
             proceduralAudio.playPlaceRoad();
             proceduralAudio.playPlacementChord();
 
@@ -504,6 +526,7 @@ export class RoadTool {
 
     if (!this.isDrawing || !this.startPoint) {
       this.ghostMesh.visible = false;
+      if (this.guideGroup) this.guideGroup.visible = false;
       return;
     }
 
@@ -544,28 +567,43 @@ export class RoadTool {
       const t = i / segments;
       const pt = this.sampleCubic(p0, p1, p2, p3, t);
 
-      // Tangent
-      const tNext = Math.min(1, t + 0.01);
-      const ptNext = this.sampleCubic(p0, p1, p2, p3, tNext);
-      const tan = new THREE.Vector3().subVectors(ptNext, pt).normalize();
+      // Horizontal tangent (clamp away from t = 1 so final station keeps a valid direction)
+      const tA = t >= 0.99 ? Math.max(0, t - 0.01) : t;
+      const tB = t >= 0.99 ? t : Math.min(1, t + 0.01);
+      const ptA = this.sampleCubic(p0, p1, p2, p3, tA);
+      const ptB = this.sampleCubic(p0, p1, p2, p3, tB);
+      const tan = new THREE.Vector3(ptB.x - ptA.x, 0, ptB.z - ptA.z);
+      if (tan.lengthSq() < 1e-6) {
+        tan.set(p3.x - p0.x, 0, p3.z - p0.z);
+      }
+      if (tan.lengthSq() < 1e-6) {
+        tan.set(0, 0, 1);
+      } else {
+        tan.normalize();
+      }
       const norm = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
 
       const left = pt.clone().addScaledVector(norm, -width * 0.5);
       const right = pt.clone().addScaledVector(norm, width * 0.5);
 
-      centerPts.push(new THREE.Vector3(pt.x, 0.095, pt.z));
-      leftPts.push(new THREE.Vector3(left.x, 0.095, left.z));
-      rightPts.push(new THREE.Vector3(right.x, 0.095, right.z));
+      const yL = this.getTerrainYAt(left.x, left.z);
+      const yR = this.getTerrainYAt(right.x, right.z);
+      const topY = Math.max(yL, pt.y, yR, -0.15) + 0.16;
+      const guideY = topY + 0.04;
+
+      centerPts.push(new THREE.Vector3(pt.x, guideY, pt.z));
+      leftPts.push(new THREE.Vector3(left.x, guideY, left.z));
+      rightPts.push(new THREE.Vector3(right.x, guideY, right.z));
 
       const baseIdx = i * 2;
       positions[baseIdx * 3] = left.x;
-      positions[baseIdx * 3 + 1] = 0.08;
+      positions[baseIdx * 3 + 1] = topY;
       positions[baseIdx * 3 + 2] = left.z;
       uvs[baseIdx * 2] = 0;
       uvs[baseIdx * 2 + 1] = t * (dist * 0.4);
 
       positions[(baseIdx + 1) * 3] = right.x;
-      positions[(baseIdx + 1) * 3 + 1] = 0.08;
+      positions[(baseIdx + 1) * 3 + 1] = topY;
       positions[(baseIdx + 1) * 3 + 2] = right.z;
       uvs[(baseIdx + 1) * 2] = 1;
       uvs[(baseIdx + 1) * 2 + 1] = t * (dist * 0.4);
@@ -599,13 +637,15 @@ export class RoadTool {
     this.guideGroup.visible = this.isValidPlacement;
   }
 
+  private getTerrainYAt(x: number, z: number): number {
+    return this.roadManager.terrain ? this.roadManager.terrain.getHeightAt(x, z) : 0;
+  }
+
   private sampleCubic(p0: THREE.Vector3, p1: THREE.Vector3, p2: THREE.Vector3, p3: THREE.Vector3, t: number): THREE.Vector3 {
     const u = 1 - t;
-    return new THREE.Vector3(
-      u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
-      0,
-      u * u * u * p0.z + 3 * u * u * t * p1.z + 3 * u * t * t * p2.z + t * t * t * p3.z
-    );
+    const x = u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x;
+    const z = u * u * u * p0.z + 3 * u * u * t * p1.z + 3 * u * t * t * p2.z + t * t * t * p3.z;
+    return new THREE.Vector3(x, this.getTerrainYAt(x, z), z);
   }
 
   public cancelDrawing(): void {

@@ -2659,6 +2659,14 @@ CANONICAL_BUILDING_CATALOG.forEach((item) => {
 const LEGACY_ALIASES: Record<string, string> = {
   minimarket: 'minimarket_tropis',
   community_hall: 'paviliun_taman_baca',
+  modern_civic_hall: 'paviliun_taman_baca',
+  modern_villa: 'house_2fl',
+  villa_2fl: 'house_2fl',
+  tropis_villa: 'house_54',
+  ruko_2fl: 'ruko_3fl',
+  pendopo_joglo: 'joglo',
+  office_glass_tower: 'office_tower',
+  office_4fl: 'office_tower',
   // Hunian
   rumah_tapak: 'house_36',
   perumahan: 'perumahan_cluster_asri',

@@ -159,14 +159,14 @@ describe('Arscity v3.3.0: Topography-Aware Roads, Tactile Placement, District Bl
     expect(buildingManager.buildings.has(dupId)).toBe(true);
   });
 
-  it('4. Perubahan cuaca ke Hujan menurunkan roughness material jalan aspal menjadi mode basah (0.22) dan mengembalikannya ke 0.88 saat kembali ke cuaca Cerah', () => {
+  it('4. Perubahan cuaca ke Hujan menurunkan roughness material jalan aspal menjadi mode basah (0.22) dan mengembalikannya ke 0.92 saat kembali ke cuaca Cerah', () => {
     const weatherSystem = new WeatherSystem(scene);
     const matLib = MaterialLibrary.getInstance();
 
-    // Clear weather: asphalt roughness should be 0.88, sidewalk paving 0.85
+    // Clear weather: asphalt roughness should be 0.92 (porous matte), sidewalk paving 0.90
     weatherSystem.setWeather('clear');
     const asphaltClear = matLib.getMaterial('road_asphalt');
-    expect(asphaltClear.roughness).toBeCloseTo(0.88, 2);
+    expect(asphaltClear.roughness).toBeCloseTo(0.92, 2);
 
     // Switch to Rain: asphalt roughness drops to 0.22, sidewalk paving to 0.30
     weatherSystem.setWeather('rain');
@@ -176,10 +176,10 @@ describe('Arscity v3.3.0: Topography-Aware Roads, Tactile Placement, District Bl
     const sidewalkRain = matLib.getMaterial('sidewalk_paving');
     expect(sidewalkRain.roughness).toBeCloseTo(0.30, 2);
 
-    // Switch back to Clear: asphalt roughness restored to 0.88
+    // Switch back to Clear: asphalt roughness restored to 0.92
     weatherSystem.setWeather('clear');
     const asphaltRestored = matLib.getMaterial('road_asphalt');
-    expect(asphaltRestored.roughness).toBeCloseTo(0.88, 2);
+    expect(asphaltRestored.roughness).toBeCloseTo(0.92, 2);
   });
 
   it('5. Siklus suasana langit Yogyakarta di LightingSystem mentransisikan warna langit dan kabut pada 4 fase harian', () => {
@@ -187,24 +187,27 @@ describe('Arscity v3.3.0: Topography-Aware Roads, Tactile Placement, District Bl
 
     // Fajar Pagi (06:00 WIB)
     lighting.setTime(6.0);
-    expect(lighting.sunLight.intensity).toBeGreaterThan(1.5);
+    expect(lighting.sunLight.intensity).toBeCloseTo(1.10, 1);
     expect(lighting.hemiLight.intensity).toBeCloseTo(0.85, 1);
 
     // Siang Tropis (12:00 WIB)
     lighting.setTime(12.0);
-    expect(lighting.sunLight.intensity).toBeCloseTo(3.2, 1);
+    expect(lighting.sunLight.intensity).toBeGreaterThanOrEqual(1.1);
+    expect(lighting.sunLight.intensity).toBeLessThanOrEqual(1.35);
+    expect(lighting.sunLight.intensity).toBeCloseTo(1.25, 2);
     expect(lighting.sunLight.color.r).toBeGreaterThan(0.95);
 
-    // Senja Emas Yogyakarta (16:30 WIB)
+    // Senja Emas Yogyakarta (16:30 WIB) - cool-balanced dusk skylight + low horizon sunset glow on SkyDome
     lighting.setTime(16.5);
-    expect(lighting.sunLight.intensity).toBeCloseTo(3.2, 1);
-    expect(lighting.hemiLight.color.getHexString()).toBe('ff8c42'); // Golden Hour sky bounce
+    expect(lighting.sunLight.intensity).toBeCloseTo(1.20, 2);
+    expect(lighting.hemiLight.color.getHexString()).toBe('94a3b8');
 
-    // Malam Kota Obsidian (21:00 WIB)
+    // Malam Kota Atmosferik (21:00 WIB)
     lighting.setTime(21.0);
     expect(lighting.sunLight.intensity).toBeLessThan(0.2);
-    expect((scene.background as THREE.Color).getHexString()).toBe('0b101e'); // Obsidian night
-    expect((scene.fog as THREE.FogExp2).color.getHexString()).toBe('0b101e');
+    expect(lighting.moonLight.intensity).toBeGreaterThanOrEqual(0.28);
+    expect((scene.background as THREE.Color).getHexString()).toBe('112240');
+    expect((scene.fog as THREE.FogExp2).color.getHexString()).toBe('112240');
 
     lighting.dispose();
   });

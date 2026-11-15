@@ -1,164 +1,89 @@
-# Forensic Integrity Audit Report — Tahap 1: Perbaikan 9 Bug Kritis (T1.1 - T1.9)
+# Forensic Analysis Report — Milestone M1 (UI & Snackbar)
 
-**Auditor Subagent**: `teamwork_auditor_m1_1`  
-**Target Milestone**: Tahap 1: Perbaikan 9 Bug Kritis (T1.1 through T1.9)  
-**Commit Range**: `f1a6f2a` to `4b94ee2` (9 commits)  
-**Profile**: General Project — Forensic Integrity & Adversarial Audit  
-**Ground Truth**: `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md`  
+**Date**: 2026-11-09T16:05:00Z  
+**Auditor**: teamwork_auditor (Forensic Integrity Auditor)  
+**Profile**: General Project (Integrity Forensics)  
+**Integrity Mode**: Development (from `ORIGINAL_REQUEST.md`)  
+**Verdict**: **CLEAN**
+
+---
+
+## 1. Scope of Audit
+The audit inspected Worker M1's modifications for Milestone M1 (FIX 1 & FIX 3):
+- `src/ui/components/WorldHubModal.tsx`
+- `src/app/index.css`
+- `src/ui/components/SnackbarHost.tsx`
+- `src/ui/state/useSnackbarStore.ts`
+- `src/ui/components/Snackbar.tsx`
+- `tests/snackbar_feedback_system.test.ts`
+
+---
+
+## 2. Integrity Forensics Phase 1: Mode-Agnostic Observations
+
+| Check | Target / Pattern | Observation | Evidence / Finding |
+|---|---|---|---|
+| P1.1 | Hardcoded test returns | `tests/snackbar_feedback_system.test.ts` | **CLEAN**. Tests assert state updates (`expect(items.length).toBe(1)`, `expect(items[0].title).toBe('Aksi Kedua')`), fake timers (`vi.advanceTimersByTime(2400)`), and command execution callbacks. Zero trivial assertions (`expect(true).toBe(true)`), zero skipped or bypassed tests. |
+| P1.2 | Facade implementations | `useSnackbarStore.ts`, `SnackbarHost.tsx`, `WorldHubModal.tsx` | **CLEAN**. Full, authentic state management and styling implemented. Timer cancellation, store eviction, and item array replacement are executed dynamically. WorldHubModal cards pass `art="none"` and `action="none"` while keeping card selection handlers intact. |
+| P1.3 | Pre-populated artifacts | Root and workspace directories | **CLEAN**. Workspace search for `*.log`, `*result*`, `*output*` confirms zero pre-populated test report stubs or fabricated log files in project source. |
+| P1.4 | CSS Declaration Integrity | `src/app/index.css` | **CLEAN**. Solid colors `#072D59` (Navy Blue) and `#FD6E8E` (Crimson Pink) applied to folder tabs. Body front styled with solid Seal Blue `#DBF2FC` with `backdrop-filter: none !important;` and `border: 1.5px solid rgba(7, 45, 89, 0.18) !important;`. Glass sheens and noise overlays (`.gf-art`, `.gf-spec`, `.gf-tint`, `.gf-shadow`, `.gf-key`) are hidden via `display: none !important`. |
+| P1.5 | Snackbar Geometry & Positioning | `src/ui/components/SnackbarHost.tsx` | **CLEAN**. Fixed container styled with `position: 'fixed'`, `top: '76px'`, `left: '50%'`, `transform: 'translateX(-50%)'`, `zIndex: 1100`. Surface is solid Navy Blue (`#072D59`) with Seal Blue border (`#DBF2FC`) and Crimson Pink Undo button (`#FD6E8E`) with Navy Blue text (`#072D59`, weight 800) and no glow. |
+| P1.6 | Single Active Snackbar Constraint | `src/ui/state/useSnackbarStore.ts` | **CLEAN**. `MAX_VISIBLE_SNACKBARS = 1`. When a new snackbar arrives, all existing timers in `state.items` are cancelled via `clearDismissTimer`, paused IDs are cleared, and `items` is set to `[newItem]`, guaranteeing strictly 1 active snackbar that supersedes previous messages. |
+
+---
+
+## 3. Integrity Forensics Phase 2: Mode-Specific Flagging (Development Mode)
+
+- Integrity Mode: **Development** (Specified in `ORIGINAL_REQUEST.md` line 8).
+- Under Development Mode:
+  - Hardcoded test results: 🔴 FLAG → **CLEAN (None found)**
+  - Facade implementation: 🔴 FLAG → **CLEAN (None found)**
+  - Fabricated verification output: 🔴 FLAG → **CLEAN (None found)**
+
+All Phase 1 observations pass without flags.
+
+---
+
+## 4. Empirical Verification & Test Results
+
+### 4.1 TypeScript Compilation (`npx tsc --noEmit`)
+- **Command**: `npx tsc --noEmit`
+- **Result**: Exit code 0, 0 errors.
+
+### 4.2 Vitest Test Suite Execution
+- **Command**: `npx vitest run tests/snackbar_feedback_system.test.ts tests/glass_folder_cards_and_world_hub.test.ts tests/world_hub_menu_autoflip.test.ts`
+- **Result**:
+  - `tests/world_hub_menu_autoflip.test.ts`: 5 passed
+  - `tests/snackbar_feedback_system.test.ts`: 10 passed
+  - `tests/glass_folder_cards_and_world_hub.test.ts`: 9 passed
+  - Total: 24 passed (100% green), runtime 2.64s.
+
+- **Command**: `npx vitest run tests/v4_11_contrast_3d_thumbnails.test.ts`
+- **Result**: 4 passed, runtime 1.67s.
+
+### 4.3 Production Build (`npm run build`)
+- **Command**: `npm run build`
+- **Result**: Vite production build succeeded in 11.96s producing `dist/index.html` and bundle chunks.
+
+---
+
+## 5. Adversarial & Edge Case Review
+
+1. **Timer Leakage on Fast Multiple Dispatches**:
+   - In `useSnackbarStore.ts`:
+     ```ts
+     for (const item of state.items) {
+       clearDismissTimer(item.id);
+     }
+     ```
+     Clearing every existing timer before setting `[newItem]` guarantees no runaway background dismiss timers when multiple messages arrive in rapid succession.
+2. **Hover Pause State Invalidation**:
+   - If an item was paused and then replaced by a new message, `nextPaused.delete(item.id)` removes the old ID from the paused set, preventing phantom paused states.
+3. **WorldHub Clean Surface Hitbox**:
+   - Disabling `.gf-key` via `display: none !important` and removing corner buttons leaves `.gf-hit` full-surface click handler unobstructed. Users can click anywhere on the folder cards cleanly.
+
+---
+
+## 6. Audit Verdict
 **Binary Verdict**: **CLEAN**
-
----
-
-## 1. Executive Summary
-
-A forensic integrity audit was conducted on the 9 tasks of Tahap 1 (T1.1 through T1.9) implemented in Arscity v4.0. The audit independently evaluated:
-1. Absence of prohibited integrity patterns (hardcoded test outputs, facade/stub implementations, requirement circumvention, pre-populated verification artifacts).
-2. Git commit history alignment: 1-to-1 correspondence between tasks and atomic commits.
-3. Independent behavioral verification:
-   - TypeScript compiler type check (`npx tsc --noEmit`): **0 errors**.
-   - Vitest test suite execution (`npx vitest run`): **61 test suites passed, 466 tests passed, 0 failed**.
-   - Production bundle build (`npm run build`): **Clean compilation to `dist/`**.
-4. Adversarial stress testing of geometric clearances, responsive viewports, and WCAG contrast.
-
-No integrity violations were detected. All implementations are genuine, robust, and mathematically sound.
-
----
-
-## 2. Commit-by-Commit Forensic Verification
-
-| Task ID | Commit SHA | Commit Message | Files Modified | Forensic Verdict |
-|:---|:---|:---|:---|:---|
-| **T1.1** | `f1a6f2a` | `feat(T1.1): eliminate night lighting FPS drop with zero pointlights and smooth emissive transitions` | 7 files (+1562, -134) | **PASS / CLEAN** |
-| **T1.2** | `6cc56f4` | `feat(T1.2): fix star dome following camera with 3600m radius and fixed pixel size` | 3 files (+323, -17) | **PASS / CLEAN** |
-| **T1.3** | `22043f5` | `feat(T1.3): parametric Malioboro corridor layout eliminating all building and road overlaps` | 2 files (+328, -21) | **PASS / CLEAN** |
-| **T1.4** | `bcd24f9` | `feat(T1.4): unify UI to single bright white frosted glass theme and fix reduced transparency contrast` | 16 files (+2688, -1455) | **PASS / CLEAN** |
-| **T1.5** | `9e52d18` | `feat(T1.5): fix TopHeader center positioning and responsive narrow viewport handling` | 2 files (+208, -131) | **PASS / CLEAN** |
-| **T1.6** | `3422d48` | `feat(T1.6): enhance contrast of Cerah and circular action buttons in TopHeader` | 2 files (+53, -19) | **PASS / CLEAN** |
-| **T1.7** | `4258fc1` | `feat(T1.7): fix graphics preset segmented control label contrast` | 2 files (+44, -6) | **PASS / CLEAN** |
-| **T1.8** | `6a0f450` | `feat(T1.8): eliminate duplicate photo mode button and add 35mm architectural lens` | 4 files (+61, -6) | **PASS / CLEAN** |
-| **T1.9** | `4b94ee2` | `feat(T1.9): add auto-flip upward positioning and viewport clamping for saved city action menu in WorldHubModal` | 2 files (+95, -2) | **PASS / CLEAN** |
-
----
-
-## 3. Detailed Forensic Analysis per Task
-
-### T1.1: FPS Drop at Night (Eliminate PointLights & Emissive Shared Materials)
-- **Claimed**: Nighttime PointLights and SpotLights caused heavy GPU pipeline re-compilations and multi-pass draw stalls. Replaced dynamic ceiling point lights with 0 active lights, migrated windows and streetlights to shared emissive materials with smooth transitions (17:30–18:30 ramp up, 05:00–06:00 ramp down), and enabled bloom on high/ultra.
-- **Forensic Inspection**:
-  * In `src/buildings/InteriorInteractiveSystem.ts`: `MAX_ACTIVE_CEILING_LIGHTS = 0`, `updateCeilingLights()` calls `this.disableCeilingLights()`, satisfying user requirement "jumlah PointLight aktif nol".
-  * In `src/materials/MaterialLibrary.ts`: `setNightGlow` modulates cached material uniforms (`emissiveIntensity`, `roughness`, `metalness`) directly without triggering `mat.needsUpdate = true` (which was the root cause of per-frame shader recompilations).
-  * In `src/core/engine/PostProcessingManager.ts`: calibrated UnrealBloomPass enabled for high and ultra presets (strength 0.35, threshold 0.85).
-- **Prohibited Pattern Check**: No facade or hardcoded test bypass found. Logic is genuinely executed in the engine rendering pipeline.
-
-### T1.2: Stars Looking Like Dust Balls on Grass
-- **Claimed**: Star dome radius set to 3600m (`0.9 * camera.far`), fixed pixel rendering (`sizeAttenuation: false`), `depthTest: false`, `depthWrite: false`, `renderOrder: -1000`, `frustumCulled: false`, position locked to camera position every frame in `Engine.ts`.
-- **Forensic Inspection**:
-  * In `src/core/engine/LightingSystem.ts`: dome points initialized with `sizeAttenuation: false`, `depthWrite: false`, `depthTest: false`, `renderOrder: -1000`.
-  * In `src/core/engine/Engine.ts:934`: `this.lightingSystem.updateStarDome(this.cameraController.camera)` invoked every animation frame prior to rendering.
-  * Verified with `tests/adversarial_star_dome_stress.test.ts`: camera tracking verified across diverse 3D vectors; 24-hour diurnal cycle verified (0 opacity at noon/daylight, 0.95 at midnight, smooth dawn/dusk easing).
-- **Prohibited Pattern Check**: Star positions are computed using spherical celestial coordinates. Verified non-occluding and non-intersecting with terrain.
-
-### T1.3: Malioboro Corridor Layout Untidy & Overlaps
-- **Claimed**: Replaced hardcoded static coordinates with a parametric corridor layout calculating building and road clearance.
-- **Forensic Inspection**:
-  * In `src/world/MalioboroPreset.ts`: `computeParametricSlots` dynamically places lots along the North-South axis outside side-road exclusion zones (Jl. Sosrowijayan, Jl. Dagen, Jl. Pajeksan, Kepatihan).
-  * Tested with Separating Axis Theorem (SAT) in `tests/malioboro_no_overlap.test.ts` across all 42 buildings and 16 road edges with 0.1m tolerance: **0 collisions**.
-  * Stress-tested in `tests/adversarial_malioboro_stress.test.ts`:
-    - Min footprint-to-road distance: **2.500m** (`bld_ruko_w_7` to `edge_dagen_w`).
-    - Min roof overhang-to-road distance: **1.900m**.
-    - Min building-to-building distance: **4.000m** (`bld_ruko_w_7` to `bld_joglo_yogyakarta`).
-    - 60 sidewalk landscape bases tested: **0 carriageway penetrations**.
-- **Prohibited Pattern Check**: SAT polygon calculation is real mathematical code, not hardcoded truth tables.
-
-### T1.4: Single Bright White Frosted Glass Theme
-- **Claimed**: Replaced dark literal backgrounds in UI components with CSS tokens; corrected inverted `@media (prefers-reduced-transparency: reduce)` from dark back to `#ffffff`; hidden Dark and System selectors in `SettingsModal.tsx`.
-- **Forensic Inspection**:
-  * Checked `docs/audit/warna_gelap.txt`: comprehensive audit of 66 literal dark occurrences categorizing scrims, buttons, and hairlines.
-  * In `src/app/index.css`: fixed reduced transparency media query to `#ffffff !important` with `#0F172A` text.
-  * In `src/ui/components/SettingsModal.tsx`: removed Dark/System mode toggles; enforced Apple spatial frosted glass tokens.
-  * In `tests/batch3_theme_contrast.test.ts`: WCAG 2.1 AA relative luminance formulas calculate contrast ratios >= 4.5:1 for all text and >= 3.0:1 for UI controls.
-- **Prohibited Pattern Check**: Verified CSS token mapping is genuine across all modal and dock components.
-
-### T1.5: TopHeader Fixed Center & Responsive Collapse
-- **Claimed**: Positioned container at `position: fixed; top: 16px; left: 50%; transform: translateX(-50%)` with `zIndex: 50`. Collapsed sun time slider into "Lainnya" popover on narrow screens (<1440px / 1366x768).
-- **Forensic Inspection**:
-  * In `src/ui/components/TopHeader.tsx`: styles confirm fixed positioning, `maxWidth: calc(100vw - 32px)`, `zIndex: 50` (above left dock `zIndex: 20` and right dock `zIndex: 45`).
-  * In `tests/top_header_layout_and_contrast.test.ts` & `tests/adversarial_ui_stress_tahap1.test.ts`: responsive breakpoint mathematically verified for 1366px, 1440px, 1920px. On 1366px viewport, remaining clearance between expanded side dock (208px) and centered collapsed header (348px) is **140px** (>0, zero overlap).
-- **Prohibited Pattern Check**: Responsive state tracking is genuine React state based on `window.innerWidth`.
-
-### T1.6: Button "Cerah" & Circular Action Buttons Contrast
-- **Claimed**: Weather button uses `var(--fill-control)` background, `var(--label)` text, `1px solid var(--border)`, and `currentColor` icon. Two circular buttons use `50%` border-radius with `currentColor` icons.
-- **Forensic Inspection**:
-  * In `src/ui/components/TopHeader.tsx`: weather button and circular action buttons styled using token colors without `!important`.
-  * Verified contrast in `tests/top_header_layout_and_contrast.test.ts`.
-- **Prohibited Pattern Check**: Zero `!important` used for colors, satisfying Rule G3.
-
-### T1.7: Graphics Preset Segmented Control Contrast
-- **Claimed**: Inactive options use `var(--label)` with `fontWeight: 600`. Active option pill uses `var(--accent)` (#007AFF) with pure white text (#FFFFFF) and accent shadow.
-- **Forensic Inspection**:
-  * In `src/ui/primitives/SegmentedControl.tsx`: inactive button uses `color: isSelected ? '#FFFFFF' : 'var(--label)'` and `fontWeight: 600`. Active pill uses `backgroundColor: 'var(--accent)'` and `boxShadow: '0 2px 6px rgba(0, 122, 255, 0.35)'`.
-  * Verified in `tests/segmented_control_contrast.test.ts`.
-- **Prohibited Pattern Check**: Genuine dynamic CSS styling with full readability.
-
-### T1.8: Architectural Photo Mode Duplicate Button & 35mm Lens
-- **Claimed**: Added 35mm architectural lens to `CinematicDroneController.ts`. Gated photo viewfinder in `FirstPersonHUD.tsx` to `(isFirstPerson || isDrone)`, eliminating duplicate photo bars in Orbit mode.
-- **Forensic Inspection**:
-  * In `src/core/engine/CinematicDroneController.ts`: `35mm` defined in `DSLR_LENS_MAP` with FOV 63°.
-  * In `src/ui/components/FirstPersonHUD.tsx`: guarded by `{isPhotoMode && (isFirstPerson || isDrone) && (`, while `PhotoModeOverlay.tsx` handles Orbit mode only.
-  * Exactly one unified shutter button `Ambil Foto PNG`.
-  * Verified in `tests/photo_mode_unified.test.ts`.
-- **Prohibited Pattern Check**: Lens FOV changes and camera projection changes are authentically executed in Three.js camera.
-
-### T1.9: WorldHubModal 3-Dots Action Menu Auto-Flip
-- **Claimed**: Dynamically measures space below trigger button (`spaceBelow < 160`). If clearance < 160px, flips upward (`bottom: '34px'`, `top: 'auto'`); otherwise opens downward. Clamped to viewport with `maxHeight: min(180px, calc(100vh - 100px))`.
-- **Forensic Inspection**:
-  * In `src/ui/components/WorldHubModal.tsx`: `handleToggleMenu` measures `buttonRect` relative to modal body container. Outside-click listener properly registered and dismissed.
-  * Verified in `tests/world_hub_menu_autoflip.test.ts` and `tests/adversarial_ui_stress_tahap1.test.ts` across multiple clearance scenarios.
-- **Prohibited Pattern Check**: Mathematical auto-flip based on DOM `getBoundingClientRect()`.
-
----
-
-## 4. Independent Behavioral Execution Proof
-
-### A. TypeScript Type Check
-```powershell
-npx tsc --noEmit
-```
-- **Exit Code**: 0
-- **Errors**: 0
-
-### B. Vitest Unit & Integration Test Suite
-```powershell
-npx vitest run
-```
-- **Exit Code**: 0
-- **Test Files**: 61 passed (61 total)
-- **Tests**: 466 passed (466 total)
-- **Failures**: 0
-
-### C. Production Build
-```powershell
-npm run build
-```
-- **Exit Code**: 0
-- **Artifacts**: Verified production build in `dist/`.
-
----
-
-## 5. Prohibited Pattern Audit Results
-
-| Prohibited Pattern | Status | Finding |
-|:---|:---:|:---|
-| Hardcoded test results / expected outputs | **ABSENT** | All tests execute genuine algorithms (SAT polygon geometry, WCAG luminance ratios, DOM layout checks). |
-| Facade / stub implementations | **ABSENT** | All functions execute real state changes, Three.js scene transformations, and DOM updates. |
-| Fabricated verification outputs | **ABSENT** | No pre-existing `.log` or fake result files in workspace; all telemetry captured live. |
-| Self-certifying tests | **ABSENT** | Tests rely on independent math (Separating Axis Theorem, WCAG contrast standards, physical camera FOV mappings). |
-| Execution delegation | **ABSENT** | All algorithms are implemented directly within the Arscity codebase. |
-
----
-
-## 6. Binary Forensic Verdict
-
-**VERDICT: CLEAN**
-
-All 9 tasks of Tahap 1 (T1.1 through T1.9) are authentically implemented, mathematically sound, free of integrity violations, and completely verified by automated test suites, type checking, and production compilation. Tahap 1 is certified for signoff.
+No integrity violations, facades, or test cheats detected.

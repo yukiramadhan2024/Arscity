@@ -249,6 +249,7 @@ describe('Adversarial Empirical Challenge: Raycast Filtering (T2.4) & Matrix Fre
       const controller = new FirstPersonController(camera, mockDom);
       (controller as any).buildingManager = buildingMgr;
       controller.enter(new THREE.Vector3(0, 1.2, 1.0));
+      controller.setHandsFreeMode(false);
       controller.insideBuildingId = 'bld_fpc_challenge';
       controller.pitch = -0.9; // Aim down at sofa at Z=2.0 (distance 1.0m < 1.4m radius)
 
@@ -730,7 +731,7 @@ describe('Adversarial Empirical Challenge: Raycast Filtering (T2.4) & Matrix Fre
       landscapeManager.dispose();
     });
 
-    it('BuildingManager.attachFurniture updates and freezes placed furniture while synchronizing world transforms', () => {
+    it('BuildingManager.attachFurniture keeps placed furniture matrices active while synchronizing world transforms', () => {
       const buildingMgr = new BuildingManager(scene);
       const bld: BuildingInstance = {
         id: 'bld_furniture_sync',
@@ -769,10 +770,10 @@ describe('Adversarial Empirical Challenge: Raycast Filtering (T2.4) & Matrix Fre
       const sofaGroup = dynamicFur.children.find((c) => c.userData?.furnitureId === 'fur_sync_sofa')!;
       expect(sofaGroup).toBeDefined();
 
-      // Check static freezing of furniture mesh
+      // Check active matrixAutoUpdate of dynamic placed furniture mesh
       sofaGroup.traverse((child) => {
         if ((child as THREE.Mesh).isMesh) {
-          expect(child.matrixAutoUpdate, 'Furniture mesh must have matrixAutoUpdate === false').toBe(false);
+          expect(child.matrixAutoUpdate, 'Furniture mesh must have matrixAutoUpdate === true').toBe(true);
         }
       });
 

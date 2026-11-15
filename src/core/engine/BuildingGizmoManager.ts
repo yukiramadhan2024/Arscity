@@ -10,7 +10,11 @@ import { BuildingCatalogRegistry } from '../../buildings/BuildingCatalogRegistry
 import { UpdateBuildingParamCommand } from '../commands/CityCommands';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 import { ZONE_RULES } from '../../zones/ZoneTypes';
+import { calculateSolarPosition } from '../math/SolarPosition';
+import { showSnackbar } from '../../ui/state/useSnackbarStore';
 import type { Engine } from './Engine';
+import { doesRayIntersectCachedSphere } from './RaycastManager';
+import { constructionAnimator } from '../ConstructionAnimator';
 
 export type ActiveGizmoHandle =
   | 'floor'
@@ -45,6 +49,17 @@ export interface GizmoDragState {
   lastStepSoundMetric: number;
 }
 
+export interface SolarRightToLightResult {
+  blocked: boolean;
+  neighborId?: string;
+  neighborName?: string;
+  criticalHourWIB?: 9 | 15;
+  maxCoverageRatio: number;
+  warningRayStart?: THREE.Vector3;
+  warningRayEnd?: THREE.Vector3;
+  warningMessage?: string;
+}
+
 export class BuildingGizmoManager {
   private engine: Engine;
   private scene: THREE.Scene;
@@ -60,6 +75,8 @@ export class BuildingGizmoManager {
   private depthFrontHandleMesh: THREE.Group | null = null;
   private overhangHandleMesh: THREE.Group | null = null;
   private rotationRingMesh: THREE.Group | null = null;
+  private solarWarningLine: THREE.Line | null = null;
+  private solarWarningSprite: THREE.Sprite | null = null;
 
   private activeHandle: ActiveGizmoHandle = null;
   private hoveredHandle: ActiveGizmoHandle = null;
@@ -191,7 +208,7 @@ export class BuildingGizmoManager {
   ): THREE.Group {
     const group = new THREE.Group();
     group.name = `Gizmo_${handleType}`;
-    group.userData = { isHandle: true, type: handleType };
+    group.userData = { isHandle: true, isGizmo: true, type: handleType };
 
     // Raycastable backing pill disc + billboard sprite
     const hitGeo = new THREE.BoxGeometry(1.45, 0.52, 0.25);
@@ -262,7 +279,7 @@ export class BuildingGizmoManager {
   ): THREE.Group {
     const group = new THREE.Group();
     group.name = `Gizmo_${handleType}`;
-    group.userData = { isHandle: true, type: handleType };
+    group.userData = { isHandle: true, isGizmo: true, type: handleType };
 
     const stemGeom = new THREE.CylinderGeometry(0.06, 0.06, 0.65, 12);
     stemGeom.translate(0, 0.325, 0);
@@ -513,6 +530,11 @@ export class BuildingGizmoManager {
           m.geometry?.dispose();
           if (Array.isArray(m.material)) m.material.forEach((mat) => mat.dispose());
           else m.material?.dispose();
+        } else if ((c as THREE.Line).isLine) {
+          const l = c as THREE.Line;
+          l.geometry?.dispose();
+          if (Array.isArray(l.material)) l.material.forEach((mat) => mat.dispose());
+          else l.material?.dispose();
         } else if ((c as THREE.Sprite).isSprite) {
           const s = c as THREE.Sprite;
           s.material?.map?.dispose();
@@ -528,6 +550,225 @@ export class BuildingGizmoManager {
     this.depthFrontHandleMesh = null;
     this.overhangHandleMesh = null;
     this.rotationRingMesh = null;
+    this.solarWarningLine = null;
+    this.solarWarningSprite = null;
+  }
+
+  /**
+   * Evaluates Right-to-Light shadow projection at 09:00 and 15:00 WIB onto nearby
+   * residential neighbor buildings. Flags a warning if shadow covers > 70% of facade.
+   */
+  public evaluateSolarRightToLight(
+    sourceBld: BuildingInstance,
+    overrideFloorCount?: number,
+    dayOfYearOverride?: number
+  ): SolarRightToLightResult {
+    const srcEff = PrefabMeshBuilder.getEffectiveSubParts(sourceBld);
+    const effectiveFloors = overrideFloorCount ?? Math.max(sourceBld.floorCount || 1, srcEff.main_tower.partFloors || 1);
+    const wS = Math.max(sourceBld.width || 6, srcEff.main_tower.partWidth || 6);
+    const lS = Math.max(sourceBld.length || 10, srcEff.main_tower.partDepth || 10);
+    const rotS = sourceBld.rotationY || 0;
+
+    const srcPlinthY = (sourceBld.position.y || 0) + (sourceBld.plinthHeight ?? 0.35);
+    const srcTopY = srcPlinthY + Math.max(1, effectiveFloors) * (sourceBld.floorHeight || 3.2);
+
+    const uAx = Math.cos(rotS);
+    const uAz = -Math.sin(rotS);
+    const vAx = Math.sin(rotS);
+    const vAz = Math.cos(rotS);
+
+    const dayOfYear = dayOfYearOverride ?? this.engine.lightingSystem?.currentDayOfYear ?? 172;
+    let maxCoverage = 0;
+    let bestBlocked: SolarRightToLightResult = { blocked: false, maxCoverageRatio: 0 };
+
+    const isResidential = (nbr: BuildingInstance): boolean => {
+      const lot = this.engine.lotManager?.getLotForBuilding?.(nbr.id);
+      const cat = String(nbr.category || '').toLowerCase();
+      const key = String(nbr.presetKey || '').toLowerCase();
+      return (
+        cat === 'residential' ||
+        cat === 'hunian' ||
+        lot?.zone === 'residential' ||
+        key.includes('house') ||
+        key.includes('villa') ||
+        key.includes('joglo') ||
+        key.includes('rumah')
+      );
+    };
+
+    for (const hourWIB of [9, 15] as const) {
+      const solar = calculateSolarPosition(hourWIB, dayOfYear);
+      if (!solar.isDaylight) continue;
+
+      const horLen = Math.hypot(solar.direction.x, solar.direction.z);
+      if (horLen < 0.01) continue;
+
+      const uSx = -solar.direction.x / horLen;
+      const uSz = -solar.direction.z / horLen;
+      const uPx = -uSz;
+      const uPz = uSx;
+      const tanAlt = Math.max(0.05, solar.direction.y / horLen);
+
+      const extSrcAlong =
+        (wS * 0.5) * Math.abs(uAx * uSx + uAz * uSz) +
+        (lS * 0.5) * Math.abs(vAx * uSx + vAz * uSz);
+      const extSrcPerp =
+        (wS * 0.5) * Math.abs(uAx * uPx + uAz * uPz) +
+        (lS * 0.5) * Math.abs(vAx * uPx + vAz * uPz);
+
+      for (const nbr of this.engine.buildingManager.buildings.values()) {
+        if (nbr.id === sourceBld.id || !isResidential(nbr)) continue;
+
+        const dx = nbr.position.x - sourceBld.position.x;
+        const dz = nbr.position.z - sourceBld.position.z;
+        const dist = Math.hypot(dx, dz);
+        if (dist > 65 || dist < 0.5) continue;
+
+        const projAlong = dx * uSx + dz * uSz;
+        if (projAlong <= 0.5) continue;
+
+        const rotN = nbr.rotationY || 0;
+        const wN = nbr.width || 6;
+        const lN = nbr.length || 10;
+        const uNx = Math.cos(rotN);
+        const uNz = -Math.sin(rotN);
+        const vNx = Math.sin(rotN);
+        const vNz = Math.cos(rotN);
+
+        const extNbrAlong =
+          (wN * 0.5) * Math.abs(uNx * uSx + uNz * uSz) +
+          (lN * 0.5) * Math.abs(vNx * uSx + vNz * uSz);
+        const extNbrPerp =
+          (wN * 0.5) * Math.abs(uNx * uPx + uNz * uPz) +
+          (lN * 0.5) * Math.abs(vNx * uPx + vNz * uPz);
+
+        const dPerp = dx * uPx + dz * uPz;
+        const overlapWidth =
+          Math.min(extSrcPerp, dPerp + extNbrPerp) -
+          Math.max(-extSrcPerp, dPerp - extNbrPerp);
+        const latCoverage = Math.max(0, Math.min(1, overlapWidth / Math.max(0.5, 2 * extNbrPerp)));
+        if (latCoverage <= 0) continue;
+
+        const gapRun = Math.max(0.5, projAlong - extSrcAlong - extNbrAlong);
+        const shadowTopY = srcTopY - gapRun * tanAlt;
+
+        const nbrBaseY = (nbr.position.y || 0) + (nbr.plinthHeight ?? 0.35);
+        const nbrTopY = nbrBaseY + Math.max(1, nbr.floorCount || 1) * (nbr.floorHeight || 3.2);
+        const vertCoverage = Math.max(
+          0,
+          Math.min(1, (shadowTopY - nbrBaseY) / Math.max(1.0, nbrTopY - nbrBaseY))
+        );
+
+        const coverageRatio = latCoverage * vertCoverage;
+        if (coverageRatio > maxCoverage) {
+          maxCoverage = coverageRatio;
+          if (coverageRatio > 0.70) {
+            bestBlocked = {
+              blocked: true,
+              neighborId: nbr.id,
+              neighborName: nbr.name,
+              criticalHourWIB: hourWIB,
+              maxCoverageRatio: coverageRatio,
+              warningRayStart: new THREE.Vector3(
+                sourceBld.position.x + uSx * extSrcAlong,
+                srcTopY,
+                sourceBld.position.z + uSz * extSrcAlong
+              ),
+              warningRayEnd: new THREE.Vector3(
+                nbr.position.x - uSx * extNbrAlong,
+                (nbrBaseY + nbrTopY) * 0.5,
+                nbr.position.z - uSz * extNbrAlong
+              ),
+              warningMessage: 'Peringatan: Menutup cahaya matahari bangunan sebelah',
+            };
+          } else {
+            bestBlocked.maxCoverageRatio = coverageRatio;
+          }
+        }
+      }
+    }
+
+    return bestBlocked;
+  }
+
+  private updateSolarWarningOverlay(result: SolarRightToLightResult): void {
+    if (!result.blocked || !result.warningRayStart || !result.warningRayEnd) {
+      if (this.solarWarningLine) this.solarWarningLine.visible = false;
+      if (this.solarWarningSprite) this.solarWarningSprite.visible = false;
+      return;
+    }
+
+    if (!this.solarWarningLine) {
+      const geom = new THREE.BufferGeometry().setFromPoints([
+        result.warningRayStart,
+        result.warningRayEnd,
+      ]);
+      const mat = new THREE.LineBasicMaterial({
+        color: 0xfd6e8e,
+        transparent: true,
+        opacity: 0.96,
+        depthTest: false,
+      });
+      this.solarWarningLine = new THREE.Line(geom, mat);
+      this.solarWarningLine.name = 'SolarRightToLightWarningRay';
+      this.solarWarningLine.renderOrder = 995;
+      this.solarWarningLine.frustumCulled = false;
+      this.masterGroup.add(this.solarWarningLine);
+    } else {
+      const posAttr = this.solarWarningLine.geometry.getAttribute('position') as THREE.BufferAttribute;
+      if (posAttr && posAttr.count === 2) {
+        posAttr.setXYZ(0, result.warningRayStart.x, result.warningRayStart.y, result.warningRayStart.z);
+        posAttr.setXYZ(1, result.warningRayEnd.x, result.warningRayEnd.y, result.warningRayEnd.z);
+        posAttr.needsUpdate = true;
+      }
+      this.solarWarningLine.visible = true;
+    }
+
+    if (typeof document !== 'undefined' && typeof document.createElement === 'function') {
+      if (!this.solarWarningSprite) {
+        const canvas = document.createElement('canvas');
+        canvas.width = 640;
+        canvas.height = 96;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#072D59';
+          ctx.strokeStyle = '#FD6E8E';
+          ctx.lineWidth = 6;
+          ctx.beginPath();
+          ctx.roundRect(6, 6, 628, 84, 24);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = '#DBF2FC';
+          ctx.font = 'bold 24px "Plus Jakarta Sans", system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('Peringatan: Menutup cahaya matahari bangunan sebelah', 320, 48);
+
+          const tex = new THREE.CanvasTexture(canvas);
+          const sprMat = new THREE.SpriteMaterial({
+            map: tex,
+            transparent: true,
+            depthTest: false,
+            depthWrite: false,
+          });
+          this.solarWarningSprite = new THREE.Sprite(sprMat);
+          this.solarWarningSprite.name = 'SolarRightToLightWarningLabel';
+          this.solarWarningSprite.scale.set(9.2, 1.38, 1);
+          this.solarWarningSprite.renderOrder = 1005;
+          this.masterGroup.add(this.solarWarningSprite);
+        }
+      }
+
+      if (this.solarWarningSprite) {
+        this.solarWarningSprite.position.set(
+          (result.warningRayStart.x + result.warningRayEnd.x) * 0.5,
+          Math.max(result.warningRayStart.y, result.warningRayEnd.y) + 1.6,
+          (result.warningRayStart.z + result.warningRayEnd.z) * 0.5
+        );
+        this.solarWarningSprite.visible = true;
+      }
+    }
   }
 
   public getHandleUnderPointer(event: MouseEvent | PointerEvent): ActiveGizmoHandle {
@@ -537,7 +778,21 @@ export class BuildingGizmoManager {
     this.mousePos.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this.mousePos, this.camera);
-    const intersects = this.raycaster.intersectObjects(this.masterGroup.children, true);
+    const ray = this.raycaster.ray;
+    const candidateHandles: THREE.Object3D[] = [];
+    for (let i = 0; i < this.masterGroup.children.length; i++) {
+      const child = this.masterGroup.children[i];
+      if (!child.visible) continue;
+      if (!child.userData?.isGizmo) {
+        child.userData = { ...child.userData, isGizmo: true };
+      }
+      if (doesRayIntersectCachedSphere(ray, child)) {
+        candidateHandles.push(child);
+      }
+    }
+    if (candidateHandles.length === 0) return null;
+
+    const intersects = this.raycaster.intersectObjects(candidateHandles, true);
 
     if (intersects.length > 0) {
       let curr: THREE.Object3D | null = intersects[0].object;
@@ -577,7 +832,7 @@ export class BuildingGizmoManager {
       bld.id,
       subPart,
       { partFloors: nextFloors },
-      true
+      false
     );
 
     const nextSubParts = bld.subParts ? JSON.parse(JSON.stringify(bld.subParts)) : undefined;
@@ -590,6 +845,23 @@ export class BuildingGizmoManager {
         `Ubah Lantai ${SUBPART_LABELS_ID[subPart]} (${bld.name}) ke ${nextFloors} Lantai`
       )
     );
+
+    const grp = this.engine.buildingManager.getBuildingGroup(bld.id);
+    if (grp) {
+      (this.engine.constructionAnimator ?? constructionAnimator).animateBuildingConstruction(grp);
+    }
+    this.engine.firstPersonController?.rebuildInteriorCollidersAndStairZones(bld.id, false);
+
+    const solarCheck = this.evaluateSolarRightToLight(bld, bld.floorCount);
+    this.updateSolarWarningOverlay(solarCheck);
+    if (solarCheck.blocked && solarCheck.warningMessage) {
+      showSnackbar({
+        variant: 'warning',
+        title: 'Hak Cahaya Matahari (09:00 / 15:00 WIB)',
+        detail: solarCheck.warningMessage,
+        groupKey: 'solar_right_to_light',
+      });
+    }
 
     proceduralAudio.playScaleStepSound(nextFloors - 1);
     proceduralAudio.playPlacementChord();
@@ -686,24 +958,33 @@ export class BuildingGizmoManager {
         });
         proceduralAudio.playScaleStepSound(newFloorCount - 1);
         this.dragState.lastStepSoundMetric = newFloorCount;
-
-        // Telemetry
-        const lot = this.engine.lotManager.getLotForBuilding(bld.id);
-        const maxKlb = lot ? ZONE_RULES[lot.zone].maxKLB : 2.4;
-        const groundArea = BuildingManager.getBuildingGroundArea(bld);
-        const lotArea = lot?.areaM2 || 100;
-        const currentKlb = (groundArea * bld.floorCount) / lotArea;
-        const klbExceeded = currentKlb > maxKlb;
-
-        this.liveGizmoTelemetry = {
-          active: true,
-          type: 'floor',
-          label: `Lantai ${subLabel}`,
-          value: `${newFloorCount} Lantai (${(newFloorCount * (bld.floorHeight || 3.2)).toFixed(1).replace('.', ',')} m)`,
-          secondary: `KLB: ${currentKlb.toFixed(2).replace('.', ',')} / Maks ${maxKlb.toFixed(2).replace('.', ',')}`,
-          warning: klbExceeded ? `Melampaui batas KLB Zona (${currentKlb.toFixed(2).replace('.', ',')} > ${maxKlb})` : undefined
-        };
       }
+
+      const lot = this.engine.lotManager.getLotForBuilding(bld.id);
+      const maxKlb = lot ? ZONE_RULES[lot.zone].maxKLB : 2.4;
+      const groundArea = BuildingManager.getBuildingGroundArea(bld);
+      const lotArea = lot?.areaM2 || 100;
+      const currentKlb = (groundArea * bld.floorCount) / lotArea;
+      const klbExceeded = currentKlb > maxKlb;
+      const solarCheck = this.evaluateSolarRightToLight(bld, bld.floorCount);
+      this.updateSolarWarningOverlay(solarCheck);
+
+      const warningParts: string[] = [];
+      if (solarCheck.blocked && solarCheck.warningMessage) {
+        warningParts.push(solarCheck.warningMessage);
+      }
+      if (klbExceeded) {
+        warningParts.push(`Melampaui batas KLB Zona (${currentKlb.toFixed(2).replace('.', ',')} > ${maxKlb})`);
+      }
+
+      this.liveGizmoTelemetry = {
+        active: true,
+        type: 'floor',
+        label: `Lantai ${subLabel}`,
+        value: `${newFloorCount} Lantai (${(newFloorCount * (bld.floorHeight || 3.2)).toFixed(1).replace('.', ',')} m)`,
+        secondary: `KLB: ${currentKlb.toFixed(2).replace('.', ',')} / Maks ${maxKlb.toFixed(2).replace('.', ',')}`,
+        warning: warningParts.length > 0 ? warningParts.join(' • ') : undefined
+      };
     } else if (
       this.activeHandle === 'subpart_width_right' ||
       this.activeHandle === 'subpart_width_left'
@@ -890,8 +1171,10 @@ export class BuildingGizmoManager {
         );
         const grp = this.engine.buildingManager.getBuildingGroup(bld.id);
         if (grp) {
-          this.engine.springAnimator.triggerPlacementSpring(grp);
+          (this.engine.constructionAnimator ?? constructionAnimator).animateBuildingConstruction(grp);
         }
+        this.engine.buildingManager.rebuildInteriorCollidersAndStairZones(bld.id);
+        this.engine.firstPersonController?.rebuildInteriorCollidersAndStairZones(bld.id, false);
         proceduralAudio.playPlacementChord();
       } else if (
         this.activeHandle === 'overhang' &&
@@ -935,6 +1218,8 @@ export class BuildingGizmoManager {
     this.dragState = null;
     this.engine.cameraController.enabled = true; // Re-enable camera orbit controls
     this.liveGizmoTelemetry.active = false;
+    if (this.solarWarningLine) this.solarWarningLine.visible = false;
+    if (this.solarWarningSprite) this.solarWarningSprite.visible = false;
   };
 
   private getNearestRoadHeading(pos: THREE.Vector3): number | null {

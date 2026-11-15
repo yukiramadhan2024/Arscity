@@ -159,6 +159,161 @@ describe('Tahap V5: Konteks Kavling, Vegetasi & Generator Variasi Suite', () => 
       LotContextBuilder.buildPublicPlazaForecourt(group, pubBld);
       expect(group.children.length).toBeGreaterThan(6);
     });
+
+    it('keeps commercial/public forecourts grass-free and within bldW, residential lawns <= 0.02m thick, and clips forecourts clear of roads (< asphaltHalfWidth + 2.0m)', () => {
+      const matLib = MaterialLibrary.getInstance();
+      const grassMat = matLib.getMaterial('grass');
+
+      // 1. Commercial Ruko: 0 grassMat boxes, outer X width <= bld.width
+      const comGroup = new THREE.Group();
+      LotContextBuilder.buildCommercialParkingLot(comGroup, commercialBld, { showParkedVehicles: false });
+      comGroup.updateMatrixWorld(true);
+      let comGrassCount = 0;
+      const comBox = new THREE.Box3();
+      comGroup.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          const m = c as THREE.Mesh;
+          if (m.material === grassMat) comGrassCount++;
+          if (m.geometry) {
+            m.geometry.computeBoundingBox();
+            if (m.geometry.boundingBox) comBox.union(m.geometry.boundingBox);
+          }
+        }
+      });
+      expect(comGrassCount).toBe(0);
+      expect(comBox.min.x).toBeGreaterThanOrEqual(-commercialBld.width * 0.5 - 0.001);
+      expect(comBox.max.x).toBeLessThanOrEqual(commercialBld.width * 0.5 + 0.001);
+
+      // 2. Public plaza: 0 grassMat boxes, outer X width <= bld.width
+      const pubBld2: BuildingInstance = {
+        id: 'puskesmas_clip_check',
+        presetKey: 'puskesmas',
+        name: 'Puskesmas',
+        category: 'public',
+        position: new THREE.Vector3(0, 0, 0),
+        rotationY: 0,
+        width: 14,
+        length: 16,
+        floorCount: 2,
+        floorHeight: 4.2,
+        roofType: 'flat',
+        roofOverhang: 0.5,
+        wallMaterial: 'plaster',
+        wallColor: '#ffffff',
+        roofMaterial: 'metal',
+      };
+      const pubGroup = new THREE.Group();
+      LotContextBuilder.buildPublicPlazaForecourt(pubGroup, pubBld2);
+      let pubGrassCount = 0;
+      const pubBox = new THREE.Box3();
+      pubGroup.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          const m = c as THREE.Mesh;
+          if (m.material === grassMat) pubGrassCount++;
+          if (m.geometry) {
+            m.geometry.computeBoundingBox();
+            if (m.geometry.boundingBox) pubBox.union(m.geometry.boundingBox);
+          }
+        }
+      });
+      expect(pubGrassCount).toBe(0);
+      expect(pubBox.min.x).toBeGreaterThanOrEqual(-pubBld2.width * 0.5 - 0.001);
+      expect(pubBox.max.x).toBeLessThanOrEqual(pubBld2.width * 0.5 + 0.001);
+
+      // 3. Residential: grass lawn slab max thickness <= 0.02m, fits inside bld.width, clips near roads (< asphaltHalfWidth + 2.0m)
+      const resBld: BuildingInstance = {
+        id: 'res_clip_check',
+        presetKey: 'house_54',
+        name: 'Rumah 54',
+        category: 'residential',
+        position: new THREE.Vector3(0, 0, 0),
+        rotationY: 0,
+        width: 10,
+        length: 10,
+        floorCount: 1,
+        floorHeight: 3.4,
+        roofType: 'gable',
+        roofOverhang: 0.5,
+        wallMaterial: 'plaster',
+        wallColor: '#ffffff',
+        roofMaterial: 'clay_tile',
+      };
+      const resGroup = new THREE.Group();
+      LotContextBuilder.buildResidentialDrivewayAndFence(resGroup, resBld);
+      const resBox = new THREE.Box3();
+      let maxLawnThickness = 0;
+      resGroup.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          const m = c as THREE.Mesh;
+          if (m.geometry) {
+            m.geometry.computeBoundingBox();
+            if (m.geometry.boundingBox) {
+              resBox.union(m.geometry.boundingBox);
+              if (m.material === grassMat) {
+                maxLawnThickness = Math.max(maxLawnThickness, m.geometry.boundingBox.max.y - m.geometry.boundingBox.min.y);
+              }
+            }
+          }
+        }
+      });
+      expect(maxLawnThickness).toBeGreaterThan(0);
+      expect(maxLawnThickness).toBeLessThanOrEqual(0.02 + 1e-4);
+      expect(resBox.min.x).toBeGreaterThanOrEqual(-resBld.width * 0.5 - 0.001);
+      expect(resBox.max.x).toBeLessThanOrEqual(resBld.width * 0.5 + 0.001);
+
+      // Road centerline along Z = 13.0 with asphaltHalfWidth = 4.0 => buffer zone Z in (7.0, 19.0)
+      const makeMockRoadMgr = (roadCenterZ: number) => ({
+        getNearestRoadSample: (pt: THREE.Vector2) => ({
+          distance: Math.abs(pt.y - roadCenterZ),
+          closestPoint: new THREE.Vector2(pt.x, roadCenterZ),
+          normal: new THREE.Vector2(0, 1),
+          asphaltHalfWidth: 4.0,
+          corridorHalfWidth: 6.0,
+          edge: null,
+          t: 0.5,
+        }),
+      } as any);
+
+      const clippedRes = new THREE.Group();
+      LotContextBuilder.buildResidentialDrivewayAndFence(clippedRes, resBld, { roadManager: makeMockRoadMgr(13.0) });
+      const clippedBox = new THREE.Box3();
+      let clippedGrassMaxZ = -Infinity;
+      clippedRes.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          const m = c as THREE.Mesh;
+          if (m.geometry) {
+            m.geometry.computeBoundingBox();
+            if (m.geometry.boundingBox) {
+              clippedBox.union(m.geometry.boundingBox);
+              if (m.material === grassMat) {
+                clippedGrassMaxZ = Math.max(clippedGrassMaxZ, m.geometry.boundingBox.max.z);
+              }
+            }
+          }
+        }
+      });
+      // Since front wall is at Z = 5.0 and road clearance stops at Z = 7.0, forecourt clips to <= 7.0 and any lawn stays outside buffer (< 6.0m from Z = 13)
+      expect(clippedBox.max.z).toBeLessThanOrEqual(7.01);
+      expect(clippedGrassMaxZ).toBeLessThanOrEqual(7.0);
+
+      // Tighter road at Z = 12.0 (buffer starts at Z = 6.0 -> <= 1.0m apron): grass lawn omitted completely
+      const tightRes = new THREE.Group();
+      LotContextBuilder.buildResidentialDrivewayAndFence(tightRes, resBld, { roadManager: makeMockRoadMgr(12.0) });
+      const tightBox = new THREE.Box3();
+      let tightGrassCount = 0;
+      tightRes.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          const m = c as THREE.Mesh;
+          if (m.material === grassMat) tightGrassCount++;
+          if (m.geometry) {
+            m.geometry.computeBoundingBox();
+            if (m.geometry.boundingBox) tightBox.union(m.geometry.boundingBox);
+          }
+        }
+      });
+      expect(tightBox.max.z).toBeLessThanOrEqual(6.01);
+      expect(tightGrassCount).toBe(0);
+    });
   });
 
   describe('3. Building Variant Generator & Anti-Cloning', () => {

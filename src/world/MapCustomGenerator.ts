@@ -208,12 +208,12 @@ function getStylePresetSpec(style: DominantArchitectureStyle = 'nusantara_tropis
     case 'nusantara_tropis':
     default:
       return {
-        primaryPresetKey: 'joglo',
+        primaryPresetKey: 'house_54',
         secondaryPresetKey: 'modern_villa',
         landmarkPresetKey: 'pendopo_joglo',
         wallColor: '#F8FAFC',
-        roofType: 'joglo',
-        wallMaterial: 'wood',
+        roofType: 'hip',
+        wallMaterial: 'plaster',
         roofMaterial: 'clay_tile',
       };
   }
@@ -228,19 +228,44 @@ function applyArchitecturalStyleToSaveData(
   if (style === 'mix_eklektik') return data;
 
   data.buildings = data.buildings.map((b, idx) => {
-    if (b.id.includes('landmark') || idx === 0) {
+    const pk = (b.presetKey || '').toLowerCase();
+    const isLandmark =
+      b.id.includes('landmark') ||
+      b.id.includes('joglo') ||
+      b.category === 'public' ||
+      pk.includes('joglo') ||
+      pk.includes('pendopo') ||
+      idx === 0;
+
+    if (isLandmark) {
       return {
         ...b,
         presetKey: spec.landmarkPresetKey,
         wallColor: spec.wallColor,
+        roofType: spec.landmarkPresetKey.includes('joglo') ? 'joglo' : spec.roofType,
+        roofMaterial: spec.roofMaterial,
       };
     }
+
+    // Preserve multi-story commercial shophouses/towers cleanly instead of turning them into 1-floor pavilions
+    const isMultiStoryCommercial =
+      b.category === 'commercial' && ((b.floorCount || 1) >= 2 || pk.includes('ruko') || pk.includes('cafe') || pk.includes('resto'));
+    const nextPresetKey = isMultiStoryCommercial
+      ? b.presetKey
+      : (b.floorCount || 1) >= 2 && spec.primaryPresetKey === 'house_54'
+        ? spec.secondaryPresetKey
+        : idx % 2 === 0
+          ? spec.primaryPresetKey
+          : spec.secondaryPresetKey;
+
+    const keepsFlatCommercial = isMultiStoryCommercial && (pk.includes('ruko') || pk.includes('cafe') || pk.includes('resto'));
     return {
       ...b,
-      presetKey: idx % 2 === 0 ? spec.primaryPresetKey : spec.secondaryPresetKey,
+      presetKey: nextPresetKey,
       wallColor: spec.wallColor,
-      wallMaterial: spec.wallMaterial,
+      wallMaterial: keepsFlatCommercial && spec.wallMaterial === 'wood' ? 'plaster' : spec.wallMaterial,
       roofMaterial: spec.roofMaterial,
+      roofType: keepsFlatCommercial ? b.roofType || 'flat' : spec.roofType,
     };
   });
   return data;

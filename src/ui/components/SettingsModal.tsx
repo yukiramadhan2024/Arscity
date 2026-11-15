@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useUIStore, GraphicsQuality } from '../state/useUIStore';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
-import { X, Settings, Activity, ChevronDown } from 'lucide-react';
+import { X, Settings, ChevronDown } from 'lucide-react';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { SegmentedControl } from '../primitives/SegmentedControl';
 
@@ -25,7 +25,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     toggleSound,
     mousepadSensitivity,
     setMousepadSensitivity,
-    setShowLoadTest,
     showFps,
     toggleShowFps,
     showLODOverlay,
@@ -80,9 +79,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const cleanGpuName = (() => {
     if (!gpuName) return 'Akselerator Grafis WebGL';
     const match = gpuName.match(/(?:NVIDIA\s+GeForce\s+[^,)]+|Apple\s+M\d+[^,)]*|AMD\s+Radeon\s+[^,)]+|Intel\s+[^,)]+)/i);
-    if (match) return match[0];
+    if (match) return match[0].trim();
+    if (/SwiftShader/i.test(gpuName)) return 'SwiftShader Software WebGL';
     const angleMatch = gpuName.match(/ANGLE\s*\([^,]+,\s*([^,)]+)/i);
-    if (angleMatch) return angleMatch[1];
+    if (angleMatch) return angleMatch[1].replace(/\(+$/g, '').trim();
     return gpuName.length > 36 ? gpuName.slice(0, 36) + '...' : gpuName;
   })();
 
@@ -115,10 +115,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           width: '560px',
           maxWidth: '92vw',
           maxHeight: '88vh',
-          background: 'linear-gradient(145deg, #DBF2FC 0%, #EBF7FD 100%)',
+          background: 'var(--surface)',
+          backdropFilter: 'blur(var(--glass-blur, 24px)) saturate(var(--glass-saturate, 180%))',
+          WebkitBackdropFilter: 'blur(var(--glass-blur, 24px)) saturate(var(--glass-saturate, 180%))',
           borderRadius: '24px',
-          border: '2px solid #072D59',
-          boxShadow: '0 12px 36px rgba(7, 45, 89, 0.16)',
+          border: '1px solid var(--border-glass)',
+          boxShadow: 'var(--shadow-glass)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
@@ -134,8 +136,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            background: '#072D59',
-            borderBottom: '2px solid rgba(7, 45, 89, 0.20)'
+            background: 'var(--surface-navy)',
+            borderBottom: '2px solid rgba(7, 45, 89, 0.20)',
+            ['--btn-3d-shadow-color' as string]: '#8CD3F5'
           }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
@@ -146,12 +149,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 borderRadius: '12px',
                 background: '#FD6E8E',
                 border: '2px solid #072D59',
-                boxShadow: '2px 2px 0px #072D59',
+                boxShadow: '2px 2px 0px #8CD3F5',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0,
-                color: '#FFFFFF'
+                color: '#072D59'
               }}
             >
               <Settings size={20} style={{ color: 'currentColor' }} strokeWidth={2.4} />
@@ -183,9 +186,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           </div>
           <button
             onClick={onClose}
-            className="icon-btn btn-3d-pastel-pink"
+            className="btn-3d-pastel-pink"
             aria-label="Tutup Pengaturan"
             style={{
+              position: 'relative',
               width: '34px',
               height: '34px',
               borderRadius: '50%',
@@ -193,10 +197,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
-              color: '#FFFFFF'
+              color: '#072D59',
+              padding: 0,
+              flexShrink: 0
             }}
           >
-            <X size={16} strokeWidth={2.4} />
+            <X size={16} color="#072D59" strokeWidth={2.5} />
           </button>
         </div>
 
@@ -209,7 +215,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
             display: 'flex',
             flexDirection: 'column',
             gap: '16px',
-            background: 'linear-gradient(145deg, #DBF2FC 0%, #EBF7FD 100%)'
+            background: 'linear-gradient(145deg, #DBF2FC 0%, #EBF7FD 100%)',
+            ['--btn-3d-shadow-color' as string]: '#072D59'
           }}
         >
           {/* BAGIAN 1: TAMPILAN & AKSESIBILITAS */}
@@ -219,7 +226,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               style={{
                 fontSize: '11px',
                 fontWeight: 800,
-                color: '#072D59',
+                color: 'var(--label)',
                 letterSpacing: '0.06em',
                 textTransform: 'uppercase',
                 marginBottom: '8px'
@@ -235,7 +242,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 border: '1.5px solid rgba(7, 45, 89, 0.14)',
                 boxShadow: '0 4px 12px rgba(7, 45, 89, 0.06)',
                 overflow: 'hidden',
-                color: '#072D59',
+                color: 'var(--label)',
                 '--label': '#072D59',
                 '--label-secondary': 'rgba(7, 45, 89, 0.70)',
                 '--labelSecondary': 'rgba(7, 45, 89, 0.70)',
@@ -256,10 +263,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                     Kurangi Animasi Antarmuka
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                     Menonaktifkan efek transisi gerak demi kenyamanan mata
                   </div>
                 </div>
@@ -285,10 +292,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                     Goyangan Kamera
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                     Simulasi gerak langkah alami saat berjalan di mode pejalan kaki
                   </div>
                 </div>
@@ -313,10 +320,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                     Kontras Tinggi
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                     Mempertegas garis tepi panel dan keterbacaan teks
                   </div>
                 </div>
@@ -339,7 +346,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               style={{
                 fontSize: '11px',
                 fontWeight: 800,
-                color: '#072D59',
+                color: 'var(--label)',
                 letterSpacing: '0.06em',
                 textTransform: 'uppercase',
                 marginBottom: '8px'
@@ -355,7 +362,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 border: '1.5px solid rgba(7, 45, 89, 0.14)',
                 boxShadow: '0 4px 12px rgba(7, 45, 89, 0.06)',
                 overflow: 'hidden',
-                color: '#072D59',
+                color: 'var(--label)',
                 '--label': '#072D59',
                 '--label-secondary': 'rgba(7, 45, 89, 0.70)',
                 '--labelSecondary': 'rgba(7, 45, 89, 0.70)',
@@ -377,10 +384,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                     Preset Grafis
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                     Optimasi otomatis untuk resolusi, bayangan, dan refresh rate monitor
                   </div>
                 </div>
@@ -414,10 +421,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                     Bayangan Matahari Halus
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                     Pencahayaan realistis dengan bayangan dinamis sesuai posisi matahari
                   </div>
                 </div>
@@ -443,10 +450,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                     Efek Cahaya dan Bayangan Sudut
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                     Pendaran cahaya lembut dan bayangan sudut ruang arsitektur
                   </div>
                 </div>
@@ -498,7 +505,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               style={{
                 fontSize: '11px',
                 fontWeight: 800,
-                color: '#072D59',
+                color: 'var(--label)',
                 letterSpacing: '0.06em',
                 textTransform: 'uppercase',
                 marginBottom: '8px'
@@ -514,7 +521,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 border: '1.5px solid rgba(7, 45, 89, 0.14)',
                 boxShadow: '0 4px 12px rgba(7, 45, 89, 0.06)',
                 overflow: 'hidden',
-                color: '#072D59',
+                color: 'var(--label)',
                 '--label': '#072D59',
                 '--label-secondary': 'rgba(7, 45, 89, 0.70)',
                 '--labelSecondary': 'rgba(7, 45, 89, 0.70)',
@@ -535,10 +542,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                     Efek Suara Interaksi
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                     Suara tombol antarmuka, penempatan jalan, dan konstruksi bangunan
                   </div>
                 </div>
@@ -564,10 +571,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                     Suara Suasana Kota
                   </div>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                     Efek angin tropis, tetesan hujan, dan hembusan udara lingkungan
                   </div>
                 </div>
@@ -594,10 +601,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                       Sensitivitas Kamera &amp; Mousepad
                     </div>
-                    <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                    <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                       Responsivitas pergerakan kamera saat digeser atau diputar
                     </div>
                   </div>
@@ -606,7 +613,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                       fontFamily: 'var(--font-mono)',
                       fontSize: '13px',
                       fontWeight: 700,
-                      color: '#072D59'
+                      color: 'var(--label)'
                     }}
                   >
                     {mousepadSensitivity.toFixed(1)}x
@@ -648,7 +655,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 cursor: 'pointer',
                 fontSize: '11px',
                 fontWeight: 800,
-                color: '#072D59',
+                color: 'var(--label)',
                 letterSpacing: '0.06em',
                 textTransform: 'uppercase'
               }}
@@ -659,7 +666,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 style={{
                   transform: devSectionOpen ? 'rotate(180deg)' : 'none',
                   transition: 'transform 0.2s ease',
-                  color: '#072D59'
+                  color: 'var(--label)'
                 }}
               />
             </button>
@@ -674,7 +681,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                   border: '1.5px solid rgba(7, 45, 89, 0.14)',
                   boxShadow: '0 4px 12px rgba(7, 45, 89, 0.06)',
                   overflow: 'hidden',
-                  color: '#072D59',
+                  color: 'var(--label)',
                   '--label': '#072D59',
                   '--label-secondary': 'rgba(7, 45, 89, 0.70)',
                   '--foreground': '#072D59',
@@ -693,10 +700,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                       Indikator FPS Real-Time
                     </div>
-                    <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                    <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                       Tampilkan kapsul frame rate rendering real-time di bilah atas
                     </div>
                   </div>
@@ -722,10 +729,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                   }}
                 >
                   <div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
                       Telemetri 3-Zona LOD Real-Time
                     </div>
-                    <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                    <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
                       Tampilkan jumlah gedung di Zona 0 (dekat), 1 (menengah), dan 2 (jauh) di bilah atas
                     </div>
                   </div>
@@ -737,46 +744,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     />
                     <span className="ios-switch-slider" />
                   </label>
-                </div>
-
-                {/* Uji Beban 300 Gedung */}
-                <div
-                  className="inset-row"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    padding: '12px 16px'
-                  }}
-                >
-                  <div>
-                    <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>
-                      Uji Stres Performa
-                    </div>
-                    <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
-                      Simulasi beban rendering 300 gedung sekaligus
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => {
-                      setShowLoadTest(true);
-                      onClose();
-                    }}
-                    className="btn-3d-pastel-light"
-                    style={{
-                      fontSize: '11.5px',
-                      fontWeight: 700,
-                      padding: '6px 14px',
-                      borderRadius: '10px',
-                      cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px'
-                    }}
-                  >
-                    <Activity size={13} strokeWidth={2.2} />
-                    <span>Uji Beban 300 Gedung</span>
-                  </button>
                 </div>
               </div>
             )}

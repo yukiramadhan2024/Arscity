@@ -13,7 +13,7 @@ export class RiverManager {
   public segmentMeshes: Map<string, THREE.Group> = new Map();
   public onRiverUpdated?: () => void;
 
-  private waterMaterials: THREE.MeshStandardMaterial[] = [];
+  public waterMaterials: THREE.MeshStandardMaterial[] = [];
 
   constructor(scene: THREE.Scene, terrain?: Terrain) {
     this.scene = scene;
@@ -161,6 +161,7 @@ export class RiverManager {
     const meshGroup = this.buildRiverMeshes(segment);
     this.segmentMeshes.set(id, meshGroup);
     this.masterGroup.add(meshGroup);
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
 
     // 2. Carve terrain along the river curve so water rests inside channel
     segment.carveData = this.carveTerrainForRiver(segment);
@@ -178,7 +179,7 @@ export class RiverManager {
 
     const profile = RIVER_PROFILES[segment.type];
     if (typeof this.terrain.carveRiverTrench === 'function') {
-      return this.terrain.carveRiverTrench(segment.controlPoints, profile.width, profile.depth);
+      return this.terrain.carveRiverTrench(segment.controlPoints, profile.width, profile.depth, false);
     } else {
       // Fallback for mocks
       const steps = Math.max(12, Math.ceil(segment.length / 2));
@@ -201,7 +202,7 @@ export class RiverManager {
     group.name = `RiverSegment_${segment.id}`;
 
     const profile = RIVER_PROFILES[segment.type];
-    const segments = Math.max(16, Math.min(80, Math.ceil(segment.length * 1.5)));
+    const segments = Math.max(24, Math.min(96, Math.ceil(segment.length * 2)));
     const halfWidth = profile.width * 0.5;
 
     const points: THREE.Vector3[] = [];
@@ -276,9 +277,19 @@ export class RiverManager {
 
     const matLib = MaterialLibrary.getInstance();
     const waterMat = matLib.getMaterial('water').clone();
-    waterMat.color.setHex(0x0284c7); // Clear tropical cyan river water
-    waterMat.roughness = 0.12;
-    waterMat.metalness = 0.20;
+    if (waterMat.normalMap) {
+      waterMat.normalMap = waterMat.normalMap.clone();
+      waterMat.normalMap.wrapS = THREE.RepeatWrapping;
+      waterMat.normalMap.wrapT = THREE.RepeatWrapping;
+      waterMat.normalMap.repeat.set(4, 4);
+      waterMat.normalMap.needsUpdate = true;
+    }
+    waterMat.color.setHex(0x0284c7); // Clear tropical cyan / Seal Blue river water
+    waterMat.normalScale = new THREE.Vector2(0.22, 0.22);
+    waterMat.roughness = 0.20;
+    waterMat.metalness = 0.05;
+    waterMat.envMap = matLib.getGlobalEnvMap();
+    waterMat.envMapIntensity = 0.42;
     waterMat.transparent = true;
     waterMat.opacity = 0.88;
     this.waterMaterials.push(waterMat);
@@ -375,6 +386,88 @@ export class RiverManager {
       }
     });
 
+    // C. Smooth Curved Riverbank Liner Strips (covers coarse grid terrain steps along curved river edges)
+    const gridHintSpan = this.terrain ? Math.max(4.5, (this.terrain.size / Math.max(1, this.terrain.segments)) * 0.85) : 5.0;
+    const bankOuterOffset = halfWidth + wallThick + gridHintSpan;
+    const stoneEdgeCol = new THREE.Color(0x475544);
+    const bankTurfCol = new THREE.Color(0x485d35);
+    const farTurfCol = new THREE.Color(0x3a5128);
+
+    ([-1, 1] as const).forEach((side) => {
+      const linerPos: number[] = [];
+      const linerCol: number[] = [];
+      const linerIdx: number[] = [];
+
+      for (let i = 0; i <= segments; i++) {
+        const pt = points[i];
+        const norm = normals[i];
+        const t = i / segments;
+        const waterY = THREE.MathUtils.lerp(startGroundH, endGroundH, t) + profile.waterLevelY;
+
+        const innerPt = pt.clone().addScaledVector(norm, side * (halfWidth + wallThick - 0.12));
+        const midPt = pt.clone().addScaledVector(norm, side * (halfWidth + wallThick + 1.1));
+        const outerPt = pt.clone().addScaledVector(norm, side * bankOuterOffset);
+
+        const innerGround = this.terrain ? this.terrain.getHeightAt(innerPt.x, innerPt.z) : 0;
+        const midGround = this.terrain ? this.terrain.getHeightAt(midPt.x, midPt.z) : 0;
+        const outerGround = this.terrain ? this.terrain.getHeightAt(outerPt.x, outerPt.z) : 0;
+
+        const y0 = Math.max(innerGround + 0.08, waterY + 0.30);
+        const y1 = Math.max(waterY + 0.24, Math.min(midGround + 0.04, outerGround + 0.04));
+        const y2 = outerGround - 0.16;
+
+        const row: Array<[THREE.Vector3, number, THREE.Color]> = [
+          [innerPt, y0, stoneEdgeCol],
+          [midPt, y1, bankTurfCol],
+          [outerPt, y2, farTurfCol],
+        ];
+
+        for (const [p, y, c] of row) {
+          linerPos.push(p.x, y, p.z);
+          linerCol.push(c.r, c.g, c.b);
+        }
+
+        if (i > 0) {
+          const prevBase = (i - 1) * 3;
+          const curBase = i * 3;
+          for (let strip = 0; strip < 2; strip++) {
+            const p0 = prevBase + strip;
+            const p1 = prevBase + strip + 1;
+            const c0 = curBase + strip;
+            const c1 = curBase + strip + 1;
+            if (side === -1) {
+              linerIdx.push(p0, c0, p1);
+              linerIdx.push(p1, c0, c1);
+            } else {
+              linerIdx.push(p0, p1, c0);
+              linerIdx.push(p1, c1, c0);
+            }
+          }
+        }
+      }
+
+      const linerGeom = new THREE.BufferGeometry();
+      linerGeom.setAttribute('position', new THREE.Float32BufferAttribute(linerPos, 3));
+      linerGeom.setAttribute('color', new THREE.Float32BufferAttribute(linerCol, 3));
+      linerGeom.setIndex(linerIdx);
+      linerGeom.computeVertexNormals();
+
+      const linerMat = new THREE.MeshStandardMaterial({
+        vertexColors: true,
+        roughness: 0.92,
+        metalness: 0.0,
+        envMapIntensity: 0.0,
+        polygonOffset: true,
+        polygonOffsetFactor: -1,
+        polygonOffsetUnits: -1,
+      });
+
+      const linerMesh = new THREE.Mesh(linerGeom, linerMat);
+      linerMesh.name = side === -1 ? 'RiverbankLiner_Left' : 'RiverbankLiner_Right';
+      linerMesh.receiveShadow = true;
+      group.add(linerMesh);
+    });
+
     return group;
   }
 
@@ -404,6 +497,7 @@ export class RiverManager {
         }
       });
       this.masterGroup.remove(meshGroup);
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
       this.segmentMeshes.delete(id);
     }
 
@@ -432,26 +526,102 @@ export class RiverManager {
     return minDistance;
   }
 
+  private elapsedWaterTime: number = 0;
+
   /**
-   * Continuous river water wave animation.
+   * Continuous river water wave animation shifting normalMap UV offsets smoothly.
    */
-  public update(delta: number): void {
-    if (this.waterMaterials.length === 0) return;
-    const flowSpeed = delta * 0.12;
+  public updateWaterAnimation(dt: number): void {
+    this.elapsedWaterTime += dt;
+    const dy = dt * 0.04;
+    const dx = Math.sin(this.elapsedWaterTime * 0.5) * dt * 0.015;
+
+    const sharedWaterMat = MaterialLibrary.getInstance().getMaterial('water');
+    if (sharedWaterMat?.normalMap) {
+      sharedWaterMat.normalMap.offset.y += dy;
+      sharedWaterMat.normalMap.offset.x += dx;
+    }
 
     for (const mat of this.waterMaterials) {
       if (mat.map) {
-        mat.map.offset.y = (mat.map.offset.y + flowSpeed) % 1.0;
+        mat.map.offset.y += dy;
       }
-      if (mat.normalMap) {
-        mat.normalMap.offset.y = (mat.normalMap.offset.y + flowSpeed * 1.5) % 1.0;
+      if (mat.normalMap && mat.normalMap !== sharedWaterMat?.normalMap) {
+        mat.normalMap.offset.y += dy;
+        mat.normalMap.offset.x += dx;
       }
     }
+  }
+
+  public update(delta: number): void {
+    this.updateWaterAnimation(delta);
   }
 
   /**
    * Clears all river segments, nodes, and meshes cleanly without restoring terrain elevations.
    */
+  public restoreRiverSegments(
+    savedSegments: Array<{
+      id: string;
+      startNodeId: string;
+      endNodeId: string;
+      type: RiverType;
+      controlPoints: [number, number, number][];
+      length?: number;
+    }>,
+    carveTerrain: boolean = false
+  ): void {
+    this.clearAll();
+    if (!Array.isArray(savedSegments) || savedSegments.length === 0) return;
+
+    for (const seg of savedSegments) {
+      if (!seg || !Array.isArray(seg.controlPoints) || seg.controlPoints.length < 2) continue;
+      const pts = seg.controlPoints.map((p) => new THREE.Vector3(p[0], p[1], p[2]));
+      const startPt = pts[0];
+      const endPt = pts[pts.length - 1];
+
+      const startNodeId = seg.startNodeId || `rnode_s_${seg.id}`;
+      const endNodeId = seg.endNodeId || `rnode_e_${seg.id}`;
+      if (!this.nodes.has(startNodeId)) {
+        this.nodes.set(startNodeId, { id: startNodeId, position: startPt.clone() });
+      }
+      if (!this.nodes.has(endNodeId)) {
+        this.nodes.set(endNodeId, { id: endNodeId, position: endPt.clone() });
+      }
+
+      let len = typeof seg.length === 'number' && seg.length > 0 ? seg.length : 0;
+      if (len <= 0) {
+        let prev = this.sampleBezier(pts, 0);
+        for (let step = 1; step <= 8; step++) {
+          const cur = this.sampleBezier(pts, step / 8);
+          len += prev.distanceTo(cur);
+          prev = cur;
+        }
+      }
+
+      const segment: RiverSegment = {
+        id: seg.id,
+        startNodeId,
+        endNodeId,
+        type: seg.type || 'urban_river',
+        controlPoints: pts,
+        length: len,
+      };
+
+      if (carveTerrain) {
+        segment.carveData = this.carveTerrainForRiver(segment);
+      }
+
+      const meshGroup = this.buildRiverMeshes(segment);
+      this.masterGroup.add(meshGroup);
+      this.segmentMeshes.set(segment.id, meshGroup);
+      this.segments.set(segment.id, segment);
+    }
+
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
+    this.onRiverUpdated?.();
+  }
+
   public clearAll(): void {
     for (const [id, meshGroup] of this.segmentMeshes.entries()) {
       meshGroup.traverse((child) => {
@@ -467,6 +637,7 @@ export class RiverManager {
       });
       this.masterGroup.remove(meshGroup);
     }
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.segmentMeshes.clear();
     this.segments.clear();
     this.nodes.clear();

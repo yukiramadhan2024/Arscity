@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BuildingInstance, BuildingSubPartDimensions, BuildingSubPartType, RoofType } from './PrefabTypes';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { freezeStaticHierarchy } from '../core/engine/MatrixOptimizer';
 import { InteriorLayoutFactory } from './InteriorLayoutFactory';
 import { InteriorMeshBuilder } from './InteriorMeshBuilder';
 import { BuildingCatalogRegistry, BuildingCatalogItem } from './BuildingCatalogRegistry';
@@ -13,12 +14,16 @@ import { LotContextBuilder } from './builders/LotContextBuilder';
 import { BuildingVariantGenerator } from './BuildingVariantGenerator';
 import { FirstPersonFurnitureBuilder, FIRST_PERSON_FURNITURE_CATALOG } from './FirstPersonFurnitureCatalog';
 import { InteriorInteractiveSystem } from './InteriorInteractiveSystem';
+import type { RoadManager } from '../roads/RoadManager';
 
 export interface CachedMeshTemplate {
   geometry: THREE.BufferGeometry;
   material: THREE.Material;
   layer?: 'exterior' | 'detail_props' | 'interior' | 'subsurface' | 'lod2_massing';
   partType?: BuildingSubPartType;
+  xrayRole?: string;
+  isWindowGlass?: boolean;
+  nightGlassVariant?: 'glass_lit' | 'glass_lit_soft' | 'glass_dark';
 }
 
 /**
@@ -102,7 +107,8 @@ export class PrefabMeshBuilder {
       bld.wallMaterial || 'plaster',
       bld.wallColor || '',
       sp,
-      (bld.apronDepth || 0).toFixed(2)
+      (bld.apronDepth || 0).toFixed(2),
+      (bld.foundationSkirtDepth || 0).toFixed(2)
     ].join('_');
   }
 
@@ -111,11 +117,7 @@ export class PrefabMeshBuilder {
    */
   public static getMaterial(type: string, color?: string): THREE.Material {
     if (type === 'warm_light') {
-      const key = 'warm_light';
-      if (!this.materialsCache.has(key)) {
-        this.materialsCache.set(key, new THREE.MeshBasicMaterial({ color: 0xffedd5 }));
-      }
-      return this.materialsCache.get(key)!;
+      return MaterialLibrary.getInstance().getMaterial('warm_light', { color });
     }
     return MaterialLibrary.getInstance().getMaterial(type, { color });
   }
@@ -133,7 +135,7 @@ export class PrefabMeshBuilder {
 
     const meshesByBucket = new Map<
       string,
-      { mat: THREE.Material; partType?: BuildingSubPartType; items: { geo: THREE.BufferGeometry; matrix: THREE.Matrix4 }[] }
+      { mat: THREE.Material; partType?: BuildingSubPartType; xrayRole?: string; items: { geo: THREE.BufferGeometry; matrix: THREE.Matrix4 }[] }
     >();
     const allMeshes: THREE.Mesh[] = [];
 
@@ -159,9 +161,12 @@ export class PrefabMeshBuilder {
         }
         resolvedPart = resolvedPart || 'main_tower';
       }
-      const bucketKey = `${resolvedPart || 'none'}::${mat.uuid}`;
+      const xrayRole = (mesh.userData?.xrayRole || mesh.userData?.surfaceType || '') as string;
+      const isWinFlag = mesh.userData?.isWindowGlass ? '1' : '0';
+      const nightVariant = (mesh.userData?.nightGlassVariant || '') as string;
+      const bucketKey = `${resolvedPart || 'none'}::${xrayRole}::${isWinFlag}::${nightVariant}::${mat.uuid}`;
       if (!meshesByBucket.has(bucketKey)) {
-        meshesByBucket.set(bucketKey, { mat, partType: resolvedPart, items: [] });
+        meshesByBucket.set(bucketKey, { mat, partType: resolvedPart, xrayRole: xrayRole || undefined, items: [] });
       }
       meshesByBucket.get(bucketKey)!.items.push({
         geo: mesh.geometry,
@@ -176,12 +181,20 @@ export class PrefabMeshBuilder {
 
     const templates: CachedMeshTemplate[] = [];
 
-    for (const { mat, partType, items } of meshesByBucket.values()) {
+    for (const [bKey, { mat, partType, xrayRole, items }] of meshesByBucket.entries()) {
+      const bParts = bKey.split('::');
+      const isWindowGlass = bParts[2] === '1' ? true : undefined;
+      const rawNightVar = bParts[3];
+      const nightGlassVariant =
+        rawNightVar === 'glass_lit' || rawNightVar === 'glass_lit_soft' || rawNightVar === 'glass_dark'
+          ? rawNightVar
+          : undefined;
+
       if (items.length === 1) {
         const transformedGeo = items[0].geo.clone();
         transformedGeo.applyMatrix4(items[0].matrix);
         items[0].geo.dispose();
-        templates.push({ geometry: transformedGeo, material: mat, layer, partType });
+        templates.push({ geometry: transformedGeo, material: mat, layer, partType, xrayRole, isWindowGlass, nightGlassVariant });
       } else {
         const transformedGeos: THREE.BufferGeometry[] = [];
         for (const item of items) {
@@ -233,11 +246,11 @@ export class PrefabMeshBuilder {
         }
 
         if (merged) {
-          templates.push({ geometry: merged, material: mat, layer, partType });
+          templates.push({ geometry: merged, material: mat, layer, partType, xrayRole, isWindowGlass, nightGlassVariant });
         } else {
           for (const item of items) {
             const fallbackGeo = item.geo.clone().applyMatrix4(item.matrix);
-            templates.push({ geometry: fallbackGeo, material: mat, layer, partType });
+            templates.push({ geometry: fallbackGeo, material: mat, layer, partType, xrayRole, isWindowGlass, nightGlassVariant });
           }
         }
       }
@@ -315,7 +328,7 @@ export class PrefabMeshBuilder {
 
       // Structural plinth base
       const plinthGeo = new THREE.BoxGeometry(pw + 0.16, plinthH, pd + 0.16);
-      MaterialLibrary.applyWorldScaleUVs(plinthGeo, 2.0);
+      MaterialLibrary.applyWorldScaleUVs(plinthGeo, 3.0);
       plinthGeo.translate(0, plinthH * 0.5, 0);
       const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
       plinthMesh.userData.partType = 'podium_base';
@@ -325,7 +338,7 @@ export class PrefabMeshBuilder {
       if (building.subParts?.podium_base && (pw > eff.main_tower.partWidth + 0.3 || pd > eff.main_tower.partDepth + 0.3 || pf > 1)) {
         const podH = pf * flH;
         const bodyGeo = new THREE.BoxGeometry(pw, podH, pd);
-        MaterialLibrary.applyWorldScaleUVs(bodyGeo, 2.5);
+        MaterialLibrary.applyWorldScaleUVs(bodyGeo, 3.0);
         bodyGeo.translate(0, plinthH + podH * 0.5, 0);
         const bodyMesh = new THREE.Mesh(bodyGeo, wallMat);
         bodyMesh.userData.partType = 'podium_base';
@@ -342,8 +355,8 @@ export class PrefabMeshBuilder {
       rawExterior.add(podiumGroup);
     }
 
-    // 2. Side Wing annex customization / modular guarantee
-    if (building.subParts?.side_wing || sideWingCount === 0) {
+    // 2. Side Wing annex customization (only generated when explicitly requested via subParts)
+    if (building.subParts?.side_wing) {
       const sw = eff.side_wing.partWidth;
       const sd = eff.side_wing.partDepth;
       const sf = Math.max(1, eff.side_wing.partFloors);
@@ -358,7 +371,7 @@ export class PrefabMeshBuilder {
       wingGroup.userData.partType = 'side_wing';
 
       const wingBodyGeo = new THREE.BoxGeometry(wingW, wingH, wingD);
-      MaterialLibrary.applyWorldScaleUVs(wingBodyGeo, 2.5);
+      MaterialLibrary.applyWorldScaleUVs(wingBodyGeo, 3.0);
       wingBodyGeo.translate(wingX, plinthH + wingH * 0.5, 0);
       const wingBody = new THREE.Mesh(wingBodyGeo, wallMat);
       wingBody.userData.partType = 'side_wing';
@@ -394,9 +407,11 @@ export class PrefabMeshBuilder {
       rawExterior.add(wingGroup);
     }
 
-    // 3. Roof Crown customization / modular guarantee
-    if (building.subParts?.roof_crown || crownCount === 0) {
-      if (crownCount === 0) {
+    // 3. Roof Crown customization (never synthesize a detached flat slab over pitched/joglo roofs)
+    if (building.subParts?.roof_crown) {
+      const rt = (building.roofType || 'flat').toLowerCase();
+      const isFlatRoof = rt === 'flat' || rt === 'flat_parapet';
+      if (crownCount === 0 && isFlatRoof) {
         const cw = eff.roof_crown.partWidth;
         const cd = eff.roof_crown.partDepth;
         const crownGeo = new THREE.BoxGeometry(cw, 0.28 * Math.max(1, eff.roof_crown.partFloors), cd);
@@ -404,7 +419,7 @@ export class PrefabMeshBuilder {
         const crownMesh = new THREE.Mesh(crownGeo, roofMat);
         crownMesh.userData.partType = 'roof_crown';
         rawExterior.add(crownMesh);
-      } else if (building.subParts?.roof_crown) {
+      } else if (crownCount > 0) {
         const baseCrownW = Math.max(4, eff.main_tower.partWidth + (building.roofOverhang ?? 1.2) * 2);
         const baseCrownD = Math.max(4, eff.main_tower.partDepth + (building.roofOverhang ?? 1.2) * 2);
         const sx = eff.roof_crown.partWidth / baseCrownW;
@@ -413,7 +428,11 @@ export class PrefabMeshBuilder {
 
         rawExterior.traverse((child) => {
           if ((child as THREE.Mesh).isMesh && child.userData?.partType === 'roof_crown') {
-            child.scale.set(child.scale.x * sx, child.scale.y * sy, child.scale.z * sz);
+            const m = child as THREE.Mesh;
+            if (!m.geometry.boundingBox) m.geometry.computeBoundingBox();
+            const anchorY = m.geometry.boundingBox ? m.geometry.boundingBox.min.y : roofBaseY;
+            m.scale.set(m.scale.x * sx, m.scale.y * sy, m.scale.z * sz);
+            m.position.y += anchorY * (1 - sy);
           }
         });
       }
@@ -423,31 +442,79 @@ export class PrefabMeshBuilder {
   /**
    * Master Entrypoint: Dispatches to specialized architectural builders
    */
-  public static buildBuildingGroup(building: BuildingInstance): THREE.Group {
+  public static buildBuildingGroup(
+    building: BuildingInstance,
+    options?: { roadManager?: RoadManager }
+  ): THREE.Group {
     const cacheKey = this.getCacheKey(building);
     const group = new THREE.Group();
     group.name = `Building_${building.id}`;
     group.position.copy(building.position);
     group.rotation.y = building.rotationY;
-    group.userData = { buildingId: building.id, type: 'building' };
+    const itemPre = BuildingCatalogRegistry.getBuilding(building.presetKey);
+    const pkLower = (building.presetKey || '').toLowerCase();
+    const isOpenWallStructure = Boolean(
+      pkLower === 'joglo' ||
+      pkLower === 'pendopo_open' ||
+      pkLower === 'community_hall' ||
+      pkLower === 'gazebo' ||
+      pkLower.includes('pendopo') ||
+      pkLower.includes('gazebo') ||
+      itemPre?.archetype === 'pendopo_open' ||
+      building.userData?.isOpenWallStructure ||
+      building.userData?.isOpenWall
+    );
+    group.userData = {
+      buildingId: building.id,
+      type: 'building',
+      ...(isOpenWallStructure ? { isOpenWallStructure: true } : {})
+    };
 
-    // Generate interior architectural room layouts if not present or if floorCount has changed
-    const currentFloors = Math.max(1, building.floorCount || 1);
-    if (!building.interiorLayouts || building.interiorLayouts.length !== currentFloors) {
+    // Generate interior architectural room layouts (invalidate & rebuild whenever footprint/height/sub-parts/floors change)
+    const effSubParts = this.getEffectiveSubParts(building);
+    const item = BuildingCatalogRegistry.getBuilding(building.presetKey) ?? itemPre;
+    const safeFloorHeight =
+      typeof building.floorHeight === 'number' && Number.isFinite(building.floorHeight) && building.floorHeight > 0
+        ? building.floorHeight
+        : (item?.floorHeight || 3.5);
+    const effectiveBuilding: BuildingInstance = {
+      ...building,
+      floorHeight: safeFloorHeight,
+      ...(building.subParts?.main_tower
+        ? {
+            width: effSubParts.main_tower.partWidth,
+            length: effSubParts.main_tower.partDepth,
+            floorCount: effSubParts.main_tower.partFloors
+          }
+        : {})
+    };
+    const currentFloors = Math.max(1, effectiveBuilding.floorCount || 1);
+    const dimsKey = `${effectiveBuilding.presetKey}_${(effectiveBuilding.width || 0).toFixed(2)}_${(effectiveBuilding.length || 0).toFixed(2)}_${safeFloorHeight.toFixed(2)}_${currentFloors}`;
+    const existingDimsKey = (building.interiorLayouts?.[0] as any)?._dimsKey;
+    if (!building.interiorLayouts || building.interiorLayouts.length !== currentFloors || existingDimsKey !== dimsKey) {
       building.interiorLayouts = InteriorLayoutFactory.getLayoutForBuilding(
-        building.presetKey,
-        building.width,
-        building.length,
-        building.floorHeight || 3.2,
+        effectiveBuilding.presetKey,
+        effectiveBuilding.width,
+        effectiveBuilding.length,
+        safeFloorHeight,
         currentFloors
       );
+      if (building.interiorLayouts.length > 0) {
+        (building.interiorLayouts[0] as any)._dimsKey = dimsKey;
+      }
     }
 
     if (this.geometryCache.has(cacheKey)) {
       const templates = this.geometryCache.get(cacheKey)!;
       this.instantiateFromTemplates(group, templates, building);
+      const cachedStairZones = InteriorMeshBuilder.computeStairZones(effectiveBuilding, building.plinthHeight ?? 0.35);
+      group.userData.stairZones = cachedStairZones;
+      building.userData = building.userData || {};
+      building.userData.stairZones = cachedStairZones;
+      building.stairZones = cachedStairZones;
       this.attachPlacedFurniture(group, building);
-      this.attachEntrancePavingPath(group, building);
+      this.attachEntrancePavingPath(group, building, options);
+      this.attachFoundationSkirt(group, building, effSubParts);
       this.freezeStaticBuildingMeshes(group);
       return group;
     }
@@ -455,17 +522,6 @@ export class PrefabMeshBuilder {
     // 1. Build raw exterior shell & detail props (respecting main_tower sub-part overrides if set)
     const rawExterior = new THREE.Group();
     const rawDetailProps = new THREE.Group();
-    const effSubParts = this.getEffectiveSubParts(building);
-    const effectiveBuilding: BuildingInstance = building.subParts?.main_tower
-      ? {
-          ...building,
-          width: effSubParts.main_tower.partWidth,
-          length: effSubParts.main_tower.partDepth,
-          floorCount: effSubParts.main_tower.partFloors
-        }
-      : building;
-
-    const item = BuildingCatalogRegistry.getBuilding(effectiveBuilding.presetKey);
 
     switch (effectiveBuilding.presetKey) {
       case 'skyscraper_office_tower':
@@ -484,12 +540,16 @@ export class PrefabMeshBuilder {
         this.buildModernHouse36(rawExterior, effectiveBuilding);
         break;
       case 'house_54':
+      case 'tropis_villa':
         this.buildModernHouse54(rawExterior, effectiveBuilding);
         break;
       case 'house_2fl':
+      case 'modern_villa':
+      case 'villa_2fl':
         this.buildModernVilla2Story(rawExterior, effectiveBuilding);
         break;
       case 'joglo':
+      case 'pendopo_joglo':
         this.buildNeoVernacularJoglo(rawExterior, effectiveBuilding);
         break;
       case 'cafe_minimalis_kaca':
@@ -503,12 +563,15 @@ export class PrefabMeshBuilder {
         this.buildMieNusantaraRestaurant(rawExterior, effectiveBuilding);
         break;
       case 'ruko_3fl':
+      case 'ruko_2fl':
         this.buildModernShophouse(rawExterior, effectiveBuilding);
         break;
       case 'minimarket':
         this.buildModernRetail(rawExterior, effectiveBuilding);
         break;
       case 'office_tower':
+      case 'office_glass_tower':
+      case 'office_4fl':
         this.buildModernOfficeTower(rawExterior, effectiveBuilding);
         break;
       case 'apartment':
@@ -524,6 +587,7 @@ export class PrefabMeshBuilder {
         this.buildModernPuskesmas(rawExterior, effectiveBuilding);
         break;
       case 'community_hall':
+      case 'modern_civic_hall':
         this.buildModernCommunityHall(rawExterior, effectiveBuilding);
         break;
       default:
@@ -531,30 +595,21 @@ export class PrefabMeshBuilder {
         break;
     }
 
-    // 1b. Scatter realistic architectural rooftop equipment into rawDetailProps
+    // 1b. Scatter realistic architectural rooftop equipment into rawDetailProps (flat roofs only)
     const totalFloors = Math.max(1, effectiveBuilding.floorCount || 1);
     const flHeight = effectiveBuilding.floorHeight || 3.8;
     const roofBaseElev = 0.35 + totalFloors * flHeight;
+    const resolvedRoofType = effectiveBuilding.roofType || item?.defaultRoofType || item?.roofStyle || 'flat';
     RoofEquipmentBuilder.scatterRooftopEquipment(
       rawDetailProps,
       effectiveBuilding,
       effectiveBuilding.width,
       effectiveBuilding.length,
       roofBaseElev,
-      effectiveBuilding.roofType || 'flat'
+      resolvedRoofType
     );
 
-    // Foundation skirt belongs to exterior shell (Adaptive Terrain Plinth: 1.5m depth)
-    const foundationSkirt = this.buildFoundationSkirt(
-      Math.max(effectiveBuilding.width, effSubParts.podium_base.partWidth),
-      Math.max(effectiveBuilding.length, effSubParts.podium_base.partDepth),
-      1.5,
-      effectiveBuilding.wallMaterial === 'brick' ? 'brick' : 'concrete'
-    );
-    foundationSkirt.traverse((c) => {
-      if ((c as THREE.Mesh).isMesh) c.userData.partType = 'podium_base';
-    });
-    rawExterior.add(foundationSkirt);
+    // Foundation skirt is attached post-template instantiation via attachFoundationSkirt()
 
     // Extract any facade micro-devices from rawExterior into rawDetailProps
     const detailMeshes: THREE.Object3D[] = [];
@@ -591,7 +646,7 @@ export class PrefabMeshBuilder {
     }
 
     // Build real 3D continuous flight of stairs with landings, handrails & elevator shaft
-    const { stairGroup, stairZones } = InteriorMeshBuilder.buildBuildingStairwell(building, plinthH);
+    const { stairGroup, stairZones } = InteriorMeshBuilder.buildBuildingStairwell(effectiveBuilding, building.plinthHeight ?? plinthH);
     rawInterior.add(stairGroup);
     group.userData.stairZones = stairZones;
     building.userData = building.userData || {};
@@ -633,7 +688,8 @@ export class PrefabMeshBuilder {
 
     this.instantiateFromTemplates(group, allTemplates, building);
     this.attachPlacedFurniture(group, building);
-    this.attachEntrancePavingPath(group, building);
+    this.attachEntrancePavingPath(group, building, options);
+    this.attachFoundationSkirt(group, effectiveBuilding, effSubParts);
     this.freezeStaticBuildingMeshes(group);
     return group;
   }
@@ -680,7 +736,7 @@ export class PrefabMeshBuilder {
       const roofH = Math.min(6, w * 0.35);
       const capGeo = RoofMeshBuilder.buildSimplifiedRoofCap(w, l, roofH, roofType);
       if (capGeo) {
-        MaterialLibrary.applyWorldScaleUVs(capGeo, 2.0);
+        MaterialLibrary.applyWorldScaleUVs(capGeo, 3.0);
         capGeo.translate(0, totalH, 0);
         const capMesh = new THREE.Mesh(capGeo, roofMat);
         capMesh.castShadow = true;
@@ -694,19 +750,10 @@ export class PrefabMeshBuilder {
 
   /**
    * Tahap 2 (T2.5): Freezes static meshes in building hierarchy to prevent per-frame CPU matrix recomputation.
-   * Keeps animated objects (doors, fans) dynamic.
+   * Keeps animated objects (doors, fans, dynamic furniture, ghost previews) dynamic.
    */
   public static freezeStaticBuildingMeshes(group: THREE.Group): void {
-    group.traverse((child) => {
-      if ((child as THREE.Mesh).isMesh) {
-        if (!child.userData?.isAnimated && !child.userData?.isDynamic) {
-          child.matrixAutoUpdate = false;
-          child.updateMatrix();
-        }
-      }
-    });
-    group.updateMatrix();
-    group.updateMatrixWorld(true);
+    freezeStaticHierarchy(group);
   }
 
   public static instantiateFromTemplates(
@@ -764,6 +811,9 @@ export class PrefabMeshBuilder {
         isSharedGeometry: true,
         layerType: it.layer || 'exterior',
         buildingId: building?.id ?? group.userData?.buildingId,
+        ...(it.isWindowGlass ? { isWindowGlass: true } : {}),
+        ...(it.nightGlassVariant ? { nightGlassVariant: it.nightGlassVariant } : {}),
+        ...(it.xrayRole ? { xrayRole: it.xrayRole, surfaceType: it.xrayRole === 'wall' || it.xrayRole === 'floor' ? it.xrayRole : undefined } : {}),
         ...(it.layer === 'exterior' || !it.layer
           ? {
               partType: pt,
@@ -787,7 +837,7 @@ export class PrefabMeshBuilder {
         mesh.receiveShadow = false;
         subsurfaceFoundation.add(mesh);
       } else if (it.layer === 'detail_props') {
-        mesh.castShadow = true;
+        mesh.castShadow = false;
         mesh.receiveShadow = true;
         detailPropsGroup.add(mesh);
       } else if (it.layer === 'lod2_massing') {
@@ -815,6 +865,19 @@ export class PrefabMeshBuilder {
     group.userData.subsurfaceFoundation = subsurfaceFoundation;
     group.userData.dynamicFurnitureGroup = dynamicFurnitureGroup;
     group.userData.lod2MassingGroup = lod2MassingGroup;
+    const bW = building?.width || 10;
+    const bL = building?.length || 10;
+    const bFl = Math.max(1, building?.floorCount || 1);
+    const bFlH = building?.floorHeight || 3.2;
+    const bPlinth = building?.plinthHeight ?? 0.35;
+    group.userData.constructionDimensions = {
+      width: bW,
+      length: bL,
+      floorCount: bFl,
+      floorHeight: bFlH,
+      plinthHeight: bPlinth,
+      totalHeight: bPlinth + bFl * bFlH + 1.8,
+    };
   }
 
   /**
@@ -824,15 +887,89 @@ export class PrefabMeshBuilder {
    * supports raycast hovering and deletion, and registers interactive seats.
    */
   /**
+   * Attaches an explicit foundation plinth skirt mesh beneath the building.
+   * Extends downwards into the terrain so sloped foundations remain sealed down to minCornerY - 0.50m.
+   */
+  public static attachFoundationSkirt(
+    group: THREE.Group,
+    building: BuildingInstance,
+    effSubParts?: Record<BuildingSubPartType, BuildingSubPartDimensions>
+  ): THREE.Mesh {
+    const existing = group.getObjectByName('FoundationSkirt') as THREE.Mesh;
+    if (existing) {
+      if (existing.parent) existing.parent.remove(existing);
+      if (existing.geometry) existing.geometry.dispose();
+    }
+    const existingWingSkirt = group.getObjectByName('SideWingFoundationSkirt') as THREE.Mesh;
+    if (existingWingSkirt) {
+      if (existingWingSkirt.parent) existingWingSkirt.parent.remove(existingWingSkirt);
+      if (existingWingSkirt.geometry) existingWingSkirt.geometry.dispose();
+    }
+    const eff = effSubParts || this.getEffectiveSubParts(building);
+    const skirtDepth = building.foundationSkirtDepth ?? 1.5;
+    const matName = building.wallMaterial === 'brick' ? 'brick' : 'concrete';
+    const foundationSkirt = this.buildFoundationSkirt(
+      Math.max(building.width, eff.podium_base.partWidth),
+      Math.max(building.length, eff.podium_base.partDepth),
+      skirtDepth,
+      matName
+    );
+    foundationSkirt.name = 'FoundationSkirt';
+    foundationSkirt.userData = {
+      partType: 'podium_base',
+      buildingId: building.id,
+      isFoundationSkirt: true
+    };
+    const exterior = group.getObjectByName('ExteriorShell') as THREE.Group;
+    if (exterior) {
+      exterior.add(foundationSkirt);
+    } else {
+      group.add(foundationSkirt);
+    }
+
+    if (eff.side_wing && eff.side_wing.partWidth > 0 && eff.side_wing.partDepth > 0 && (eff.side_wing.offsetX || eff.side_wing.offsetZ)) {
+      const wingSkirt = this.buildFoundationSkirt(
+        eff.side_wing.partWidth,
+        eff.side_wing.partDepth,
+        skirtDepth,
+        matName
+      );
+      wingSkirt.name = 'SideWingFoundationSkirt';
+      wingSkirt.position.set(
+        eff.side_wing.offsetX ?? 0,
+        -skirtDepth / 2 + 0.15,
+        eff.side_wing.offsetZ ?? 0
+      );
+      wingSkirt.userData = {
+        partType: 'side_wing',
+        buildingId: building.id,
+        isFoundationSkirt: true
+      };
+      if (exterior) {
+        exterior.add(wingSkirt);
+      } else {
+        group.add(wingSkirt);
+      }
+    }
+
+    return foundationSkirt;
+  }
+
+  /**
    * Adds ground paving access path from main entrance portal to nearest road / sidewalk.
    */
-  public static attachEntrancePavingPath(group: THREE.Group, building: BuildingInstance | any): void {
+  public static attachEntrancePavingPath(
+    group: THREE.Group,
+    building: BuildingInstance | any,
+    options?: { roadManager?: RoadManager }
+  ): void {
     if (group.getObjectByName('EntrancePavingPath')) return;
 
     // Attach authentic lot ground context (commercial parking lot with striping & wheel stops, residential driveway & fence, public plaza)
     LotContextBuilder.attachLotGroundContext(group, building, {
       showParkedVehicles: false, // Strictly OFF by default
       seed: building.userData?.variantSeed,
+      roadManager: options?.roadManager,
     });
 
     // Provide legacy EntrancePavingPath marker for compatibility
@@ -877,9 +1014,12 @@ export class PrefabMeshBuilder {
 
       const furMesh = FirstPersonFurnitureBuilder.buildFurniture(fur.type);
       const baseFloorElevation = fur.position[1];
-      const accurateY = baseFloorElevation + plinthHeight + 0.01;
+      const accurateY = fur.isGroupLocalY
+        ? baseFloorElevation
+        : baseFloorElevation + plinthHeight + 0.01;
       furMesh.position.set(fur.position[0], accurateY, fur.position[2]);
-      furMesh.rotation.y = fur.rotationY || 0;
+      furMesh.rotation.set(0, fur.rotationY || 0, 0);
+      furMesh.scale.set(1, 1, 1);
       furMesh.visible = true;
       furMesh.frustumCulled = false;
       furMesh.matrixAutoUpdate = true;
@@ -887,12 +1027,35 @@ export class PrefabMeshBuilder {
         furnitureId: fur.id,
         type: fur.type,
         buildingId: building.id,
+        slot: fur.slot || 'floor',
+        parentId: fur.parentId,
+        floorIndex: Math.max(0, (fur.floorIndex || 1) - 1),
         isDynamic: true
       };
       furMesh.traverse((child) => {
         child.visible = true;
         child.frustumCulled = false;
         child.matrixAutoUpdate = true;
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          m.castShadow = false;
+          m.receiveShadow = true;
+          if (Array.isArray(m.material)) {
+            m.material.forEach((mat) => {
+              if (!mat) return;
+              mat.transparent = false;
+              mat.opacity = 1.0;
+              mat.depthWrite = true;
+              mat.needsUpdate = true;
+            });
+          } else if (m.material) {
+            m.material.transparent = false;
+            m.material.opacity = 1.0;
+            m.material.depthWrite = true;
+            m.material.needsUpdate = true;
+          }
+          m.updateMatrix();
+        }
         child.userData = {
           ...child.userData,
           furnitureId: fur.id,
@@ -901,26 +1064,28 @@ export class PrefabMeshBuilder {
           type: fur.type,
           buildingId: building.id,
           isSharedGeometry: true,
-          isSharedMaterial: true
+          isSharedMaterial: child.userData?.isSharedMaterial ?? true
         };
       });
       dynamicGroup.add(furMesh);
+      furMesh.updateMatrix();
+      dynamicGroup.updateMatrix();
+      group.updateMatrix();
+      group.updateMatrixWorld(true);
 
-      // Register interactive seats if applicable
+      // Register interactive seats if applicable using exact Three.js local-to-world transform
       const furItem = FIRST_PERSON_FURNITURE_CATALOG.find((f) => f.id === fur.type);
       if (furItem?.isSeat) {
         const rot = building.rotationY || 0;
-        const bldPos = building.position || new THREE.Vector3();
-        const worldX = bldPos.x + (fur.position[0] * Math.cos(rot) - fur.position[2] * Math.sin(rot));
-        const worldZ = bldPos.z + (fur.position[0] * Math.sin(rot) + fur.position[2] * Math.cos(rot));
-        const worldY = bldPos.y + accurateY;
+        const seatWorldPos = new THREE.Vector3();
+        group.localToWorld(seatWorldPos.copy(furMesh.position));
 
         InteriorInteractiveSystem.getInstance().registerSeat({
           id: `seat_${fur.id}`,
           type: (fur.type.includes('sofa') ? 'sofa' : 'chair') as any,
           buildingId: building.id,
           label: furItem.name,
-          worldPosition: new THREE.Vector3(worldX, worldY, worldZ),
+          worldPosition: seatWorldPos,
           facingAngle: (fur.rotationY || 0) + rot,
           floorIndex: fur.floorIndex || 1
         });
@@ -966,258 +1131,415 @@ export class PrefabMeshBuilder {
 
   // ==========================================================================
   // 1. RUMAH TIPE 36 (Modern Minimalist Tropical House)
-  // Intersecting dual-mass volume, timber slat accent, cantilevered entry canopy
+  // Open front doorway centered under canopy, flanking windows/louvers, 4-sided windows
   // ==========================================================================
   private static buildModernHouse36(group: THREE.Group, bld: BuildingInstance): void {
     const w = bld.width;
     const l = bld.length;
     const h = bld.floorHeight;
 
-    const plasterMat = this.getMaterial('plaster', '#f8fafc');
+    const wallMat = this.getMaterial(bld.wallMaterial || 'plaster', bld.wallColor || '#f8fafc');
     const plinthMat = this.getMaterial('stone_plinth');
-    const zincRoofMat = this.getMaterial('zinc_roof');
     const frameMat = this.getMaterial('frame');
     const glassMat = this.getMaterial('glass');
+    const concreteMat = this.getMaterial('concrete_board');
+    const roofMat =
+      bld.roofMaterial === 'clay_tile'
+        ? this.getMaterial('roof_tile')
+        : this.getMaterial(bld.roofMaterial || 'zinc_roof');
 
     const plinthH = 0.4;
+    const portalW = Math.min(2.8, Math.max(2.0, w - 2.6));
 
-    // 1. Andesite Stone Base (0.4m plinth)
-    this.addBox(group, w + 0.4, plinthH, l + 0.4, 0, plinthH * 0.5, 0, plinthMat);
+    // 1. Andesite 3D Stone Relief Base (0.4m plinth) & Front Stone Accent Pillars
+    this.addStoneReliefBox(group, w + 0.4, plinthH, l + 0.4, 0, plinthH * 0.5, 0, plinthMat, 0.045);
+    this.addStoneReliefBox(group, 0.45, h, 0.36, -portalW * 0.5 - 0.25, plinthH + h * 0.5, l * 0.5 + 0.04, plinthMat, 0.04);
+    this.addStoneReliefBox(group, 0.45, h, 0.36, portalW * 0.5 + 0.25, plinthH + h * 0.5, l * 0.5 + 0.04, plinthMat, 0.04);
 
     // 2. Hollow Walkable Shell with 2.8m Open Entrance Portal
-    this.buildHollowPerimeterShell(group, w, h, l, plinthH, plasterMat, true, 2.8, 3.4, 1, h);
+    this.buildHollowPerimeterShell(group, w, h, l, plinthH, wallMat, true, portalW, 3.4, 1, h);
 
-    // 3. Cantilevered Entrance Porch Canopy with Warm Teak Soffit & LED Strip
-    const canopy = TectonicComponents.buildCantileverCanopyWithSoffit(3.4, 2.2, 0.18);
-    canopy.position.set(0.2, plinthH + 3.0, l * 0.5 + 1.1);
+    // 3. Cantilevered Entrance Porch Canopy centered cleanly over entrance portal
+    const canopy = TectonicComponents.buildCantileverCanopyWithSoffit(portalW + 0.6, 2.0, 0.18);
+    canopy.position.set(0, plinthH + 3.05, l * 0.5 + 1.0);
     group.add(canopy);
 
-    // 4. Tropical Timber Louver Screen on Bedroom Facade
-    const louver = TectonicComponents.buildTimberLouverScreen(w * 0.35, h * 0.75, 8, 20);
-    louver.position.set(w * 0.28, plinthH + h * 0.12, l * 0.5 + 0.05);
-    group.add(louver);
+    // Flanking geometry strictly outside [-portalW * 0.5, +portalW * 0.5]
+    const flankSpan = Math.max(0.8, (w - portalW) * 0.5 - 0.3);
+    const flankCenter = portalW * 0.5 + flankSpan * 0.5 + 0.15;
 
-    // 5. Floor-to-Ceiling Panoramic Living Window
-    this.createWindowAssembly(group, 2.6, 2.4, -w * 0.25, plinthH + 1.25, l * 0.5 + 0.02, frameMat, glassMat, true);
+    if (flankSpan >= 1.0) {
+      // 4. Living room front window on left flank (sill clear of entrance portal)
+      const winW = Math.min(2.2, flankSpan - 0.15);
+      this.createWindowAssembly(group, winW, 1.7, -flankCenter, plinthH + 1.85, l * 0.5 + 0.02, frameMat, glassMat, false);
 
-    // 6. Integrated Planter Box with Tropical Greenery
-    this.createPlanterBox(group, 2.2, 0.55, 0.65, -w * 0.25, plinthH + 0.28, l * 0.5 + 0.5);
+      // Integrated Planter Box tucked under left front window
+      this.createPlanterBox(group, Math.min(2.0, winW), 0.5, 0.55, -flankCenter, plinthH + 0.25, l * 0.5 + 0.45);
 
-    // 7. Modern Sleek Standing Seam Roof with deep overhang
+      // 5. Tropical Timber Louver Screen + window on right bedroom flank
+      const louver = TectonicComponents.buildTimberLouverScreen(Math.min(2.0, flankSpan - 0.15), h * 0.68, 7, 18);
+      louver.position.set(flankCenter, plinthH + h * 0.15, l * 0.5 + 0.06);
+      group.add(louver);
+    }
+
+    // 6. Side (+X / -X) & Rear (-Z) Windows so rear/side elevations are lively architecture, never blank boxes
+    const sideWinW = Math.min(1.6, Math.max(1.1, l * 0.18));
+    this.createWindowAssembly(group, sideWinW, 1.5, -w * 0.5 - 0.01, plinthH + 1.85, -l * 0.22, frameMat, glassMat, false, false, 'x');
+    this.createWindowAssembly(group, sideWinW, 1.5, -w * 0.5 - 0.01, plinthH + 1.85, l * 0.22, frameMat, glassMat, false, false, 'x');
+    this.createWindowAssembly(group, sideWinW, 1.5, w * 0.5 + 0.01, plinthH + 1.85, -l * 0.22, frameMat, glassMat, false, false, 'x');
+    this.createWindowAssembly(group, sideWinW, 1.5, w * 0.5 + 0.01, plinthH + 1.85, l * 0.22, frameMat, glassMat, false, false, 'x');
+
+    const backWinW = Math.min(1.8, Math.max(1.1, w * 0.22));
+    this.createWindowAssembly(group, backWinW, 1.5, -w * 0.25, plinthH + 1.85, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+    this.createWindowAssembly(group, backWinW, 1.5, w * 0.25, plinthH + 1.85, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+
+    // 7. Roof following bld.roofType
     const rw = w + 1.4;
     const rl = l + 1.4;
     const roofY = plinthH + h;
-    this.buildModernGableRoof(group, rw, rl, roofY, 1.5, zincRoofMat);
+    const roofGroup = new THREE.Group();
+    if (bld.roofType === 'hip') {
+      this.buildModernHipRoof(roofGroup, rw, rl, roofY, 1.6, roofMat);
+    } else if (bld.roofType === 'flat' || bld.roofType === 'flat_parapet') {
+      this.buildModernFlatRoofWithOverhang(roofGroup, rw, rl, roofY, frameMat, concreteMat);
+    } else {
+      this.buildModernGableRoof(roofGroup, rw, rl, roofY, 1.5, roofMat);
+    }
+    this.markSubPart(roofGroup, 'roof_crown');
+    group.add(roofGroup);
 
-    // 8. Facade Equipment & Indonesian Elements
-    FacadeMeshBuilder.buildSplitACOutdoor(group, w * 0.5, plinthH + 1.2, -l * 0.2, 1);
+    // 8. Facade Equipment & Indonesian Elements (placed safely on flanks)
+    FacadeMeshBuilder.buildSplitACOutdoor(group, w * 0.5, plinthH + 1.1, 0, 1);
     FacadeMeshBuilder.buildDownspoutPipe(group, -w * 0.5 - 0.05, plinthH, plinthH + h, l * 0.5, 1);
-    FacadeMeshBuilder.buildElectricMeterPLN(group, w * 0.38, plinthH + 1.6, l * 0.5, 1);
-    FacadeMeshBuilder.buildExteriorWallSconce(group, -0.6, plinthH + 2.5, l * 0.5, 1);
+    FacadeMeshBuilder.buildElectricMeterPLN(group, flankCenter, plinthH + 1.5, l * 0.5, 1);
+    FacadeMeshBuilder.buildExteriorWallSconce(group, -portalW * 0.5 - 0.2, plinthH + 2.45, l * 0.5, 1);
+    FacadeMeshBuilder.buildExteriorWallSconce(group, portalW * 0.5 + 0.2, plinthH + 2.45, l * 0.5, 1);
   }
 
   // ==========================================================================
   // 2. RUMAH TIPE 54 (Modern Tropical Villa 1-Floor)
-  // Staggered L-shaped volume, covered terrace, sliding glass doors, roof louvers
+  // Unobstructed center entrance, flanking glass bays & louvers, side/rear fenestration
   // ==========================================================================
   private static buildModernHouse54(group: THREE.Group, bld: BuildingInstance): void {
     const w = bld.width;
     const l = bld.length;
     const h = bld.floorHeight;
 
-    const plasterMat = this.getMaterial('plaster', '#ffffff');
+    const wallMat = this.getMaterial(bld.wallMaterial || 'plaster', bld.wallColor || '#ffffff');
     const plinthMat = this.getMaterial('stone_plinth');
-    const zincRoofMat = this.getMaterial('zinc_roof');
     const frameMat = this.getMaterial('frame');
     const glassMat = this.getMaterial('glass');
+    const concreteMat = this.getMaterial('concrete_board');
+    const roofMat =
+      bld.roofMaterial === 'clay_tile'
+        ? this.getMaterial('roof_tile')
+        : this.getMaterial(bld.roofMaterial || 'zinc_roof');
 
     const plinthH = 0.4;
-    this.addBox(group, w + 0.5, plinthH, l + 0.5, 0, plinthH * 0.5, 0, plinthMat);
+    const portalW = Math.min(3.0, Math.max(2.2, w - 3.0));
+    this.addStoneReliefBox(group, w + 0.5, plinthH, l + 0.5, 0, plinthH * 0.5, 0, plinthMat, 0.045);
+    this.addStoneReliefBox(group, 0.48, h, 0.38, -portalW * 0.5 - 0.26, plinthH + h * 0.5, l * 0.5 + 0.04, plinthMat, 0.04);
+    this.addStoneReliefBox(group, 0.48, h, 0.38, portalW * 0.5 + 0.26, plinthH + h * 0.5, l * 0.5 + 0.04, plinthMat, 0.04);
 
-    // 1. Hollow Walkable Shell with 3.2m Open Entrance Portal
-    this.buildHollowPerimeterShell(group, w, h, l, plinthH, plasterMat, true, 3.2, 3.6, 1, h);
+    // 1. Hollow Walkable Shell with 3.0m Open Entrance Portal
+    this.buildHollowPerimeterShell(group, w, h, l, plinthH, wallMat, true, portalW, 3.6, 1, h);
 
-    // 2. Cantilevered Lanai Canopy with Warm Wood Soffit
-    const lanaiCanopy = TectonicComponents.buildCantileverCanopyWithSoffit(w * 0.45, 2.4, 0.2);
-    lanaiCanopy.position.set(w * 0.22, plinthH + h * 0.85, l * 0.5 + 1.2);
+    // 2. Centered Lanai Canopy over entrance doorway
+    const lanaiCanopy = TectonicComponents.buildCantileverCanopyWithSoffit(Math.min(w * 0.55, portalW + 1.2), 2.3, 0.2);
+    lanaiCanopy.position.set(0, plinthH + h * 0.85, l * 0.5 + 1.15);
     group.add(lanaiCanopy);
 
-    // 3. Timber Louver Screen for Privacy
-    const louver = TectonicComponents.buildTimberLouverScreen(w * 0.35, h * 0.75, 10, 25);
-    louver.position.set(-w * 0.25, plinthH + h * 0.12, l * 0.5 + 0.05);
-    group.add(louver);
+    // Flanking windows & louver strictly outside entrance portal
+    const flankSpan = Math.max(0.9, (w - portalW) * 0.5 - 0.35);
+    const flankCenter = portalW * 0.5 + flankSpan * 0.5 + 0.18;
 
-    // 4. Massive Sliding Glass Patio Doors
-    this.createWindowAssembly(group, 3.8, 2.6, 0, plinthH + 1.35, l * 0.5 + 0.02, frameMat, glassMat, true);
+    if (flankSpan >= 1.1) {
+      const bayW = Math.min(2.4, flankSpan - 0.15);
+      // Left front window & tropical planter under sill (never blocking doorway!)
+      this.createWindowAssembly(group, bayW, 2.0, -flankCenter, plinthH + 1.9, l * 0.5 + 0.02, frameMat, glassMat, false);
+      this.createPlanterBox(group, Math.min(2.1, bayW), 0.5, 0.55, -flankCenter, plinthH + 0.25, l * 0.5 + 0.48);
 
-    // 5. Tropical Planter Garden Along Front Facade
-    this.createPlanterBox(group, 3.2, 0.55, 0.7, 0, plinthH + 0.28, l * 0.5 + 0.65);
+      // Right front window with warm timber louver accent beside portal
+      const louver = TectonicComponents.buildTimberLouverScreen(Math.min(2.1, bayW), h * 0.72, 8, 20);
+      louver.position.set(flankCenter, plinthH + h * 0.14, l * 0.5 + 0.06);
+      group.add(louver);
+      this.createPlanterBox(group, Math.min(2.0, bayW), 0.5, 0.55, flankCenter, plinthH + 0.25, l * 0.5 + 0.48);
+    }
 
-    // 6. Modern Tropical Hip Roof with wide overhanging eaves
+    // 3. Side (+X / -X) & Rear (-Z) Window Assemblies
+    const sideWinW = Math.min(2.0, Math.max(1.2, l * 0.17));
+    for (const sz of [-l * 0.28, 0, l * 0.28]) {
+      this.createWindowAssembly(group, sideWinW, 1.65, -w * 0.5 - 0.01, plinthH + 1.9, sz, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, 1.65, w * 0.5 + 0.01, plinthH + 1.9, sz, frameMat, glassMat, false, false, 'x');
+    }
+    const backWinW = Math.min(2.2, Math.max(1.2, w * 0.24));
+    this.createWindowAssembly(group, backWinW, 1.65, -w * 0.25, plinthH + 1.9, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+    this.createWindowAssembly(group, backWinW, 1.65, w * 0.25, plinthH + 1.9, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+
+    // 4. Respect configured roofType (default: Hip Roof with wide tropical eaves)
     const rw = w + 1.8;
     const rl = l + 1.8;
-    this.buildModernHipRoof(group, rw, rl, plinthH + h, 1.8, zincRoofMat);
+    const roofY = plinthH + h;
+    const roofGroup = new THREE.Group();
+    if (bld.roofType === 'gable') {
+      this.buildModernGableRoof(roofGroup, rw, rl, roofY, 1.7, roofMat);
+    } else if (bld.roofType === 'joglo') {
+      RoofMeshBuilder.buildJogloRoof(roofGroup, rw, rl, roofY, roofMat);
+    } else if (bld.roofType === 'flat' || bld.roofType === 'flat_parapet') {
+      this.buildModernFlatRoofWithOverhang(roofGroup, rw, rl, roofY, frameMat, concreteMat);
+    } else {
+      this.buildModernHipRoof(roofGroup, rw, rl, roofY, 1.8, roofMat);
+    }
+    this.markSubPart(roofGroup, 'roof_crown');
+    group.add(roofGroup);
   }
 
   // ==========================================================================
   // 3. RUMAH TROPIS 2 LANTAI (Luxury Modern Tropical Villa)
-  // Cantilevered 2nd floor box, glass railing balcony, vertical wood screen, planters
+  // Unobstructed ground entry, upper cantilevered glass balcony, 4-sided fenestration
   // ==========================================================================
   private static buildModernVilla2Story(group: THREE.Group, bld: BuildingInstance): void {
     const w = bld.width;
     const l = bld.length;
     const flH = bld.floorHeight;
-    const totalH = flH * 2;
+    const floors = Math.max(2, bld.floorCount || 2);
+    const totalH = flH * floors;
 
-    const plasterMat = this.getMaterial('plaster', '#f8fafc');
+    const wallMat = this.getMaterial(bld.wallMaterial || 'plaster', bld.wallColor || '#f8fafc');
     const plinthMat = this.getMaterial('stone_plinth');
     const concreteMat = this.getMaterial('concrete_board');
-    const zincRoofMat = this.getMaterial('zinc_roof');
+    const roofMat =
+      bld.roofMaterial === 'clay_tile'
+        ? this.getMaterial('roof_tile')
+        : this.getMaterial(bld.roofMaterial || 'zinc_roof');
     const frameMat = this.getMaterial('frame');
     const glassMat = this.getMaterial('glass');
 
     const plinthH = 0.4;
-    this.addBox(group, w + 0.6, plinthH, l + 0.6, 0, plinthH * 0.5, 0, plinthMat);
+    const portalW = Math.min(3.2, Math.max(2.4, w - 3.6));
+    this.addStoneReliefBox(group, w + 0.6, plinthH, l + 0.6, 0, plinthH * 0.5, 0, plinthMat, 0.05);
+    this.addStoneReliefBox(group, 0.52, flH, 0.42, -portalW * 0.5 - 0.28, plinthH + flH * 0.5, l * 0.5 + 0.04, plinthMat, 0.045);
+    this.addStoneReliefBox(group, 0.52, flH, 0.42, portalW * 0.5 + 0.28, plinthH + flH * 0.5, l * 0.5 + 0.04, plinthMat, 0.045);
 
-    // 1. Hollow Multi-Level Shell with 3.4m Open Entrance Portal
-    this.buildHollowPerimeterShell(group, w, totalH, l, plinthH, plasterMat, true, 3.4, 3.6, 2, flH);
+    // 1. Hollow Multi-Level Shell with 3.2m Open Entrance Portal
+    this.buildHollowPerimeterShell(group, w, totalH, l, plinthH, wallMat, true, portalW, 3.6, floors, flH);
 
-    // 2. Floor 1 Modern Cantilever Canopy with Soffit
-    const canopy = TectonicComponents.buildCantileverCanopyWithSoffit(w * 0.45, 2.2, 0.18);
-    canopy.position.set(-w * 0.22, plinthH + 3.2, l * 0.5 + 1.1);
+    // 2. Floor 1 Cantilever Canopy centered cleanly over doorway
+    const canopy = TectonicComponents.buildCantileverCanopyWithSoffit(portalW + 1.0, 2.2, 0.18);
+    canopy.position.set(0, plinthH + 3.2, l * 0.5 + 1.1);
     group.add(canopy);
 
-    // 3. Floor 2 Modern Cantilevered Glass Balcony with Hanging Planter
-    const balcony = TectonicComponents.buildGlassBalconyWithPlanter(w * 0.48, 1.8);
-    balcony.position.set(w * 0.22, plinthH + flH, l * 0.5 + 0.9);
+    // Floor 1 flanking living/study windows clear of [-portalW*0.5, +portalW*0.5]
+    const flankSpan = Math.max(1.0, (w - portalW) * 0.5 - 0.35);
+    const flankCenter = portalW * 0.5 + flankSpan * 0.5 + 0.18;
+    if (flankSpan >= 1.2) {
+      const f1WinW = Math.min(2.6, flankSpan - 0.15);
+      this.createWindowAssembly(group, f1WinW, 2.1, -flankCenter, plinthH + 1.85, l * 0.5 + 0.02, frameMat, glassMat, false);
+      this.createWindowAssembly(group, f1WinW, 2.1, flankCenter, plinthH + 1.85, l * 0.5 + 0.02, frameMat, glassMat, false);
+      this.createPlanterBox(group, Math.min(2.2, f1WinW), 0.45, 0.55, -flankCenter, plinthH + 0.225, l * 0.5 + 0.48);
+    }
+
+    // Upper Floors: Glass Balcony + Louver + Balanced Front/Side/Rear Windows
+    const balcony = TectonicComponents.buildGlassBalconyWithPlanter(w * 0.46, 1.7);
+    balcony.position.set(w * 0.22, plinthH + flH, l * 0.5 + 0.85);
     group.add(balcony);
 
-    // 4. Floor 2 Sun-Shading Timber Louvers
-    const louver = TectonicComponents.buildTimberLouverScreen(w * 0.42, flH * 0.85, 10, 25);
+    const louver = TectonicComponents.buildTimberLouverScreen(w * 0.38, flH * 0.82, 10, 22);
     louver.position.set(-w * 0.24, plinthH + flH + 0.1, l * 0.5 + 0.05);
     group.add(louver);
 
-    // 5. Floor 1 & 2 Large Window Assemblies
-    this.createWindowAssembly(group, 3.6, 2.5, w * 0.18, plinthH + 1.3, l * 0.5 + 0.02, frameMat, glassMat, true);
-    this.createWindowAssembly(group, 3.2, 2.4, w * 0.22, plinthH + flH + 1.25, l * 0.5 + 0.02, frameMat, glassMat, true);
+    for (let f = 1; f < floors; f++) {
+      const fy = plinthH + f * flH + flH * 0.52;
+      this.createWindowAssembly(group, Math.min(3.2, w * 0.34), Math.min(2.2, flH * 0.6), w * 0.22, fy, l * 0.5 + 0.02, frameMat, glassMat, f === 1);
+      this.createWindowAssembly(group, Math.min(2.8, w * 0.3), Math.min(2.0, flH * 0.55), -w * 0.24, fy, l * 0.5 + 0.02, frameMat, glassMat, false);
+    }
 
-    // 6. Roof: Floating Flat Roof Slab with Overhang
+    // Side (+X / -X) & Rear (-Z) Windows on ALL floors
+    const sideWinW = Math.min(2.2, Math.max(1.3, l * 0.16));
+    const backWinW = Math.min(2.5, Math.max(1.4, w * 0.24));
+    for (let f = 0; f < floors; f++) {
+      const fy = plinthH + f * flH + flH * 0.52;
+      for (const sz of [-l * 0.28, 0, l * 0.28]) {
+        this.createWindowAssembly(group, sideWinW, 1.75, -w * 0.5 - 0.01, fy, sz, frameMat, glassMat, false, false, 'x');
+        this.createWindowAssembly(group, sideWinW, 1.75, w * 0.5 + 0.01, fy, sz, frameMat, glassMat, false, false, 'x');
+      }
+      this.createWindowAssembly(group, backWinW, 1.8, -w * 0.25, fy, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+      this.createWindowAssembly(group, backWinW, 1.8, w * 0.25, fy, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+    }
+
+    // Roof honoring bld.roofType (Flat, Hip, Gable, or Joglo)
     const roofY = plinthH + totalH;
     const rw = w + 1.8;
     const rl = l + 1.8;
-    this.buildModernFlatRoofWithOverhang(group, rw, rl, roofY, zincRoofMat, concreteMat);
+    const roofGroup = new THREE.Group();
+    if (bld.roofType === 'hip') {
+      this.buildModernHipRoof(roofGroup, rw, rl, roofY, 2.0, roofMat);
+    } else if (bld.roofType === 'gable') {
+      this.buildModernGableRoof(roofGroup, rw, rl, roofY, 1.9, roofMat);
+    } else if (bld.roofType === 'joglo') {
+      RoofMeshBuilder.buildJogloRoof(roofGroup, rw, rl, roofY, roofMat);
+    } else {
+      this.buildModernFlatRoofWithOverhang(roofGroup, rw, rl, roofY, roofMat, concreteMat);
+    }
+    this.markSubPart(roofGroup, 'roof_crown');
+    group.add(roofGroup);
   }
 
 
   // ==========================================================================
   // 4. JOGLO (Masterpiece Contemporary Neo-Vernacular Joglo Yogyakarta)
-  // Stepped Andesite plinth, Soko Guru columns with authentic Umpak stone pedestals,
-  // column base uplight glow, 4-step front stone stairs, 3D terracotta ridge caps,
-  // carved lisplang fascia boards, and front yard monument "JOGLO YOGYAKARTA".
+  // Stepped Andesite plinth, Soko Guru & Soko Rowo inside true Emper eave,
+  // walkable Omah Jero with framed teak entry & timber-framed side/rear windows.
   // ==========================================================================
   private static buildNeoVernacularJoglo(group: THREE.Group, bld: BuildingInstance): void {
     const w = bld.width;
     const l = bld.length;
-    const h = bld.floorHeight;
+    const h = bld.floorHeight || 4.8;
+    const floors = Math.max(1, bld.floorCount || 1);
 
-    const teakMat = this.getMaterial('wood_slat');
+    const teakMat = this.getMaterial('wood_slat', '#DEC09A');
+    const useJapandiLimestoneWall = !bld.wallColor || bld.wallColor.toLowerCase() === '#78350f';
+    const wallMat = this.getMaterial(
+      useJapandiLimestoneWall ? 'plaster' : (bld.wallMaterial || 'plaster'),
+      useJapandiLimestoneWall ? '#EFECE4' : bld.wallColor
+    );
     const plinthMat = this.getMaterial('stone_plinth');
-    const roofTileMat = this.getMaterial('roof_tile');
+    const roofTileMat = this.getMaterial(bld.roofMaterial || 'roof_tile');
     const frameMat = this.getMaterial('frame');
-    const glassMat = this.getMaterial('glass');
+    const glassMat = this.getMaterial('glass_dark');
 
-    // Polished Natural Stone Plinth (Multi-tier Stepped Elevation)
-    this.addBox(group, w + 1.2, 0.2, l + 1.2, 0, 0.1, 0, plinthMat);
-    this.addBox(group, w + 0.6, 0.2, l + 0.6, 0, 0.3, 0, plinthMat);
+    // Polished Natural Stone Plinth (Multi-tier Stepped Elevation with 3D Stone Relief)
+    this.addStoneReliefBox(group, w + 1.2, 0.2, l + 1.2, 0, 0.1, 0, plinthMat, 0.045);
+    this.addStoneReliefBox(group, w + 0.6, 0.2, l + 0.6, 0, 0.3, 0, plinthMat, 0.045);
     const plinthH = 0.4;
 
     // Wide 4-Step Polished Stone Stairs leading from ground to front veranda
-    const stairsW = Math.min(w * 0.45, 6.0);
+    const stairsW = Math.min(w * 0.45, 5.6);
     const stairs = TectonicComponents.buildStoneStairs(stairsW, 4, 0.10, 0.35);
-    stairs.position.set(0, 0, l * 0.5 + 0.6 + 0.7);
+    stairs.position.set(0, 0, l * 0.5 + 0.6 + 0.65);
     group.add(stairs);
 
-    // Front Yard Monument in Black Candi Stone: "JOGLO YOGYAKARTA"
-    const monument = TectonicComponents.buildJogloMonument();
-    monument.position.set(-w * 0.38, 0, l * 0.5 + 4.5);
-    monument.rotation.y = Math.PI * 0.08;
-    group.add(monument);
+    // Front Yard Monument ONLY for standalone public/heritage Joglos (keeps residential streets uncluttered)
+    const isPublicJoglo =
+      bld.category === 'public' ||
+      bld.category === 'ibadah_budaya' ||
+      bld.id.includes('kepatihan') ||
+      bld.id.includes('landmark') ||
+      (bld.name || '').toLowerCase().includes('pendopo');
+    if (isPublicJoglo && w >= 12) {
+      const monument = TectonicComponents.buildJogloMonument();
+      monument.scale.setScalar(0.72);
+      monument.position.set(-w * 0.36, 0, l * 0.5 + 2.6);
+      monument.rotation.y = Math.PI * 0.06;
+      group.add(monument);
+    }
 
-    // Enclosed Inner Sanctum (Omah Jero / Dalem) in carved teak & glass
-    const innerW = w * 0.65;
-    const innerL = l * 0.65;
-    this.addBox(group, innerW, h * 0.85, innerL, 0, plinthH + (h * 0.85) * 0.5, -l * 0.05, teakMat);
+    // Proportional pavilion eave height (handles 1-3 story variants coherently without floating slab mismatch)
+    const pavilionFloors = Math.min(3, floors);
+    const eaveH = pavilionFloors === 1 ? h * 0.85 : Math.min(h * pavilionFloors * 0.80, h * 2.1);
 
-    // Front Sliding Pocket Glass Doors (Seamless modern tropical indoor-outdoor)
-    this.createWindowAssembly(group, innerW * 0.7, 2.6, 0, plinthH + 1.35, -l * 0.05 + innerL * 0.5 + 0.02, frameMat, glassMat, true);
+    // Walkable Omah Jero (Inner Dalem Sanctuary in rear portion, leaving breezy open Pendopo veranda in front)
+    const innerW = Math.max(4.2, w * 0.62);
+    const innerL = Math.max(4.0, l * 0.48);
+    const omahH = Math.min(eaveH - 0.15, h * 0.92);
+    const omahCenterZ = -l * 0.16;
 
-    // Soko Guru Central Master Columns with Authentic Stepped Umpak (Batu Candi Hitam) + Uplight Glow
-    const sgOffsetW = w * 0.22;
-    const sgOffsetL = l * 0.22;
+    const omahGroup = new THREE.Group();
+    const doorW = Math.min(2.6, Math.max(1.8, innerW * 0.32));
+    this.buildHollowPerimeterShell(omahGroup, innerW, omahH, innerL, plinthH, wallMat, true, doorW, Math.min(2.9, omahH - 0.25), 1, omahH);
+
+    // Carved teak flanking windows on Omah Jero front, sides & back
+    const omahFlank = Math.max(0.8, (innerW - doorW) * 0.5 - 0.25);
+    if (omahFlank >= 1.0) {
+      const fWinW = Math.min(1.6, omahFlank - 0.15);
+      const fCenter = doorW * 0.5 + omahFlank * 0.5 + 0.12;
+      this.createWindowAssembly(omahGroup, fWinW, 1.5, -fCenter, plinthH + 1.65, innerL * 0.5 + 0.02, frameMat, glassMat, false);
+      this.createWindowAssembly(omahGroup, fWinW, 1.5, fCenter, plinthH + 1.65, innerL * 0.5 + 0.02, frameMat, glassMat, false);
+    }
+    const sideOmahWinW = Math.min(1.6, innerL * 0.36);
+    this.createWindowAssembly(omahGroup, sideOmahWinW, 1.5, -innerW * 0.5 - 0.01, plinthH + 1.65, 0, frameMat, glassMat, false, false, 'x');
+    this.createWindowAssembly(omahGroup, sideOmahWinW, 1.5, innerW * 0.5 + 0.01, plinthH + 1.65, 0, frameMat, glassMat, false, false, 'x');
+    this.createWindowAssembly(omahGroup, Math.min(1.8, innerW * 0.3), 1.5, -innerW * 0.24, plinthH + 1.65, -innerL * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+    this.createWindowAssembly(omahGroup, Math.min(1.8, innerW * 0.3), 1.5, innerW * 0.24, plinthH + 1.65, -innerL * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+
+    omahGroup.position.set(0, 0, omahCenterZ);
+    group.add(omahGroup);
+
+    // Soko Guru Central Master Columns with Authentic Stepped Umpak (reaching inside Brunjung roof well)
+    const sgOffsetW = w * 0.20;
+    const sgOffsetL = l * 0.20;
     const sgCoords = [
       [-sgOffsetW, -sgOffsetL],
       [sgOffsetW, -sgOffsetL],
       [-sgOffsetW, sgOffsetL],
       [sgOffsetW, sgOffsetL]
     ];
+    const sgColH = Math.max(2.0, eaveH - 0.30 + 0.75);
     for (const [cx, cz] of sgCoords) {
-      // Stepped Umpak Base Tier 1 (Lebar bawah)
-      this.addBox(group, 0.68, 0.16, 0.68, cx, plinthH + 0.08, cz, plinthMat);
-      // Stepped Umpak Base Tier 2 (Atas)
-      this.addBox(group, 0.50, 0.14, 0.50, cx, plinthH + 0.23, cz, plinthMat);
-      // Soko Guru Teak Pillar resting on Umpak
-      this.addCylinder(group, 0.18, 0.18, h * 1.05, cx, plinthH + 0.30 + (h * 1.05) * 0.5, cz, teakMat);
-      // Warm Uplight Glow at column base (2700K spot illumination)
-      const uplight = TectonicComponents.buildColumnUplightGlow(0.26);
+      this.addStoneReliefBox(group, 0.64, 0.16, 0.64, cx, plinthH + 0.08, cz, plinthMat, 0.04);
+      this.addStoneReliefBox(group, 0.46, 0.14, 0.46, cx, plinthH + 0.23, cz, plinthMat, 0.035);
+      this.addCylinder(group, 0.16, 0.16, sgColH, cx, plinthH + 0.30 + sgColH * 0.5, cz, teakMat);
+      const uplight = TectonicComponents.buildColumnUplightGlow(0.24);
       uplight.position.set(cx, plinthH + 0.31, cz);
       group.add(uplight);
     }
 
-    // Perimeter Colonnade (Soko Rowo) around the open Pendopo veranda + Uplight Glow
+    // Perimeter Colonnade (Soko Rowo) safely inset at +-0.43w, +-0.43l inside roof eave perimeter
+    const periColH = Math.max(1.8, eaveH - 0.12);
+    const pw = w * 0.43;
+    const pl = l * 0.43;
     const periCoords = [
-      [-w * 0.45, -l * 0.45], [0, -l * 0.45], [w * 0.45, -l * 0.45],
-      [-w * 0.45, l * 0.45], [0, l * 0.45], [w * 0.45, l * 0.45],
-      [-w * 0.45, 0], [w * 0.45, 0]
+      [-pw, -pl], [0, -pl], [pw, -pl],
+      [-pw, pl], [0, pl], [pw, pl],
+      [-pw, 0], [pw, 0]
     ];
     for (const [cx, cz] of periCoords) {
-      this.addBox(group, 0.36, 0.12, 0.36, cx, plinthH + 0.06, cz, plinthMat);
-      this.addCylinder(group, 0.12, 0.12, h * 0.8, cx, plinthH + 0.12 + (h * 0.8) * 0.5, cz, teakMat);
+      this.addStoneReliefBox(group, 0.38, 0.16, 0.38, cx, plinthH + 0.08, cz, plinthMat, 0.035);
+      this.addCylinder(group, 0.12, 0.12, periColH, cx, plinthH + 0.16 + periColH * 0.5, cz, teakMat);
       const periUplight = TectonicComponents.buildColumnUplightGlow(0.18);
-      periUplight.position.set(cx, plinthH + 0.13, cz);
+      periUplight.position.set(cx, plinthH + 0.17, cz);
       group.add(periUplight);
     }
 
-    // True Tiered Joglo Roof: Broad lower Emper + Soaring center Brunjung (Modularized RoofMeshBuilder)
-    const roofBaseY = plinthH + h * 0.8;
+    // Perimeter tie-beams (blandar) linking Soko Rowo tops right under the roof eave
+    const beamY = plinthH + eaveH - 0.08;
+    this.addBox(group, pw * 2 + 0.24, 0.18, 0.18, 0, beamY, pl, teakMat);
+    this.addBox(group, pw * 2 + 0.24, 0.18, 0.18, 0, beamY, -pl, teakMat);
+    this.addBox(group, 0.18, 0.18, pl * 2 + 0.24, -pw, beamY, 0, teakMat);
+    this.addBox(group, 0.18, 0.18, pl * 2 + 0.24, pw, beamY, 0, teakMat);
+
+    // True Tiered Rectangular Joglo Roof seated directly on perimeter colonnade tie-beams
+    const roofBaseY = plinthH + eaveH;
     const rw = w + 2.4;
     const rl = l + 2.4;
-    RoofMeshBuilder.buildJogloRoof(group, rw, rl, roofBaseY, roofTileMat);
+    const jogloRoofGroup = new THREE.Group();
+    RoofMeshBuilder.buildJogloRoof(jogloRoofGroup, rw, rl, roofBaseY, roofTileMat);
+    this.markSubPart(jogloRoofGroup, 'roof_crown');
+    group.add(jogloRoofGroup);
 
-    // Nusantara Podium-Tower: When floors > 3, the Joglo remains the grand front entrance podium
-    // while behind it rises a modern multi-story tower with reinforced structure and crown
-    const floors = Math.max(1, bld.floorCount || 1);
+    // Nusantara Podium-Tower: When floors > 3, add multi-story rear wing clearly above & behind Joglo
     if (floors > 3) {
       const towerFloors = floors - 2;
-      const towerW = w * 0.75;
-      const towerL = l * 0.75;
+      const towerW = w * 0.72;
+      const towerL = l * 0.68;
       const towerH = h * towerFloors;
-      const towerBaseY = plinthH + h * 1.5;
+      const towerBaseY = roofBaseY + 1.8;
       const concreteMat = this.getMaterial('concrete');
 
       this.buildHollowPerimeterShell(group, towerW, towerH, towerL, towerBaseY, concreteMat, false, 3.0, 3.0, towerFloors, h);
 
       for (let tf = 0; tf < towerFloors; tf++) {
         const tfY = towerBaseY + tf * h;
-        const curtain = TectonicComponents.buildMullionCurtainWall(towerW * 0.8, h * 0.7, 4, 2);
+        const curtain = TectonicComponents.buildMullionCurtainWall(towerW * 0.8, h * 0.7, 4, 2, 0.14, undefined, undefined, tf * 17 + 1);
         curtain.position.set(0, tfY, towerL * 0.5 + 0.04);
         group.add(curtain);
       }
 
       const crownY = towerBaseY + towerH;
-      const coneCrown = new THREE.ConeGeometry(towerW * 0.35, 2.8, 4);
-      coneCrown.rotateY(Math.PI * 0.25);
-      coneCrown.translate(0, crownY + 1.4, 0);
-      group.add(new THREE.Mesh(coneCrown, roofTileMat));
+      const crownGroup = new THREE.Group();
+      RoofMeshBuilder.buildJogloRoof(crownGroup, towerW + 1.2, towerL + 1.2, crownY, roofTileMat);
+      this.markSubPart(crownGroup, 'roof_crown');
+      group.add(crownGroup);
     }
   }
 
@@ -1237,17 +1559,21 @@ export class PrefabMeshBuilder {
     const plinthMat = this.getMaterial('stone_plinth');
     const floorWoodMat = this.getMaterial('wood', '#b45309');
 
-    // Crystal Clear High-Transmission Glass (opacity 0.22, roughness 0.05, metalness 0.9)
-    const ultraGlassMat = new THREE.MeshStandardMaterial({
-      color: 0xe0f2fe,
-      transparent: true,
-      opacity: 0.22,
-      roughness: 0.05,
-      metalness: 0.9,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1
-    });
+    // Crystal Clear High-Transmission Glass (opacity 0.22, roughness 0.05, metalness 0.9) - Pooled
+    const ultraGlassMat = MaterialLibrary.getInstance().getPooledStandardMaterial(
+      'prefab_ultra_glass_022',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0xe0f2fe,
+          transparent: true,
+          opacity: 0.22,
+          roughness: 0.05,
+          metalness: 0.9,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1
+        })
+    );
 
     const plinthH = 0.35;
     this.addBox(group, w + 0.6, plinthH, l + 0.6, 0, plinthH * 0.5, 0, plinthMat);
@@ -1329,7 +1655,7 @@ export class PrefabMeshBuilder {
     for (const [tx, tz] of tablePositions) {
       const table = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.75, 16), teakMat);
       table.position.set(tx, plinthH + 0.375, tz);
-      table.castShadow = true;
+      table.castShadow = false;
       group.add(table);
 
       // 4 Chairs per table
@@ -1341,8 +1667,8 @@ export class PrefabMeshBuilder {
       }
     }
 
-    // Warm 2700K Pendant Ceiling Lamps Grid
-    const warmBulbMat = new THREE.MeshBasicMaterial({ color: 0xffedd5 });
+    // Warm 2700K Pendant Ceiling Lamps Grid (Pooled)
+    const warmBulbMat = this.getMaterial('warm_light');
     for (let px = -w * 0.3; px <= w * 0.3; px += w * 0.3) {
       for (let pz = -l * 0.3; pz <= l * 0.3; pz += l * 0.3) {
         // Pendant shade
@@ -1377,16 +1703,20 @@ export class PrefabMeshBuilder {
     const concreteMat = this.getMaterial('concrete', '#94a3b8');
     const floorWoodMat = this.getMaterial('wood', '#78350f');
 
-    const ultraGlassMat = new THREE.MeshStandardMaterial({
-      color: 0xe0f2fe,
-      transparent: true,
-      opacity: 0.24,
-      roughness: 0.08,
-      metalness: 0.85,
-      polygonOffset: true,
-      polygonOffsetFactor: -1,
-      polygonOffsetUnits: -1
-    });
+    const ultraGlassMat = MaterialLibrary.getInstance().getPooledStandardMaterial(
+      'prefab_ultra_glass_024',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0xe0f2fe,
+          transparent: true,
+          opacity: 0.24,
+          roughness: 0.08,
+          metalness: 0.85,
+          polygonOffset: true,
+          polygonOffsetFactor: -1,
+          polygonOffsetUnits: -1
+        })
+    );
 
     const plinthH = 0.35;
     this.addBox(group, w + 0.6, plinthH, l + 0.6, 0, plinthH * 0.5, 0, plinthMat);
@@ -1475,7 +1805,7 @@ export class PrefabMeshBuilder {
       const tz = -l * 0.2 + r * 2.8;
       const tbl = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, 0.75, 1.0), diningMat);
       tbl.position.set(-w * 0.1, plinthH + 0.375, tz);
-      tbl.castShadow = true;
+      tbl.castShadow = false;
       group.add(tbl);
 
       const b1 = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, 0.45, 0.32), benchMat);
@@ -1491,7 +1821,7 @@ export class PrefabMeshBuilder {
       const tz = -l * 0.2 + r * 2.8;
       const tbl = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, 0.75, 1.0), diningMat);
       tbl.position.set(-w * 0.1, plinthH + flH + 0.375, tz);
-      tbl.castShadow = true;
+      tbl.castShadow = false;
       group.add(tbl);
 
       const b1 = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, 0.45, 0.32), benchMat);
@@ -1502,8 +1832,8 @@ export class PrefabMeshBuilder {
       group.add(b2);
     }
 
-    // Warm 2700K Ceiling Illumination Grids on both floors
-    const warmBulbMat = new THREE.MeshBasicMaterial({ color: 0xffedd5 });
+    // Warm 2700K Ceiling Illumination Grids on both floors (Pooled)
+    const warmBulbMat = this.getMaterial('warm_light');
     for (let f = 0; f < 2; f++) {
       const ceilY = plinthH + (f + 1) * flH - 0.15;
       for (let px = -w * 0.3; px <= w * 0.2; px += w * 0.25) {
@@ -1538,9 +1868,9 @@ export class PrefabMeshBuilder {
     const plinthMat = this.getMaterial('stone_plinth');
     const frameMat = this.getMaterial('frame');
 
-    // 1. Plinth & Ground Floor Arcade Slab
+    // 1. Plinth & Ground Floor Arcade Slab with 3D Stone Relief
     const plinthH = 0.35;
-    this.addBox(group, w + 0.4, plinthH, l + 0.4, 0, plinthH * 0.5, 0, plinthMat);
+    this.addStoneReliefBox(group, w + 0.4, plinthH, l + 0.4, 0, plinthH * 0.5, 0, plinthMat, 0.045);
     // Arcade walkway floor slab (Walkway paving under arcade)
     this.addBox(group, w, 0.05, arcadeSetback, 0, plinthH + 0.025, l * 0.5 - arcadeSetback * 0.5, concreteMat);
 
@@ -1554,13 +1884,13 @@ export class PrefabMeshBuilder {
     // 2. Hollow Walkable Shell for the 3-story Shophouse with 3.6m wide Open Entrance Portal
     this.buildHollowPerimeterShell(group, w, totalH, l, plinthH, plasterMat, true, 3.6, 3.8, flCount, flH);
 
-    // 3. Ground-Floor Arcade Colonnade (Kolom Penyangga Kaki Lima di Tepi Depan)
+    // 3. Ground-Floor Arcade Colonnade (Kolom Batu Alam Penyangga Kaki Lima di Tepi Depan)
     const colZ = l * 0.5 - 0.25;
-    const colW = 0.4;
-    this.addBox(group, colW, flH, colW, -w * 0.42, plinthH + flH * 0.5, colZ, concreteMat);
-    this.addBox(group, colW, flH, colW, w * 0.42, plinthH + flH * 0.5, colZ, concreteMat);
+    const colW = 0.42;
+    this.addStoneReliefBox(group, colW, flH, colW, -w * 0.42, plinthH + flH * 0.5, colZ, plinthMat, 0.04);
+    this.addStoneReliefBox(group, colW, flH, colW, w * 0.42, plinthH + flH * 0.5, colZ, plinthMat, 0.04);
     if (w >= 8) {
-      this.addBox(group, colW, flH, colW, 0, plinthH + flH * 0.5, colZ, concreteMat);
+      this.addStoneReliefBox(group, colW, flH, colW, 0, plinthH + flH * 0.5, colZ, plinthMat, 0.04);
     }
 
     // 4. Commercial Mullion Glass Storefront at Ground Floor behind arcade
@@ -1568,17 +1898,57 @@ export class PrefabMeshBuilder {
     storefront.position.set(0, plinthH + flH * 0.1, l * 0.5 - arcadeSetback);
     group.add(storefront);
 
-    // Commercial Signage Fascia Band above arcade entrance
+    // Commercial Signage Fascia Band above arcade entrance (preserve native [0..1] UVs so signboard CanvasTexture text renders legibly)
     this.addBox(group, w + 0.2, 0.75, 0.3, 0, plinthH + flH - 0.2, l * 0.5 + 0.1, frameMat);
     const signMat = this.getMaterial('storefront_sign', String(bld.id || 0));
-    this.addBox(group, w * 0.85, 0.60, 0.04, 0, plinthH + flH - 0.2, l * 0.5 + 0.26, signMat);
+    const signGeom = new THREE.BoxGeometry(w * 0.85, 0.60, 0.04);
+    const signMesh = new THREE.Mesh(signGeom, signMat);
+    signMesh.position.set(0, plinthH + flH - 0.2, l * 0.5 + 0.26);
+    signMesh.castShadow = false;
+    signMesh.receiveShadow = true;
+    group.add(signMesh);
     FacadeMeshBuilder.buildDownspoutPipe(group, -w * 0.5 - 0.05, plinthH, plinthH + totalH, l * 0.5, 1);
     FacadeMeshBuilder.buildSplitACOutdoor(group, w * 0.38, plinthH + flH + 1.2, l * 0.5 + 0.05, 1);
     FacadeMeshBuilder.buildElectricMeterPLN(group, -w * 0.42, plinthH + 1.5, l * 0.5 - arcadeSetback + 0.05, 1);
     FacadeMeshBuilder.buildExteriorWallSconce(group, -w * 0.42, plinthH + flH * 0.5, colZ + 0.22, 1);
     FacadeMeshBuilder.buildExteriorWallSconce(group, w * 0.42, plinthH + flH * 0.5, colZ + 0.22, 1);
 
-    // 5. Floor 2: Tropical Timber Louvers
+    // 4b. Warm evening soffit ceiling light strip under ground-floor arcade walkway (plafon selasar ruko)
+    const arcadeSoffitMat = this.getMaterial('warm_light', '#ffcc80');
+    this.addBox(
+      group,
+      Math.max(1.2, w * 0.72),
+      0.03,
+      Math.min(1.1, arcadeSetback * 0.45),
+      0,
+      plinthH + flH - 0.04,
+      l * 0.5 - arcadeSetback * 0.45,
+      arcadeSoffitMat
+    );
+
+    // 5. Floor 2: Tropical Timber Louvers + Upper-Floor Glazed Windows (Lantai 2..N)
+    const upperGlassMat = this.getMaterial('glass');
+    const upperWinH = Math.min(2.1, flH * 0.52);
+    const frontWinW = Math.min(2.0, Math.max(1.0, w * 0.30));
+    const sideWinW = Math.min(1.6, Math.max(0.9, l * 0.22));
+    const backWinW = Math.min(1.8, Math.max(0.9, w * 0.28));
+
+    for (let fl = 1; fl < flCount; fl++) {
+      const fy = plinthH + fl * flH + flH * 0.48;
+      if (w >= 5.2) {
+        this.createWindowAssembly(group, frontWinW, upperWinH, -w * 0.23, fy, l * 0.5 + 0.02, frameMat, upperGlassMat, false);
+        this.createWindowAssembly(group, frontWinW, upperWinH, w * 0.23, fy, l * 0.5 + 0.02, frameMat, upperGlassMat, false);
+      } else {
+        this.createWindowAssembly(group, frontWinW, upperWinH, 0, fy, l * 0.5 + 0.02, frameMat, upperGlassMat, false);
+      }
+      this.createWindowAssembly(group, sideWinW, upperWinH, -w * 0.5 - 0.01, fy, -l * 0.22, frameMat, upperGlassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, upperWinH, -w * 0.5 - 0.01, fy, l * 0.22, frameMat, upperGlassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, upperWinH, w * 0.5 + 0.01, fy, -l * 0.22, frameMat, upperGlassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, upperWinH, w * 0.5 + 0.01, fy, l * 0.22, frameMat, upperGlassMat, false, false, 'x');
+      this.createWindowAssembly(group, backWinW, upperWinH, -w * 0.24, fy, -l * 0.5 - 0.01, frameMat, upperGlassMat, false, false, 'z');
+      this.createWindowAssembly(group, backWinW, upperWinH, w * 0.24, fy, -l * 0.5 - 0.01, frameMat, upperGlassMat, false, false, 'z');
+    }
+
     const louver2 = TectonicComponents.buildTimberLouverScreen(w * 0.8, flH * 0.7, 10, 25);
     louver2.position.set(0, plinthH + flH + flH * 0.15, l * 0.5 + 0.1);
     group.add(louver2);
@@ -1676,11 +2046,11 @@ export class PrefabMeshBuilder {
       const flY = plinthH + f * flH;
       const winH = flH * 0.72;
 
-      const frontWall = TectonicComponents.buildMullionCurtainWall(w * 0.88, winH, 4, 2, 0.08);
+      const frontWall = TectonicComponents.buildMullionCurtainWall(w * 0.88, winH, 4, 2, 0.08, undefined, undefined, f * 17 + 1);
       frontWall.position.set(0, flY + flH * 0.15, l * 0.5 + 0.02);
       group.add(frontWall);
 
-      const backWall = TectonicComponents.buildMullionCurtainWall(w * 0.88, winH, 4, 2, 0.08);
+      const backWall = TectonicComponents.buildMullionCurtainWall(w * 0.88, winH, 4, 2, 0.08, undefined, undefined, f * 17 + 7);
       backWall.position.set(0, flY + flH * 0.15, -l * 0.5 - 0.02);
       backWall.rotation.y = Math.PI;
       group.add(backWall);
@@ -1758,11 +2128,11 @@ export class PrefabMeshBuilder {
       // Ribbon Curtain Walls & Sun Louvers on facades
       for (let tf = 0; tf < towerFloors; tf++) {
         const tfY = towerBaseY + tf * flH;
-        const curtainFront = TectonicComponents.buildMullionCurtainWall(towerW * 0.85, flH * 0.75, 6, 2);
+        const curtainFront = TectonicComponents.buildMullionCurtainWall(towerW * 0.85, flH * 0.75, 6, 2, 0.14, undefined, undefined, tf * 17 + 1);
         curtainFront.position.set(0, tfY, towerL * 0.5 + 0.04);
         group.add(curtainFront);
 
-        const curtainRear = TectonicComponents.buildMullionCurtainWall(towerW * 0.85, flH * 0.75, 6, 2);
+        const curtainRear = TectonicComponents.buildMullionCurtainWall(towerW * 0.85, flH * 0.75, 6, 2, 0.14, undefined, undefined, tf * 17 + 7);
         curtainRear.position.set(0, tfY, -towerL * 0.5 - 0.04);
         curtainRear.rotation.y = Math.PI;
         group.add(curtainRear);
@@ -1994,7 +2364,7 @@ export class PrefabMeshBuilder {
 
     for (let pf = 1; pf < podiumFloors; pf++) {
       const pfY = plinthH + pf * flH;
-      const vitrine = TectonicComponents.buildMullionCurtainWall(w * 0.8, flH * 0.8, 8, 2);
+      const vitrine = TectonicComponents.buildMullionCurtainWall(w * 0.8, flH * 0.8, 8, 2, 0.14, undefined, undefined, pf * 17 + 3);
       vitrine.position.set(0, pfY, l * 0.5 + 0.05);
       group.add(vitrine);
     }
@@ -2012,11 +2382,11 @@ export class PrefabMeshBuilder {
 
       for (let tf = 0; tf < towerFloors; tf++) {
         const tfY = towerBaseY + tf * flH;
-        const curtain = TectonicComponents.buildMullionCurtainWall(towerW * 0.85, flH * 0.72, 6, 2);
+        const curtain = TectonicComponents.buildMullionCurtainWall(towerW * 0.85, flH * 0.72, 6, 2, 0.14, undefined, undefined, tf * 17 + 1);
         curtain.position.set(0, tfY, towerL * 0.5 + 0.05);
         group.add(curtain);
 
-        const curtainRear = TectonicComponents.buildMullionCurtainWall(towerW * 0.85, flH * 0.72, 6, 2);
+        const curtainRear = TectonicComponents.buildMullionCurtainWall(towerW * 0.85, flH * 0.72, 6, 2, 0.14, undefined, undefined, tf * 17 + 7);
         curtainRear.position.set(0, tfY, -towerL * 0.5 - 0.05);
         curtainRear.rotation.y = Math.PI;
         group.add(curtainRear);
@@ -2124,13 +2494,17 @@ export class PrefabMeshBuilder {
     canopy.position.set(0, plinthH + 4.2, hallL * 0.5 + 1.4);
     group.add(canopy);
 
-    // Soaring Modern Emerald & Brass Ribbed Dome
+    // Soaring Modern Emerald & Brass Ribbed Dome (Pooled)
     const domeR = Math.min(w, l) * 0.35;
-    const domeMat = new THREE.MeshStandardMaterial({
-      color: 0x059669, // Emerald green
-      roughness: 0.25,
-      metalness: 0.55
-    });
+    const domeMat = MaterialLibrary.getInstance().getPooledStandardMaterial(
+      'prefab_mosque_emerald_dome',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0x059669, // Emerald green
+          roughness: 0.25,
+          metalness: 0.55
+        })
+    );
     const domeGeom = new THREE.SphereGeometry(domeR, 32, 24, 0, Math.PI * 2, 0, Math.PI * 0.5);
     domeGeom.translate(0, plinthH + h + 0.3, 0);
     const domeMesh = new THREE.Mesh(domeGeom, domeMat);
@@ -2270,31 +2644,80 @@ export class PrefabMeshBuilder {
     const w = bld.width;
     const l = bld.length;
     const flH = bld.floorHeight || 4.2;
-    const flCount = bld.floorCount || 1;
+    const flCount = Math.max(1, bld.floorCount || 1);
     const totalH = flH * flCount;
     const plinthH = 0.35;
 
-    const plasterMat = this.getMaterial(bld.wallMaterial, bld.wallColor);
+    const wallMat = this.getMaterial(bld.wallMaterial || 'plaster', bld.wallColor || '#f8fafc');
     const concreteMat = this.getMaterial('concrete_board');
     const plinthMat = this.getMaterial('stone_plinth');
     const frameMat = this.getMaterial('frame');
+    const glassMat = this.getMaterial('glass');
+    const roofMat = this.getMaterial(bld.roofMaterial || 'clay_tile');
 
     this.addBox(group, w + 0.4, plinthH, l + 0.4, 0, plinthH * 0.5, 0, plinthMat);
 
-    // Hollow Walkable Shell with 3.2m Open Entrance Portal
-    this.buildHollowPerimeterShell(group, w, totalH, l, plinthH, plasterMat, true, 3.2, 3.8, flCount, flH);
+    // Hollow Walkable Shell with Open Entrance Portal
+    const portalW = Math.min(3.2, Math.max(2.2, w - 2.8));
+    this.buildHollowPerimeterShell(group, w, totalH, l, plinthH, wallMat, true, portalW, 3.6, flCount, flH);
 
     // Modern Entrance Canopy
-    const canopy = TectonicComponents.buildCantileverCanopyWithSoffit(3.8, 2.2, 0.18);
+    const canopy = TectonicComponents.buildCantileverCanopyWithSoffit(portalW + 0.8, 2.2, 0.18);
     canopy.position.set(0, plinthH + 3.2, l * 0.5 + 1.1);
     group.add(canopy);
 
-    this.buildModernFlatRoofWithOverhang(group, w + 0.6, l + 0.6, plinthH + totalH, frameMat, concreteMat);
+    // Multi-face fenestration (flanking doorway on floor 0, full front/side/rear on upper floors)
+    const flankSpan = Math.max(0.8, (w - portalW) * 0.5 - 0.3);
+    const flankCenter = portalW * 0.5 + flankSpan * 0.5 + 0.15;
+    const sideWinW = Math.min(2.0, Math.max(1.1, l * 0.18));
+    const backWinW = Math.min(2.2, Math.max(1.2, w * 0.24));
+
+    for (let f = 0; f < flCount; f++) {
+      const fy = plinthH + f * flH + flH * 0.52;
+      if (f === 0 && flankSpan >= 1.1) {
+        const winW = Math.min(2.0, flankSpan - 0.15);
+        this.createWindowAssembly(group, winW, flH * 0.48, -flankCenter, fy, l * 0.5 + 0.02, frameMat, glassMat, false);
+        this.createWindowAssembly(group, winW, flH * 0.48, flankCenter, fy, l * 0.5 + 0.02, frameMat, glassMat, false);
+      } else if (f > 0) {
+        this.createWindowAssembly(group, w * 0.65, flH * 0.5, 0, fy, l * 0.5 + 0.02, frameMat, glassMat, false);
+      }
+      this.createWindowAssembly(group, sideWinW, flH * 0.48, -w * 0.5 - 0.01, fy, -l * 0.22, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, flH * 0.48, -w * 0.5 - 0.01, fy, l * 0.22, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, flH * 0.48, w * 0.5 + 0.01, fy, -l * 0.22, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, flH * 0.48, w * 0.5 + 0.01, fy, l * 0.22, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, backWinW, flH * 0.48, -w * 0.25, fy, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+      this.createWindowAssembly(group, backWinW, flH * 0.48, w * 0.25, fy, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+    }
+
+    const roofGroup = new THREE.Group();
+    const rw = w + 1.4;
+    const rl = l + 1.4;
+    const roofY = plinthH + totalH;
+    if (bld.roofType === 'joglo') {
+      RoofMeshBuilder.buildJogloRoof(roofGroup, rw, rl, roofY, roofMat);
+    } else if (bld.roofType === 'hip') {
+      this.buildModernHipRoof(roofGroup, rw, rl, roofY, 1.8, roofMat);
+    } else if (bld.roofType === 'gable') {
+      this.buildModernGableRoof(roofGroup, rw, rl, roofY, 1.8, roofMat);
+    } else {
+      this.buildModernFlatRoofWithOverhang(roofGroup, w + 0.6, l + 0.6, roofY, frameMat, concreteMat);
+    }
+    this.markSubPart(roofGroup, 'roof_crown');
+    group.add(roofGroup);
   }
 
   // ==========================================================================
   // REUSABLE ARCHITECTURAL DETAILING HELPERS
   // ==========================================================================
+
+  private static markSubPart(target: THREE.Object3D, partType: BuildingSubPartType): void {
+    target.userData.partType = partType;
+    target.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh || child.userData) {
+        child.userData.partType = partType;
+      }
+    });
+  }
 
   /**
    * Complete Window Assembly with crisp slim frame, glass, and optional louvers
@@ -2309,9 +2732,10 @@ export class PrefabMeshBuilder {
     frameMat: THREE.Material,
     glassMat: THREE.Material,
     isFloorToCeiling: boolean = false,
-    hasLouvers: boolean = false
+    hasLouvers: boolean = false,
+    facing: 'auto' | 'x' | 'z' = 'auto'
   ): void {
-    FacadeMeshBuilder.createWindowAssembly(group, w, h, posX, posY, posZ, frameMat, glassMat, isFloorToCeiling, hasLouvers);
+    FacadeMeshBuilder.createWindowAssembly(group, w, h, posX, posY, posZ, frameMat, glassMat, isFloorToCeiling, hasLouvers, facing);
   }
 
   /**
@@ -2849,7 +3273,7 @@ export class PrefabMeshBuilder {
     // 3. Multi-Storey 3D Mullion Glass Curtain Walls on Facade
     for (let f = 0; f < floors; f++) {
       const fy = plinthH + f * flH;
-      const curtain = TectonicComponents.buildMullionCurtainWall(w * 0.8, flH * 0.75, 8, 3);
+      const curtain = TectonicComponents.buildMullionCurtainWall(w * 0.8, flH * 0.75, 8, 3, 0.14, undefined, undefined, f * 17 + 1);
       curtain.position.set(0, fy, l * 0.5 + 0.05);
       group.add(curtain);
     }
@@ -3017,7 +3441,7 @@ export class PrefabMeshBuilder {
       // Ribbon Curtain Wall Panels on Tower Facades
       for (let tf = 0; tf < towerFloors; tf++) {
         const tfY = towerBaseY + tf * flH;
-        const curtain = TectonicComponents.buildMullionCurtainWall(towerW * 0.8, flH * 0.7, 6, 2);
+        const curtain = TectonicComponents.buildMullionCurtainWall(towerW * 0.8, flH * 0.7, 6, 2, 0.14, undefined, undefined, tf * 17 + 1);
         curtain.position.set(0, tfY, towerL * 0.5 + 0.05);
         group.add(curtain);
       }
@@ -3059,14 +3483,34 @@ export class PrefabMeshBuilder {
       this.addBox(group, colSize, flH, colSize, cx, plinthH + flH * 0.5, l * 0.5 + 1.2, frameMat);
     }
 
-    // Arcade Overhang Canopy with Warm Wood Soffit
+    // Arcade Overhang Canopy with Warm Wood Soffit + Ground Arcade Ceiling Glow
     const arcadeCanopy = TectonicComponents.buildCantileverCanopyWithSoffit(w, 1.8, 0.22);
     arcadeCanopy.position.set(0, plinthH + flH, l * 0.5 + 0.9);
     group.add(arcadeCanopy);
 
-    // Upper Floor Balconies with Planters
+    const upperGlassMat = this.getMaterial('glass');
+    const upperWinH = Math.min(2.1, flH * 0.50);
+    const frontWinW = Math.min(2.0, Math.max(1.0, w * 0.28));
+    const sideWinW = Math.min(1.6, Math.max(0.9, l * 0.22));
+    const backWinW = Math.min(1.8, Math.max(0.9, w * 0.26));
+
+    // Upper Floor Glazed Windows & Balconies with Planters
     for (let f = 1; f < floors; f++) {
       const fy = plinthH + f * flH;
+      const winY = fy + flH * 0.48;
+      if (w >= 5.2) {
+        this.createWindowAssembly(group, frontWinW, upperWinH, -w * 0.23, winY, l * 0.5 + 0.02, frameMat, upperGlassMat, false);
+        this.createWindowAssembly(group, frontWinW, upperWinH, w * 0.23, winY, l * 0.5 + 0.02, frameMat, upperGlassMat, false);
+      } else {
+        this.createWindowAssembly(group, frontWinW, upperWinH, 0, winY, l * 0.5 + 0.02, frameMat, upperGlassMat, false);
+      }
+      this.createWindowAssembly(group, sideWinW, upperWinH, -w * 0.5 - 0.01, winY, -l * 0.22, frameMat, upperGlassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, upperWinH, -w * 0.5 - 0.01, winY, l * 0.22, frameMat, upperGlassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, upperWinH, w * 0.5 + 0.01, winY, -l * 0.22, frameMat, upperGlassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, upperWinH, w * 0.5 + 0.01, winY, l * 0.22, frameMat, upperGlassMat, false, false, 'x');
+      this.createWindowAssembly(group, backWinW, upperWinH, -w * 0.24, winY, -l * 0.5 - 0.01, frameMat, upperGlassMat, false, false, 'z');
+      this.createWindowAssembly(group, backWinW, upperWinH, w * 0.24, winY, -l * 0.5 - 0.01, frameMat, upperGlassMat, false, false, 'z');
+
       const balc = TectonicComponents.buildGlassBalconyWithPlanter(w * 0.7, 1.6);
       balc.position.set(0, fy, l * 0.5 + 0.8);
       group.add(balc);
@@ -3111,27 +3555,42 @@ export class PrefabMeshBuilder {
       this.addBox(group, sgColSize, h - umpakH, sgColSize, cx, plinthH + umpakH + (h - umpakH) * 0.5, cz, woodMat);
     }
 
-    // Perimeter Colonnade
+    // Perimeter Colonnade inset inside eave perimeter
     const perimSize = 0.2;
     const colsX = Math.max(3, Math.round(w / 3.5));
     const colsZ = Math.max(3, Math.round(l / 3.5));
-    const stepX = (w - perimSize) / (colsX - 1);
-    const stepZ = (l - perimSize) / (colsZ - 1);
+    const colBoundW = w * 0.92;
+    const colBoundL = l * 0.92;
+    const stepX = (colBoundW - perimSize) / (colsX - 1);
+    const stepZ = (colBoundL - perimSize) / (colsZ - 1);
 
     for (let ix = 0; ix < colsX; ix++) {
-      const px = -w * 0.5 + perimSize * 0.5 + ix * stepX;
-      this.addBox(group, perimSize, h * 0.85, perimSize, px, plinthH + (h * 0.85) * 0.5, -l * 0.5 + perimSize * 0.5, woodMat);
-      this.addBox(group, perimSize, h * 0.85, perimSize, px, plinthH + (h * 0.85) * 0.5, l * 0.5 - perimSize * 0.5, woodMat);
+      const px = -colBoundW * 0.5 + perimSize * 0.5 + ix * stepX;
+      this.addBox(group, perimSize, h * 0.85, perimSize, px, plinthH + (h * 0.85) * 0.5, -colBoundL * 0.5 + perimSize * 0.5, woodMat);
+      this.addBox(group, perimSize, h * 0.85, perimSize, px, plinthH + (h * 0.85) * 0.5, colBoundL * 0.5 - perimSize * 0.5, woodMat);
     }
     for (let iz = 1; iz < colsZ - 1; iz++) {
-      const pz = -l * 0.5 + perimSize * 0.5 + iz * stepZ;
-      this.addBox(group, perimSize, h * 0.85, perimSize, -w * 0.5 + perimSize * 0.5, plinthH + (h * 0.85) * 0.5, pz, woodMat);
-      this.addBox(group, perimSize, h * 0.85, perimSize, w * 0.5 - perimSize * 0.5, plinthH + (h * 0.85) * 0.5, pz, woodMat);
+      const pz = -colBoundL * 0.5 + perimSize * 0.5 + iz * stepZ;
+      this.addBox(group, perimSize, h * 0.85, perimSize, -colBoundW * 0.5 + perimSize * 0.5, plinthH + (h * 0.85) * 0.5, pz, woodMat);
+      this.addBox(group, perimSize, h * 0.85, perimSize, colBoundW * 0.5 - perimSize * 0.5, plinthH + (h * 0.85) * 0.5, pz, woodMat);
     }
 
     const rw = w + 2.4;
     const rl = l + 2.4;
-    this.buildModernHipRoof(group, rw, rl, plinthH + h * 0.85, 2.4, roofMat);
+    const roofY = plinthH + h * 0.85;
+    const roofStyle = bld.roofType || item?.roofStyle || 'hip';
+    const pendopoRoofGroup = new THREE.Group();
+    if (roofStyle === 'joglo') {
+      RoofMeshBuilder.buildJogloRoof(pendopoRoofGroup, rw, rl, roofY, roofMat);
+    } else if (roofStyle === 'gable') {
+      this.buildModernGableRoof(pendopoRoofGroup, rw, rl, roofY, 2.2, roofMat);
+    } else if (roofStyle === 'arched_vault') {
+      this.buildArchedVaultRoof(pendopoRoofGroup, rw, rl, roofY, 2.4, roofMat);
+    } else {
+      this.buildModernHipRoof(pendopoRoofGroup, rw, rl, roofY, 2.4, roofMat);
+    }
+    this.markSubPart(pendopoRoofGroup, 'roof_crown');
+    group.add(pendopoRoofGroup);
   }
 
   // 13. STILTED HOUSE (Tropical Timber Stilt House with Elevated Porch)
@@ -3267,7 +3726,7 @@ export class PrefabMeshBuilder {
 
       for (let tf = 0; tf < towerFloors; tf++) {
         const tfY = towerBaseY + tf * flH;
-        const curtain = TectonicComponents.buildMullionCurtainWall(towerW * 0.8, flH * 0.65, 4, 2);
+        const curtain = TectonicComponents.buildMullionCurtainWall(towerW * 0.8, flH * 0.65, 4, 2, 0.14, undefined, undefined, tf * 17 + 1);
         curtain.position.set(0, tfY, towerL * 0.5 + 0.04);
         group.add(curtain);
 
@@ -3287,18 +3746,39 @@ export class PrefabMeshBuilder {
       return;
     }
 
-    // 1. Hollow Walkable Shell with 3.6m Open Entrance Portal
-    this.buildHollowPerimeterShell(group, w, totalH, l, plinthH, plasterMat, true, 3.6, 3.6, floors, flH);
+    // 1. Hollow Walkable Shell with Open Entrance Portal
+    const portalW = Math.min(3.4, Math.max(2.4, w - 3.0));
+    this.buildHollowPerimeterShell(group, w, totalH, l, plinthH, plasterMat, true, portalW, 3.6, floors, flH);
 
-    // 2. Cantilevered Entrance Canopy with Warm Wood Soffit
-    const canopy = TectonicComponents.buildCantileverCanopyWithSoffit(Math.min(w * 0.6, 4.5), 2.2, 0.18);
+    // 2. Cantilevered Entrance Canopy with Warm Wood Soffit centered over portal
+    const canopy = TectonicComponents.buildCantileverCanopyWithSoffit(Math.min(w * 0.6, portalW + 1.0), 2.2, 0.18);
     canopy.position.set(0, plinthH + 3.4, l * 0.5 + 1.1);
     group.add(canopy);
 
-    // 3. Modern Window Assemblies on each floor
+    // 3. Modern Window Assemblies on front (flanking doorway on floor 0), side (+-X), and rear (-Z) walls
+    const flankSpan = Math.max(0.8, (w - portalW) * 0.5 - 0.3);
+    const flankCenter = portalW * 0.5 + flankSpan * 0.5 + 0.15;
+    const sideWinW = Math.min(2.2, Math.max(1.2, l * 0.18));
+    const backWinW = Math.min(2.4, Math.max(1.3, w * 0.24));
+
     for (let f = 0; f < floors; f++) {
-      const fy = plinthH + f * flH + flH * 0.5;
-      this.createWindowAssembly(group, w * 0.65, flH * 0.55, 0, fy, l * 0.5 + 0.02, frameMat, glassMat, f === 0);
+      const fy = plinthH + f * flH + flH * 0.52;
+      if (f === 0) {
+        if (flankSpan >= 1.1) {
+          const fw = Math.min(2.4, flankSpan - 0.15);
+          this.createWindowAssembly(group, fw, flH * 0.48, -flankCenter, fy, l * 0.5 + 0.02, frameMat, glassMat, false);
+          this.createWindowAssembly(group, fw, flH * 0.48, flankCenter, fy, l * 0.5 + 0.02, frameMat, glassMat, false);
+        }
+      } else {
+        this.createWindowAssembly(group, w * 0.65, flH * 0.52, 0, fy, l * 0.5 + 0.02, frameMat, glassMat, false);
+      }
+
+      this.createWindowAssembly(group, sideWinW, flH * 0.48, -w * 0.5 - 0.01, fy, -l * 0.24, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, flH * 0.48, -w * 0.5 - 0.01, fy, l * 0.24, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, flH * 0.48, w * 0.5 + 0.01, fy, -l * 0.24, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, sideWinW, flH * 0.48, w * 0.5 + 0.01, fy, l * 0.24, frameMat, glassMat, false, false, 'x');
+      this.createWindowAssembly(group, backWinW, flH * 0.48, -w * 0.25, fy, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
+      this.createWindowAssembly(group, backWinW, flH * 0.48, w * 0.25, fy, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
     }
 
     // 4. Cantilevered Glass Balconies with Hanging Planters on upper floors
@@ -3309,37 +3789,43 @@ export class PrefabMeshBuilder {
       group.add(balcony);
     }
 
-    const roofStyle = item?.roofStyle || 'flat_parapet';
+    const roofStyle = bld.roofType || item?.roofStyle || item?.defaultRoofType || 'flat_parapet';
     const overhang = bld.roofOverhang || item?.defaultOverhang || 1.2;
     const rw = w + overhang * 2;
     const rl = l + overhang * 2;
     const roofBaseY = plinthH + totalH;
+    const roofGroup = new THREE.Group();
 
     switch (roofStyle) {
       case 'sawtooth':
-        this.buildSawtoothRoof(group, rw, rl, roofBaseY, 1.8, 3, roofMat, glassMat);
+        this.buildSawtoothRoof(roofGroup, rw, rl, roofBaseY, 1.8, 3, roofMat, glassMat);
         break;
       case 'arched_vault':
-        this.buildArchedVaultRoof(group, rw, rl, roofBaseY, 2.2, roofMat);
+        this.buildArchedVaultRoof(roofGroup, rw, rl, roofBaseY, 2.2, roofMat);
         break;
       case 'shed_industrial':
-        this.buildShedRoof(group, rw, rl, roofBaseY, 1.6, roofMat);
+        this.buildShedRoof(roofGroup, rw, rl, roofBaseY, 1.6, roofMat);
         break;
       case 'butterfly':
-        this.buildButterflyRoof(group, rw, rl, roofBaseY, 1.4, roofMat);
+        this.buildButterflyRoof(roofGroup, rw, rl, roofBaseY, 1.4, roofMat);
         break;
       case 'gable':
-        this.buildModernGableRoof(group, rw, rl, roofBaseY, 1.8, roofMat);
+        this.buildModernGableRoof(roofGroup, rw, rl, roofBaseY, 1.8, roofMat);
+        break;
+      case 'joglo':
+        RoofMeshBuilder.buildJogloRoof(roofGroup, rw, rl, roofBaseY, roofMat);
         break;
       case 'hip':
-      case 'joglo':
-        this.buildModernHipRoof(group, rw, rl, roofBaseY, 2.0, roofMat);
+        this.buildModernHipRoof(roofGroup, rw, rl, roofBaseY, 2.0, roofMat);
         break;
+      case 'flat':
       case 'flat_parapet':
       default:
-        this.buildModernFlatRoofWithOverhang(group, rw, rl, roofBaseY, frameMat, concreteMat);
+        this.buildModernFlatRoofWithOverhang(roofGroup, rw, rl, roofBaseY, frameMat, concreteMat);
         break;
     }
+    this.markSubPart(roofGroup, 'roof_crown');
+    group.add(roofGroup);
   }
 
   // 15. TELECOM TOWER (High-rise Steel Lattice Mast, Multiple Antenna Galleries, Equipment Shelter)
@@ -3986,6 +4472,27 @@ export class PrefabMeshBuilder {
   }
 
   // Primitive helpers
+  private static addStoneReliefBox(
+    group: THREE.Group,
+    w: number,
+    h: number,
+    d: number,
+    x: number,
+    y: number,
+    z: number,
+    mat: THREE.Material,
+    protrusion: number = 0.032
+  ): THREE.Mesh {
+    const geom = TectonicComponents.build3DStoneReliefGeometry(w, h, d, protrusion);
+    geom.translate(x, y, z);
+    MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    return mesh;
+  }
+
   private static addBox(
     group: THREE.Group,
     w: number,
@@ -4001,36 +4508,13 @@ export class PrefabMeshBuilder {
   ): THREE.Mesh {
     const geom = new THREE.BoxGeometry(w, h, d);
 
-    // Tahap 4: World-Space UV Scaling (1 unit UV = 1.5 meters)
-    const uv = geom.attributes.uv;
-    if (uv) {
-      const uvScale = 1.5;
-      const dims = [
-        [d, h], // +X
-        [d, h], // -X
-        [w, d], // +Y
-        [w, d], // -Y
-        [w, h], // +Z
-        [w, h]  // -Z
-      ];
-      for (let f = 0; f < 6; f++) {
-        const [fw, fh] = dims[f];
-        const su = Math.max(0.02, fw / uvScale);
-        const sv = Math.max(0.02, fh / uvScale);
-        for (let v = 0; v < 4; v++) {
-          const idx = f * 4 + v;
-          uv.setXY(idx, uv.getX(idx) * su, uv.getY(idx) * sv);
-        }
-      }
-      uv.needsUpdate = true;
-    }
-
     if (rotX || rotY || rotZ) {
       geom.rotateX(rotX);
       geom.rotateY(rotY);
       geom.rotateZ(rotZ);
     }
     geom.translate(x, y, z);
+    MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
     const mesh = new THREE.Mesh(geom, mat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -4051,6 +4535,7 @@ export class PrefabMeshBuilder {
     const geom = new THREE.CylinderGeometry(rt, rb, h, 16);
     geom.translate(x, y, z);
     const mesh = new THREE.Mesh(geom, mat);
+    mesh.userData = { ...mesh.userData, xrayRole: 'column' };
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     group.add(mesh);

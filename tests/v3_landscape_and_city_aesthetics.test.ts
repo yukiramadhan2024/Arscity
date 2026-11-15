@@ -174,7 +174,6 @@ describe('Arscity v3.0.0 — 24 Aesthetic Landscape Elements & Procedural Enviro
       weatherSystem: { currentWeather: 'sunny' },
       setTimeOfDay: () => {},
       setWeather: () => {},
-      missionManager: { evaluate: () => {} }
     } as any;
 
     const serialized = CitySerializer.serializeCity(mockEngine, 'Aesthetic Test City');

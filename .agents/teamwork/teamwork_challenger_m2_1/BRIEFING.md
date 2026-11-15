@@ -1,65 +1,68 @@
-# BRIEFING — 2026-11-02T12:24:00Z
+# BRIEFING — 2026-11-09T17:10:15Z
 
 ## Mission
-Empirically challenge Tahap 2 implementation (3-Zone LOD, Hysteresis, Building Footprint Distance, Indoor transition, Rule G6 data integrity) with adversarial tests.
+Empirically challenge terrain elevation baselines (Y >= 0.30m, river Y < 0.0m) and foundation plinth skirt penetration on steep slopes (Y_bottom <= minCornerY - 0.50m) for Milestone M2.
 
 ## 🔒 My Identity
 - Archetype: EMPIRICAL CHALLENGER
 - Roles: critic, specialist
-- Working directory: c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m2_1\
-- Original parent: aafb2a0a-5e3b-45ab-a54f-5592069d1b2d
-- Milestone: Tahap 2 (Render Jarak Bertingkat / 3 Zona LOD)
+- Working directory: c:\Projects\Arscity
+- State folder: c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m2_1\
+- Original parent: 6095ed43-d3b2-4257-bf4b-92eb856651fb
+- Milestone: M2 (Terrain & Geometry)
 - Instance: 1 of 1
 
 ## 🔒 Key Constraints
 - Review-only — do NOT modify implementation code
 - Run verification code empirically (do not trust worker claims without reproducing)
-- Author tests in project test folder (`tests/adversarial_lod_stress.test.ts`), ensuring 0 tsc errors
+- Author tests in project test folder (`tests/`), ensuring 0 tsc errors
 - Strictly maintain `.agents/teamwork/` metadata convention
 
 ## Current Parent
-- Conversation ID: aafb2a0a-5e3b-45ab-a54f-5592069d1b2d
-- Updated: 2026-11-02T12:24:00Z
+- Conversation ID: 6095ed43-d3b2-4257-bf4b-92eb856651fb
+- Updated: 2026-11-09T16:56:00Z
 
 ## Review Scope
 - **Files to review**:
-  - `c:\Projects\Arscity\.agents\teamwork\ORIGINAL_REQUEST.md` (Section 5, T2.1 to T2.6)
-  - `c:\Projects\Arscity\.agents\teamwork\teamwork_worker_tahap2_1\handoff.md`
+  - `src/world/Terrain.ts`
   - `src/buildings/BuildingManager.ts`
-  - `src/world/LandscapeManager.ts`
-  - `src/core/math/PolygonMath.ts`
-  - `src/core/engine/RaycastManager.ts`
-  - `tests/v4_spatial_lod.test.ts`
-  - `tests/adversarial_lod_stress.test.ts`
-- **Interface contracts**: Tahap 2 specifications in ORIGINAL_REQUEST.md (T2.1 - T2.6)
-- **Review criteria**: Empirical correctness, edge case resilience, hysteresis stability, polygon distance accuracy, indoor transition memory/state safety, Rule G6 data integrity
+  - `src/tools/BuildingTool.ts`
+  - `src/roads/RoadGeometryBuilder.ts`
+  - `src/zones/LotManager.ts`
+  - `src/core/engine/Engine.ts`
+  - `tests/terrain_and_physics_geometry.test.ts`
+  - `tests/adversarial_terrain_geometry_stress.test.ts`
+- **Interface contracts**: FIX 2 in `ORIGINAL_REQUEST.md` (lines 18-22, 61-63)
+- **Review criteria**: Empirical correctness, terrain elevation baseline (Y >= 0.30m on land, river Y < 0), foundation plinth skirt penetration on steep slopes (Y_bottom <= minCornerY - 0.50m), no floating or submerged geometry, 2D clippingPlane.
 
 ## Attack Surface
 - **Hypotheses tested**:
-  1. High-frequency camera jitter (500 cycles) within lower (24m-27m) and upper (62m-68m) hysteresis bands will not cause state toggling / visual fluttering. (VERIFIED: 0 toggles).
-  2. Camera displacement throttling correctly suppresses micro-movements <= 1.5m unless forced or 120ms elapsed. (VERIFIED).
-  3. Irregular / concave footprint polygons (e.g. 80m x 80m U-shape) correctly use minimum edge segment distance rather than bounding box center or centroid, accurately assigning Zone 0 when camera is in a courtyard cutout or near an exterior corner. (VERIFIED).
-  4. Camera inside irregular polygon or on edge returns 0m distance. (VERIFIED).
-  5. Rotated irregular buildings (rotationY != 0) correctly transform 2D local vertices to world space and compute accurate segment distances. (VERIFIED).
-  6. Rapid enter/exit switching (150 cycles) between host building, immediate neighbors, and outdoor environment maintains flawless visibility isolation, restores distant landscape props cleanly, and reuses shared glass materials (`kacaDekat` and `kacaJauh`) without leaking GPU materials. (VERIFIED).
-  7. Rule G6 data integrity: 300 random camera transitions across all zones and indoor focus states strictly leave `placedFurniture` arrays and building parameters 100% immutable. (VERIFIED).
-  8. Attaching/detaching furniture while in Zone 2 maintains immediate data consistency and displays correctly upon returning to Zone 0. (VERIFIED).
-  9. Raycaster visibility traversal correctly blocks interaction on objects where any ancestor group has `visible = false`. (VERIFIED).
-- **Vulnerabilities found**: None. The implementation demonstrated rock-solid adherence to requirements, robust mathematical edge-distance logic, and strict G6 data immutability.
-- **Untested angles**: Hardware-specific WebGL frame rates (tested in Vitest environment with Three.js virtual scene graphs).
+  1. Parameter sweep across hill heights (2m to 30m) on Perbukitan terrain guarantees all mesh vertices satisfy Y >= 0.30m. (VERIFIED: minFoundY >= 0.30m on all vertices).
+  2. 2,500 random world coordinate queries on Perbukitan contour via continuous bilinear interpolation satisfy Y >= 0.30m. (VERIFIED).
+  3. Lembah Sungai main landmass before river trenching strictly satisfies Y >= 0.30m. (VERIFIED).
+  4. River trench channels descend below water plane to negative elevations (Y = -1.8m to -2.4m, with water plane at -0.45m), while banks at > trenchRadius retain Y >= 0.30m. (VERIFIED).
+  5. 30-degree steep slope (height drop 4.0m to 8.0m across building footprint) anchors building at maxY and deploys foundation plinth skirt penetrating to world Y_bottom <= minCornerY - 0.50m for all rotation angles. (VERIFIED across orientations 0, 30, 45, 90, 180 degrees).
+  6. Extreme 45-degree slope (cliff drop deltaY = 12.0m) preserves Y_bottom <= minCornerY - 0.50m. (VERIFIED: skirt dynamically sizes to deltaY + 0.65m).
+  7. Custom designer buildings on slopes generate adaptive foundation skirts with Y_bottom <= minCornerY - 0.50m. (VERIFIED).
+  8. Flat ground boundary condition maintains minimum safety plinth depth of 1.5m (Y_bottom = -1.35m <= minY - 0.50m) without clipping errors. (VERIFIED).
+  9. BuildingTool Ghost Preview dynamically adjusts foundation skirt scale and position during pointer movement, maintaining worldSkirtBottom = minY - 0.50m. (VERIFIED).
+  10. LocalToWorld transformation matrix confirms footprint corner rotation alignment with Three.js object coordinates. (VERIFIED).
+  11. Engine 2D slice height computation dynamically offsets slicing plane above hill ground elevation (groundY + 1.2 + floor * 3.0m). (VERIFIED).
+- **Vulnerabilities found**: None. The mathematical proofs and empirical tests confirm the geometry implementation is robust and fully compliant with requirements.
+- **Untested angles**: Hardware-specific WebGL frame rate performance under extreme load (tested in Vitest Three.js virtual scene).
 
 ## Loaded Skills
-- None requested specifically in dispatch message.
+- None requested.
 
 ## Key Decisions Made
-- Authored comprehensive test harness in `tests/adversarial_lod_stress.test.ts` (15 tests covering all 4 mandated challenge dimensions plus raycaster hierarchy and throttling).
-- Confirmed all 15 tests pass with 100% success rate.
-- Verified zero TypeScript compilation errors in `tests/adversarial_lod_stress.test.ts`.
-- Verdict: APPROVE.
+- Authored 11 comprehensive adversarial stress tests in `tests/adversarial_terrain_geometry_stress.test.ts`.
+- Verified all 21 unit & adversarial tests pass 100% across Vitest suites.
+- Verified zero TypeScript compilation errors (`npx tsc --noEmit` exit code 0).
+- Final Verdict: APPROVE.
 
 ## Artifact Index
-- `DISPATCH.md` — Initial dispatch message
-- `BRIEFING.md` — Persistent situational memory & agent state
-- `progress.md` — Execution progress heartbeat
-- `tests/adversarial_lod_stress.test.ts` — 15 adversarial empirical stress tests
-- `handoff.md` — Final 5-component challenge report & verdict
+- `DISPATCH.md` — Task assignment and dispatch log
+- `BRIEFING.md` — Situational awareness
+- `progress.md` — Heartbeat and progress tracking
+- `tests/adversarial_terrain_geometry_stress.test.ts` — 11 adversarial stress tests
+- `handoff.md` — Final 5-component challenge report & verdict (APPROVE)

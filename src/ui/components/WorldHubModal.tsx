@@ -329,13 +329,11 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
       id: 'preset-malioboro',
       name: 'Koridor Malioboro',
       meta: 'YOGYAKARTA · CAGAR BUDAYA',
-      art: 'pastelNavy',
     },
     {
       id: 'preset-empty',
       name: 'Lahan Kosong Standar',
       meta: '1600×1600M · DATAR',
-      art: 'pastelSeal',
     },
   ];
 
@@ -347,16 +345,13 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
             id: 'new-city-placeholder',
             name: 'Kota Tropis Baru',
             meta: 'KLIK UNTUK MULAI',
-            art: 'pastelSeal',
           },
         ]
-      : savedMapsList.slice(0, 6).map((map, idx) => {
-          const arts: ('pastelSeal' | 'pastelNavy' | 'pastelPink')[] = ['pastelSeal', 'pastelNavy', 'pastelPink'];
+      : savedMapsList.slice(0, 6).map((map) => {
           return {
             id: map.id,
             name: map.name,
             meta: `${map.buildingCount} GEDUNG · ${formatDateShort(map.updatedAt)}`,
-            art: arts[idx % 3],
             payload: map,
           };
         });
@@ -367,19 +362,16 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
       id: 'action-import',
       name: 'Impor Berkas .Arscity / .GeoJSON',
       meta: 'BUKA DARI PERANGKAT',
-      art: 'pastelNavy',
     },
     {
       id: 'action-export',
       name: 'Ekspor Kota Aktif (.Arscity)',
       meta: 'ARSIP LOKAL GZIP',
-      art: 'pastelPink',
     },
     {
       id: 'action-clear',
       name: 'Kelola & Bersihkan Slot',
       meta: 'MANAJEMEN MEMORI',
-      art: 'pastelSeal',
     },
   ];
 
@@ -424,6 +416,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
           flex-direction: column;
           box-sizing: border-box;
           color: #072D59;
+          --btn-3d-shadow-color: #072D59;
         }
         .wh-header {
           position: relative;
@@ -437,6 +430,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
           flex-wrap: wrap;
           background-color: #072D59;
           color: #DBF2FC;
+          --btn-3d-shadow-color: #8CD3F5;
         }
         .wh-logo-wrap {
           display: flex;
@@ -510,11 +504,11 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                 <span
                   style={{
                     fontSize: '11px',
-                    fontWeight: 700,
+                    fontWeight: 800,
                     padding: '2px 9px',
                     borderRadius: '9999px',
                     backgroundColor: '#FD6E8E',
-                    color: '#FFFFFF',
+                    color: '#072D59',
                     whiteSpace: 'nowrap',
                     letterSpacing: '0.02em',
                     boxShadow: 'none',
@@ -585,7 +579,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
-                color: '#FFFFFF',
+                color: '#072D59',
                 cursor: 'pointer',
               }}
               title="Tutup Perpustakaan Kota"
@@ -622,8 +616,8 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
           {/* Quick Action Bar: Resume last / New City */}
           <div className="wh-quick-bar">
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <FolderOpen size={16} style={{ color: 'var(--accent)' }} />
-              <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
+              <FolderOpen size={16} style={{ color: '#0A2E5B' }} />
+              <span style={{ fontSize: '13px', fontWeight: 700, color: '#0A2E5B' }}>
                 {savedMapsList.length > 0
                   ? `Terakhir disunting: ${savedMapsList[0].name}`
                   : 'Belum ada kota kustom yang tersimpan'}
@@ -660,24 +654,18 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                   if (openNewMapCustomizer) openNewMapCustomizer();
                   else handleCreateNewCitySlot();
                 }}
-                className="transition-all active:translate-x-[2px] active:translate-y-[3px] active:shadow-[1px_1px_0px_#041B38]"
+                className="btn-3d-pastel-navy-sm"
                 style={{
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
                   padding: '6px 14px',
-                  borderRadius: '9999px',
-                  backgroundColor: '#072D59',
-                  border: '2px solid #041B38',
                   fontSize: '12px',
                   fontWeight: 700,
-                  color: '#DBF2FC',
-                  cursor: 'pointer',
-                  boxShadow: '3px 4px 0px #041B38',
                 }}
               >
                 <Plus size={13} strokeWidth={2.5} style={{ color: '#FD6E8E' }} />
-                <span>+ Kota Baru</span>
+                <span>Kota Baru</span>
               </button>
             </div>
           </div>
@@ -687,8 +675,8 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
             {/* Folder 1 (Kiri): Peta Bawaan Nusantara */}
             <GlassFolder
               label="Peta Bawaan Nusantara"
-              art="pastelSeal"
-              action="more"
+              art="none"
+              action="none"
               width={310}
               tone="light"
               files={folder1Files}
@@ -716,8 +704,8 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
             {/* Folder 2 (Tengah): Penyimpanan Kota Saya */}
             <GlassFolder
               label="Penyimpanan Kota Saya"
-              art="pastelNavy"
-              action="add"
+              art="none"
+              action="none"
               width={310}
               tone="light"
               files={folder2Files}
@@ -734,8 +722,8 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
             {/* Folder 3 (Kanan): Berkas Proyek & CAD */}
             <GlassFolder
               label="Berkas Proyek & CAD"
-              art="pastelPink"
-              action="more"
+              art="none"
+              action="none"
               labelPlacement="top-left"
               width={310}
               tone="light"
@@ -777,7 +765,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                 style={{
                   fontSize: '11px',
                   fontWeight: 700,
-                  color: 'var(--label-secondary)',
+                  color: '#0A2E5B',
                   letterSpacing: '0.04em',
                   textTransform: 'uppercase',
                   marginBottom: '8px',
@@ -801,10 +789,10 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                       alignItems: 'center',
                       justifyContent: 'space-between',
                       padding: '10px 14px',
-                      background: 'var(--surface-raised)',
-                      border: '1px solid var(--border)',
+                      background: '#FFFFFF',
+                      border: '1.5px solid rgba(7, 45, 89, 0.16)',
                       borderRadius: '14px',
-                      boxShadow: 'var(--shadow-card)',
+                      boxShadow: 'none',
                       transition: 'border-color 150ms ease',
                     }}
                   >
@@ -816,7 +804,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                         style={{
                           fontSize: '13px',
                           fontWeight: 700,
-                          color: 'var(--label)',
+                          color: '#072D59',
                           whiteSpace: 'nowrap',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis'
@@ -824,7 +812,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                       >
                         {m.name}
                       </div>
-                      <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px' }}>
+                      <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', fontWeight: 500, marginTop: '2px' }}>
                         {m.buildingCount} Gedung • {m.roadCount} Jalan • {formatDateShort(m.updatedAt)}
                       </div>
                     </div>

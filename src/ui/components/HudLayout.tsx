@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence } from 'framer-motion';
 import { TopHeader } from './TopHeader';
 import { SideUtilityDock } from './SideUtilityDock';
@@ -7,7 +7,6 @@ import { AnalysisOverlay } from './AnalysisOverlay';
 import { InspectorPanel } from './InspectorPanel';
 import { BottomToolbar } from './BottomToolbar';
 import { SpatialCursorTooltip } from './SpatialCursorTooltip';
-import { EmptyStateGuide } from './EmptyStateGuide';
 import { useUIStore } from '../state/useUIStore';
 
 export interface HudLayoutProps {
@@ -26,8 +25,46 @@ export interface HudLayoutProps {
  * - Bottom Center: Bottom Toolbar and contextual sub-toolbars
  */
 export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
-  const { activeTool, isSideDockExpanded } = useUIStore();
+  const { activeTool, isSideDockExpanded, engine } = useUIStore();
   const isAnalyzeActive = activeTool === 'analyze';
+  const [gizmoTelemetry, setGizmoTelemetry] = useState<{
+    active: boolean;
+    label: string;
+    value: string;
+    secondary?: string;
+    warning?: string;
+  }>({ active: false, label: '', value: '' });
+
+  useEffect(() => {
+    if (!engine) return;
+    const syncTelemetry = () => {
+      const t = engine.buildingGizmoManager?.liveGizmoTelemetry;
+      if (!t || !t.active) {
+        setGizmoTelemetry((prev) => (prev.active ? { active: false, label: '', value: '' } : prev));
+        return;
+      }
+      setGizmoTelemetry((prev) => {
+        if (
+          prev.active === t.active &&
+          prev.label === t.label &&
+          prev.value === t.value &&
+          prev.secondary === t.secondary &&
+          prev.warning === t.warning
+        ) {
+          return prev;
+        }
+        return {
+          active: t.active,
+          label: t.label,
+          value: t.value,
+          secondary: t.secondary,
+          warning: t.warning,
+        };
+      });
+    };
+    const interval = window.setInterval(syncTelemetry, 90);
+    return () => window.clearInterval(interval);
+  }, [engine]);
 
   return (
     <div
@@ -62,7 +99,7 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
         </div>
       </div>
 
-      {/* ZONE 1.5: Empty State Guide Capsule */}
+      {/* ZONE 1.5: Empty State Guide Capsule & Live Gizmo Telemetry */}
       <div
         id="hud-zone-guide"
         style={{
@@ -71,12 +108,79 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
           left: '50%',
           transform: 'translateX(-50%)',
           display: 'flex',
-          justifyContent: 'center',
+          flexDirection: 'column',
+          alignItems: 'center',
+          gap: '8px',
           pointerEvents: 'none',
           zIndex: 15,
         }}
       >
-        <EmptyStateGuide />
+        {gizmoTelemetry.active && (
+          <div
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              gap: '4px',
+              padding: '8px 14px',
+              borderRadius: '14px',
+              background: '#072D59',
+              color: '#DBF2FC',
+              border: gizmoTelemetry.warning
+                ? '1.5px solid #FD6E8E'
+                : '1.5px solid rgba(219, 242, 252, 0.25)',
+              boxShadow: '0 4px 0 #051E3D',
+              fontFamily: '"Plus Jakarta Sans", sans-serif',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 700 }}>
+              <span style={{ color: '#DBF2FC' }}>{gizmoTelemetry.label}</span>
+              <span style={{ fontFamily: '"JetBrains Mono", monospace', color: '#FFFFFF' }}>
+                {gizmoTelemetry.value}
+              </span>
+              {gizmoTelemetry.secondary && (
+                <span
+                  style={{
+                    fontFamily: '"JetBrains Mono", monospace',
+                    fontSize: '11px',
+                    color: '#DBF2FC',
+                    opacity: 0.85,
+                  }}
+                >
+                  {gizmoTelemetry.secondary}
+                </span>
+              )}
+            </div>
+            {gizmoTelemetry.warning && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  fontSize: '11.5px',
+                  fontWeight: 700,
+                  color: '#FD6E8E',
+                }}
+              >
+                <svg
+                  width="14"
+                  height="14"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#FD6E8E"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
+                  <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+                  <line x1="12" y1="9" x2="12" y2="13" />
+                  <line x1="12" y1="17" x2="12.01" y2="17" />
+                </svg>
+                <span>{gizmoTelemetry.warning}</span>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* ZONE 2: Left Utility Rail (Fixed Top-Left Dock Anchored Directly inside SideUtilityDock) */}

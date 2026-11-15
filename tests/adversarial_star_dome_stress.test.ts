@@ -19,7 +19,7 @@ describe('Adversarial Star Dome Verification (T1.2)', () => {
     const mat = starPoints!.material as THREE.PointsMaterial;
     expect(mat.sizeAttenuation).toBe(false); // Must be fixed pixel size, NOT world scale
     expect(mat.depthWrite).toBe(false);      // Must never occlude or write depth
-    expect(mat.depthTest).toBe(false);       // Must never be occluded by scene objects
+    expect(mat.depthTest).toBe(true);        // Must be occluded by foreground buildings & trees (Tahap 1.2)
     expect(mat.fog).toBe(false);             // Fog must not dim or tint stars irregularly
     expect(mat.transparent).toBe(true);
 

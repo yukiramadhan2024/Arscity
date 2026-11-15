@@ -1,22 +1,14 @@
 # Progress Log
 
-Last visited: 2026-10-29T12:43:30Z
+Last visited: 2026-11-09T15:47:00Z
 
 ## Status: COMPLETED
 - [x] Initialized DISPATCH.md and BRIEFING.md
-- [x] Read ORIGINAL_REQUEST.md completely
-- [x] Investigated Tahap 4 (Engine Optimization 144 FPS & UE5 Visual Quality)
-  - [x] Engine.ts loop, dt capping, pixel ratio, powerPreference
-  - [x] TopHeader FPS display & moving average
-  - [x] LightingSystem.ts: tone mapping, exposure, sRGB, PMREMGenerator procedural sky/env map
-  - [x] ProceduralTextureGen.ts / materials: PBR maps (normal, roughness, AO) for wood, brick, stone, roof tiles, asphalt
-  - [x] Static mesh matrix auto update freezing
-- [x] Investigated Tahap 5 (Foliage, Landscaping, River, 2D/3D Mode)
-  - [x] AestheticLandscapeBuilder.ts, LandscapeManager.ts & foliage: botanical crown, shaders/cards, shrubs, petals
-  - [x] Terrain.ts, RiverManager.ts & tools: river excavation (Y = -2.0m), slopes, textures, river water surface (Y = -0.30m), bridge detection
-  - [x] CameraController.ts, TopHeader.tsx & Engine.ts: 3D/2D orthographic switch, clipping plane at Y = 2.4m, architectural tree circle symbols
-- [x] Verified vitest tests (300 passed) and tsc typecheck (0 errors)
-- [x] Wrote analysis.md
-- [x] Updated BRIEFING.md
-- [x] Wrote handoff.md
-- [x] Send completion message
+- [x] Inspect `src/world/Terrain.ts`: contour elevation logic, main landmass elevation vs river channels
+- [x] Inspect `src/core/engine/Engine.ts`: 2D plan mode clipping plane behavior on hilly terrain
+- [x] Inspect `src/buildings/BuildingManager.ts` & `src/tools/BuildingTool.ts`: footprint sampling at 4 corners & center, auto-leveling pad / foundation plinth skirt
+- [x] Inspect `src/roads/RoadGeometryBuilder.ts` & `src/zones/LotManager.ts` (and `RoadTool.ts`): continuous terrain height conformance (+0.06m)
+- [x] Write analysis.md
+- [x] Update BRIEFING.md
+- [x] Write handoff.md
+- [x] Send completion message to parent agent

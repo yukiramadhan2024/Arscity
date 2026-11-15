@@ -18,17 +18,17 @@ import { useUIStore } from '../state/useUIStore';
 import { SPRING_TACTILE } from '../motion/appleSprings';
 
 const VARIANT_ICONS: Record<SnackbarVariant, React.ReactNode> = {
-  success: <CheckCircle2 size={16} strokeWidth={2.2} style={{ color: 'var(--good)', flexShrink: 0 }} />,
-  info: <Sparkles size={16} strokeWidth={2.2} style={{ color: 'var(--accent)', flexShrink: 0 }} />,
-  warning: <AlertTriangle size={16} strokeWidth={2.2} style={{ color: 'var(--warn)', flexShrink: 0 }} />,
-  destructive: <Trash2 size={16} strokeWidth={2.2} style={{ color: 'var(--bad)', flexShrink: 0 }} />,
+  success: <CheckCircle2 size={16} strokeWidth={2.2} style={{ color: '#4ADE80', flexShrink: 0 }} />,
+  info: <Sparkles size={16} strokeWidth={2.2} style={{ color: '#DBF2FC', flexShrink: 0 }} />,
+  warning: <AlertTriangle size={16} strokeWidth={2.2} style={{ color: '#FBBF24', flexShrink: 0 }} />,
+  destructive: <Trash2 size={16} strokeWidth={2.2} style={{ color: '#FD6E8E', flexShrink: 0 }} />,
 };
 
 const VARIANT_ACCENT_COLORS: Record<SnackbarVariant, string> = {
-  success: 'var(--good)',
-  info: 'var(--accent)',
-  warning: 'var(--warn)',
-  destructive: 'var(--bad)',
+  success: '#4ADE80',
+  info: '#DBF2FC',
+  warning: '#FBBF24',
+  destructive: '#FD6E8E',
 };
 
 interface SnackbarCapsuleProps {
@@ -115,26 +115,24 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
   return (
     <motion.div
       layout
-      initial={{ opacity: 0, y: 16, scale: 0.94 }}
+      initial={{ opacity: 0, y: -12, scale: 0.95 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
-      exit={{ opacity: 0, y: 10, scale: 0.95 }}
+      exit={{ opacity: 0, y: -8, scale: 0.95 }}
       transition={SPRING_TACTILE}
       onMouseEnter={onHoverStart}
       onMouseLeave={onHoverEnd}
       style={{
         position: 'relative',
         width: 'fit-content',
-        maxWidth: 'min(480px, calc(100vw - 48px))',
-        padding: '8px 12px',
+        maxWidth: 'min(520px, calc(100vw - 32px))',
+        padding: '8px 14px',
         borderRadius: '9999px',
         display: 'inline-flex',
         alignItems: 'center',
         gap: '8px',
-        background: 'var(--surface)',
-        backdropFilter: 'blur(24px) saturate(180%)',
-        WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-        border: '1px solid var(--border-glass)',
-        boxShadow: 'var(--shadow-glass)',
+        background: '#072D59',
+        border: '1.5px solid #DBF2FC',
+        boxShadow: '0 8px 24px rgba(7, 45, 89, 0.28)',
         userSelect: 'none',
         whiteSpace: 'nowrap',
         overflow: 'hidden',
@@ -144,13 +142,13 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
       {/* 1. Ikon SVG 16px */}
       {VARIANT_ICONS[item.variant]}
 
-      {/* 2. Teks Judul Ringkas (font-weight 600, max 260px text-overflow ellipsis) */}
+      {/* 2. Teks Judul Ringkas */}
       <span
         style={{
-          fontFamily: 'var(--font-sans)',
+          fontFamily: 'var(--font-sans, "Plus Jakarta Sans", sans-serif)',
           fontSize: '12px',
-          fontWeight: 600,
-          color: 'var(--label)',
+          fontWeight: 700,
+          color: '#DBF2FC',
           letterSpacing: '-0.01em',
           maxWidth: '260px',
           overflow: 'hidden',
@@ -163,7 +161,7 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
         {item.title}
       </span>
 
-      {/* 3. Badge Counter (x2, x3...) jika count > 1 (Crimson Pink #FD6E8E) */}
+      {/* 3. Badge Counter (x2, x3...) jika count > 1 */}
       <AnimatePresence>
         {item.count > 1 && (
           <motion.span
@@ -176,12 +174,12 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
               display: 'inline-flex',
               alignItems: 'center',
               justifyContent: 'center',
-              fontFamily: 'var(--font-mono)',
+              fontFamily: 'var(--font-mono, monospace)',
               fontSize: '11px',
-              fontWeight: 700,
-              color: 'var(--on-accent)',
-              background: 'var(--accent)',
-              boxShadow: 'var(--shadow-accent)',
+              fontWeight: 800,
+              color: '#072D59',
+              background: '#FD6E8E',
+              boxShadow: 'none',
               padding: '1px 7px',
               borderRadius: '9999px',
               letterSpacing: '-0.02em',
@@ -200,11 +198,12 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
           style={{
             display: 'inline-flex',
             alignItems: 'center',
-            fontFamily: 'var(--font-mono)',
+            fontFamily: 'var(--font-mono, monospace)',
             fontSize: '11px',
             fontWeight: 600,
-            color: 'var(--label)',
-            background: 'var(--fill-control)',
+            color: '#DBF2FC',
+            background: 'rgba(219, 242, 252, 0.16)',
+            border: '1px solid rgba(219, 242, 252, 0.25)',
             padding: '2px 7px',
             borderRadius: '9999px',
             whiteSpace: 'nowrap',
@@ -225,16 +224,16 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
             display: 'inline-flex',
             alignItems: 'center',
             gap: '4px',
-            fontFamily: 'var(--font-sans)',
+            fontFamily: 'var(--font-sans, "Plus Jakarta Sans", sans-serif)',
             fontSize: '11px',
-            fontWeight: 700,
-            color: 'var(--on-accent)',
-            background: 'var(--accent)',
-            padding: '3px 9px',
+            fontWeight: 800,
+            color: '#072D59',
+            background: '#FD6E8E',
+            padding: '3px 10px',
             borderRadius: '9999px',
             border: 'none',
             cursor: 'pointer',
-            boxShadow: 'var(--shadow-accent)',
+            boxShadow: 'none',
             whiteSpace: 'nowrap',
             flexShrink: 0,
             transition: 'transform 0.1s ease',
@@ -242,7 +241,7 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
           onMouseDown={(e) => (e.currentTarget.style.transform = 'scale(0.95)')}
           onMouseUp={(e) => (e.currentTarget.style.transform = 'scale(1)')}
         >
-          <Wand2 size={12} strokeWidth={2.2} />
+          <Wand2 size={12} strokeWidth={2.4} />
           <span>{item.action.label}</span>
         </button>
       )}
@@ -255,23 +254,24 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
             display: 'inline-flex',
             alignItems: 'center',
             gap: '4px',
-            fontFamily: 'Inter, system-ui, sans-serif',
+            fontFamily: 'var(--font-sans, "Plus Jakarta Sans", sans-serif)',
             fontSize: '11px',
-            fontWeight: 700,
-            color: '#007AFF',
-            background: 'rgba(0, 122, 255, 0.10)',
-            padding: '3px 8px',
+            fontWeight: 800,
+            color: '#072D59',
+            background: '#FD6E8E',
+            padding: '3px 10px',
             borderRadius: '9999px',
-            border: '1px solid rgba(0, 122, 255, 0.22)',
+            border: 'none',
+            boxShadow: 'none',
             cursor: 'pointer',
             whiteSpace: 'nowrap',
             flexShrink: 0,
-            transition: 'all 0.1s ease',
+            transition: 'transform 0.1s ease',
           }}
           onMouseDown={(e) => (e.currentTarget.style.transform = 'scale(0.95)')}
           onMouseUp={(e) => (e.currentTarget.style.transform = 'scale(1)')}
         >
-          <Undo2 size={12} strokeWidth={2.2} />
+          <Undo2 size={12} strokeWidth={2.4} />
           <span>Urungkan</span>
         </button>
       )}
@@ -288,15 +288,15 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
           borderRadius: '50%',
           background: 'transparent',
           border: 'none',
-          color: '#64748B',
+          color: '#DBF2FC',
           cursor: 'pointer',
           padding: 0,
-          opacity: 0.7,
+          opacity: 0.85,
           flexShrink: 0,
           transition: 'opacity 0.1s ease',
         }}
         onMouseEnter={(e) => (e.currentTarget.style.opacity = '1')}
-        onMouseLeave={(e) => (e.currentTarget.style.opacity = '0.7')}
+        onMouseLeave={(e) => (e.currentTarget.style.opacity = '0.85')}
         title="Tutup Notifikasi"
       >
         <X size={12} strokeWidth={2.4} />
@@ -307,20 +307,20 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
         style={{
           position: 'absolute',
           bottom: 0,
-          left: '12px',
-          right: '12px',
+          left: '14px',
+          right: '14px',
           height: '1.5px',
           borderRadius: '1px',
           overflow: 'hidden',
-          background: 'rgba(15, 23, 42, 0.06)',
+          background: 'rgba(219, 242, 252, 0.2)',
         }}
       >
         <div
           style={{
             height: '100%',
             width: `${progressPercent}%`,
-            background: accentColor,
-            opacity: 0.85,
+            background: '#FD6E8E',
+            opacity: 0.9,
             transition: isPaused ? 'none' : 'width 40ms linear',
           }}
         />
@@ -329,55 +329,26 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
   );
 };
 
-/**
- * Calculates adaptive bottom offset so the snackbar capsule always floats
- * cleanly above the main dock and whichever contextual sub-toolbar is active,
- * preventing any overlap with bottom navbar buttons.
- */
-const getSnackbarBottomOffset = (tool: string): number => {
-  switch (tool) {
-    case 'build':
-      return 304; // Safely above Building Catalog (~290px from screen bottom)
-    case 'nature':
-    case 'landscape':
-      return 224; // Safely above Landscape Subtoolbar (~202px from screen bottom)
-    case 'terraform':
-      return 190; // Safely above Terraform Sculptor (~170px from screen bottom)
-    case 'road':
-    case 'zone':
-    case 'demolish':
-      return 165; // Safely above Road / Zone palettes and Bulldozer banner (~145px)
-    case 'select':
-    case 'analyze':
-    default:
-      return 112; // Safely above Main Dock (~95px from screen bottom)
-  }
-};
-
 export const SnackbarHost: React.FC = () => {
   const items = useSnackbarStore((s) => s.items);
   const pausedItemIds = useSnackbarStore((s) => s.pausedItemIds);
   const dismissSnackbar = useSnackbarStore((s) => s.dismissSnackbar);
   const pauseTimer = useSnackbarStore((s) => s.pauseTimer);
   const resumeTimer = useSnackbarStore((s) => s.resumeTimer);
-  const activeTool = useUIStore((s) => s.activeTool);
-  const cameraMode = useUIStore((s) => s.cameraMode);
-
-  const bottomOffset = cameraMode === 'first_person' ? 96 : getSnackbarBottomOffset(activeTool);
 
   return (
     <div
       style={{
         position: 'fixed',
-        bottom: `${bottomOffset}px`,
-        right: '24px',
-        zIndex: 10000,
+        top: '76px',
+        left: '50%',
+        transform: 'translateX(-50%)',
+        zIndex: 1100,
         display: 'flex',
         flexDirection: 'column',
-        alignItems: 'flex-end',
+        alignItems: 'center',
         gap: '8px',
         pointerEvents: 'none',
-        transition: 'bottom 0.28s cubic-bezier(0.16, 1, 0.3, 1)',
       }}
     >
       <AnimatePresence mode="popLayout">

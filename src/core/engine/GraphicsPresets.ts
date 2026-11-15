@@ -62,7 +62,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     description: 'Blur kaca 24px, PCF Soft Shadow 2048, GTAO kontak penuh, Anti-Aliasing SMAA.',
     pixelRatio: 1.5,
     shadowMapSize: 2048,
-    shadowFrustumRadius: 75,
+    shadowFrustumRadius: 90,
     shadowType: THREE.PCFSoftShadowMap,
     anisotropy: 8,
     postProcessing: true,

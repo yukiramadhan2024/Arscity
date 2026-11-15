@@ -106,7 +106,7 @@ describe('Tahap 1–4: Visionary UI/UX & Three.js Engine Overhaul Suite', () => 
       expect(interior.visible, 'Interior details must be visible in 2D mode').toBe(true);
     });
 
-    it('1.4: First-Person mode enables Smart Distance Rendering (< 110m vs >= 110m)', () => {
+    it('1.4: First-Person mode keeps 100% visibility for exterior, interior, and placedFurniture at any distance (no LOD culling)', () => {
       const grp = buildingManager.getBuildingGroup('visionary_lod_bld')!;
       const ext = grp.getObjectByName('ExteriorShell')!;
       const dynamicFur = grp.getObjectByName('DynamicFurnitureGroup')!;
@@ -115,16 +115,18 @@ describe('Tahap 1–4: Visionary UI/UX & Three.js Engine Overhaul Suite', () => 
       // Near (< 110m)
       const nearFpCam = new THREE.Vector3(8, 1.8, 8);
       buildingManager.updateLOD(nearFpCam, 'first_person', false, false, 60, 'high');
+      expect(grp.visible).toBe(true);
       expect(ext.visible).toBe(true);
       expect(dynamicFur.visible, 'placedFurniture must be visible < 110m in First-Person').toBe(true);
       expect(interior.visible, 'Interior must be visible < 110m in First-Person').toBe(true);
 
-      // Far (>= 110m)
+      // Far (>= 110m): First-Person Spatial LOD Culling disabled — everything remains 100% visible
       const farFpCam = new THREE.Vector3(90, 1.8, 90);
       buildingManager.updateLOD(farFpCam, 'first_person', false, false, 60, 'high');
+      expect(grp.visible).toBe(true);
       expect(ext.visible).toBe(true);
-      expect(dynamicFur.visible, 'placedFurniture must be culled >= 110m in First-Person').toBe(false);
-      expect(interior.visible, 'Interior must be culled >= 110m in First-Person').toBe(false);
+      expect(dynamicFur.visible, 'placedFurniture remains 100% visible >= 110m in First-Person').toBe(true);
+      expect(interior.visible, 'Interior remains 100% visible >= 110m in First-Person').toBe(true);
     });
 
     it('1.5: Landscape renders 100% tree leaf canopies stably in Orbit without distance popping', () => {

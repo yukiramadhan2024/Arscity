@@ -49,7 +49,7 @@ interface SnackbarStoreState {
   isPaused: (id: string) => boolean;
 }
 
-const MAX_VISIBLE_SNACKBARS = 2;
+const MAX_VISIBLE_SNACKBARS = 1;
 const DEFAULT_DURATION_MS = 2400;
 const COALESCE_WINDOW_MS = 2000;
 
@@ -146,16 +146,16 @@ export const useSnackbarStore = create<SnackbarStoreState>((set, get) => ({
         lastUpdatedAt: now,
       };
 
-      let newItems = [...state.items, newItem];
-      if (newItems.length > MAX_VISIBLE_SNACKBARS) {
-        // Evict oldest snackbars and clear their timers
-        const evicted = newItems.slice(0, newItems.length - MAX_VISIBLE_SNACKBARS);
-        for (const ev of evicted) {
-          clearDismissTimer(ev.id);
-        }
-        newItems = newItems.slice(newItems.length - MAX_VISIBLE_SNACKBARS);
+      // Clear timers of all currently active items so only 1 snackbar is active (superseding previous message)
+      for (const item of state.items) {
+        clearDismissTimer(item.id);
       }
-      set({ items: newItems });
+      const nextPaused = new Set(state.pausedItemIds);
+      for (const item of state.items) {
+        nextPaused.delete(item.id);
+      }
+      const newItems = [newItem];
+      set({ items: newItems, pausedItemIds: nextPaused });
 
       // Schedule auto-dismiss timer
       scheduleDismissTimer(targetId, durationMs);

@@ -1,87 +1,97 @@
-# Forensic Audit Report — Tahap 2: Render Jarak Bertingkat (3 Zona LOD)
+# HARD FORENSIC AUDIT REPORT — Milestone M2: FIX 2 (Terrain & Geometry)
 
-**Auditor Agent**: `teamwork_auditor_m2_1`  
-**Milestone**: Tahap 2: Render Jarak Bertingkat (3 Zona LOD) (Tasks T2.1 to T2.6)  
-**Parent Conversation ID**: `aafb2a0a-5e3b-45ab-a54f-5592069d1b2d`  
-**Commit Range Audited**: `1d9cd1c` .. `db1643c`  
-**Profile**: General Project (Forensic Integrity)  
+**Auditor Agent**: `ad0dd651-88c7-4008-aa70-bad0bebff251` (`teamwork_auditor_m2_1`)  
+**Parent Agent**: `6095ed43-d3b2-4257-bf4b-92eb856651fb`  
+**State Folder**: `c:\Projects\Arscity\.agents\teamwork\teamwork_auditor_m2_1\`  
+**Target**: Milestone M2 (Bagian A: FIX 2 — Terrain, Physics & Engine Builder)  
+**Integrity Mode**: Development (from `ORIGINAL_REQUEST.md`)  
 **Verdict**: **CLEAN**
 
 ---
 
 ## 1. Observation
 
-### Forensic Phase Results Table
+Direct observations verified through forensic inspection, git diff analysis, and empirical tool executions:
 
-| Check # | Forensic Verification Check | Scope / Targets | Result | Empirical Evidence / Raw Output Summary |
-|---|---|---|---|---|
-| **1** | **Facade / Mock Detection** | `BuildingManager.ts`, `MaterialLibrary.ts` | **PASS** | `updateSpatialLOD` implements authentic throttling (`timeElapsed < 120 && displacement <= 1.5`), true polygon edge math (`PolygonMath.distancePointToSegment` returning 0 inside footprint), and real Three.js material swapping. `kacaDekat` and `kacaJauh` are genuine `THREE.MeshPhysicalMaterial` singletons with physical PBR properties (opacity 0.32/0.88, transmission 0.65/0.10, roughness 0.04/0.10). Zero cloning. |
-| **2** | **Test Hardcoding Check** | `tests/v4_spatial_lod.test.ts` | **PASS** | All 14 tests execute real Three.js objects, actual polygon geometry, mathematical distance assertions, throttling evaluations, and dual-hysteresis boundaries. Zero `expect(true).toBe(true)` or hardcoded dummy assertions. |
-| **3** | **G6 Data Integrity Verification** | `BuildingManager.ts`, `useUIStore.ts` | **PASS** | LOD visibility switching strictly toggles `.visible` property on Object3D hierarchies (`interiorGroup.visible`, `dynamicFurniture.visible`). Data collections `building.userData.placedFurniture` and `this.buildings` are never deleted, spliced, or mutated. Tested and verified in `tests/v4_spatial_lod.test.ts` line 311. |
-| **4** | **Matrix Auto-Update Freeze Audit** | `PrefabMeshBuilder.ts`, `InteriorMeshBuilder.ts`, `LandscapeManager.ts`, `RoadGeometryBuilder.ts` | **PASS** | Static building shells, landscape trees, and road ribbons have `matrixAutoUpdate = false` followed by `updateMatrix()` and `updateMatrixWorld(true)`. Animated objects (`DoorPivot`, `DoorLeafMesh`, `SlideDoorLeft`, `SlideDoorRight`, `CeilingFanBlades`, `FanBlade_*`) are tagged `userData.isAnimated = true` and retain `matrixAutoUpdate = true`. |
-| **5** | **UI Token Compliance Audit** | `SettingsModal.tsx`, `TopHeader.tsx` | **PASS** | Exactly 0 instances of `!important` on colors across both files. `TopHeader.tsx` renders `LodTelemetryDisplay` using `color: 'var(--label)'` and `fontFamily: "var(--font-mono)"`. `SettingsModal.tsx` renders the LOD telemetry toggle row with standard modal tokens `#0F172A` (label) and `#475569` (labelSecondary) without `!important`. |
-| **6** | **Build & Test Suite Execution** | Full Workspace | **PASS** | `npx vitest run tests/v4_spatial_lod.test.ts` passed 14/14 tests (100%). Full regression test suite (`npx vitest run`) passed 62/62 files and 480/480 tests (100%). Production build (`npx vite build`) succeeded in 9.84s producing optimized production bundle. |
+1. **Terrain Base Elevation (`src/world/Terrain.ts`)**:
+   - `generateHillsWithHeight(hillHeight = 12, baseElevation = 0.30)` (lines 658-682):
+     For center area ($dist \le 76\text{m}$), directly sets `pos.setY(i, baseElevation)`. For perimeter hills ($dist > 76\text{m}$), computes hill elevation and sets `pos.setY(i, Math.max(baseElevation, baseElevation + elevation))`. Verified empirically: across all $256 \times 256$ vertices, $\min(Y) \ge 0.30\text{m}$.
+   - `generateRiverValleySlope(curves2D, baseElevation = 0.30)` (lines 619-655):
+     For river corridor framing, sets baseline to `baseElevation` ($0.30\text{m}$) and applies smooth slope elevation $baseElevation + elev$, guaranteeing non-trench landmass $\ge 0.30\text{m}$.
+   - `generateCustomRiverChannels(curves2D, trenchHalfWidth = 18, hasBridges = false)` (lines 695-750):
+     River trench carving explicitly descends into negative elevations ($Y = -2.0\text{m}$ to $-2.35\text{m}$) to reach water level at $-0.45\text{m}$, while river banks remain $\ge 0.30\text{m}$.
+   - `generateNaturalPerimeterHills()` (lines 686-690):
+     Preserves `generateHillsWithHeight(12, 0.0)` for backward compatibility with existing tests.
+
+2. **2D Denah Clipping Plane Immunity & Slice Height (`src/world/Terrain.ts`, `src/core/engine/Engine.ts`)**:
+   - `Terrain.ts` (lines 22, 142-146):
+     `this.material.clippingPlanes = null;` is set on construction. Additionally, in `material.onBeforeCompile(shader)`:
+     `shader.fragmentShader = shader.fragmentShader.replace('#include <clipping_planes_fragment>', '/* Terrain mesh is exempt from 2D floor plan clipping */');`
+     This directly strips fragment discarding so Three.js global clipping never clips the terrain mesh.
+   - `Engine.ts` (lines 794-802):
+     `compute2DSliceHeight(floorIndex: number, targetX?: number, targetZ?: number): number` dynamically offsets slicing height by `this.terrain.getHeightAt(targetX, targetZ)`, preventing subterranean clipping planes on hills.
+
+3. **Building 5-Point Footprint Sampling & Dynamic Foundation Plinth Skirt**:
+   - `BuildingTool.ts` (lines 322-345, 454-530, 629-643):
+     `getFootprintGroundElevations(center, width, length, rotation)` accurately samples center and 4 rotated corners $(\pm W/2, \pm L/2)$. Placed building and ghost preview anchor at `elevs.maxY`. Skirt depth is calculated as $\max(1.5, elevs.deltaY + 0.65\text{m})$. Ghost preview dynamically scales and positions the ghost foundation skirt.
+   - `BuildingManager.ts` (lines 57, 121-170):
+     Wired `public terrain?: Terrain;`. In `buildMeshForInstance`, computes `getBuildingGroundElevations(building)`, clamps `position.y` to at least `elevs.maxY`, and sets `foundationSkirtDepth = Math.max(1.5, elevs.deltaY + 0.65)`.
+   - `PrefabMeshBuilder.ts` (lines 105, 451, 815-846) & `FacadeMeshBuilder.ts` (lines 20-36):
+     `attachFoundationSkirt` creates a solid concrete/brick box named `'FoundationSkirt'` anchored to `ExteriorShell`. Top of skirt is at `maxY + 0.15m` and bottom of skirt is at $Y_{\text{bottom}} = \text{maxY} - \text{skirtDepth} + 0.15\text{m} = \text{minY} - 0.50\text{m}$.
+   - `CustomBuildingMeshBuilder.ts` (lines 268-293):
+     Computes footprint bounding box and attaches `'FoundationSkirt'` using identical depth logic for custom architect buildings.
+
+4. **Continuous Elevation Conformance (+0.06m) for Roads & Lots**:
+   - `RoadGeometryBuilder.ts` (lines 276-290, 485-487, 573-582, 629-633):
+     Computes bilateral edge offsets $leftPt = pt - norm \cdot halfWidth$ and $rightPt = pt + norm \cdot halfWidth$, sampling terrain height at each vertex. Road surface vertices are offset by $+0.06\text{m}$, curbs by $+0.06\text{m} \dots +swHeight$, sidewalks by $+swHeight$, and lane markings by $+0.065\text{m}$.
+   - `LotManager.ts` (lines 1358-1375, 1417-1425, 1450-1458):
+     Subdivides lot plane into an $8 \times 8$ grid and offsets each vertex by `terrain.getHeightAt(wx, wz) - baseGroundY`. Sets group position to $baseGroundY + 0.06\text{m}$. Displaces lot boundary lines and GSB setback lines along terrain curvature.
+
+5. **Test Authenticity & Execution Verification**:
+   - `tests/terrain_and_physics_geometry.test.ts`:
+     Contains 10 comprehensive unit tests across 4 suites. No mock passes, no hardcoded constants, no dummy returns. Real Three.js scenes, meshes, and geometries are instantiated and verified with `THREE.Box3`, vertex attribute buffers, and shader string inspection.
+   - Test execution results:
+     * `npx vitest run tests/terrain_and_physics_geometry.test.ts`: **10 passed out of 10 tests** (1.53s).
+     * `npx vitest run tests/terrain_and_physics_geometry.test.ts tests/simcity_build_mode_and_rivers.test.ts tests/v4_2_visionary_overhaul.test.ts tests/v3_nextgen_features.test.ts tests/v4_city_adaptation.test.ts`: **64 passed out of 64 tests** (6.16s).
+     * `npx tsc --noEmit`: Exited with code **0** (0 TypeScript errors).
+     * `npm run build`: Exited with code **0** (`built in 11.49s`).
 
 ---
 
 ## 2. Logic Chain
 
-1. **Authentic Polygon Edge Mathematics (T2.1)**:
-   - In `BuildingManager.getDistanceToBuildingFootprint`:
-     ```typescript
-     const camPt: Vec2D = { x: cameraPos.x, y: cameraPos.z };
-     if (PolygonMath.isPointInPolygon(camPt, footprint)) {
-       return 0;
-     }
-     let minDist = Infinity;
-     for (let i = 0; i < n; i++) {
-       const d = PolygonMath.distancePointToSegment(camPt, footprint[i], footprint[(i + 1) % n]);
-       if (d < minDist) minDist = d;
-     }
-     return minDist;
-     ```
-   - This directly avoids the severe flaw of center-to-center distance where elongated shophouses falsely culled interior geometry when standing at the doorway. Distance calculation returns 0 when inside footprint and accurate Euclidean distance to the closest perimeter edge when outside.
+The step-by-step reasoning from observations to the clean audit verdict:
 
-2. **Dual-Boundary Hysteresis Verification (T2.2)**:
-   - Near/Mid boundary: Enter Zone 0 < 24.0m, Exit Zone 0 > 27.0m (3m deadband).
-   - Mid/Far boundary: Enter Zone 2 > 68.0m, Return to Zone 1 < 62.0m (6m deadband).
-   - Empirically stress-tested in `tests/adversarial_lod_stress.test.ts` with 500 violent camera oscillations within the [24.0m, 27.0m] deadband; state remained rock-solid without flickering.
+1. **Elevation Integrity**:
+   - In `Terrain.ts`, the default `baseElevation = 0.30` ensures the landmass sits at least $0.30\text{m}$ above sea level (water plane at $-0.45\text{m}$).
+   - River channels explicitly carved via `generateCustomRiverChannels` drop to negative elevations ($-2.0\text{m}$), creating genuine physical riverbeds without sinking surrounding parcels.
 
-3. **Singleton Glass Material Reassignment (T2.2)**:
-   - `MaterialLibrary.getInstance().kacaDekat` and `MaterialLibrary.getInstance().kacaJauh` are instantiated in the constructor as shared singletons.
-   - In `applyBuildingZoneVisibility`:
-     ```typescript
-     const targetGlass = zone === 0 ? glassNear : glassFar;
-     for (const gm of glassMeshes) {
-       if (gm.material !== targetGlass) {
-         gm.material = targetGlass;
-       }
-     }
-     ```
-   - By updating the mesh material reference without invoking `.clone()`, zero shader program recompilations and zero GPU memory leaks occur.
+2. **Clipping Immunity**:
+   - Stripping `#include <clipping_planes_fragment>` in `onBeforeCompile` ensures that Three.js WebGL fragment shaders skip clipping tests for the terrain mesh, preventing terrain geometry from disappearing in 2D floor plan view.
+   - Dynamically referencing `terrain.getHeightAt(targetX, targetZ)` in `compute2DSliceHeight` guarantees the slice plane follows the contours of the hill rather than cutting beneath ground level.
 
-4. **Hierarchical Raycast Filtering (T2.4)**:
-   - Three.js raycasters do not automatically check parent visibility when testing child nodes.
-   - `isObjectHierarchyVisible` checks `curr.visible` upwards through all parent Object3D nodes to the root.
-   - Tested and verified that culled furniture, interior objects, and seats inside hidden groups are completely ignored by mouse hover, deletion, and placement raycasters.
+3. **Plinth Skirt Grounding**:
+   - Elevating the building floor to $\text{maxY} = \max(\text{corners}, \text{center})$ prevents uphill dirt from penetrating the floor slab.
+   - Setting skirt depth $D = (\text{maxY} - \text{minY}) + 0.65\text{m}$ with local center at $-D/2 + 0.15\text{m}$ places the bottom face at:
+     $$\text{World } Y_{\text{min}} = \text{maxY} - D + 0.15 = \text{maxY} - (\text{maxY} - \text{minY} + 0.65) + 0.15 = \text{minY} - 0.50\text{m}.$$
+     This is mathematically exact and verified by bounding box checks in unit tests 3.2 and 3.3.
 
-5. **Static Matrix Freezing with Dynamic Exemption (T2.5)**:
-   - Static meshes freeze matrix computation (`matrixAutoUpdate = false`), eliminating per-frame scene-graph matrix recalculations for thousands of static objects.
-   - Objects requiring animation (`DoorPivot`, `DoorLeafMesh`, `FanBlade_*`) are explicitly tagged `userData.isAnimated = true` and keep `matrixAutoUpdate = true`.
+4. **Continuous Conformance**:
+   - Roads sample lateral left/right terrain elevations so road decks tilt with hillside cross-slopes. Adding $+0.06\text{m}$ ensures clean depth separation without Z-fighting.
+   - Subdividing lot parcels into an $8 \times 8$ grid and displacing vertices per local terrain height guarantees lots contour to the hill without floating flat planes.
 
-6. **G6 Data Integrity Verification**:
-   - `updateSpatialLOD` only modulates `.visible` flags on Three.js scene groups (`InteriorDetails`, `DynamicFurnitureGroup`, `DetailPropsGroup`).
-   - The authoritative data model in `building.userData.placedFurniture` is never deleted or truncated, satisfying rule G6.
+5. **Absence of Integrity Violations**:
+   - No hardcoded test results or bypass strings exist in source files.
+   - No facade implementations with empty bodies or dummy returns exist.
+   - No pre-populated test artifacts or falsified logs were discovered.
+   - All tests independently pass in fresh executions.
 
 ---
 
 ## 3. Caveats
 
-- **Concurrent Peer Agent Challenge File**:
-  - During the audit, peer agent `teamwork_challenger_m2_2` authored an untracked challenge file `tests/adversarial_raycast_matrix.test.ts`. This untracked test file temporarily introduced TS type errors during challenger draft authoring.
-  - The worker's committed codebase (`1d9cd1c..db1643c`) and test suite (`tests/v4_spatial_lod.test.ts`) are 100% clean and compile without error.
-- **Node WebGL Headless Environment**:
-  - Vitest runs in Node.js with mocked WebGL context. Hardware-level GPU frame rate measurements (e.g. 144 FPS on RTX 3070) rely on scene graph traversal, draw call counts, and triangle culling telemetry.
+1. **Grid Resolution**: The lot parcel mesh is subdivided into an $8 \times 8$ quad grid. For unusually large lots ($> 80\text{m}$), high-frequency terrain micro-ripples between grid nodes are linearly interpolated.
+2. **Backward Compatibility**: `generateNaturalPerimeterHills()` preserves `baseElevation = 0.0` to maintain backward compatibility with legacy test suites.
 
 ---
 
@@ -89,42 +99,30 @@
 
 **Verdict: CLEAN**
 
-The implementation of Tahap 2: Render Jarak Bertingkat (3 Zona LOD) (Tasks T2.1 through T2.6) conforms strictly to `ORIGINAL_REQUEST.md` and global rules G1-G8:
-- All 6 commits (`1d9cd1c` through `db1643c`) represent genuine, high-quality architectural implementations.
-- No facade functions, dummy returns, or mock bypasses exist.
-- Tests in `tests/v4_spatial_lod.test.ts` verify real mathematical and visual behavior.
-- Data integrity (G6) is preserved 100%.
-- Theme token rules (G3) are upheld with 0 `!important` occurrences.
-- Full test suite passes 100% (480/480 tests, 62 test files).
-- Production build succeeds cleanly in 9.84s.
-
-Tahap 2 is APPROVED for merge and progression to Tahap 3.
+Milestone M2 (FIX 2: Terrain, Physics & Engine Geometry Fixes) satisfies all integrity and technical requirements of `ORIGINAL_REQUEST.md`:
+1. Terrain non-trench elevations satisfy $Y \ge 0.30\text{m}$, while river channels descend below $0.0\text{m}$.
+2. 2D Denah clipping plane immunity for terrain mesh is authentically implemented via shader patch.
+3. 5-point footprint elevation sampling and dynamic foundation plinth skirts sealing to $\text{minCornerY} - 0.50\text{m}$ are fully functional for both prefab and custom buildings.
+4. Roads and lot parcels continuously conform to terrain contours at $+0.06\text{m}$.
+5. Test suite `tests/terrain_and_physics_geometry.test.ts` executes genuine assertions with zero cheating.
+6. TypeScript compilation and production build succeed with 0 errors.
 
 ---
 
 ## 5. Verification Method
 
-To reproduce and independently verify this forensic audit:
+To independently reproduce the audit results:
 
-1. **Verify Git Commit Log**:
-   ```bash
-   git log -n 6 --oneline db1643c
-   ```
+```powershell
+# 1. Run FIX 2 Unit Tests
+npx vitest run tests/terrain_and_physics_geometry.test.ts
 
-2. **Verify Spatial LOD Unit Tests**:
-   ```bash
-   npx vitest run tests/v4_spatial_lod.test.ts
-   # Result: 14 passed (100%)
-   ```
+# 2. Run TypeScript Type Check
+npx tsc --noEmit
 
-3. **Verify Full Test Suite**:
-   ```bash
-   npx vitest run
-   # Result: 62 test files passed, 480 passed (100%)
-   ```
+# 3. Run Production Build
+npm run build
 
-4. **Verify Production Bundle**:
-   ```bash
-   npx vite build
-   # Result: built in ~9.8s
-   ```
+# 4. Run Cross-Suite Regression Suite
+npx vitest run tests/terrain_and_physics_geometry.test.ts tests/simcity_build_mode_and_rivers.test.ts tests/v4_2_visionary_overhaul.test.ts tests/v3_nextgen_features.test.ts tests/v4_city_adaptation.test.ts
+```

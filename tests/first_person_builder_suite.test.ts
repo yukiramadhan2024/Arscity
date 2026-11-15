@@ -288,6 +288,7 @@ describe('First-Person Interactive Builder & HUD Upgrade Suite', () => {
     const scene = new THREE.Scene();
     const mockEngine = { scene } as unknown as Engine;
     controller.setEngine(mockEngine);
+    controller.setHandsFreeMode(false);
 
     controller.activeTool = 'laser_measure';
     controller.currentPlacementTarget.set(0, 0, 0);
@@ -436,6 +437,7 @@ describe('First-Person Interactive Builder & HUD Upgrade Suite', () => {
 
     const scene = new THREE.Scene();
     controller.setEngine({ scene } as unknown as Engine);
+    controller.setHandsFreeMode(false);
     controller.activeTool = 'laser_measure';
     controller.currentPlacementTarget.set(0, 0, 0);
     controller.executePlacement();
@@ -459,10 +461,10 @@ describe('First-Person Interactive Builder & HUD Upgrade Suite', () => {
       expect(emojiRegex.test(src)).toBe(false);
     }
 
-    // 3. FirstPersonHUD uses Space Grotesk & Space Mono, distinct outdoor hotbar labels, and 4 DSLR corner brackets
+    // 3. FirstPersonHUD uses Plus Jakarta Sans & JetBrains Mono, distinct outdoor hotbar labels, and 4 DSLR corner brackets
     const hudSrc = fs.readFileSync(path.resolve(__dirname, '../src/ui/components/FirstPersonHUD.tsx'), 'utf8');
-    expect(hudSrc).toContain('Space Grotesk');
-    expect(hudSrc).toContain('Space Mono');
+    expect(hudSrc).toContain('Plus Jakarta Sans');
+    expect(hudSrc).toContain('JetBrains Mono');
     expect(hudSrc).toContain('Top-Left Corner Bracket');
     expect(hudSrc).toContain('Bottom-Right Corner Bracket');
     expect(hudSrc).not.toContain('33.33%'); // No 3x3 DSLR grid lines

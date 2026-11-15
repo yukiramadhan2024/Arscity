@@ -10,7 +10,6 @@ import {
   Grid,
   RotateCcw,
   Compass,
-  Sparkles,
   Check,
   Footprints,
   User,
@@ -52,7 +51,7 @@ const FpsDisplay: React.FC = React.memo(() => {
           height: '8px',
           borderRadius: '9999px',
           background: '#10B981',
-          boxShadow: '0 0 8px rgba(16, 185, 129, 0.6)',
+          boxShadow: 'none',
           display: 'inline-block',
           flexShrink: 0
         }}
@@ -96,7 +95,7 @@ const LodTelemetryDisplay: React.FC = React.memo(() => {
           height: '8px',
           borderRadius: '9999px',
           background: '#3B82F6',
-          boxShadow: '0 0 8px rgba(59, 130, 246, 0.6)',
+          boxShadow: 'none',
           display: 'inline-block',
           flexShrink: 0
         }}
@@ -131,12 +130,13 @@ export const TopHeader: React.FC = React.memo(() => {
   const isTopDown = useUIStore((s) => s.isTopDown);
   const toggleTopDown = useUIStore((s) => s.toggleTopDown);
   const engine = useUIStore((s) => s.engine);
-  // Deprecated in v4.0: setShowMissions removed
-  const setShowTutorial = useUIStore((s) => s.setShowTutorial);
   const cameraMode = useUIStore((s) => s.cameraMode);
   const setCameraMode = useUIStore((s) => s.setCameraMode);
   const active2DFloorIndex = useUIStore((s) => s.active2DFloorIndex);
   const set2DFloorIndex = useUIStore((s) => s.set2DFloorIndex);
+  const sectionCutMode = useUIStore((s) => s.sectionCutMode);
+  const verticalCutOffset = useUIStore((s) => s.verticalCutOffset);
+  const setSectionCut = useUIStore((s) => s.setSectionCut);
   const showFps = useUIStore((s) => s.showFps);
   const showLODOverlay = useUIStore((s) => s.showLODOverlay);
   const setShowSettings = useUIStore((s) => s.setShowSettings);
@@ -307,35 +307,35 @@ export const TopHeader: React.FC = React.memo(() => {
               {formatTime(timeOfDay)}
             </span>
             {!isNarrowScreen && (
-            <input
-              type="range"
-              min="5.0"
-              max="20.0"
-              step="0.05"
-              value={timeOfDay}
-              onChange={(e) => handleTimeSliderChange(parseFloat(e.target.value))}
-              onPointerDown={() => {
-                proceduralAudio.playTaptic('light');
-                engine?.setUIInteractionActive(true);
-                engine?.sunPathVisualizer?.setVisible(true);
-              }}
-              onPointerUp={() => {
-                engine?.setUIInteractionActive(false);
-                setTimeout(() => {
-                  engine?.sunPathVisualizer?.setVisible(false);
-                }, 2000);
-              }}
-              aria-label="Pengatur Waktu Matahari"
-              style={{
-                width: '100px',
-                height: '4px',
-                borderRadius: '9999px',
-                accentColor: 'var(--accent)',
-                background: 'var(--fill-control)',
-                cursor: 'pointer',
-                margin: 0
-              }}
-            />
+              <input
+                type="range"
+                min="5.0"
+                max="20.0"
+                step="0.05"
+                value={timeOfDay}
+                onChange={(e) => handleTimeSliderChange(parseFloat(e.target.value))}
+                onPointerDown={() => {
+                  proceduralAudio.playTaptic('light');
+                  engine?.setUIInteractionActive(true);
+                  engine?.sunPathVisualizer?.setVisible(true);
+                }}
+                onPointerUp={() => {
+                  engine?.setUIInteractionActive(false);
+                  setTimeout(() => {
+                    engine?.sunPathVisualizer?.setVisible(false);
+                  }, 2000);
+                }}
+                aria-label="Pengatur Waktu Matahari"
+                style={{
+                  width: '100px',
+                  height: '4px',
+                  borderRadius: '9999px',
+                  accentColor: 'var(--accent)',
+                  background: 'var(--fill-control)',
+                  cursor: 'pointer',
+                  margin: 0
+                }}
+              />
             )}
           </div>
 
@@ -409,7 +409,7 @@ export const TopHeader: React.FC = React.memo(() => {
                     padding: '4px 10px',
                     borderRadius: '9999px',
                     background: 'transparent',
-                    color: isActive ? '#FFFFFF' : 'var(--label)',
+                    color: isActive ? '#072D59' : 'var(--label)',
                     fontWeight: isActive ? 700 : 500,
                     fontSize: '11px',
                     border: 'none',
@@ -431,7 +431,7 @@ export const TopHeader: React.FC = React.memo(() => {
                         borderRadius: '9999px',
                         background: '#FD6E8E',
                         border: '1.5px solid #072D59',
-                        boxShadow: '2px 2px 0px #072D59',
+                        boxShadow: '2px 2px 0px #8CD3F5',
                         zIndex: -1
                       }}
                     />
@@ -463,6 +463,9 @@ export const TopHeader: React.FC = React.memo(() => {
                     key={fl}
                     onClick={() => {
                       set2DFloorIndex(fl - 1);
+                      if (sectionCutMode !== 'none' && sectionCutMode !== 'floor_plan') {
+                        setSectionCut('floor_plan');
+                      }
                       proceduralAudio.playTaptic('selection');
                     }}
                     whileTap={{ scale: 0.95 }}
@@ -471,11 +474,11 @@ export const TopHeader: React.FC = React.memo(() => {
                       padding: '4px 8px',
                       borderRadius: '9999px',
                       background: isSelected ? 'var(--accent)' : 'transparent',
-                      color: isSelected ? 'var(--on-accent)' : 'var(--label)',
-                      boxShadow: isSelected ? 'var(--shadow-accent)' : 'none',
+                      border: isSelected ? '1.5px solid #072D59' : '1.5px solid transparent',
+                      color: isSelected ? '#072D59' : 'var(--label)',
+                      boxShadow: isSelected ? '2px 2px 0px #8CD3F5' : 'none',
                       fontSize: '11px',
                       fontWeight: isSelected ? 700 : 500,
-                      border: 'none',
                       cursor: 'pointer',
                       whiteSpace: 'nowrap'
                     }}
@@ -483,6 +486,54 @@ export const TopHeader: React.FC = React.memo(() => {
                     aria-label={`Lantai ${fl}`}
                   >
                     Lt. {fl}
+                  </motion.button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* T4.3: Potongan Melintang Vertikal (Sumbu X / Sumbu Z) */}
+          {(cameraMode === 'orbit' || cameraMode === '2d') && (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '2px',
+                background: 'var(--fill-control)',
+                borderRadius: '9999px',
+                padding: '2px 4px',
+                border: '1px solid var(--border)'
+              }}
+            >
+              {[
+                { id: 'vertical_x' as const, label: 'Pot. X', title: 'Potongan Melintang Vertikal Sumbu X [1,0,0]' },
+                { id: 'vertical_z' as const, label: 'Pot. Z', title: 'Potongan Melintang Vertikal Sumbu Z [0,0,1]' }
+              ].map((axisBtn) => {
+                const isActive = sectionCutMode === axisBtn.id;
+                return (
+                  <motion.button
+                    key={axisBtn.id}
+                    onClick={() => {
+                      setSectionCut(isActive ? 'none' : axisBtn.id);
+                      proceduralAudio.playTaptic('selection');
+                    }}
+                    whileTap={{ scale: 0.95 }}
+                    whileHover={{ scale: 1.02 }}
+                    style={{
+                      padding: '4px 7px',
+                      borderRadius: '9999px',
+                      background: isActive ? '#FD6E8E' : 'transparent',
+                      border: isActive ? '1.5px solid #072D59' : '1.5px solid transparent',
+                      color: isActive ? '#072D59' : 'var(--label)',
+                      fontSize: '11px',
+                      fontWeight: isActive ? 700 : 500,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                    title={axisBtn.title}
+                    aria-label={axisBtn.title}
+                  >
+                    {axisBtn.label}
                   </motion.button>
                 );
               })}
@@ -550,6 +601,63 @@ export const TopHeader: React.FC = React.memo(() => {
             </motion.button>
           </div>
         </div>
+
+        {/* Floating Slider Posisi Bidang Irisan Vertikal (Sumbu X / Sumbu Z) */}
+        {(sectionCutMode === 'vertical_x' || sectionCutMode === 'vertical_z' || sectionCutMode === 'section_vertical') && (
+          <div
+            style={{
+              position: 'absolute',
+              top: '50px',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              background: '#072D59',
+              border: '1.5px solid #DBF2FC',
+              borderRadius: '9999px',
+              padding: '5px 14px',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              color: '#DBF2FC',
+              fontSize: '11px',
+              fontWeight: 600,
+              boxShadow: '2px 3px 0px #071A38',
+              zIndex: 'var(--z-hud-popover)' as any
+            }}
+          >
+            <span style={{ whiteSpace: 'nowrap' }}>
+              {sectionCutMode === 'vertical_z' ? 'Irisan Vertikal Z [0,0,1]' : 'Irisan Vertikal X [1,0,0]'}
+            </span>
+            <input
+              type="range"
+              min={-16}
+              max={16}
+              step={0.25}
+              value={verticalCutOffset}
+              onChange={(e) => setSectionCut(sectionCutMode, parseFloat(e.target.value))}
+              aria-label="Geser Posisi Potongan Vertikal"
+              style={{ width: '130px', accentColor: '#FD6E8E', cursor: 'pointer' }}
+            />
+            <span className="tabular-nums" style={{ minWidth: '52px', textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700, color: '#FD6E8E' }}>
+              {verticalCutOffset >= 0 ? '+' : ''}{verticalCutOffset.toFixed(2)} m
+            </span>
+            <button
+              onClick={() => setSectionCut('none')}
+              style={{
+                padding: '2px 8px',
+                borderRadius: '9999px',
+                border: '1px solid #DBF2FC',
+                background: '#133F6F',
+                color: '#DBF2FC',
+                fontSize: '10px',
+                fontWeight: 700,
+                cursor: 'pointer'
+              }}
+              aria-label="Tutup Potongan Vertikal"
+            >
+              Tutup
+            </button>
+          </div>
+        )}
 
         {/* Quick 3-Choice Weather Popover (Rendered outside capsule so overflow:hidden never clips) */}
         <AnimatePresence>
@@ -639,7 +747,7 @@ export const TopHeader: React.FC = React.memo(() => {
                           borderRadius: '5px',
                           background: isSel ? 'var(--accent)' : 'transparent',
                           border: 'none',
-                          color: isSel ? '#FFFFFF' : 'var(--label)',
+                          color: isSel ? 'var(--on-accent)' : 'var(--label)',
                           fontSize: '10px',
                           fontWeight: isSel ? 700 : 500,
                           fontFamily: 'var(--font-mono)',
@@ -856,32 +964,6 @@ export const TopHeader: React.FC = React.memo(() => {
                     <span>Reset Kamera</span>
                   </button>
                 </div>
-              </div>
-
-              {/* Tutorial Kota */}
-              <div>
-                <button
-                  onClick={() => { setShowTutorial(true); setShowUtilityMenu(false); }}
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: '5px',
-                    padding: '8px 10px',
-                    borderRadius: '12px',
-                    background: 'var(--fill-control)',
-                    border: 'none',
-                    color: 'var(--label)',
-                    fontSize: '11px',
-                    fontWeight: 500,
-                    cursor: 'pointer',
-                    boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)',
-                    width: '100%'
-                  }}
-                >
-                  <Sparkles size={13} style={{ color: 'var(--accent)' }} />
-                  <span>Tutorial</span>
-                </button>
               </div>
             </motion.div>
           )}

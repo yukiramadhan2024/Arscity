@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { proceduralAudio } from '../audio/ProceduralAudio';
 
-export type CutMode = 'none' | 'floor_plan' | 'section_vertical';
+export type CutMode = 'none' | 'floor_plan' | 'section_vertical' | 'vertical_x' | 'vertical_z';
+export type VerticalSectionAxis = 'x' | 'z';
 
 export class SectionCutManager {
   private renderer: THREE.WebGLRenderer;
@@ -9,11 +10,48 @@ export class SectionCutManager {
   private camera?: THREE.Camera;
   private domElement?: HTMLElement;
   public currentMode: CutMode = 'none';
+  public verticalAxis: VerticalSectionAxis = 'x';
 
   private horizontalPlane: THREE.Plane;
   private verticalPlane: THREE.Plane;
+  private cutCenter: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
   public cutHeight: number = 2.4; // Default horizontal floor plan slice (0.5m to 12.0m)
-  public cutOffset: number = 0;   // Default vertical slice offset
+  public cutOffset: number = 0;   // Vertical slice offset in meters along selected axis
+  public cutPosition: number = 0; // Alias matching cutOffset
+
+  /**
+   * Ensures cut interior walls, floor slabs, H-beams, and roofs render with THREE.DoubleSide
+   * when section cuts are enabled, eliminating backface-culling transparency inside sliced volumes.
+   */
+  public static applyDoubleSideCutMaterials(root: THREE.Object3D | undefined, enable: boolean): void {
+    if (!root) return;
+    root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh || !mesh.material) return;
+      if (
+        mesh.userData?.isSkybox ||
+        mesh.userData?.isWater ||
+        mesh.userData?.isTerrain ||
+        mesh.userData?.isNoCutMaterial
+      ) {
+        return;
+      }
+
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        if (!mat || typeof (mat as any).side !== 'number') continue;
+        mat.userData = mat.userData || {};
+        if (mat.userData.__origSide === undefined) {
+          mat.userData.__origSide = mat.side;
+        }
+        const targetSide = enable ? THREE.DoubleSide : (mat.userData.__origSide as THREE.Side);
+        if (mat.side !== targetSide) {
+          mat.side = targetSide;
+          mat.needsUpdate = true;
+        }
+      }
+    });
+  }
 
   // 3D Visualizer & Interactive Drag Handle
   public visualizerGroup: THREE.Group;
@@ -76,6 +114,13 @@ export class SectionCutManager {
   public getHorizontalPlane(): THREE.Plane {
     this.horizontalPlane.constant = this.cutHeight;
     return this.horizontalPlane;
+  }
+
+  public getVerticalPlane(): THREE.Plane {
+    const anchor = this.verticalAxis === 'x' ? this.cutCenter.x : this.cutCenter.z;
+    this.verticalPlane.normal.set(this.verticalAxis === 'x' ? 1 : 0, 0, this.verticalAxis === 'z' ? 1 : 0);
+    this.verticalPlane.constant = -(anchor + this.cutOffset);
+    return this.verticalPlane;
   }
 
   private build3DVisualizer(): void {
@@ -149,15 +194,32 @@ export class SectionCutManager {
     if (mode === 'none') {
       this.renderer.clippingPlanes = [];
       this.visualizerGroup.visible = false;
+      SectionCutManager.applyDoubleSideCutMaterials(this.scene, false);
     } else if (mode === 'floor_plan') {
       this.horizontalPlane.constant = this.cutHeight;
       this.renderer.clippingPlanes = [this.horizontalPlane];
+      this.visualizerGroup.rotation.set(0, 0, 0);
       this.visualizerGroup.visible = true;
       this.updateVisualizerPosition();
-    } else if (mode === 'section_vertical') {
-      this.verticalPlane.constant = this.cutOffset;
+      SectionCutManager.applyDoubleSideCutMaterials(this.scene, true);
+    } else if (mode === 'vertical_x' || mode === 'vertical_z' || mode === 'section_vertical') {
+      if (mode === 'vertical_x') this.verticalAxis = 'x';
+      else if (mode === 'vertical_z') this.verticalAxis = 'z';
+      this.getVerticalPlane();
       this.renderer.clippingPlanes = [this.verticalPlane];
-      this.visualizerGroup.visible = false;
+      this.visualizerGroup.visible = true;
+      this.updateVisualizerPosition();
+      SectionCutManager.applyDoubleSideCutMaterials(this.scene, true);
+    }
+  }
+
+  public setVerticalAxis(axis: VerticalSectionAxis): void {
+    this.verticalAxis = axis;
+    this.getVerticalPlane();
+    if (this.currentMode === 'vertical_x' || this.currentMode === 'vertical_z' || this.currentMode === 'section_vertical') {
+      this.currentMode = axis === 'x' ? 'vertical_x' : 'vertical_z';
+      this.renderer.clippingPlanes = [this.verticalPlane];
+      this.updateVisualizerPosition();
     }
   }
 
@@ -168,28 +230,52 @@ export class SectionCutManager {
     this.updateVisualizerPosition();
   }
 
-  public setVerticalSectionCut(center: THREE.Vector3): void {
-    this.currentMode = 'section_vertical';
-    this.verticalPlane.set(new THREE.Vector3(0, 0, 1), -center.z);
+  public setVerticalSectionCut(
+    center: THREE.Vector3,
+    axis: VerticalSectionAxis = this.verticalAxis,
+    offset: number = 0
+  ): void {
+    this.cutCenter.copy(center);
+    this.verticalAxis = axis;
+    this.cutOffset = offset;
+    this.cutPosition = offset;
+    this.currentMode = axis === 'x' ? 'vertical_x' : 'vertical_z';
+    this.getVerticalPlane();
     this.renderer.clippingPlanes = [this.verticalPlane];
-    this.visualizerGroup.visible = false;
+    this.visualizerGroup.visible = true;
+    this.updateVisualizerPosition();
+    SectionCutManager.applyDoubleSideCutMaterials(this.scene, true);
   }
 
   public setCutOffset(offset: number): void {
+    if (!Number.isFinite(offset)) return;
     this.cutOffset = offset;
-    this.verticalPlane.constant = offset;
+    this.cutPosition = offset;
+    this.getVerticalPlane();
+    this.updateVisualizerPosition();
+  }
+
+  public setCutPosition(position: number): void {
+    this.setCutOffset(position);
   }
 
   public updateCenter(pos: THREE.Vector3): void {
-    if (this.visualizerGroup) {
-      this.visualizerGroup.position.x = pos.x;
-      this.visualizerGroup.position.z = pos.z;
-    }
+    this.cutCenter.copy(pos);
+    this.getVerticalPlane();
+    this.updateVisualizerPosition();
   }
 
   private updateVisualizerPosition(): void {
-    if (this.visualizerGroup) {
-      this.visualizerGroup.position.y = this.cutHeight;
+    if (!this.visualizerGroup) return;
+    if (this.currentMode === 'vertical_x' || (this.currentMode === 'section_vertical' && this.verticalAxis === 'x')) {
+      this.visualizerGroup.rotation.set(0, 0, Math.PI / 2);
+      this.visualizerGroup.position.set(this.cutCenter.x + this.cutOffset, Math.max(6, this.cutCenter.y), this.cutCenter.z);
+    } else if (this.currentMode === 'vertical_z' || (this.currentMode === 'section_vertical' && this.verticalAxis === 'z')) {
+      this.visualizerGroup.rotation.set(Math.PI / 2, 0, 0);
+      this.visualizerGroup.position.set(this.cutCenter.x, Math.max(6, this.cutCenter.y), this.cutCenter.z + this.cutOffset);
+    } else {
+      this.visualizerGroup.rotation.set(0, 0, 0);
+      this.visualizerGroup.position.set(this.cutCenter.x, this.cutHeight, this.cutCenter.z);
     }
   }
 
@@ -251,8 +337,10 @@ export class SectionCutManager {
     if (this.domElement) {
       this.domElement.removeEventListener('pointerdown', this.onPointerDown);
     }
-    window.removeEventListener('pointermove', this.onPointerMove);
-    window.removeEventListener('pointerup', this.onPointerUp);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pointermove', this.onPointerMove);
+      window.removeEventListener('pointerup', this.onPointerUp);
+    }
 
     if (this.scene && this.visualizerGroup) {
       this.scene.remove(this.visualizerGroup);

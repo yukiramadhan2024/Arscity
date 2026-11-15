@@ -84,6 +84,39 @@ describe('Arscity Mandatory 8-Color Theme System (COLORS Specification Card)', (
     expect(content).not.toContain('LRT Koridor Tropis');
     expect(content).not.toContain('LIVE 3D VIEWPORT');
     expect(content).not.toContain('STUDIO RELEASE');
+    expect(content).not.toContain('Penyimpanan lokal di perangkat Anda');
+    expect(content).not.toContain('4px 5px 0px #072D59');
+    expect(content).not.toContain('3px 4px 0px #072D59');
+    expect(content).toContain("boxShadow: '2px 2px 0px #072D59'");
+    expect(content).not.toContain('0 16px 36px rgba(7, 45, 89, 0.12)');
+    expect(content).toContain("width: '100vw'");
+    expect(content).toContain("height: '100vh'");
+    expect(content).toContain('rgba(10, 46, 91, 0.10)');
+    expect(content).toContain('BM-01');
   });
-});
+
+    it('9. ArchitecturalVectorDiorama renders full-bleed civil & architectural CAD sheet with mandatory pastel palette', () => {
+      const dioramaPath = path.resolve(__dirname, '../src/ui/components/ArchitecturalVectorDiorama.tsx');
+      const content = fs.readFileSync(dioramaPath, 'utf-8');
+
+      expect(content).toContain('rgba(211, 239, 250, 0.35)');
+      expect(content).toContain('viewBox="0 0 800 680"');
+      expect(content).toContain('preserveAspectRatio="xMidYMid slice"');
+      expect(content).toContain('rgba(10, 46, 91,');
+      expect(content).toContain('#FC8296');
+      expect(content).toContain('WARREN TRUSS');
+      expect(content).toContain('ALINYEMEN S-C-S');
+      expect(content).toContain('BUSUR SURYA');
+      expect(content).toContain('EL. +10.80');
+      expect(content).toContain('PONDASI TELAPAK');
+      expect(content).toContain('PERKERASAN JALAN');
+      expect(content).toContain('PROYEK ARSCITY URBAN &amp; CIVIL ENGINE');
+      expect(content).not.toContain('#10B981');
+      expect(content).not.toContain('#059669');
+      expect(content).not.toContain('#1E293B');
+      expect(content).not.toContain('#0EA5E9');
+      expect(content).not.toContain('riverGrad');
+      expect(content).not.toContain('towerGlassGrad');
+    });
+  });
 

@@ -1,84 +1,119 @@
-# Handoff Report — Forensic Integrity Audit: Tahap 1 (T1.1 - T1.9)
+# Forensic Audit Handoff Report — Milestone M1 (UI & Snackbar)
 
-**Work Product**: Arscity v4.0 Tahap 1 (T1.1 through T1.9, commits `f1a6f2a` to `4b94ee2`)  
-**Profile**: General Project — Forensic Integrity Audit  
-**Auditor**: `teamwork_auditor_m1_1`  
+## Forensic Audit Report
+
+**Work Product**: Milestone M1 (UI & Snackbar: FIX 1 & FIX 3)  
+**Auditor**: teamwork_auditor (Forensic Integrity Auditor)  
+**Profile**: General Project (Integrity Forensics)  
+**Integrity Mode**: Development (from `ORIGINAL_REQUEST.md`)  
 **Verdict**: **CLEAN**
+
+### Phase Results
+- **Hardcoded Output Detection**: PASS — No hardcoded test stubs or bypassed assertions found.
+- **Facade Detection**: PASS — Genuine state logic (`useSnackbarStore.ts`), solid styling overrides (`index.css`), real props (`WorldHubModal.tsx`), and re-export wrapper (`Snackbar.tsx`).
+- **Pre-populated Artifact Detection**: PASS — Workspace clean; no pre-existing test results or fabricated logs.
+- **Independent Build & Test Execution**: PASS — `npx tsc --noEmit` (0 errors), Vitest 24/24 tests passed, Vite production build succeeded in 11.96s.
+- **Single Active Snackbar Constraint**: PASS — `MAX_VISIBLE_SNACKBARS = 1`, all previous timers cancelled upon new arrival.
+- **Matte Pastel Folder Styling**: PASS — Glassmorphism removed, solid `#072D59`, `#FD6E8E`, `#DBF2FC`, `backdrop-filter: none !important`.
 
 ---
 
 ## 1. Observation
-
-1. **Git Commit History (1-to-1 Mapping)**:
-   Executed `git log -n 10 --oneline`:
-   - `4b94ee2` feat(T1.9): add auto-flip upward positioning and viewport clamping for saved city action menu in WorldHubModal
-   - `6a0f450` feat(T1.8): eliminate duplicate photo mode button and add 35mm architectural lens
-   - `4258fc1` feat(T1.7): fix graphics preset segmented control label contrast
-   - `3422d48` feat(T1.6): enhance contrast of Cerah and circular action buttons in TopHeader
-   - `9e52d18` feat(T1.5): fix TopHeader center positioning and responsive narrow viewport handling
-   - `bcd24f9` feat(T1.4): unify UI to single bright white frosted glass theme and fix reduced transparency contrast
-   - `22043f5` feat(T1.3): parametric Malioboro corridor layout eliminating all building and road overlaps
-   - `6cc56f4` feat(T1.2): fix star dome following camera with 3600m radius and fixed pixel size
-   - `f1a6f2a` feat(T1.1): eliminate night lighting FPS drop with zero pointlights and smooth emissive transitions
-
-2. **TypeScript Compilation Check**:
-   Executed `npx tsc --noEmit`:
-   - Command exited with code `0`.
-   - Output: `0 errors`.
-
-3. **Vitest Unit & Integration Test Suite**:
-   Executed `npx vitest run`:
-   - Command exited with code `0`.
-   - Test Files: `61 passed (61)`.
-   - Tests: `466 passed (466)`.
-   - Failures: `0`.
-   - Duration: `130.87s`.
-
-4. **Production Build**:
-   Executed `npm run build` (`tsc && vite build`):
-   - Command exited with code `0`.
-   - Output: `✓ built in 23.48s`.
-   - Assets generated: `dist/index.html` (1.99 kB), `dist/assets/index-D4KANIoM.css` (34.05 kB), `dist/assets/index-Csocy7rz.js` (2,340.56 kB).
-
-5. **Prohibited Patterns Inspection**:
-   - Hardcoded test results: Grep across `tests/` for trivial assertions (`expect(true).toBe(true)`), `.skip`, `.only` returned 0 matches.
-   - Geometry math: In `tests/malioboro_no_overlap.test.ts` and `tests/adversarial_malioboro_stress.test.ts`, Separating Axis Theorem (SAT) computes exact polygon distance across 42 buildings and 16 road edges. Minimum building-to-road distance is `2.500m`, minimum roof overhang-to-road distance is `1.900m`, minimum building-to-building distance is `4.000m`, and carriageway landscape trunk penetrations are `0`.
-   - Contrast standards: In `tests/batch3_theme_contrast.test.ts` and `tests/adversarial_ui_stress_tahap1.test.ts`, WCAG 2.1 AA luminance formulas calculate contrast ratios >= `4.5:1` for text and >= `3.0:1` for controls.
-   - Star dome optics: In `src/core/engine/LightingSystem.ts:69-95` and `src/core/engine/Engine.ts:934`, celestial dome (radius 3600m) is tracked to camera position each frame with `sizeAttenuation: false`, `depthTest: false`, `depthWrite: false`, `renderOrder: -1000`. Midday opacity is `0.0`, midnight is `0.95`.
-   - Point light elimination: In `src/buildings/InteriorInteractiveSystem.ts:64`, `MAX_ACTIVE_CEILING_LIGHTS = 0` and `updateCeilingLights` executes `disableCeilingLights()`, ensuring active pointlights count is `0`. `MaterialLibrary.ts:1608-1678` updates uniforms on shared material instances without `needsUpdate = true`.
-   - Responsive centering: In `src/ui/components/TopHeader.tsx:210-230`, container uses `position: fixed`, `left: 50%`, `transform: translateX(-50%)`, `zIndex: 50`. Responsive breakpoint (<1440px) collapses sun slider into popover on 1366x768 screens, leaving `140px` clearance against expanded side dock.
-   - Popover auto-flip: In `src/ui/components/WorldHubModal.tsx:70-85`, space below button is evaluated (`spaceBelow < 160`) to toggle upward/downward popover styles with `maxHeight: min(180px, calc(100vh - 100px))` clamping.
-   - Photo mode deduplication: In `src/ui/components/FirstPersonHUD.tsx:1674`, viewfinder and bottom bar are restricted to `(isFirstPerson || isDrone)`, while `PhotoModeOverlay.tsx` handles Orbit mode only.
+1. **Target Files Inspected**:
+   - `src/ui/components/WorldHubModal.tsx`:
+     - Three `GlassFolder` components configured with `art="none"` and `action="none"` (lines 675-735).
+     - File definitions in `folder1Files`, `folder2Files`, and `folder3Files` stripped of `art` marble properties (lines 329-375).
+     - Quick bar "Terakhir disunting: ..." and section header "DAFTAR KOTA TERSIMPAN" explicitly styled with `color: '#072D59'` and `fontWeight: 700` (lines 620-630, 765-775).
+     - Saved city item capsules styled with `background: '#FFFFFF'`, `border: '1.5px solid rgba(7, 45, 89, 0.16)'`, `boxShadow: 'none'` (lines 801-807), eliminating dark corner smudges.
+   - `src/app/index.css`:
+     - Explicit matte pastel solid folder rules under `.wh-folders-stage` (lines 1704-1776).
+     - Tab 1 & 3: `background: #072D59 !important; box-shadow: none !important;`.
+     - Tab 2: `background: #FD6E8E !important; box-shadow: none !important;`.
+     - Front card body: `background: #DBF2FC !important; border: 1.5px solid rgba(7, 45, 89, 0.18) !important; border-radius: 16px !important; backdrop-filter: none !important; -webkit-backdrop-filter: none !important;`.
+     - Specular overlays and noise canvases: `.gf-art, .gf-back-sheen, .gf-spec, .gf-tint, .gf-front-rim` set to `display: none !important;`.
+     - Action buttons: `.gf-key` set to `display: none !important;`, leaving entire card surface clickable.
+   - `src/ui/components/SnackbarHost.tsx`:
+     - Container positioned at `position: 'fixed'`, `top: '76px'`, `left: '50%'`, `transform: 'translateX(-50%)'`, `zIndex: 1100` (lines 338-348).
+     - Capsule surface styled with `background: '#072D59'`, `border: '1.5px solid #DBF2FC'`, `boxShadow: '0 8px 24px rgba(7, 45, 89, 0.28)'` (lines 132-136).
+     - Title text styled with `color: '#DBF2FC'`, `fontWeight: 700` (lines 149-152).
+     - Undo button styled with `background: '#FD6E8E'`, `color: '#072D59'`, `fontWeight: 800`, `border: 'none'`, `boxShadow: 'none'` without glow (lines 201-215).
+   - `src/ui/state/useSnackbarStore.ts`:
+     - Defined `const MAX_VISIBLE_SNACKBARS = 1;` (line 52).
+     - On arrival of any new snackbar (lines 149-158):
+       ```ts
+       for (const item of state.items) {
+         clearDismissTimer(item.id);
+       }
+       const nextPaused = new Set(state.pausedItemIds);
+       for (const item of state.items) {
+         nextPaused.delete(item.id);
+       }
+       const newItems = [newItem];
+       set({ items: newItems, pausedItemIds: nextPaused });
+       ```
+       All prior timers and paused references are cleared, and `items` is set to exactly `[newItem]`.
+   - `src/ui/components/Snackbar.tsx`:
+     - Re-exports `SnackbarHost` cleanly (lines 1-9).
+   - `tests/snackbar_feedback_system.test.ts`:
+     - Modified to assert 1-capsule limit and superseding behavior:
+       ```ts
+       expect(items.length).toBe(1);
+       expect(items[0].groupKey).toBe('place_tree_palem');
+       expect(items[0].title).toBe('Pohon Palem Raja Ditempatkan');
+       ```
+       and:
+       ```ts
+       expect(items.length).toBe(1);
+       expect(items[0].title).toBe('Aksi Kedua');
+       ```
+2. **Empirical Commands & Execution Outputs**:
+   - `npx tsc --noEmit`: Exited with code 0 (0 compilation errors).
+   - `npx vitest run tests/snackbar_feedback_system.test.ts tests/glass_folder_cards_and_world_hub.test.ts tests/world_hub_menu_autoflip.test.ts`: 24 of 24 tests passed across 3 test suites in 2.64s.
+   - `npx vitest run tests/v4_11_contrast_3d_thumbnails.test.ts`: 4 of 4 tests passed in 1.67s.
+   - `npm run build`: Production build succeeded in 11.96s producing `dist/index.html` and bundled assets.
 
 ---
 
 ## 2. Logic Chain
-
-1. From Observation 1: Each of the 9 tasks from `ORIGINAL_REQUEST.md` (T1.1 through T1.9) is isolated into a dedicated atomic commit with clear scope and documentation, satisfying project rule "Satu commit per ID".
-2. From Observations 2, 3, and 4: The full project builds cleanly (`npm run build`), passes strict type checking (`npx tsc --noEmit`), and passes 100% of all unit, integration, and stress tests (`466/466 passed`), proving regression-free stability.
-3. From Observation 5: In-depth code inspection confirms that no mock shortcuts, trivial test assertions (`expect(true).toBe(true)`), `.skip` statements, or facade implementations exist. The code changes directly modify the underlying Three.js render loop, material shaders, geometric math solvers, and React UI layout models.
-4. Therefore, the work product in Tahap 1 authentically fulfills all user requirements without shortcuts or integrity violations.
+1. Inspection of `WorldHubModal.tsx` and `src/app/index.css` proves that glassmorphism (`backdrop-filter: blur`, abstract liquid canvases, `.gf-spec`, `.gf-tint`) and corner action buttons (`.gf-key`) have been completely replaced with genuine solid matte pastel styling (`#072D59`, `#FD6E8E`, `#DBF2FC`).
+2. Inspection of `SnackbarHost.tsx` confirms genuine fixed placement at `top: 76px; left: 50%; transform: translateX(-50%); z-index: 1100`, directly below the top header, fully avoiding minimap and bottom toolbar collisions.
+3. Inspection of `useSnackbarStore.ts` confirms genuine state management logic where `MAX_VISIBLE_SNACKBARS = 1`, all previous timers are cleared, and only the latest snackbar remains active.
+4. Inspection of `tests/snackbar_feedback_system.test.ts` confirms that tests verify the real store state (`items.length === 1`, title matches new action, timers expire properly) rather than dummy mocks or trivial self-certifications.
+5. Independent build and test execution verified zero compile errors and 100% test pass rate.
 
 ---
 
 ## 3. Caveats
-
-- No caveats. The audit included all 9 commits, full static analysis, and independent execution of compilation, tests, and production build.
+- Scope is strictly focused on Milestone M1 (FIX 1 and FIX 3) as per task assignment. Milestone M2 (Terrain) and M3 (Aesthetic Engine) were not audited here.
+- No other caveats.
 
 ---
 
 ## 4. Conclusion
+Worker M1's modifications strictly adhere to the requirements in `ORIGINAL_REQUEST.md` and pass all forensic integrity checks. No hardcoded cheating, facade implementations, or fabricated outputs were found.
 
-**Binary Verdict: CLEAN**
-
-Tahap 1 (T1.1 through T1.9) is certified clean. No integrity violations, facades, or hardcoded shortcuts exist. The milestone is ready for formal signoff.
+**Verdict**: **CLEAN**
 
 ---
 
 ## 5. Verification Method
-
-To independently reproduce the forensic audit findings:
-1. `git log -n 9 --oneline` (Verify commits `f1a6f2a` through `4b94ee2`).
-2. `npx tsc --noEmit` (Expect exit code 0, 0 errors).
-3. `npx vitest run` (Expect exit code 0, 61 test files passed, 466 tests passed).
-4. `npm run build` (Expect exit code 0, clean build in ~23s).
+To independently reproduce the forensic audit results:
+1. Run TypeScript compilation check:
+   ```bash
+   npx tsc --noEmit
+   ```
+   (Expected: code 0, 0 errors)
+2. Run M1 test suites:
+   ```bash
+   npx vitest run tests/snackbar_feedback_system.test.ts tests/glass_folder_cards_and_world_hub.test.ts tests/world_hub_menu_autoflip.test.ts tests/v4_11_contrast_3d_thumbnails.test.ts
+   ```
+   (Expected: 28/28 tests passed)
+3. Run production build:
+   ```bash
+   npm run build
+   ```
+   (Expected: Vite build succeeds in ~10-15s)
+4. Inspect source diffs for absence of dummy stubs:
+   ```bash
+   git diff HEAD -- src/ui/components/WorldHubModal.tsx src/app/index.css src/ui/components/SnackbarHost.tsx src/ui/state/useSnackbarStore.ts tests/snackbar_feedback_system.test.ts
+   ```

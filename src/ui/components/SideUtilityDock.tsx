@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useUIStore } from '../state/useUIStore';
 import {
   HardDrive,
+  Save,
   Camera,
   Settings,
   HelpCircle,
@@ -14,8 +16,8 @@ import {
   ChevronLeft,
   Home
 } from 'lucide-react';
-import { CitySerializer } from '../../io/CitySerializer';
-import { IndexedDBStorage } from '../../io/IndexedDBStorage';
+import { saveActiveCity } from '../../io/LocalStorageManager';
+import { useSnackbarStore } from '../state/useSnackbarStore';
 import { ArscityLogo } from './ArscityLogo';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 
@@ -73,14 +75,26 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
     }
   };
 
+  const handleQuickSave = async () => {
+    if (!engine) return;
+    const res = await saveActiveCity(engine, activeMapName);
+    useSnackbarStore.getState().showSnackbar({
+      variant: res.success ? 'success' : 'warning',
+      title: res.success ? 'Perubahan Tersimpan' : 'Gagal Menyimpan Kota',
+      detail: res.success
+        ? `${res.title} (${activeCityId && res.mapId !== activeCityId ? 'disalin sebagai proyek baru' : 'tersimpan'})`
+        : (res.error || 'Terjadi kesalahan saat menyimpan.'),
+      durationMs: 2400,
+    });
+  };
+
   const handleConfirmExitWithSave = async () => {
     if (engine) {
       try {
-        const cityId = activeCityId || 'autosave';
-        const cityName = activeMapName || 'Kota Saat Ini';
-        const data = CitySerializer.serialize(engine, cityName);
-        await IndexedDBStorage.saveMapById(cityId, cityName, data);
-        engine.markUnsavedChanges(false);
+        const res = await saveActiveCity(engine, activeMapName);
+        if (!res.success && res.error) {
+          console.warn('Autosave before exit failed:', res.error);
+        }
       } catch (err) {
         console.warn('Autosave before exit failed:', err);
       }
@@ -100,11 +114,7 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
   const handleSwitchMap = async () => {
     if (engine && (hasUnsavedChanges || canUndo)) {
       try {
-        const cityId = activeCityId || 'autosave';
-        const cityName = activeMapName || 'Kota Saat Ini';
-        const data = CitySerializer.serialize(engine, cityName);
-        await IndexedDBStorage.saveMapById(cityId, cityName, data);
-        engine.markUnsavedChanges(false);
+        await saveActiveCity(engine, activeMapName);
       } catch (err) {
         console.warn('Autosave before map switch failed:', err);
       }
@@ -129,12 +139,12 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
         style={
           isExpanded
             ? {
-                width: '100%',
-                borderRadius: '8px',
-                justifyContent: 'flex-start',
-                padding: '6px 10px',
-                gap: '8px'
-              }
+              width: '100%',
+              borderRadius: '8px',
+              justifyContent: 'flex-start',
+              padding: '6px 10px',
+              gap: '8px'
+            }
             : undefined
         }
         title={label}
@@ -146,7 +156,7 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
             style={{
               fontSize: '12px',
               fontWeight: isActive ? 700 : 500,
-              color: isActive ? '#FFFFFF' : '#DBF2FC',
+              color: isActive ? '#072D59' : '#DBF2FC',
               whiteSpace: 'nowrap'
             }}
           >
@@ -271,136 +281,146 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
           }}
         >
 
-        {/* ================= GRUP 1: BERKAS ================= */}
-        {isExpanded && (
-          <div
-            style={{
-              fontSize: '10px',
-              fontWeight: 700,
-              color: 'rgba(219, 242, 252, 0.65)',
-              letterSpacing: '0.05em',
-              padding: '12px 8px 6px',
-              textTransform: 'uppercase'
-            }}
-          >
-            Berkas
-          </div>
-        )}
-
-        {renderButton(
-          <FolderOpen size={18} strokeWidth={1.75} />,
-          'Buka Peta',
-          'M',
-          handleSwitchMap
-        )}
-
-        {renderButton(
-          <HardDrive size={18} strokeWidth={1.75} />,
-          'Simpan & Muat',
-          'Ctrl+S',
-          () => setShowSaveLoad(true)
-        )}
-
-        {renderButton(
-          <Share2 size={18} strokeWidth={1.75} />,
-          'Ekspor CAD/3D',
-          'Ctrl+E',
-          () => setShowRealWorldExport(true)
-        )}
-
-        {/* ================= GRUP 2: TAMPILAN ================= */}
-        {isExpanded ? (
-          <div
-            style={{
-              fontSize: '10px',
-              fontWeight: 700,
-              color: 'rgba(219, 242, 252, 0.65)',
-              letterSpacing: '0.05em',
-              padding: '8px 8px 6px',
-              marginTop: '12px',
-              textTransform: 'uppercase'
-            }}
-          >
-            Tampilan
-          </div>
-        ) : (
-          <div style={{ marginTop: '10px' }} />
-        )}
-
-        {renderButton(
-          <DraftingCompass size={18} strokeWidth={1.75} />,
-          'Studio CAD',
-          'C',
-          () => setCustomBuildingModalOpen(true)
-        )}
-
-        {renderButton(
-          <Camera size={18} strokeWidth={1.75} />,
-          'Mode Foto',
-          'P',
-          () => setIsPhotoMode(true)
-        )}
-
-        {renderButton(
-          <Layers size={18} strokeWidth={1.75} style={{ color: showLotOverlays ? 'var(--on-accent)' : undefined }} />,
-          'Lapisan Kavling',
-          'L',
-          toggleShowLotOverlays,
-          showLotOverlays
-        )}
-
-        {renderButton(
-          <Settings size={18} strokeWidth={1.75} />,
-          'Pengaturan',
-          'Ctrl+,',
-          () => setShowSettings(true)
-        )}
-
-        {onOpenHelp &&
-          renderButton(
-            <HelpCircle size={18} strokeWidth={1.75} />,
-            'Bantuan',
-            '?',
-            onOpenHelp
+          {/* ================= GRUP 1: BERKAS ================= */}
+          {isExpanded && (
+            <div
+              style={{
+                fontSize: '10px',
+                fontWeight: 700,
+                color: 'rgba(219, 242, 252, 0.65)',
+                letterSpacing: '0.05em',
+                padding: '12px 8px 6px',
+                textTransform: 'uppercase'
+              }}
+            >
+              Berkas
+            </div>
           )}
 
-        {/* ================= GRUP 3: KEMBALI KE LAYAR AWAL ================= */}
-        <div style={{ marginTop: '10px' }} />
+          {renderButton(
+            <FolderOpen size={18} strokeWidth={1.75} />,
+            'Buka Peta',
+            'M',
+            handleSwitchMap
+          )}
 
-        {renderButton(
-          <Home size={18} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />,
-          'Kembali ke Layar Awal',
-          'Esc',
-          handleReturnHome
-        )}
+          {renderButton(
+            <Save size={18} strokeWidth={1.75} />,
+            'Simpan Cepat',
+            'Ctrl+S',
+            handleQuickSave,
+            Boolean(hasUnsavedChanges || canUndo)
+          )}
 
-        {/* Tombol Perluas saat Collapsed */}
-        {!isExpanded && (
-          <button
-            onClick={() => {
-              proceduralAudio.playTaptic('selection');
-              setIsExpanded(true);
-            }}
-            className="side-dock-btn"
-            style={{
-              marginTop: '4px',
-              width: '32px',
-              height: '32px',
-              opacity: 0.78,
-              color: '#DBF2FC'
-            }}
-            title="Perluas Menu"
-            aria-label="Perluas Menu"
-          >
-            <ChevronRight size={14} strokeWidth={2} />
-          </button>
-        )}
+          {renderButton(
+            <HardDrive size={18} strokeWidth={1.75} />,
+            'Simpan & Muat',
+            '',
+            () => setShowSaveLoad(true)
+          )}
+
+          {renderButton(
+            <Share2 size={18} strokeWidth={1.75} />,
+            'Ekspor CAD/3D',
+            'Ctrl+E',
+            () => setShowRealWorldExport(true)
+          )}
+
+          {/* ================= GRUP 2: TAMPILAN ================= */}
+          {isExpanded ? (
+            <div
+              style={{
+                fontSize: '10px',
+                fontWeight: 700,
+                color: 'rgba(219, 242, 252, 0.65)',
+                letterSpacing: '0.05em',
+                padding: '8px 8px 6px',
+                marginTop: '12px',
+                textTransform: 'uppercase'
+              }}
+            >
+              Tampilan
+            </div>
+          ) : (
+            <div style={{ marginTop: '10px' }} />
+          )}
+
+          {renderButton(
+            <DraftingCompass size={18} strokeWidth={1.75} />,
+            'Studio CAD',
+            'C',
+            () => setCustomBuildingModalOpen(true)
+          )}
+
+          {renderButton(
+            <Camera size={18} strokeWidth={1.75} />,
+            'Mode Foto',
+            'P',
+            () => setIsPhotoMode(true)
+          )}
+
+          {renderButton(
+            <Layers size={18} strokeWidth={1.75} style={{ color: showLotOverlays ? 'var(--on-accent)' : undefined }} />,
+            'Lapisan Kavling',
+            'L',
+            toggleShowLotOverlays,
+            showLotOverlays
+          )}
+
+          {renderButton(
+            <Settings size={18} strokeWidth={1.75} />,
+            'Pengaturan',
+            'Ctrl+,',
+            () => setShowSettings(true)
+          )}
+
+          {onOpenHelp &&
+            renderButton(
+              <HelpCircle size={18} strokeWidth={1.75} />,
+              'Bantuan',
+              '?',
+              onOpenHelp
+            )}
+
+          {/* ================= GRUP 3: KEMBALI KE LAYAR AWAL ================= */}
+          <div style={{ marginTop: '10px' }} />
+
+          {renderButton(
+            <Home size={18} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />,
+            'Kembali ke Layar Awal',
+            'Esc',
+            handleReturnHome
+          )}
+
+          {/* Tombol Perluas saat Collapsed */}
+          {!isExpanded && (
+            <button
+              onClick={() => {
+                proceduralAudio.playTaptic('selection');
+                setIsExpanded(true);
+              }}
+              className="side-dock-btn"
+              style={{
+                marginTop: '4px',
+                width: '32px',
+                height: '32px',
+                opacity: 0.78,
+                color: '#DBF2FC'
+              }}
+              title="Perluas Menu"
+              aria-label="Perluas Menu"
+            >
+              <ChevronRight size={14} strokeWidth={2} />
+            </button>
+          )}
         </div>
       </div>
 
-      {/* Modal Konfirmasi Kembali ke Layar Awal (T7) */}
-      {showExitConfirm && (
-        <div
+      {/* Modal Konfirmasi Kembali ke Layar Awal (T7) via portal to escape aside transform block */}
+      {typeof document !== 'undefined' &&
+        showExitConfirm &&
+        createPortal(
+          <div
           style={{
             position: 'fixed',
             inset: 0,
@@ -425,7 +445,8 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
               display: 'flex',
               flexDirection: 'column',
               gap: '14px',
-              color: '#072D59'
+              color: '#072D59',
+              ['--btn-3d-shadow-color' as string]: '#072D59'
             }}
           >
             <div style={{ fontSize: '17px', fontWeight: 800, color: '#072D59', letterSpacing: '-0.02em' }}>
@@ -479,7 +500,8 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </aside>
   );

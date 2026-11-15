@@ -1,23 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { ARCHITECTURE_QUIZ_QUESTIONS } from '../src/education/ArchitectureQuizModal';
 import fs from 'fs';
 import path from 'path';
 
-describe('Milestone T7: Bukti Edukasi, Validasi, dan PWA Offline', () => {
-  it('memvalidasi integritas dataset soal kuis arsitektur', () => {
-    expect(ARCHITECTURE_QUIZ_QUESTIONS.length).toBeGreaterThanOrEqual(6);
-
-    for (const q of ARCHITECTURE_QUIZ_QUESTIONS) {
-      expect(q.id).toBeDefined();
-      expect(q.question.length).toBeGreaterThan(15);
-      expect(q.options.length).toBeGreaterThanOrEqual(2);
-      expect(q.correctIndex).toBeGreaterThanOrEqual(0);
-      expect(q.correctIndex).toBeLessThan(q.options.length);
-      expect(q.explanation.length).toBeGreaterThan(10);
-      expect(q.reference.length).toBeGreaterThan(5);
-    }
-  });
-
+describe('Milestone T7: Validasi dan PWA Offline', () => {
   it('memverifikasi keberadaan berkas USABILITY.md dan struktur metrik SUS', () => {
     const usabilityPath = path.resolve(__dirname, '../USABILITY.md');
     expect(fs.existsSync(usabilityPath)).toBe(true);

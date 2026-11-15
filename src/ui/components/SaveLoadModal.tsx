@@ -191,21 +191,23 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
               style={{
                 width: '38px',
                 height: '38px',
-                borderRadius: '50%',
-                background: 'rgba(10, 132, 255, 0.12)',
+                borderRadius: '12px',
+                background: '#FD6E8E',
+                border: '1.5px solid #072D59',
+                boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
                 flexShrink: 0
               }}
             >
-              <HardDrive size={20} color="#007AFF" strokeWidth={2.2} />
+              <HardDrive size={20} color="#072D59" strokeWidth={2.2} />
             </div>
             <div>
-              <div id="saveload-modal-title" style={{ fontSize: '18px', fontWeight: 700, color: '#0F172A', letterSpacing: '-0.01em' }}>
+              <div id="saveload-modal-title" style={{ fontSize: '18px', fontWeight: 700, color: 'var(--label)', letterSpacing: '-0.01em' }}>
                 Simpan & Muat Kota
               </div>
-              <div style={{ fontSize: '13px', color: '#475569', marginTop: '2px' }}>
+              <div style={{ fontSize: '13px', color: 'var(--label-secondary)', marginTop: '2px' }}>
                 Arsip penyimpanan lokal dan ekspor denah arsitektur
               </div>
             </div>
@@ -218,13 +220,13 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
               width: '32px',
               height: '32px',
               borderRadius: '50%',
-              background: '#FFFFFF',
-              border: '1px solid #CBD5E1',
+              background: 'var(--surface-raised)',
+              border: '1px solid var(--border)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
-              color: '#334155',
+              color: 'var(--label)',
               transition: 'all 0.15s ease'
             }}
           >
@@ -256,7 +258,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
           {/* City Name Row */}
           <div className="inset-group">
             <div className="inset-row">
-              <span style={{ fontSize: '13px', color: '#475569', width: '90px' }}>Nama Kota:</span>
+              <span style={{ fontSize: '13px', color: 'var(--label-secondary)', width: '90px' }}>Nama Kota:</span>
               <input
                 type="text"
                 value={cityNameInput}
@@ -266,7 +268,7 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
                   flex: 1,
                   background: 'transparent',
                   border: 'none',
-                  color: '#0F172A',
+                  color: 'var(--label)',
                   fontSize: '13px',
                   fontWeight: 500,
                   outline: 'none'
@@ -287,8 +289,8 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
                   className="inset-group"
                   style={{
                     padding: '12px 14px',
-                    borderColor: isSelected ? '#007AFF' : '#CBD5E1',
-                    background: '#FFFFFF',
+                    borderColor: isSelected ? 'var(--accent)' : 'var(--border)',
+                    background: isSelected ? 'var(--accent-subtle)' : 'var(--surface-raised)',
                     cursor: 'pointer',
                     display: 'flex',
                     flexDirection: 'column',
@@ -297,22 +299,22 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
                   }}
                 >
                   <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: '13px', fontWeight: 600, color: '#0F172A' }}>
+                    <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
                       {slot.name}
                     </span>
                     {slot.isEmpty ? (
-                      <span style={{ fontSize: '11px', color: '#94A3B8' }}>Kosong</span>
+                      <span style={{ fontSize: '11px', color: 'var(--label-muted)' }}>Kosong</span>
                     ) : (
-                      <span style={{ fontSize: '11px', color: '#16A34A', fontWeight: 600 }}>Tersimpan</span>
+                      <span style={{ fontSize: '11px', color: 'var(--good-ink)', fontWeight: 600 }}>Tersimpan</span>
                     )}
                   </div>
 
-                  <div className="tabular-nums" style={{ fontSize: '11px', color: '#475569' }}>
+                  <div className="tabular-nums" style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                     Waktu: {formatDate(slot.timestamp)}
                   </div>
 
                   {!slot.isEmpty && (
-                    <div className="tabular-nums" style={{ fontSize: '11px', color: '#475569' }}>
+                    <div className="tabular-nums" style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                       {slot.buildingCount} Gedung • {slot.roadCount} Ruas • {slot.lotCount} Kavling
                     </div>
                   )}
@@ -341,10 +343,10 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
                         flex: 1,
                         padding: '4px',
                         fontSize: '11px',
-                        opacity: slot.isEmpty ? 0.35 : 1,
-                        background: '#FFFFFF',
-                        border: '1px solid #CBD5E1',
-                        color: '#0F172A'
+                        opacity: slot.isEmpty ? 0.42 : 1,
+                        background: 'var(--fill-control)',
+                        border: '1px solid var(--border)',
+                        color: 'var(--label)'
                       }}
                     >
                       <RotateCcw size={12} strokeWidth={1.75} />
@@ -376,20 +378,20 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
           <div className="inset-group">
             <div className="inset-row inset-row-clickable" onClick={handleExportJson}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <Download size={15} strokeWidth={1.75} style={{ color: '#007AFF' }} />
+                <Download size={15} strokeWidth={1.75} style={{ color: 'var(--info-ink)' }} />
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 500, color: '#0F172A' }}>Unduh File JSON Kota</div>
-                  <div style={{ fontSize: '11px', color: '#475569' }}>Cadangan format terbuka</div>
+                  <div style={{ fontSize: '13px', fontWeight: 500, color: 'var(--label)' }}>Unduh File JSON Kota</div>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>Cadangan format terbuka</div>
                 </div>
               </div>
             </div>
 
             <div className="inset-row">
               <label style={{ display: 'flex', alignItems: 'center', gap: '8px', width: '100%', cursor: 'pointer' }}>
-                <Upload size={15} strokeWidth={1.75} style={{ color: '#16A34A' }} />
+                <Upload size={15} strokeWidth={1.75} style={{ color: 'var(--good-ink)' }} />
                 <div style={{ flex: 1 }}>
-                  <div style={{ fontSize: '13px', fontWeight: 500, color: '#0F172A' }}>Impor File JSON Kota</div>
-                  <div style={{ fontSize: '11px', color: '#475569' }}>Buka file tata ruang arscity</div>
+                  <div style={{ fontSize: '13px', fontWeight: 500, color: 'var(--label)' }}>Impor File JSON Kota</div>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>Buka file tata ruang arscity</div>
                 </div>
                 <input
                   type="file"
@@ -402,10 +404,10 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
 
             <div className="inset-row inset-row-clickable" onClick={handleExportSvg}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <FileCode2 size={15} strokeWidth={1.75} style={{ color: '#007AFF' }} />
+                <FileCode2 size={15} strokeWidth={1.75} style={{ color: 'var(--info-ink)' }} />
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 500, color: '#0F172A' }}>Ekspor Denah 2D Bervektor (SVG)</div>
-                  <div style={{ fontSize: '11px', color: '#475569' }}>Blueprint denah arsitektur</div>
+                  <div style={{ fontSize: '13px', fontWeight: 500, color: 'var(--label)' }}>Ekspor Denah 2D Bervektor (SVG)</div>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>Blueprint denah arsitektur</div>
                 </div>
               </div>
             </div>

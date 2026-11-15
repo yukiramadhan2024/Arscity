@@ -4,7 +4,11 @@ import { Terrain } from '../../world/Terrain';
 import { InteriorInteractiveSystem, InteractiveSeat } from '../../buildings/InteriorInteractiveSystem';
 import { proceduralAudio, FootstepMaterial } from '../../audio/ProceduralAudio';
 import { PolygonMath } from '../math/PolygonMath';
-import { isObjectHierarchyVisible } from './RaycastManager';
+import {
+  doesRayIntersectCachedSphere,
+  getCachedWorldBoundingSphere,
+  isObjectHierarchyVisible
+} from './RaycastManager';
 import { BuildingInstance, PREFAB_CATALOG } from '../../buildings/PrefabTypes';
 import { LandscapeItem } from '../../world/LandscapeManager';
 import { useUIStore } from '../../ui/state/useUIStore';
@@ -69,10 +73,14 @@ export interface FirstPersonState {
   activeTool: 'pointer' | 'material_painter' | 'laser_measure';
   isPlacementValid: boolean;
   hoveredFurnitureName: string | null;
+  hoveredDoorLabel: string | null;
+  canSit: boolean;
   laserDistanceM: number | null;
   reticleActionLabel: string | null;
   pendingFurnitureSlot?: FurnitureSlotType;
   pendingParentId?: string;
+  fpHandsFreeMode: boolean;
+  fpGhostWalkXRay: boolean;
   isDrawerOpen: boolean;
   isGrabbingFurniture?: boolean;
   isFloorFading?: boolean;
@@ -110,11 +118,20 @@ export class FirstPersonController {
   public isUnderRoof: boolean = false;
   private roofCheckAccumulatorMs: number = 150;
 
+  // Tahap 1: Cached SNI Micro-Room Telemetry (re-evaluated only every 200ms or > 0.8m movement)
+  private cachedRoomMetrics: MicroRoomMetrics | null = null;
+  private lastRoomMetricsEvalTime: number = -Infinity;
+  private lastRoomMetricsPos: THREE.Vector3 = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private lastRoomMetricsStateKey: string = '';
+  public roomMetricsEvalCount: number = 0;
+
   // T3.1: Eye Light Adaptation Exposure Module
   public currentExposure: number = 1.05;
   public targetExposure: number = 1.05;
   public baseDiurnalExposure: number = 1.05;
   public indoorExposureFactor: number = 1.2190476; // 1.05 * 1.2190476 = 1.28
+  private prevCameraNear: number = 0.35;
+  private prevCameraFar: number = 4500;
 
   // Interactive Seating (0.45m Ergonomic Height)
   public isSeated: boolean = false;
@@ -150,6 +167,15 @@ export class FirstPersonController {
   public isPointerLocked: boolean = false;
   public isDrawerOpen: boolean = false;
   public isPhotoModeOpen: boolean = false;
+  public fpHandsFreeMode: boolean = true;
+  public fpGhostWalkXRay: boolean = false;
+
+  // Hands-free interactive reticle targets
+  public hoveredDoor: { id: string; label: string; isOpen: boolean } | null = null;
+  public hoveredLightTarget: { buildingId: string; label: string } | null = null;
+  private lastXRaySyncTime: number = 0;
+  private lastXRaySyncPos: THREE.Vector3 = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private seatYawTarget: number | null = null;
 
   // Center Raycaster & Builder Dock State
   public centerRaycaster: THREE.Raycaster;
@@ -205,6 +231,73 @@ export class FirstPersonController {
   private readonly _scratchUpDir: THREE.Vector3 = new THREE.Vector3(0, 1, 0);
   private readonly _scratchDownDir: THREE.Vector3 = new THREE.Vector3(0, -1, 0);
   private readonly _scratchRayOrigin: THREE.Vector3 = new THREE.Vector3();
+  private readonly _nearbyTargetsScratch: THREE.Object3D[] = [];
+  private readonly _nearbyRayScratch: THREE.Object3D[] = [];
+  private readonly _nearbyLaserScratch: THREE.Object3D[] = [];
+
+  private static readonly RAY_CONTAINER_NAMES = new Set([
+    'BuildingsMasterGroup',
+    'ArcadeCanopiesMasterGroup',
+    'RoadsMasterGroup',
+    'LotsMasterGroup',
+    'LandscapeMasterGroup',
+    'RiverManager_Master',
+  ]);
+
+  private filterNearbyRayTargets(
+    targets: THREE.Object3D | THREE.Object3D[] | undefined,
+    origin: THREE.Vector3,
+    maxDistXZ: number,
+    out: THREE.Object3D[] = this._nearbyTargetsScratch,
+    ray?: THREE.Ray,
+    forceMatrixUpdate: boolean = false
+  ): THREE.Object3D[] {
+    out.length = 0;
+    if (!targets) return out;
+
+    const candidates = Array.isArray(targets) ? targets : [targets];
+    for (let i = 0; i < candidates.length; i++) {
+      const target = candidates[i];
+      if (!target || !target.visible) continue;
+
+      if (
+        FirstPersonController.RAY_CONTAINER_NAMES.has(target.name) &&
+        target.children.length > 0
+      ) {
+        if (target.matrixAutoUpdate) target.updateMatrix();
+        if (target.parent) {
+          target.matrixWorld.multiplyMatrices(target.parent.matrixWorld, target.matrix);
+        } else {
+          target.matrixWorld.copy(target.matrix);
+        }
+        const children = target.children;
+        for (let c = 0; c < children.length; c++) {
+          const child = children[c];
+          if (!child.visible) continue;
+          const sphere = getCachedWorldBoundingSphere(child);
+          if (sphere.radius < 0 || !Number.isFinite(sphere.radius)) continue;
+          const dx = sphere.center.x - origin.x;
+          const dz = sphere.center.z - origin.z;
+          const limit = maxDistXZ + sphere.radius;
+          if (dx * dx + dz * dz > limit * limit) continue;
+          if (ray && !ray.intersectsSphere(sphere)) continue;
+          if (forceMatrixUpdate) child.updateMatrixWorld(true);
+          out.push(child);
+        }
+      } else {
+        const sphere = getCachedWorldBoundingSphere(target);
+        if (sphere.radius < 0 || !Number.isFinite(sphere.radius)) continue;
+        const dx = sphere.center.x - origin.x;
+        const dz = sphere.center.z - origin.z;
+        const limit = maxDistXZ + sphere.radius;
+        if (dx * dx + dz * dz > limit * limit) continue;
+        if (ray && !ray.intersectsSphere(sphere)) continue;
+        if (forceMatrixUpdate) target.updateMatrixWorld(true);
+        out.push(target);
+      }
+    }
+    return out;
+  }
 
   constructor(
     camera: THREE.PerspectiveCamera,
@@ -268,6 +361,7 @@ export class FirstPersonController {
   private onMouseMove = (e: MouseEvent): void => {
     if (!this.isActive || !this.isPointerLocked) return;
 
+    this.seatYawTarget = null;
     const sensitivity = 0.0022;
     this.yaw -= e.movementX * sensitivity;
     this.pitch -= e.movementY * sensitivity;
@@ -282,6 +376,16 @@ export class FirstPersonController {
 
     if (this.isDrawerOpen) {
       this.toggleDrawer(false);
+      return;
+    }
+
+    if (this.fpHandsFreeMode) {
+      if (!this.isPointerLocked) {
+        this.lockPointer();
+      }
+      if (e.button === 0) {
+        this.handleHandsFreePrimaryAction();
+      }
       return;
     }
 
@@ -329,6 +433,7 @@ export class FirstPersonController {
     this.isDrawerOpen = nextOpen;
 
     if (this.isDrawerOpen) {
+      this.fpHandsFreeMode = false;
       this.cancelGrabFurniture();
       this.clearGhostPreview();
       this.releasePointerLock();
@@ -337,6 +442,72 @@ export class FirstPersonController {
       this.lockPointer();
     }
     this.emitState();
+  }
+
+  public setHandsFreeMode(enabled: boolean): void {
+    this.fpHandsFreeMode = Boolean(enabled);
+    if (this.fpHandsFreeMode) {
+      this.cancelGrabFurniture();
+      this.clearGhostPreview();
+      this.isDrawerOpen = false;
+      this.activeTool = 'pointer';
+      this.clearLaserMeasure();
+    }
+    this.updateCenterRaycast();
+    if (this.fpHandsFreeMode) {
+      this.clearGhostPreview();
+    } else {
+      this.updateGhostPreview();
+    }
+    this.emitState();
+  }
+
+  public toggleHandsFreeMode(enabled?: boolean): boolean {
+    const next = enabled !== undefined ? Boolean(enabled) : !this.fpHandsFreeMode;
+    this.setHandsFreeMode(next);
+    try {
+      proceduralAudio.playClick();
+    } catch { }
+    return next;
+  }
+
+  public toggleGhostWalkXRay(enabled?: boolean): boolean {
+    const next = enabled !== undefined ? Boolean(enabled) : !this.fpGhostWalkXRay;
+    this.fpGhostWalkXRay = next;
+    if (this.buildingManager && typeof this.buildingManager.updateXRayMode === 'function') {
+      this.buildingManager.updateXRayMode(next, this.position, 35.0);
+      this.lastXRaySyncTime = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.lastXRaySyncPos.copy(this.position);
+    }
+    try {
+      proceduralAudio.playClick();
+    } catch { }
+    this.emitState();
+    return next;
+  }
+
+  public handleHandsFreePrimaryAction(): boolean {
+    if (this.hoveredDoor) {
+      InteriorInteractiveSystem.getInstance().toggleDoor(this.hoveredDoor.id, this.position);
+      this.updateCenterRaycast();
+      this.emitState();
+      return true;
+    }
+    if (this.isSeated) {
+      this.standUp();
+      return true;
+    }
+    if (this.nearbySeat) {
+      this.sitDown(this.nearbySeat);
+      return true;
+    }
+    if (this.hoveredLightTarget) {
+      this.toggleCeilingLight();
+      this.updateCenterRaycast();
+      this.emitState();
+      return true;
+    }
+    return false;
   }
 
   public setPhotoModeActive(open: boolean): void {
@@ -418,34 +589,68 @@ export class FirstPersonController {
 
     this.keysDown.add(e.code);
 
-    if (e.code === 'Space' && this.isGrounded) {
+    if (e.code === 'Space') {
       if (this.isSeated) {
+        e.preventDefault();
         this.standUp();
-      } else {
+      } else if (this.isGrounded) {
         this.velocityY = this.jumpSpeed;
         this.isGrounded = false;
         this.isOnStairs = false;
       }
-    } else if (e.code === 'KeyR') {
-      this.rotatePlacement(Math.PI / 12);
-    } else if (e.code === 'KeyX') {
-      this.executeRemove();
-    } else if (e.code === 'KeyG') {
-      this.grabHoveredFurniture();
-    } else if (e.code === 'KeyV') {
-      this.cloneHoveredFurniture();
-    } else if (e.code === 'KeyC') {
-      this.cancelGrabFurniture();
-      this.activeTool = this.activeTool === 'material_painter' ? 'pointer' : 'material_painter';
-      this.clearLaserMeasure();
-      this.emitState();
-    } else if (e.code === 'KeyM') {
-      this.cancelGrabFurniture();
-      this.activeTool = this.activeTool === 'laser_measure' ? 'pointer' : 'laser_measure';
-      if (this.activeTool === 'pointer') {
-        this.clearLaserMeasure();
+    } else if (e.code === 'KeyH') {
+      e.preventDefault();
+      this.toggleHandsFreeMode();
+    } else if (e.code === 'KeyN') {
+      e.preventDefault();
+      this.toggleGhostWalkXRay();
+    } else if (e.code === 'KeyE') {
+      if (this.hoveredDoor) {
+        e.preventDefault();
+        InteriorInteractiveSystem.getInstance().toggleDoor(this.hoveredDoor.id, this.position);
+        this.updateCenterRaycast();
+        this.emitState();
+      } else if (this.insideBuildingId && this.fpGhostWalkXRay && this.totalFloors > 1) {
+        e.preventDefault();
+        this.traverseFloor('up');
       }
-      this.emitState();
+    } else if (e.code === 'KeyQ') {
+      if (this.insideBuildingId && this.fpGhostWalkXRay && this.totalFloors > 1) {
+        e.preventDefault();
+        this.traverseFloor('down');
+      }
+    } else if (e.code === 'KeyR') {
+      if (!this.fpHandsFreeMode) {
+        this.rotatePlacement(Math.PI / 12);
+      }
+    } else if (e.code === 'KeyX') {
+      if (!this.fpHandsFreeMode) {
+        this.executeRemove();
+      }
+    } else if (e.code === 'KeyG') {
+      if (!this.fpHandsFreeMode) {
+        this.grabHoveredFurniture();
+      }
+    } else if (e.code === 'KeyV') {
+      if (!this.fpHandsFreeMode) {
+        this.cloneHoveredFurniture();
+      }
+    } else if (e.code === 'KeyC') {
+      if (!this.fpHandsFreeMode) {
+        this.cancelGrabFurniture();
+        this.activeTool = this.activeTool === 'material_painter' ? 'pointer' : 'material_painter';
+        this.clearLaserMeasure();
+        this.emitState();
+      }
+    } else if (e.code === 'KeyM') {
+      if (!this.fpHandsFreeMode) {
+        this.cancelGrabFurniture();
+        this.activeTool = this.activeTool === 'laser_measure' ? 'pointer' : 'laser_measure';
+        if (this.activeTool === 'pointer') {
+          this.clearLaserMeasure();
+        }
+        this.emitState();
+      }
     } else if (e.code === 'KeyF') {
       this.sitOrStand();
     } else if (e.code === 'KeyL') {
@@ -463,13 +668,23 @@ export class FirstPersonController {
     } else if (e.code === 'PageDown') {
       e.preventDefault();
       this.traverseFloor('down');
-    } else if (e.code === 'Tab' || e.code === 'KeyB') {
+    } else if (e.code === 'Tab') {
+      e.preventDefault();
+      if (this.fpHandsFreeMode) {
+        this.setHandsFreeMode(false);
+        this.lockPointer();
+      } else {
+        this.toggleDrawer();
+      }
+    } else if (e.code === 'KeyB') {
       e.preventDefault();
       this.toggleDrawer();
     } else if (e.code.startsWith('Digit')) {
-      const num = parseInt(e.code.replace('Digit', ''), 10);
-      if (num >= 1 && num <= 9) {
-        this.selectHotbarIndex(num - 1);
+      if (!this.fpHandsFreeMode) {
+        const num = parseInt(e.code.replace('Digit', ''), 10);
+        if (num >= 1 && num <= 9) {
+          this.selectHotbarIndex(num - 1);
+        }
       }
     } else if (e.code === 'Escape') {
       if (this.grabbedFurniture) {
@@ -502,6 +717,7 @@ export class FirstPersonController {
   };
 
   public rotatePlacement(delta: number): void {
+    if (this.fpHandsFreeMode) return;
     this.hasManualPlacementRotation = true;
     this.placementRotation = (this.placementRotation + delta) % (Math.PI * 2);
     if (this.placementRotation < 0) this.placementRotation += Math.PI * 2;
@@ -511,6 +727,7 @@ export class FirstPersonController {
   }
 
   public grabHoveredFurniture(): boolean {
+    if (this.fpHandsFreeMode) return false;
     if (this.grabbedFurniture) {
       this.cancelGrabFurniture();
       this.emitState();
@@ -584,6 +801,7 @@ export class FirstPersonController {
   }
 
   public cloneHoveredFurniture(): boolean {
+    if (this.fpHandsFreeMode) return false;
     if (!this.hoveredFurniture) return false;
 
     const targetBldId = this.hoveredFurniture.buildingId;
@@ -642,9 +860,8 @@ export class FirstPersonController {
       this.isSeated = true;
       this.currentVelocityX = 0;
       this.currentVelocityZ = 0;
-      this.eyeHeight = 1.10;
+      this.eyeHeight = 1.12;
       this.position.y = this.calculateGroundHeight(this.position.x, this.position.z) + this.eyeHeight;
-      this.smoothedCameraY = this.position.y;
       try {
         proceduralAudio.playSitDown();
       } catch { }
@@ -654,7 +871,15 @@ export class FirstPersonController {
 
   public enter(startPos?: THREE.Vector3, initialYaw?: number): void {
     this.isActive = true;
-    this.camera.near = 0.25;
+    this.fpHandsFreeMode = true;
+    this.fpGhostWalkXRay = false;
+    this.hoveredDoor = null;
+    this.hoveredLightTarget = null;
+    this.seatYawTarget = null;
+    this.prevCameraNear = this.camera.near;
+    this.prevCameraFar = this.camera.far;
+    this.camera.near = 0.35;
+    this.camera.far = Math.max(4500, this.camera.far);
     this.camera.updateProjectionMatrix();
     if (startPos) {
       this.position.copy(startPos);
@@ -674,6 +899,11 @@ export class FirstPersonController {
     this.eyeHeight = 1.65;
     this.isDrawerOpen = false;
     this.isPhotoModeOpen = false;
+    this.activeTool = 'pointer';
+    this.clearGhostPreview();
+    if (this.buildingManager && typeof this.buildingManager.restoreXRayMaterials === 'function') {
+      this.buildingManager.restoreXRayMaterials();
+    }
     this.roofCheckAccumulatorMs = 150;
 
     const groundY = this.calculateGroundHeight(this.position.x, this.position.z, true);
@@ -699,6 +929,11 @@ export class FirstPersonController {
   public exit(): void {
     this.cancelGrabFurniture();
     this.isActive = false;
+    this.fpHandsFreeMode = true;
+    this.fpGhostWalkXRay = false;
+    this.hoveredDoor = null;
+    this.hoveredLightTarget = null;
+    this.seatYawTarget = null;
     this.isDrawerOpen = false;
     this.isPhotoModeOpen = false;
     this.keysDown.clear();
@@ -707,14 +942,20 @@ export class FirstPersonController {
     this.velocityY = 0;
     this.clearGhostPreview();
     this.clearLaserMeasure();
+    if (this.buildingManager && typeof this.buildingManager.restoreXRayMaterials === 'function') {
+      this.buildingManager.restoreXRayMaterials();
+    }
     InteriorInteractiveSystem.getInstance().ceilingLightMasterEnabled = false;
     InteriorInteractiveSystem.getInstance().activeIndoorBuildingId = null;
     InteriorInteractiveSystem.getInstance().disableCeilingLights();
 
-    // T3.1: Orbit mode unaffected - restore baseline exposure to renderer
+    // T3.1: Orbit mode unaffected - restore baseline exposure and camera clip planes
     if (this.engine?.renderer) {
       this.engine.renderer.toneMappingExposure = this.baseDiurnalExposure;
     }
+    this.camera.near = this.prevCameraNear || 0.35;
+    this.camera.far = this.prevCameraFar || 4500;
+    this.camera.updateProjectionMatrix();
 
     this.releasePointerLock();
     this.emitState();
@@ -725,10 +966,11 @@ export class FirstPersonController {
     this.seatedSeat = seat;
     this.currentVelocityX = 0;
     this.currentVelocityZ = 0;
+    this.eyeHeight = 1.12;
     this.position.x = seat.worldPosition.x;
     this.position.z = seat.worldPosition.z;
-    this.position.y = seat.worldPosition.y + 0.48; // Ergonomic 0.45-0.50m sitting eye height
-    this.smoothedCameraY = this.position.y;
+    this.position.y = seat.worldPosition.y + 0.67; // Floor + 1.12m ergonomic seated eye height
+    this.seatYawTarget = seat.facingAngle;
     this.velocityY = 0;
     this.isGrounded = true;
     try {
@@ -741,12 +983,12 @@ export class FirstPersonController {
     if (!this.isSeated) return;
     this.isSeated = false;
     this.seatedSeat = null;
+    this.seatYawTarget = null;
     this.currentVelocityX = 0;
     this.currentVelocityZ = 0;
     this.eyeHeight = 1.65;
     const groundY = this.calculateGroundHeight(this.position.x, this.position.z);
     this.position.y = groundY + this.eyeHeight;
-    this.smoothedCameraY = this.position.y;
     try {
       proceduralAudio.playStandUp();
     } catch { }
@@ -801,7 +1043,8 @@ export class FirstPersonController {
   public update(deltaTime: number): void {
     if (!this.isActive) return;
 
-    const dt = Math.min(deltaTime, 0.1);
+    const safeDt = Math.min(Math.max(deltaTime, 0), 0.05);
+    const dt = safeDt;
 
     // Seated state check
     if (this.isSeated) {
@@ -822,13 +1065,23 @@ export class FirstPersonController {
         if (this.seatedSeat) {
           this.position.x = this.seatedSeat.worldPosition.x;
           this.position.z = this.seatedSeat.worldPosition.z;
-          this.position.y = this.seatedSeat.worldPosition.y + 0.48;
+          this.position.y = this.seatedSeat.worldPosition.y + 0.67;
         }
-        this.smoothedCameraY = this.position.y;
-        this.camera.position.copy(this.position);
+        this.smoothedCameraY = THREE.MathUtils.damp(this.smoothedCameraY, this.position.y, 12.0, dt);
+        if (this.seatYawTarget !== null) {
+          let diff = (this.seatYawTarget - this.yaw) % (Math.PI * 2);
+          if (diff > Math.PI) diff -= Math.PI * 2;
+          if (diff < -Math.PI) diff += Math.PI * 2;
+          this.yaw = THREE.MathUtils.damp(this.yaw, this.yaw + diff, 8.0, dt);
+          if (Math.abs(diff) < 0.015) {
+            this.yaw = this.seatYawTarget;
+            this.seatYawTarget = null;
+          }
+        }
+        this.camera.position.set(this.position.x, this.smoothedCameraY, this.position.z);
         this._scratchLookTarget.set(
           this.position.x + Math.sin(this.yaw) * Math.cos(this.pitch),
-          this.position.y + Math.sin(this.pitch),
+          this.smoothedCameraY + Math.sin(this.pitch),
           this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch)
         );
         this.camera.lookAt(this._scratchLookTarget);
@@ -841,7 +1094,7 @@ export class FirstPersonController {
     }
 
     // Query nearby chair/sofa (must be hierarchy visible)
-    const seatCandidate = InteriorInteractiveSystem.getInstance().getNearestSeat(this.position);
+    const seatCandidate = InteriorInteractiveSystem.getInstance().getNearestSeat(this.position, 2.8);
     if (seatCandidate && this.buildingManager) {
       const seatBldGroup = this.buildingManager.getBuildingGroup(seatCandidate.buildingId);
       const furGroup = seatBldGroup?.getObjectByName('DynamicFurnitureGroup') || seatBldGroup?.userData?.dynamicFurnitureGroup;
@@ -892,23 +1145,28 @@ export class FirstPersonController {
     const dz = this.currentVelocityZ * dt;
 
     if (Math.abs(dx) > 0.00001 || Math.abs(dz) > 0.00001) {
-      const stepUp = this.evaluatePredictiveStepUp(dx, dz);
-      const canMove = !stepUp.blocked && this.testWallCollision(dx, dz);
-      if (canMove) {
+      if (this.fpGhostWalkXRay) {
         this.position.x += dx;
         this.position.z += dz;
       } else {
-        const stepX = this.evaluatePredictiveStepUp(dx, 0);
-        const stepZ = this.evaluatePredictiveStepUp(0, dz);
-        if (Math.abs(dx) > 0.00001 && !stepX.blocked && this.testWallCollision(dx, 0)) {
+        const stepUp = this.evaluatePredictiveStepUp(dx, dz);
+        const canMove = !stepUp.blocked && this.testWallCollision(dx, dz);
+        if (canMove) {
           this.position.x += dx;
-          this.currentVelocityZ = 0;
-        } else if (Math.abs(dz) > 0.00001 && !stepZ.blocked && this.testWallCollision(0, dz)) {
           this.position.z += dz;
-          this.currentVelocityX = 0;
         } else {
-          this.currentVelocityX = 0;
-          this.currentVelocityZ = 0;
+          const stepX = this.evaluatePredictiveStepUp(dx, 0);
+          const stepZ = this.evaluatePredictiveStepUp(0, dz);
+          if (Math.abs(dx) > 0.00001 && !stepX.blocked && this.testWallCollision(dx, 0)) {
+            this.position.x += dx;
+            this.currentVelocityZ = 0;
+          } else if (Math.abs(dz) > 0.00001 && !stepZ.blocked && this.testWallCollision(0, dz)) {
+            this.position.z += dz;
+            this.currentVelocityX = 0;
+          } else {
+            this.currentVelocityX = 0;
+            this.currentVelocityZ = 0;
+          }
         }
       }
     }
@@ -1033,11 +1291,108 @@ export class FirstPersonController {
     );
     this.camera.lookAt(this._scratchLookTarget);
 
+    // Sync X-Ray translucency across nearby <= 35m buildings when active
+    if (this.fpGhostWalkXRay && this.buildingManager && typeof this.buildingManager.updateXRayMode === 'function') {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const movedSq =
+        (this.position.x - this.lastXRaySyncPos.x) ** 2 +
+        (this.position.z - this.lastXRaySyncPos.z) ** 2;
+      if (now - this.lastXRaySyncTime >= 150 && movedSq >= 2.25) {
+        this.lastXRaySyncTime = now;
+        this.lastXRaySyncPos.copy(this.position);
+        this.buildingManager.updateXRayMode(true, this.position, 35.0);
+      }
+    }
+
     // Interactive Raycast & Ghost update
     this.updateCenterRaycast();
     this.updateGhostPreview();
 
     this.emitState();
+  }
+
+  /**
+   * Converts a World Space point into Building Group Local Space using Three.js Matrix4
+   * (updateMatrixWorld(true) + worldToLocal) when the building group is available,
+   * falling back to exact Three.js Y-rotation math when only BuildingInstance data exists.
+   */
+  private worldToBuildingLocal(
+    bld: BuildingInstance,
+    bldGroup: THREE.Object3D | undefined | null,
+    worldPoint: THREE.Vector3
+  ): THREE.Vector3 {
+    if (bldGroup) {
+      const needsRigidNormalize =
+        Math.abs(bldGroup.scale.x - 1) > 1e-4 ||
+        Math.abs(bldGroup.scale.y - 1) > 1e-4 ||
+        Math.abs(bldGroup.scale.z - 1) > 1e-4;
+      if (needsRigidNormalize) {
+        const sx = bldGroup.scale.x;
+        const sy = bldGroup.scale.y;
+        const sz = bldGroup.scale.z;
+        bldGroup.scale.set(1, 1, 1);
+        bldGroup.parent?.updateMatrixWorld(true);
+        bldGroup.updateMatrixWorld(true);
+        const res = bldGroup.worldToLocal(worldPoint.clone());
+        bldGroup.scale.set(sx, sy, sz);
+        bldGroup.updateMatrixWorld(true);
+        return res;
+      }
+      bldGroup.parent?.updateMatrixWorld(true);
+      bldGroup.updateMatrixWorld(true);
+      return bldGroup.worldToLocal(worldPoint.clone());
+    }
+    const dx = worldPoint.x - bld.position.x;
+    const dy = worldPoint.y - bld.position.y;
+    const dz = worldPoint.z - bld.position.z;
+    const rot = bld.rotationY || 0;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    return new THREE.Vector3(
+      dx * cos - dz * sin,
+      dy,
+      dx * sin + dz * cos
+    );
+  }
+
+  /**
+   * Converts a Building Group Local Space point into World Space using Three.js Matrix4
+   * (updateMatrixWorld(true) + localToWorld) with exact Three.js Y-rotation fallback.
+   */
+  private buildingLocalToWorld(
+    bld: BuildingInstance,
+    bldGroup: THREE.Object3D | undefined | null,
+    localPoint: THREE.Vector3
+  ): THREE.Vector3 {
+    if (bldGroup) {
+      const needsRigidNormalize =
+        Math.abs(bldGroup.scale.x - 1) > 1e-4 ||
+        Math.abs(bldGroup.scale.y - 1) > 1e-4 ||
+        Math.abs(bldGroup.scale.z - 1) > 1e-4;
+      if (needsRigidNormalize) {
+        const sx = bldGroup.scale.x;
+        const sy = bldGroup.scale.y;
+        const sz = bldGroup.scale.z;
+        bldGroup.scale.set(1, 1, 1);
+        bldGroup.parent?.updateMatrixWorld(true);
+        bldGroup.updateMatrixWorld(true);
+        const res = bldGroup.localToWorld(localPoint.clone());
+        bldGroup.scale.set(sx, sy, sz);
+        bldGroup.updateMatrixWorld(true);
+        return res;
+      }
+      bldGroup.parent?.updateMatrixWorld(true);
+      bldGroup.updateMatrixWorld(true);
+      return bldGroup.localToWorld(localPoint.clone());
+    }
+    const rot = bld.rotationY || 0;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    return new THREE.Vector3(
+      bld.position.x + (localPoint.x * cos + localPoint.z * sin),
+      bld.position.y + localPoint.y,
+      bld.position.z + (-localPoint.x * sin + localPoint.z * cos)
+    );
   }
 
   /**
@@ -1049,14 +1404,16 @@ export class FirstPersonController {
     const dx = x - bld.position.x;
     const dz = z - bld.position.z;
     const rot = bld.rotationY || 0;
-    const cos = Math.cos(-rot);
-    const sin = Math.sin(-rot);
-    const localX = cos * dx - sin * dz;
-    const localZ = sin * dx + cos * dz;
+    const cos = Math.cos(rot);
+    const sin = Math.sin(rot);
+    const localX = dx * cos - dz * sin;
+    const localZ = dx * sin + dz * cos;
 
     const wallInset = 0.12;
-    const hw = (bld.width || 10) * 0.5 - wallInset;
-    const hl = (bld.length || 10) * 0.5 - wallInset;
+    const effMainW = bld.subParts?.main_tower?.partWidth ?? bld.width ?? 10;
+    const effMainL = bld.subParts?.main_tower?.partDepth ?? bld.length ?? 10;
+    const hw = effMainW * 0.5 - wallInset;
+    const hl = effMainL * 0.5 - wallInset;
 
     if (hw <= 0 || hl <= 0) return false;
 
@@ -1065,10 +1422,63 @@ export class FirstPersonController {
         { x: localX, y: localZ },
         bld.footprintPolygon.map((p) => ({ x: p.x, y: p.y }))
       );
-      if (!inPoly) return false;
+      if (inPoly) return true;
     }
 
-    return Math.abs(localX) <= hw && Math.abs(localZ) <= hl;
+    if (Math.abs(localX) <= hw && Math.abs(localZ) <= hl) {
+      return true;
+    }
+
+    // Check stretched side_wing interior bay if customized separately
+    if (bld.subParts?.side_wing) {
+      const wingW = bld.subParts.side_wing.partWidth;
+      const wingD = bld.subParts.side_wing.partDepth;
+      const wingCenterX = hw + wingW * 0.5;
+      const wingHalfW = Math.max(0.1, wingW * 0.5 - wallInset);
+      const wingHalfL = Math.max(0.1, wingD * 0.5 - wallInset);
+      if (
+        Math.abs(localX - wingCenterX) <= wingHalfW &&
+        Math.abs(localZ) <= wingHalfL
+      ) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Synchronizes First-Person collision volumes and stairwell zones immediately
+   * after a building is stretched or its sub-parts (main_tower / side_wing / floorCount)
+   * are resized, preventing phantom collisions with stale walls or misaligned stairs.
+   */
+  public rebuildInteriorCollidersAndStairZones(buildingId: string, syncManager: boolean = true): void {
+    if (syncManager && this.buildingManager) {
+      this.buildingManager.rebuildInteriorCollidersAndStairZones(buildingId);
+    }
+
+    const grp = this.buildingManager?.getBuildingGroup(buildingId);
+    if (grp) {
+      grp.updateMatrixWorld(true);
+      if (grp.userData) delete grp.userData._cachedBoundingSphere;
+      grp.traverse((child) => {
+        if (child.userData) delete child.userData._cachedBoundingSphere;
+      });
+    }
+
+    this.hoveredSurface = null;
+    this.hoveredFurniture = null;
+
+    if (this.isActive && this.insideBuildingId === buildingId && this.buildingManager) {
+      const bld = this.buildingManager.buildings.get(buildingId);
+      if (bld) {
+        this.totalFloors = Math.max(1, bld.floorCount || (bld.floors ? bld.floors.length : 1));
+        this.currentFloor = Math.min(this.currentFloor, this.totalFloors);
+        this.targetFloor = Math.min(this.targetFloor, this.totalFloors);
+        this.calculateGroundHeight(this.position.x, this.position.z, false);
+        this.emitState();
+      }
+    }
   }
 
   private isPlacedFurnitureObject(obj: THREE.Object3D | null): boolean {
@@ -1132,18 +1542,18 @@ export class FirstPersonController {
     }
 
     const rot = bld.rotationY || 0;
-    const cosR = Math.cos(-rot);
-    const sinR = Math.sin(-rot);
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
 
     const curDx = this.position.x - bld.position.x;
     const curDz = this.position.z - bld.position.z;
-    const curLocalX = cosR * curDx - sinR * curDz;
-    const curLocalZ = sinR * curDx + cosR * curDz;
+    const curLocalX = curDx * cosR - curDz * sinR;
+    const curLocalZ = curDx * sinR + curDz * cosR;
 
     const nextDx = nextX - bld.position.x;
     const nextDz = nextZ - bld.position.z;
-    const nextLocalX = cosR * nextDx - sinR * nextDz;
-    const nextLocalZ = sinR * nextDx + cosR * nextDz;
+    const nextLocalX = nextDx * cosR - nextDz * sinR;
+    const nextLocalZ = nextDx * sinR + nextDz * cosR;
 
     const plinth = bld.plinthHeight ?? 0.35;
     const playerFeetLocalY = (this.position.y - this.eyeHeight) - (bld.position.y + plinth);
@@ -1157,7 +1567,9 @@ export class FirstPersonController {
       if (furHeight <= 0.4) continue;
 
       // Allow jumping cleanly above low furniture if feet clear the top
-      const furBaseY = fur.position[1] || 0;
+      const furBaseY = fur.isGroupLocalY
+        ? (fur.position[1] - plinth)
+        : (fur.position[1] || 0);
       if (playerFeetLocalY >= furBaseY + furHeight - 0.05) continue;
 
       const { effectiveHalfW, effectiveHalfD } = computeRotatedFurnitureHalfExtents(
@@ -1193,6 +1605,7 @@ export class FirstPersonController {
   }
 
   public testWallCollision(dx: number, dz: number): boolean {
+    if (this.fpGhostWalkXRay) return true;
     const moveLen = Math.hypot(dx, dz);
     if (moveLen < 0.0001) return true;
 
@@ -1213,13 +1626,31 @@ export class FirstPersonController {
       return true;
     }
 
+    const nearby = this.filterNearbyRayTargets(
+      this.buildingManager.masterGroup.children,
+      this.position,
+      Math.max(1.0, moveLen + playerRadius + 0.5),
+      this._nearbyTargetsScratch
+    );
+    if (nearby.length === 0) {
+      return true;
+    }
+
     const origins = [this._scratchOriginLow, this._scratchOriginWaist, this._scratchOriginChest];
     for (const origin of origins) {
       this.horizontalRaycaster.set(origin, this._scratchMoveDir);
       this.horizontalRaycaster.far = Math.max(0.35, moveLen + playerRadius);
 
+      this._nearbyRayScratch.length = 0;
+      for (let i = 0; i < nearby.length; i++) {
+        if (doesRayIntersectCachedSphere(this.horizontalRaycaster.ray, nearby[i])) {
+          this._nearbyRayScratch.push(nearby[i]);
+        }
+      }
+      if (this._nearbyRayScratch.length === 0) continue;
+
       const hits = this.horizontalRaycaster.intersectObjects(
-        this.buildingManager.masterGroup.children,
+        this._nearbyRayScratch,
         true
       );
 
@@ -1293,10 +1724,10 @@ export class FirstPersonController {
       const dx = x - bld.position.x;
       const dz = z - bld.position.z;
       const rot = bld.rotationY || 0;
-      const cos = Math.cos(-rot);
-      const sin = Math.sin(-rot);
-      const localX = cos * dx - sin * dz;
-      const localZ = sin * dx + cos * dz;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const localX = dx * cos - dz * sin;
+      const localZ = dx * sin + dz * cos;
       const hw = (bld.width || 10) * 0.5 + 0.25;
       const hl = (bld.length || 10) * 0.5 + 0.25;
       if (Math.abs(localX) <= hw && Math.abs(localZ) <= hl) {
@@ -1319,24 +1750,29 @@ export class FirstPersonController {
         const dx = x - bld.position.x;
         const dz = z - bld.position.z;
         const rot = bld.rotationY || 0;
-        const cos = Math.cos(-rot);
-        const sin = Math.sin(-rot);
-        const localX = cos * dx - sin * dz;
-        const localZ = sin * dx + cos * dz;
+        const cos = Math.cos(rot);
+        const sin = Math.sin(rot);
+        const localX = dx * cos - dz * sin;
+        const localZ = dx * sin + dz * cos;
 
-        const coreX = -Math.max(1.2, Math.min(bld.width * 0.35, (bld.width || 12) * 0.22));
-        const coreZ = 0;
+        const refZone = stairZones[0] as any;
+        const effW = bld.subParts?.main_tower?.partWidth ?? bld.width ?? 12;
+        const coreX = refZone?.coreX ?? -Math.max(1.2, Math.min(effW * 0.35, effW * 0.22));
         const runLength = 3.2;
         const flightX = coreX - 0.68;
         const flightW = 1.35;
-        const zStart = coreZ - runLength * 0.5;
-        const zEnd = coreZ + runLength * 0.5;
+        const fMinX = refZone?.localFlightMinX ?? (flightX - flightW * 0.6);
+        const fMaxX = refZone?.localFlightMaxX ?? (flightX + flightW * 0.6);
+        const fMinZ = refZone?.localFlightMinZ ?? (-runLength * 0.5 - 0.5);
+        const fMaxZ = refZone?.localFlightMaxZ ?? (runLength * 0.5 + 0.5);
+        const zStart = -runLength * 0.5;
+        const zEnd = runLength * 0.5;
 
         const inStairFootprint =
-          localX >= flightX - flightW * 0.6 &&
-          localX <= flightX + flightW * 0.6 &&
-          localZ >= zStart - 0.5 &&
-          localZ <= zEnd + 0.5;
+          localX >= fMinX &&
+          localX <= fMaxX &&
+          localZ >= fMinZ &&
+          localZ <= fMaxZ;
 
         if (inStairFootprint) {
           let currentZone = stairZones.find((sz: any) => sz.floorIndex === this.targetFloor - 1);
@@ -1382,10 +1818,10 @@ export class FirstPersonController {
     this.targetFloor = 1;
     this.totalFloors = 1;
 
-    let highestFloorY = 0;
+    let highestFloorY = -Infinity;
     const terrainY = this.terrain ? this.terrain.getHeightAt(x, z) : 0;
 
-    // Raycast down to find elevated floors, decks, or rooftops (ignoring all furniture meshes).
+    // Raycast down to find elevated floors, decks, rooftops, or road/sidewalk surfaces.
     const currentFeetY = this.position.y - this.eyeHeight;
     const rayCastStartY = isSpawning
       ? Math.max(50.0, this.position.y + 10.0)
@@ -1396,26 +1832,83 @@ export class FirstPersonController {
     this.downRaycaster.far = isSpawning ? 100.0 : Math.max(5.0, rayCastStartY - terrainY + 1.0);
 
     if (this.buildingManager?.masterGroup && this.buildingManager.masterGroup.children.length > 0) {
-      this.buildingManager.masterGroup.updateMatrixWorld(true);
-      const hits = this.downRaycaster.intersectObjects(
+      const nearby = this.filterNearbyRayTargets(
         this.buildingManager.masterGroup.children,
+        this._scratchRayOrigin,
+        1.0,
+        this._nearbyTargetsScratch,
+        this.downRaycaster.ray,
         true
       );
-      for (const hit of hits) {
-        // Ignore placed furniture & doors so player never stands on top of tables, beds, or wardrobes
-        if (
-          this.isPlacedFurnitureObject(hit.object) ||
-          hit.object.userData?.isDoor ||
-          hit.object.userData?.isWalkThroughPortal
-        ) {
-          continue;
-        }
+      if (nearby.length > 0) {
+        const hits = this.downRaycaster.intersectObjects(nearby, true);
+        for (const hit of hits) {
+          // Ignore placed furniture & doors so player never stands on top of tables, beds, or wardrobes
+          if (
+            this.isPlacedFurnitureObject(hit.object) ||
+            hit.object.userData?.isDoor ||
+            hit.object.userData?.isWalkThroughPortal
+          ) {
+            continue;
+          }
 
-        // Upward-facing walkable surfaces (floors, stairs, plinths, decks)
-        if (hit.face && hit.face.normal.y > 0.6) {
-          if (isSpawning || hit.point.y <= currentFeetY + 0.55) {
-            if (hit.point.y > highestFloorY) {
-              highestFloorY = hit.point.y;
+          // Upward-facing walkable surfaces (floors, stairs, plinths, decks)
+          if (hit.face) {
+            this._scratchWorldNormal
+              .copy(hit.face.normal)
+              .applyQuaternion(hit.object.getWorldQuaternion(this._scratchWorldQuat));
+            if (this._scratchWorldNormal.y > 0.6) {
+              if (isSpawning || hit.point.y <= currentFeetY + 0.55) {
+                if (hit.point.y > highestFloorY) {
+                  highestFloorY = hit.point.y;
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // Raycast walkable road asphalt, sidewalks, intersections, cul-de-sacs, and bridges
+    // so player walks flush on raised road decks rather than dropping into the subgrade trench.
+    const roadMaster =
+      (this.engine as any)?.roadManager?.masterGroup ??
+      (this.buildingManager as any)?.roadManager?.masterGroup;
+    if (roadMaster && roadMaster.children && roadMaster.children.length > 0) {
+      const nearbyRoads = this.filterNearbyRayTargets(
+        roadMaster.children,
+        this._scratchRayOrigin,
+        1.0,
+        this._nearbyTargetsScratch,
+        this.downRaycaster.ray,
+        true
+      );
+      if (nearbyRoads.length > 0) {
+        const roadHits = this.downRaycaster.intersectObjects(nearbyRoads, true);
+        for (const hit of roadHits) {
+          const obj = hit.object;
+          if ((obj as THREE.InstancedMesh).isInstancedMesh) continue;
+          const objName = obj.name || '';
+          if (
+            objName.startsWith('RoadProps') ||
+            objName.startsWith('BridgeParapet') ||
+            objName.startsWith('BridgePier') ||
+            objName.includes('Skirt') ||
+            objName === 'SubsurfaceDrainage' ||
+            objName === 'BoulevardMedianCurb'
+          ) {
+            continue;
+          }
+          if (hit.face) {
+            this._scratchWorldNormal
+              .copy(hit.face.normal)
+              .applyQuaternion(obj.getWorldQuaternion(this._scratchWorldQuat));
+            if (this._scratchWorldNormal.y > 0.6) {
+              if (isSpawning || hit.point.y <= currentFeetY + 0.55) {
+                if (hit.point.y > highestFloorY) {
+                  highestFloorY = hit.point.y;
+                }
+              }
             }
           }
         }
@@ -1439,13 +1932,18 @@ export class FirstPersonController {
       return false;
     }
 
-    this.buildingManager.masterGroup.updateMatrixWorld(true);
     this.upRaycaster.set(pos, this._scratchUpDir);
     this.upRaycaster.far = 6.0;
-    const hits = this.upRaycaster.intersectObjects(
+    const nearby = this.filterNearbyRayTargets(
       this.buildingManager.masterGroup.children,
+      pos,
+      1.0,
+      this._nearbyTargetsScratch,
+      this.upRaycaster.ray,
       true
     );
+    if (nearby.length === 0) return false;
+    const hits = this.upRaycaster.intersectObjects(nearby, true);
     return hits.some((h) => !this.isPlacedFurnitureObject(h.object) && h.distance <= 6.0);
   }
 
@@ -1484,14 +1982,23 @@ export class FirstPersonController {
 
     // 2. Upward raycast from groundY + 0.05
     if (this.buildingManager && this.buildingManager.masterGroup && this.buildingManager.masterGroup.children.length > 0) {
-      this.buildingManager.masterGroup.updateMatrixWorld(true);
       this._scratchRayOrigin.set(x, groundY + 0.05, z);
       this.upRaycaster.set(this._scratchRayOrigin, this._scratchUpDir);
       this.upRaycaster.far = minHeadroom;
-      const hits = this.upRaycaster.intersectObjects(this.buildingManager.masterGroup.children, true);
-      for (const hit of hits) {
-        if (!this.isPlacedFurnitureObject(hit.object) && hit.distance < minHeadroom - 0.05) {
-          return false;
+      const nearby = this.filterNearbyRayTargets(
+        this.buildingManager.masterGroup.children,
+        this._scratchRayOrigin,
+        1.0,
+        this._nearbyTargetsScratch,
+        this.upRaycaster.ray,
+        true
+      );
+      if (nearby.length > 0) {
+        const hits = this.upRaycaster.intersectObjects(nearby, true);
+        for (const hit of hits) {
+          if (!this.isPlacedFurnitureObject(hit.object) && hit.distance < minHeadroom - 0.05) {
+            return false;
+          }
         }
       }
     }
@@ -1503,11 +2010,19 @@ export class FirstPersonController {
    */
   public isSurfaceFurniture(x: number, groundY: number, z: number): boolean {
     if (!this.buildingManager || !this.buildingManager.masterGroup || this.buildingManager.masterGroup.children.length === 0) return false;
-    this.buildingManager.masterGroup.updateMatrixWorld(true);
     this._scratchRayOrigin.set(x, groundY + 1.0, z);
     this.downRaycaster.set(this._scratchRayOrigin, this._scratchDownDir);
     this.downRaycaster.far = 1.5;
-    const hits = this.downRaycaster.intersectObjects(this.buildingManager.masterGroup.children, true);
+    const nearby = this.filterNearbyRayTargets(
+      this.buildingManager.masterGroup.children,
+      this._scratchRayOrigin,
+      1.0,
+      this._nearbyTargetsScratch,
+      this.downRaycaster.ray,
+      true
+    );
+    if (nearby.length === 0) return false;
+    const hits = this.downRaycaster.intersectObjects(nearby, true);
     for (const hit of hits) {
       if (this.isPlacedFurnitureObject(hit.object)) {
         return true;
@@ -1542,6 +2057,10 @@ export class FirstPersonController {
     const currentGroundY = this.calculateGroundHeight(this.position.x, this.position.z);
     const aheadGroundY = this.calculateGroundHeight(probeX, probeZ);
     const deltaY = aheadGroundY - currentGroundY;
+
+    if (this.fpGhostWalkXRay) {
+      return { canStep: deltaY >= 0.05 && deltaY <= 0.42, aheadGroundY, deltaY, blocked: false, reason: 'ok' };
+    }
 
     // Vertical wall > 0.42m blocks forward motion
     if (deltaY > 0.42) {
@@ -1582,8 +2101,8 @@ export class FirstPersonController {
           const dx = this.position.x - bld.position.x;
           const dz = this.position.z - bld.position.z;
           const rot = bld.rotationY || 0;
-          const lx = Math.cos(-rot) * dx - Math.sin(-rot) * dz;
-          const lz = Math.sin(-rot) * dx + Math.cos(-rot) * dz;
+          const lx = Math.cos(rot) * dx - Math.sin(rot) * dz;
+          const lz = Math.sin(rot) * dx + Math.cos(rot) * dz;
           const room = layout.rooms.find((r) => PolygonMath.isPointInPolygon({ x: lx, y: lz }, r.boundary));
           if (room) {
             if ((room as any).floorMaterial === 'wood' || room.name.toLowerCase().includes('teras') || (room.type as string) === 'terrace') {
@@ -1602,23 +2121,41 @@ export class FirstPersonController {
 
     // Check buildingManager meshes (plinths, decks, entrance walkways)
     if (this.buildingManager?.masterGroup && this.buildingManager.masterGroup.children.length > 0) {
-      const hits = this.downRaycaster.intersectObjects(this.buildingManager.masterGroup.children, true);
-      for (const hit of hits) {
-        if (this.isPlacedFurnitureObject(hit.object)) continue;
-        const mat = this.classifySurfaceFromObject(hit.object);
-        if (mat) return mat;
+      const nearbyBlds = this.filterNearbyRayTargets(
+        this.buildingManager.masterGroup.children,
+        this._scratchRayOrigin,
+        1.0,
+        this._nearbyTargetsScratch,
+        this.downRaycaster.ray
+      );
+      if (nearbyBlds.length > 0) {
+        const hits = this.downRaycaster.intersectObjects(nearbyBlds, true);
+        for (const hit of hits) {
+          if (this.isPlacedFurnitureObject(hit.object)) continue;
+          const mat = this.classifySurfaceFromObject(hit.object);
+          if (mat) return mat;
+        }
       }
     }
 
     // Check roads
-    if (this.engine?.roadManager?.masterGroup) {
-      const roadHits = this.downRaycaster.intersectObjects(this.engine.roadManager.masterGroup.children, true);
-      for (const hit of roadHits) {
-        const name = (hit.object.name || '').toLowerCase();
-        if (name.includes('sidewalk') || name.includes('trotoar') || name.includes('curb') || name.includes('paving')) {
-          return 'paving';
+    if (this.engine?.roadManager?.masterGroup && this.engine.roadManager.masterGroup.children.length > 0) {
+      const nearbyRoads = this.filterNearbyRayTargets(
+        this.engine.roadManager.masterGroup.children,
+        this._scratchRayOrigin,
+        1.0,
+        this._nearbyTargetsScratch,
+        this.downRaycaster.ray
+      );
+      if (nearbyRoads.length > 0) {
+        const roadHits = this.downRaycaster.intersectObjects(nearbyRoads, true);
+        for (const hit of roadHits) {
+          const name = (hit.object.name || '').toLowerCase();
+          if (name.includes('sidewalk') || name.includes('trotoar') || name.includes('curb') || name.includes('paving')) {
+            return 'paving';
+          }
+          return 'asphalt';
         }
-        return 'asphalt';
       }
     }
 
@@ -1726,11 +2263,33 @@ export class FirstPersonController {
 
     this.reticleActionLabel = null;
     this.hoveredFurniture = null;
+    this.hoveredDoor = null;
+    this.hoveredLightTarget = null;
     this.hoveredSurface = null;
     this.isPlacementValid = false;
 
-    // 1. Check hovered placed furniture if inside building (and not currently moving a grabbed piece or placing a tabletop item)
+    // 0. Interactive Doors (within 3.0m) in Hands-Free or Exploration
+    const doorTarget = InteriorInteractiveSystem.getInstance().findTargetDoor(
+      this.centerRaycaster.ray.origin,
+      this.centerRaycaster.ray.direction,
+      3.0
+    );
+    if (doorTarget) {
+      const actionText = doorTarget.door.targetRatio >= 0.5 ? 'Tutup Pintu' : 'Buka Pintu';
+      this.hoveredDoor = {
+        id: doorTarget.door.id,
+        label: actionText,
+        isOpen: doorTarget.door.isOpen
+      };
+      this.reticleActionLabel = `[Klik Kiri / E] ${actionText}`;
+      if (this.fpHandsFreeMode) {
+        return;
+      }
+    }
+
+    // 1. Check hovered placed furniture / interactive fixtures if inside building
     const isPlacingTabletop =
+      !this.fpHandsFreeMode &&
       this.activeDockTab === 'furniture' &&
       Boolean(
         FIRST_PERSON_FURNITURE_CATALOG.find((f) => f.id === this.selectedFurnitureId)?.allowedSlots?.includes('tabletop') &&
@@ -1740,8 +2299,17 @@ export class FirstPersonController {
     if (isInside && this.insideBuildingId && this.buildingManager && !this.grabbedFurniture && !isPlacingTabletop) {
       const bldGroup = this.buildingManager.getBuildingGroup(this.insideBuildingId);
       if (bldGroup) {
-        const hits = this.centerRaycaster.intersectObjects(bldGroup.children, true)
-          .filter((h) => isObjectHierarchyVisible(h.object));
+        this._nearbyRayScratch.length = 0;
+        for (let i = 0; i < bldGroup.children.length; i++) {
+          const child = bldGroup.children[i];
+          if (doesRayIntersectCachedSphere(this.centerRaycaster.ray, child)) {
+            this._nearbyRayScratch.push(child);
+          }
+        }
+        const hits = this._nearbyRayScratch.length > 0
+          ? this.centerRaycaster.intersectObjects(this._nearbyRayScratch, true)
+              .filter((h) => isObjectHierarchyVisible(h.object))
+          : [];
         for (const hit of hits) {
           let cur: THREE.Object3D | null = hit.object;
           while (cur && cur !== bldGroup) {
@@ -1754,7 +2322,21 @@ export class FirstPersonController {
                 name: furItem?.name || 'Perabot',
                 buildingId: this.insideBuildingId
               };
-              this.reticleActionLabel = `[G] Geser  [V] Salin  [X] Hapus ${this.hoveredFurniture.name}${furItem?.isSeat ? '  [F] Duduk' : ''}`;
+              if (this.fpHandsFreeMode) {
+                if ((furItem?.isSeat || this.nearbySeat) && hit.distance <= 2.8) {
+                  this.reticleActionLabel = `[Klik Kiri / F] Duduk di ${this.hoveredFurniture.name}`;
+                } else if (furType === 'table_lamp' || furType === 'floor_lamp' || furType === 'wall_sconce') {
+                  this.hoveredLightTarget = {
+                    buildingId: this.insideBuildingId,
+                    label: this.hoveredFurniture.name
+                  };
+                  this.reticleActionLabel = `[Klik Kiri / L] Lampu 2700K (${this.hoveredFurniture.name})`;
+                } else {
+                  this.reticleActionLabel = null;
+                }
+              } else {
+                this.reticleActionLabel = `[G] Geser  [V] Salin  [X] Hapus ${this.hoveredFurniture.name}${furItem?.isSeat ? '  [F] Duduk' : ''}`;
+              }
               this.isPlacementValid = false;
               return;
             }
@@ -1764,13 +2346,41 @@ export class FirstPersonController {
       }
     }
 
+    if (this.fpHandsFreeMode) {
+      if (this.isSeated) {
+        this.reticleActionLabel = '[Spasi / F] Berdiri Kembali';
+      } else if (this.nearbySeat) {
+        this.reticleActionLabel = `[Klik Kiri / F] Duduk di ${this.nearbySeat.label}`;
+      } else if (isInside && this.insideBuildingId) {
+        // Aiming up near ceiling fixture triggers warm 2700K room lighting switch prompt
+        if (this.centerRaycaster.ray.direction.y > 0.35) {
+          this.hoveredLightTarget = { buildingId: this.insideBuildingId, label: 'Lampu Ruangan 2700K' };
+          this.reticleActionLabel = `[Klik Kiri / L] ${this.isCeilingLightOn ? 'Matikan' : 'Nyalakan'} Lampu 2700K`;
+        }
+      }
+      return;
+    }
+
     // 2. Active Tool: Laser Measure
     if (this.activeTool === 'laser_measure') {
       const targets: THREE.Object3D[] = [];
-      if (this.buildingManager) targets.push(this.buildingManager.masterGroup);
-      if (this.terrain) targets.push(this.terrain.mesh);
-      const hits = this.centerRaycaster.intersectObjects(targets, true)
-        .filter((h) => isObjectHierarchyVisible(h.object));
+      if (this.buildingManager) {
+        const nearbyBlds = this.filterNearbyRayTargets(
+          this.buildingManager.masterGroup.children,
+          this.camera.position,
+          this.centerRaycaster.far + 1.0,
+          this._nearbyLaserScratch,
+          this.centerRaycaster.ray
+        );
+        for (let i = 0; i < nearbyBlds.length; i++) {
+          targets.push(nearbyBlds[i]);
+        }
+      }
+      if (this.terrain?.mesh && this.terrain.mesh.visible) targets.push(this.terrain.mesh);
+      const hits = targets.length > 0
+        ? this.centerRaycaster.intersectObjects(targets, true)
+            .filter((h) => isObjectHierarchyVisible(h.object))
+        : [];
       if (hits.length > 0) {
         const hit = hits[0];
         this.currentPlacementTarget.copy(hit.point);
@@ -1784,8 +2394,17 @@ export class FirstPersonController {
     // 3. Active Tool: Material Painter
     if (this.activeTool === 'material_painter') {
       if (this.buildingManager) {
-        const hits = this.centerRaycaster.intersectObjects(this.buildingManager.masterGroup.children, true)
-          .filter((h) => isObjectHierarchyVisible(h.object));
+        const nearbyBlds = this.filterNearbyRayTargets(
+          this.buildingManager.masterGroup.children,
+          this.camera.position,
+          this.centerRaycaster.far + 1.0,
+          this._nearbyTargetsScratch,
+          this.centerRaycaster.ray
+        );
+        const hits = nearbyBlds.length > 0
+          ? this.centerRaycaster.intersectObjects(nearbyBlds, true)
+              .filter((h) => isObjectHierarchyVisible(h.object))
+          : [];
         if (hits.length > 0) {
           const hit = hits[0];
           const isFloor = hit.face ? Math.abs(hit.face.normal.y) > 0.6 : false;
@@ -1811,6 +2430,7 @@ export class FirstPersonController {
       const bldGroup = this.buildingManager?.getBuildingGroup(this.insideBuildingId);
       if (!bld || !bldGroup) return;
 
+      bldGroup.parent?.updateMatrixWorld(true);
       bldGroup.updateMatrixWorld(true);
 
       const curFurItem = FIRST_PERSON_FURNITURE_CATALOG.find((f) => f.id === this.selectedFurnitureId);
@@ -1820,8 +2440,17 @@ export class FirstPersonController {
       const plinthH = bld.plinthHeight ?? 0.35;
       const rot = bld.rotationY || 0;
 
-      const hits = this.centerRaycaster.intersectObjects(bldGroup.children, true)
-        .filter((h) => isObjectHierarchyVisible(h.object));
+      this._nearbyRayScratch.length = 0;
+      for (let i = 0; i < bldGroup.children.length; i++) {
+        const child = bldGroup.children[i];
+        if (doesRayIntersectCachedSphere(this.centerRaycaster.ray, child)) {
+          this._nearbyRayScratch.push(child);
+        }
+      }
+      const hits = this._nearbyRayScratch.length > 0
+        ? this.centerRaycaster.intersectObjects(this._nearbyRayScratch, true)
+            .filter((h) => isObjectHierarchyVisible(h.object))
+        : [];
 
       if (hits.length === 0) {
         this.isPlacementValid = false;
@@ -1838,19 +2467,20 @@ export class FirstPersonController {
           const parentSpec = FIRST_PERSON_FURNITURE_CATALOG.find((f) => f.id === parentFur?.type);
 
           if (parentFur && parentSpec?.hasTopSurface) {
-            // Local coordinates relative to building
-            const dx = furHit.point.x - bld.position.x;
-            const dz = furHit.point.z - bld.position.z;
-            const localHitX = Math.cos(-rot) * dx - Math.sin(-rot) * dz;
-            const localHitZ = Math.sin(-rot) * dx + Math.cos(-rot) * dz;
+            // Local coordinates relative to building group using Three.js matrix
+            const hitLocal = this.worldToBuildingLocal(bld, bldGroup, furHit.point);
+            const localHitX = hitLocal.x;
+            const localHitZ = hitLocal.z;
 
-            // Coordinates relative to parent table center
+            // Coordinates relative to parent table center (exact Three.js Y-rotation inverse)
             const parentRot = parentFur.rotationY || 0;
+            const cosP = Math.cos(parentRot);
+            const sinP = Math.sin(parentRot);
             const relX = localHitX - parentFur.position[0];
             const relZ = localHitZ - parentFur.position[2];
 
-            const tableLocalX = Math.cos(-parentRot) * relX - Math.sin(-parentRot) * relZ;
-            const tableLocalZ = Math.sin(-parentRot) * relX + Math.cos(-parentRot) * relZ;
+            const tableLocalX = relX * cosP - relZ * sinP;
+            const tableLocalZ = relX * sinP + relZ * cosP;
 
             // Snap to 0.05m local grid
             const snappedX = Math.round(tableLocalX / 0.05) * 0.05;
@@ -1868,19 +2498,24 @@ export class FirstPersonController {
             const clampedX = Math.max(-maxHalfX, Math.min(maxHalfX, snappedX));
             const clampedZ = Math.max(-maxHalfZ, Math.min(maxHalfZ, snappedZ));
 
-            // Convert back to building local coordinates
-            const newRelX = Math.cos(parentRot) * clampedX - Math.sin(parentRot) * clampedZ;
-            const newRelZ = Math.sin(parentRot) * clampedX + Math.cos(parentRot) * clampedZ;
+            // Convert back to building local coordinates (exact Three.js forward Y-rotation)
+            const newRelX = clampedX * cosP + clampedZ * sinP;
+            const newRelZ = -clampedX * sinP + clampedZ * cosP;
             const finalLocalX = parentFur.position[0] + newRelX;
             const finalLocalZ = parentFur.position[2] + newRelZ;
             const topElevation = parentSpec.topSurfaceHeight ?? parentSpec.height;
-            const finalLocalY = parentFur.position[1] + topElevation;
+            const parentGroupLocalY = parentFur.isGroupLocalY
+              ? parentFur.position[1]
+              : plinthH + parentFur.position[1];
+            const finalGroupLocalY = parentGroupLocalY + topElevation;
 
-            const worldX = bld.position.x + (finalLocalX * Math.cos(rot) - finalLocalZ * Math.sin(rot));
-            const worldZ = bld.position.z + (finalLocalX * Math.sin(rot) + finalLocalZ * Math.cos(rot));
-            const worldY = bld.position.y + plinthH + finalLocalY;
+            const worldTarget = this.buildingLocalToWorld(
+              bld,
+              bldGroup,
+              new THREE.Vector3(finalLocalX, finalGroupLocalY, finalLocalZ)
+            );
 
-            this.currentPlacementTarget.set(worldX, worldY, worldZ);
+            this.currentPlacementTarget.copy(worldTarget);
             this.pendingFurnitureSlot = 'tabletop';
             this.pendingParentId = parentFur.id;
             this.isPlacementValid = true;
@@ -1954,14 +2589,11 @@ export class FirstPersonController {
         if (floorHit) {
           this.pendingFurnitureSlot = 'floor';
           this.pendingParentId = undefined;
-          const targetPos = floorHit.point.clone();
 
-          const dx = targetPos.x - bld.position.x;
-          const dz = targetPos.z - bld.position.z;
-          const cos = Math.cos(-rot);
-          const sin = Math.sin(-rot);
-          let localX = cos * dx - sin * dz;
-          let localZ = sin * dx + cos * dz;
+          const hitLocal = this.worldToBuildingLocal(bld, bldGroup, floorHit.point);
+          let localX = hitLocal.x;
+          const localY = hitLocal.y;
+          let localZ = hitLocal.z;
 
           const innerHalfW = (bld.width || 10) * 0.5 - 0.18;
           const innerHalfL = (bld.length || 10) * 0.5 - 0.18;
@@ -2028,15 +2660,17 @@ export class FirstPersonController {
               const tableX = nearestTable.data.position[0];
               const tableZ = nearestTable.data.position[2];
               const tableRot = nearestTable.data.rotationY || 0;
+              const cosT = Math.cos(tableRot);
+              const sinT = Math.sin(tableRot);
 
               const halfW = (nearestTable.spec.width || 1.2) * 0.5;
               const halfD = (nearestTable.spec.depth || 0.8) * 0.5;
 
-              // Relative to table center in table's local coordinates
+              // Relative to table center in table's local coordinates (exact Three.js Y-rotation inverse)
               const relX = localX - tableX;
               const relZ = localZ - tableZ;
-              const tableLocalX = Math.cos(-tableRot) * relX - Math.sin(-tableRot) * relZ;
-              const tableLocalZ = Math.sin(-tableRot) * relX + Math.cos(-tableRot) * relZ;
+              const tableLocalX = relX * cosT - relZ * sinT;
+              const tableLocalZ = relX * sinT + relZ * cosT;
 
               let snappedTableLocalX = tableLocalX;
               let snappedTableLocalZ = tableLocalZ;
@@ -2051,9 +2685,9 @@ export class FirstPersonController {
                 snappedTableLocalZ = Math.max(-halfD * 0.7, Math.min(halfD * 0.7, tableLocalZ));
               }
 
-              // Transform back to building local coordinates
-              localX = tableX + (Math.cos(tableRot) * snappedTableLocalX - Math.sin(tableRot) * snappedTableLocalZ);
-              localZ = tableZ + (Math.sin(tableRot) * snappedTableLocalX + Math.cos(tableRot) * snappedTableLocalZ);
+              // Transform back to building local coordinates (exact Three.js forward Y-rotation)
+              localX = tableX + (snappedTableLocalX * cosT + snappedTableLocalZ * sinT);
+              localZ = tableZ + (-snappedTableLocalX * sinT + snappedTableLocalZ * cosT);
 
               // Auto-rotate chair to face the table center
               const finalFacing = Math.atan2(tableX - localX, tableZ - localZ);
@@ -2062,9 +2696,12 @@ export class FirstPersonController {
             }
           }
 
-          targetPos.x = bld.position.x + (localX * Math.cos(rot) - localZ * Math.sin(rot));
-          targetPos.z = bld.position.z + (localX * Math.sin(rot) + localZ * Math.cos(rot));
-          this.currentPlacementTarget.copy(targetPos);
+          const snappedWorld = this.buildingLocalToWorld(
+            bld,
+            bldGroup,
+            new THREE.Vector3(localX, localY, localZ)
+          );
+          this.currentPlacementTarget.copy(snappedWorld);
 
           const validity = this.checkFurniturePlacementValidity(
             bld,
@@ -2137,7 +2774,7 @@ export class FirstPersonController {
   }
 
   public updateGhostPreview(): void {
-    if (!this.isActive || !this.engine?.scene || this.isDrawerOpen || this.isPhotoModeOpen) {
+    if (!this.isActive || !this.engine?.scene || this.isDrawerOpen || this.isPhotoModeOpen || this.fpHandsFreeMode) {
       this.clearGhostPreview();
       return;
     }
@@ -2171,26 +2808,39 @@ export class FirstPersonController {
         const color = this.isPlacementValid ? 0x007aff : 0xff3b30;
 
         if (extItem?.category === 'building') {
+          const ghostMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, wireframe: true });
+          ghostMat.userData.isSharedMaterial = false;
           const box = new THREE.Mesh(
             new THREE.BoxGeometry(10, 6, 12),
-            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45, wireframe: true })
+            ghostMat
           );
+          box.userData.isGhostExclusiveGeometry = true;
+          box.userData.isGhost = true;
           box.position.y = 3;
           group.add(box);
         } else {
+          const sphereMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45 });
+          sphereMat.userData.isSharedMaterial = false;
           const sphere = new THREE.Mesh(
             new THREE.DodecahedronGeometry(1.8),
-            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45 })
+            sphereMat
           );
+          sphere.userData.isGhostExclusiveGeometry = true;
+          sphere.userData.isGhost = true;
           sphere.position.y = 3.2;
           group.add(sphere);
+          const trunkMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45 });
+          trunkMat.userData.isSharedMaterial = false;
           const trunk = new THREE.Mesh(
             new THREE.CylinderGeometry(0.25, 0.3, 2.2),
-            new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.45 })
+            trunkMat
           );
+          trunk.userData.isGhostExclusiveGeometry = true;
+          trunk.userData.isGhost = true;
           trunk.position.y = 1.1;
           group.add(trunk);
         }
+        group.userData.isGhost = true;
         this.ghostGroup = group;
         this.engine.scene.add(this.ghostGroup);
         this.currentGhostType = this.selectedExteriorId;
@@ -2207,8 +2857,29 @@ export class FirstPersonController {
   }
 
   public clearGhostPreview(): void {
-    if (this.ghostGroup && this.engine?.scene) {
-      this.engine.scene.remove(this.ghostGroup);
+    if (this.ghostGroup) {
+      this.ghostGroup.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          const m = child as THREE.Mesh;
+          if (m.userData?.isGhostExclusiveGeometry && m.geometry) {
+            m.geometry.dispose();
+          }
+          if (Array.isArray(m.material)) {
+            for (const mat of m.material) {
+              if (mat && !mat.userData?.isSharedMaterial) {
+                mat.dispose();
+              }
+            }
+          } else if (m.material && !m.material.userData?.isSharedMaterial) {
+            m.material.dispose();
+          }
+        }
+      });
+      if (this.engine?.scene) {
+        this.engine.scene.remove(this.ghostGroup);
+      } else if (this.ghostGroup.parent) {
+        this.ghostGroup.parent.remove(this.ghostGroup);
+      }
       this.ghostGroup = null;
       this.currentGhostType = '';
       this.currentGhostValid = null;
@@ -2216,7 +2887,7 @@ export class FirstPersonController {
   }
 
   public executePlacement(): void {
-    if (!this.engine) return;
+    if (!this.engine || this.fpHandsFreeMode) return;
 
     if (this.activeTool === 'laser_measure') {
       if (this.laserPoints.length === 0) {
@@ -2283,35 +2954,54 @@ export class FirstPersonController {
       const bld = this.buildingManager?.buildings.get(this.insideBuildingId);
       if (!bld) return;
 
-      const plinthH = bld.plinthHeight ?? 0.35;
-      const dx = this.currentPlacementTarget.x - bld.position.x;
-      const dz = this.currentPlacementTarget.z - bld.position.z;
+      const bldGrp = this.buildingManager?.getBuildingGroup?.(bld.id);
+      const localPos = this.worldToBuildingLocal(bld, bldGrp, this.currentPlacementTarget);
       const rot = bld.rotationY || 0;
-      const localX = Math.cos(-rot) * dx - Math.sin(-rot) * dz;
-      const localZ = Math.sin(-rot) * dx + Math.cos(-rot) * dz;
       const furItem = FIRST_PERSON_FURNITURE_CATALOG.find((f) => f.id === this.selectedFurnitureId);
-      const baseFloorElevation = (this.currentFloor - 1) * (bld.floorHeight || 3.2);
-      const localY = this.pendingFurnitureSlot === 'floor'
-        ? baseFloorElevation
-        : (this.currentPlacementTarget.y - bld.position.y - plinthH);
+      const effectiveSlot: FurnitureSlotType = this.pendingFurnitureSlot || 'floor';
+      const localY = effectiveSlot === 'floor'
+        ? localPos.y + 0.01
+        : localPos.y;
 
       const ensurePlacedFurnitureVisible = () => {
-        const bldGrp = this.buildingManager?.getBuildingGroup(bld.id);
-        if (!bldGrp) return;
-        bldGrp.visible = true;
-        const dynGrp = (bldGrp.getObjectByName('DynamicFurnitureGroup') || bldGrp.userData?.dynamicFurnitureGroup) as THREE.Group | undefined;
+        const targetGrp = this.buildingManager?.getBuildingGroup(bld.id);
+        if (!targetGrp) return;
+        targetGrp.visible = true;
+        targetGrp.matrixAutoUpdate = true;
+        const dynGrp = (targetGrp.getObjectByName('DynamicFurnitureGroup') || targetGrp.userData?.dynamicFurnitureGroup) as THREE.Group | undefined;
         if (dynGrp) {
-          if (dynGrp.parent !== bldGrp) {
-            bldGrp.add(dynGrp);
+          if (dynGrp.parent !== targetGrp) {
+            targetGrp.add(dynGrp);
           }
           dynGrp.visible = true;
           dynGrp.frustumCulled = false;
+          dynGrp.matrixAutoUpdate = true;
           dynGrp.traverse((obj) => {
             obj.visible = true;
             obj.frustumCulled = false;
+            obj.matrixAutoUpdate = true;
+            if ((obj as THREE.Mesh).isMesh) {
+              const m = obj as THREE.Mesh;
+              if (Array.isArray(m.material)) {
+                m.material.forEach((mat) => {
+                  if (!mat) return;
+                  mat.transparent = false;
+                  mat.opacity = 1.0;
+                  mat.depthWrite = true;
+                  mat.needsUpdate = true;
+                });
+              } else if (m.material) {
+                m.material.transparent = false;
+                m.material.opacity = 1.0;
+                m.material.depthWrite = true;
+                m.material.needsUpdate = true;
+              }
+            }
           });
+          dynGrp.updateMatrix();
         }
-        bldGrp.updateMatrixWorld(true);
+        targetGrp.updateMatrix();
+        targetGrp.updateMatrixWorld(true);
       };
 
       if (this.grabbedFurniture && this.grabbedFurniture.buildingId === bld.id) {
@@ -2320,11 +3010,12 @@ export class FirstPersonController {
           id: prevData.id,
           type: prevData.type,
           name: prevData.name,
-          position: [localX, localY, localZ],
+          position: [localPos.x, localY, localPos.z],
           rotationY: this.placementRotation - rot,
           floorIndex: this.currentFloor,
           slot: this.pendingFurnitureSlot || prevData.slot || 'floor',
-          parentId: this.pendingParentId ?? prevData.parentId
+          parentId: this.pendingParentId ?? prevData.parentId,
+          isGroupLocalY: true
         };
         this.grabbedFurniture = null;
         this.engine.executeCommand(new MoveFurnitureCommand(this.engine, bld.id, prevData, nextData));
@@ -2337,14 +3028,16 @@ export class FirstPersonController {
         id: `fur_${Date.now()}_${Math.floor(Math.random() * 10000)}`,
         type: this.selectedFurnitureId,
         name: furItem?.name || 'Perabot',
-        position: [localX, localY, localZ],
+        position: [localPos.x, localY, localPos.z],
         rotationY: this.placementRotation - rot,
         floorIndex: this.currentFloor,
         slot: this.pendingFurnitureSlot || 'floor',
-        parentId: this.pendingParentId
+        parentId: this.pendingParentId,
+        isGroupLocalY: true
       };
 
-      // Local spring animation (0.75 -> 1.0 over 200ms) runs directly on the furniture mesh inside attachFurniture;
+      // Local furniture drop animation (targetY + 0.22m -> targetY over 0.35s with 100% opaque material)
+      // runs directly on the furniture mesh via ConstructionAnimator.animateFurnitureDrop;
       // never shake the parent building group while standing indoors.
       this.engine.executeCommand(new PlaceFurnitureCommand(this.engine, bld.id, furData));
       ensurePlacedFurnitureVisible();
@@ -2387,7 +3080,7 @@ export class FirstPersonController {
   }
 
   public executeRemove(): void {
-    if (!this.engine || !this.hoveredFurniture) return;
+    if (!this.engine || !this.hoveredFurniture || this.fpHandsFreeMode) return;
     this.engine.executeCommand(
       new RemoveFurnitureCommand(this.engine, this.hoveredFurniture.buildingId, {
         id: this.hoveredFurniture.id,
@@ -2471,11 +3164,11 @@ export class FirstPersonController {
     const plinth = bld.plinthHeight ?? 0.35;
     const groundY = bld.position.y + plinth + (floorNum - 1) * flH;
 
-    // Check if player's current (x, z) is already safe on this floor
+    // Check if player's current (x, z) is already safe on this floor (exact Three.js Y-rotation inverse)
     const curDx = this.position.x - bld.position.x;
     const curDz = this.position.z - bld.position.z;
-    const curLocalX = Math.cos(-rot) * curDx - Math.sin(-rot) * curDz;
-    const curLocalZ = Math.sin(-rot) * curDx + Math.cos(-rot) * curDz;
+    const curLocalX = cosR * curDx - sinR * curDz;
+    const curLocalZ = sinR * curDx + cosR * curDz;
 
     const innerHalfW = (bld.width || 10) * 0.5 - 0.25;
     const innerHalfL = (bld.length || 10) * 0.5 - 0.25;
@@ -2505,8 +3198,8 @@ export class FirstPersonController {
     });
 
     if (!landingCollides && Math.abs(stairLandingLocal.x) <= innerHalfW && Math.abs(stairLandingLocal.z) <= innerHalfL) {
-      const worldX = bld.position.x + (cosR * stairLandingLocal.x - sinR * stairLandingLocal.z);
-      const worldZ = bld.position.z + (sinR * stairLandingLocal.x + cosR * stairLandingLocal.z);
+      const worldX = bld.position.x + (cosR * stairLandingLocal.x + sinR * stairLandingLocal.z);
+      const worldZ = bld.position.z + (-sinR * stairLandingLocal.x + cosR * stairLandingLocal.z);
       return new THREE.Vector3(worldX, groundY + this.eyeHeight, worldZ);
     }
 
@@ -2625,10 +3318,37 @@ export class FirstPersonController {
     return this.isCeilingLightOn;
   }
 
-  public getCurrentRoomMetrics(): MicroRoomMetrics | null {
-    if (!this.insideBuildingId || !this.buildingManager) return null;
+  public invalidateRoomMetricsCache(): void {
+    this.cachedRoomMetrics = null;
+    this.lastRoomMetricsEvalTime = -Infinity;
+    this.lastRoomMetricsStateKey = '';
+  }
+
+  public getCurrentRoomMetrics(forceRefresh: boolean = false): MicroRoomMetrics | null {
+    if (!this.insideBuildingId || !this.buildingManager) {
+      this.cachedRoomMetrics = null;
+      this.lastRoomMetricsStateKey = '';
+      return null;
+    }
     const bld = this.buildingManager.buildings.get(this.insideBuildingId);
-    if (!bld || !bld.interiorLayouts || bld.interiorLayouts.length === 0) return null;
+    if (!bld || !bld.interiorLayouts || bld.interiorLayouts.length === 0) {
+      this.cachedRoomMetrics = null;
+      return null;
+    }
+
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const stateKey = `${this.insideBuildingId}|${this.currentFloor}|${this.isCeilingLightOn ? 1 : 0}|${bld.interiorVariant || 'variant_a'}`;
+    const movedDistSq = this.position.distanceToSquared(this.lastRoomMetricsPos);
+
+    if (
+      !forceRefresh &&
+      this.cachedRoomMetrics !== null &&
+      stateKey === this.lastRoomMetricsStateKey &&
+      (now - this.lastRoomMetricsEvalTime) < 200 &&
+      movedDistSq <= 0.64 // 0.8m^2
+    ) {
+      return this.cachedRoomMetrics;
+    }
 
     const floorIdx = Math.max(0, Math.min(bld.interiorLayouts.length - 1, this.currentFloor - 1));
     const layout = bld.interiorLayouts[floorIdx];
@@ -2664,7 +3384,7 @@ export class FirstPersonController {
       variant_c: 'Varian C: Kompak Efisien'
     };
 
-    return {
+    const result: MicroRoomMetrics = {
       roomId: activeRoom.id,
       roomName: activeRoom.name,
       floorLabel: `Lantai ${this.currentFloor}`,
@@ -2676,6 +3396,14 @@ export class FirstPersonController {
       noiseDba,
       interiorVariantName: variantNames[variantKey] || 'Varian A: Standar Tropis'
     };
+
+    this.cachedRoomMetrics = result;
+    this.lastRoomMetricsEvalTime = now;
+    this.lastRoomMetricsPos.copy(this.position);
+    this.lastRoomMetricsStateKey = stateKey;
+    this.roomMetricsEvalCount++;
+
+    return result;
   }
 
   public getInsideBuildingId(): string | null {
@@ -2683,6 +3411,13 @@ export class FirstPersonController {
   }
 
   public emitState(): void {
+    const uiState = useUIStore.getState();
+    if (uiState.fpHandsFreeMode !== this.fpHandsFreeMode || uiState.fpGhostWalkXRay !== this.fpGhostWalkXRay) {
+      useUIStore.setState({
+        fpHandsFreeMode: this.fpHandsFreeMode,
+        fpGhostWalkXRay: this.fpGhostWalkXRay
+      });
+    }
     if (!this.onStateChanged) return;
     this.onStateChanged({
       isActive: this.isActive,
@@ -2705,10 +3440,14 @@ export class FirstPersonController {
       activeTool: this.activeTool,
       isPlacementValid: this.isPlacementValid,
       hoveredFurnitureName: this.hoveredFurniture ? this.hoveredFurniture.name : null,
+      hoveredDoorLabel: this.hoveredDoor ? this.hoveredDoor.label : null,
+      canSit: Boolean(this.isSeated || this.nearbySeat),
       laserDistanceM: this.laserDistanceM,
       reticleActionLabel: this.reticleActionLabel,
       pendingFurnitureSlot: this.pendingFurnitureSlot,
       pendingParentId: this.pendingParentId,
+      fpHandsFreeMode: this.fpHandsFreeMode,
+      fpGhostWalkXRay: this.fpGhostWalkXRay,
       isDrawerOpen: this.isDrawerOpen,
       isGrabbingFurniture: Boolean(this.grabbedFurniture),
       isFloorFading: this.isFloorFading

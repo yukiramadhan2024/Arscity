@@ -100,7 +100,7 @@ export function buildCustomStudioFurnitureMesh(spec: CustomFurnitureSpec): THREE
   const mat = MaterialLibrary.getInstance().getMaterial('wood_slat', { color: spec.color || '#78350f' });
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(spec.width, spec.height, spec.depth), mat);
   mesh.position.set(0, spec.height * 0.5, 0);
-  mesh.castShadow = true;
+  mesh.castShadow = false;
   mesh.receiveShadow = true;
   group.add(mesh);
   return group;
@@ -446,7 +446,9 @@ export const FIRST_PERSON_MATERIAL_PALETTE: MaterialPaletteItem[] = [
 ];
 
 export class FirstPersonFurnitureBuilder {
-  private static matLib = MaterialLibrary.getInstance();
+  private static get matLib(): MaterialLibrary {
+    return MaterialLibrary.getInstance();
+  }
   private static geometryCache = new Map<string, THREE.BufferGeometry>();
   private static materialCache = new Map<string, THREE.Material>();
 
@@ -487,19 +489,22 @@ export class FirstPersonFurnitureBuilder {
     group.userData = { isFurniture: true, furnitureType: type };
 
     if (CUSTOM_FURNITURE_REGISTRY.has(type)) {
-      return buildCustomStudioFurnitureMesh(CUSTOM_FURNITURE_REGISTRY.get(type)!);
+      const customGroup = buildCustomStudioFurnitureMesh(CUSTOM_FURNITURE_REGISTRY.get(type)!);
+      this.enforceSolidOpaqueGroup(customGroup);
+      return customGroup;
     }
 
-    const woodMat = this.getMat('wood_slat', '#78350f');
-    const darkWoodMat = this.getMat('dark_wood', '#3b1c09');
-    const fabricGray = this.getMat('fabric', '#94a3b8');
-    const fabricBlue = this.getMat('fabric', '#38bdf8');
-    const whiteMat = this.getMat('plaster', '#f8fafc');
-    const steelMat = this.getMat('frame', '#1e293b');
-    const brassMat = this.getMat('metal', '#d97706');
-    const plantMat = this.getMat('grass', '#15803d');
-    const ceramicMat = this.getMat('tile', '#ffffff');
-    const warmLightMat = this.getCachedMaterial('warm_light', () => new THREE.MeshBasicMaterial({ color: 0xffedd5 }));
+    // Modern Tropical & Japandi Architectural Palette (Natural Teak, Oat Linen, Warm Stoneware)
+    const woodMat = this.getMat('wood_slat', '#E3C39D');
+    const darkWoodMat = this.getMat('dark_wood', '#6E5039');
+    const fabricGray = this.getMat('fabric', '#E7DFD2');
+    const fabricBlue = this.getMat('fabric', '#C8C2B6');
+    const whiteMat = this.getMat('plaster', '#F4F1EA');
+    const steelMat = this.getMat('frame', '#1F2937');
+    const brassMat = this.getMat('metal', '#C6A46A');
+    const plantMat = this.getMat('grass', '#4D6E48');
+    const ceramicMat = this.getMat('tile', '#EAE4D8');
+    const warmLightMat = this.getCachedMaterial('warm_light', () => new THREE.MeshBasicMaterial({ color: 0xfde68a }));
 
     switch (type) {
       case 'sofa_l': {
@@ -527,7 +532,7 @@ export class FirstPersonFurnitureBuilder {
         });
         const base = new THREE.Mesh(seatGeom, fabricGray);
         base.position.set(0, 0.36, 0);
-        base.castShadow = true;
+        base.castShadow = false;
         group.add(base);
 
         const backGeom = this.getCachedGeometry('sofa_l_back_opt', () => {
@@ -538,7 +543,7 @@ export class FirstPersonFurnitureBuilder {
         const back = new THREE.Mesh(backGeom, fabricGray);
         back.position.set(0, 0.65, -0.34);
         back.rotation.x = 0.18;
-        back.castShadow = true;
+        back.castShadow = false;
         group.add(back);
 
         const retGeom = this.getCachedGeometry('sofa_l_ret_opt', () => {
@@ -548,7 +553,7 @@ export class FirstPersonFurnitureBuilder {
         });
         const ret = new THREE.Mesh(retGeom, fabricGray);
         ret.position.set(-0.75, 0.36, 0.88);
-        ret.castShadow = true;
+        ret.castShadow = false;
         group.add(ret);
 
         const pillowGeom = this.getCachedGeometry('pillow_capsule_opt', () => {
@@ -593,7 +598,7 @@ export class FirstPersonFurnitureBuilder {
         for (let i = 0; i < 3; i++) {
           const cushion = new THREE.Mesh(cushionGeom, fabricGray);
           cushion.position.set(-0.64 + i * 0.64, 0.35, -0.28);
-          cushion.castShadow = true;
+          cushion.castShadow = false;
           group.add(cushion);
         }
 
@@ -605,7 +610,7 @@ export class FirstPersonFurnitureBuilder {
         const back = new THREE.Mesh(backGeom, fabricGray);
         back.position.set(0, 0.66, -0.62);
         back.rotation.x = 0.18;
-        back.castShadow = true;
+        back.castShadow = false;
         group.add(back);
 
         const armGeom = this.getCachedGeometry('sofa_3s_arm_opt', () => {
@@ -623,7 +628,7 @@ export class FirstPersonFurnitureBuilder {
         const tableTopGeom = this.getCachedGeometry('coffee_table_round_top_opt', () => new THREE.CylinderGeometry(0.55, 0.55, 0.04, 12));
         const tableTop = new THREE.Mesh(tableTopGeom, woodMat);
         tableTop.position.set(0, 0.36, 0.5);
-        tableTop.castShadow = true;
+        tableTop.castShadow = false;
         group.add(tableTop);
 
         const tableLegGeom = this.getCachedGeometry('coffee_table_leg_6', () => new THREE.CylinderGeometry(0.018, 0.018, 0.36, 6));
@@ -643,7 +648,7 @@ export class FirstPersonFurnitureBuilder {
         const platformGeom = this.getCachedGeometry('bed_platform', () => new THREE.BoxGeometry(1.9, 0.32, 2.1));
         const platform = new THREE.Mesh(platformGeom, darkWoodMat);
         platform.position.set(0, 0.22, 0);
-        platform.castShadow = true;
+        platform.castShadow = false;
         group.add(platform);
 
         const bLegGeom = this.getCachedGeometry('bed_leg_cyl', () => new THREE.CylinderGeometry(0.04, 0.04, 0.12, 8));
@@ -690,7 +695,7 @@ export class FirstPersonFurnitureBuilder {
         [-1.35, 1.35].forEach((nx) => {
           const stand = new THREE.Mesh(standGeom, darkWoodMat);
           stand.position.set(nx, 0.24, -0.75);
-          stand.castShadow = true;
+          stand.castShadow = false;
           group.add(stand);
 
           const lampBase = new THREE.Mesh(lampBaseGeom, brassMat);
@@ -707,7 +712,7 @@ export class FirstPersonFurnitureBuilder {
         const tableGeom = this.getCachedGeometry('dining_table_top', () => new THREE.BoxGeometry(1.6, 0.06, 0.9));
         const table = new THREE.Mesh(tableGeom, woodMat);
         table.position.set(0, 0.73, 0);
-        table.castShadow = true;
+        table.castShadow = false;
         group.add(table);
 
         const tableLegGeom = this.getCachedGeometry('dining_table_leg_6', () => new THREE.CylinderGeometry(0.03, 0.02, 0.70, 6));
@@ -750,7 +755,7 @@ export class FirstPersonFurnitureBuilder {
         const deskTopGeom = this.getCachedGeometry('desk_top_15', () => new THREE.BoxGeometry(1.5, 0.04, 0.75));
         const deskTop = new THREE.Mesh(deskTopGeom, woodMat);
         deskTop.position.set(0, 0.73, 0);
-        deskTop.castShadow = true;
+        deskTop.castShadow = false;
         group.add(deskTop);
 
         const deskLegGeom = this.getCachedGeometry('desk_tubular_leg', () => new THREE.CylinderGeometry(0.022, 0.022, 0.72, 8));
@@ -772,7 +777,7 @@ export class FirstPersonFurnitureBuilder {
         const seatGeom = this.getCachedGeometry('chair_din_seat', () => new THREE.CylinderGeometry(0.23, 0.23, 0.04, 16));
         const seat = new THREE.Mesh(seatGeom, woodMat);
         seat.position.set(0, 0.43, 0);
-        seat.castShadow = true;
+        seat.castShadow = false;
         group.add(seat);
 
         const legGeom = this.getCachedGeometry('chair_din_leg', () => new THREE.CylinderGeometry(0.02, 0.014, 0.43, 8));
@@ -861,11 +866,11 @@ export class FirstPersonFurnitureBuilder {
         const frameGeom = this.getCachedGeometry('monitor_frame_box', () => new THREE.BoxGeometry(0.60, 0.36, 0.02));
         const frame = new THREE.Mesh(frameGeom, steelMat);
         frame.position.set(0, 0.26, 0);
-        frame.castShadow = true;
+        frame.castShadow = false;
         group.add(frame);
 
         const screenGeom = this.getCachedGeometry('monitor_screen_panel', () => new THREE.BoxGeometry(0.56, 0.32, 0.005));
-        const screenMat = this.getCachedMaterial('screen_cyan', () => new THREE.MeshBasicMaterial({ color: 0x0284c7 }));
+        const screenMat = this.getCachedMaterial('screen_matte_slate', () => new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.32, metalness: 0.1 }));
         const screen = new THREE.Mesh(screenGeom, screenMat);
         screen.position.set(0, 0.26, 0.012);
         group.add(screen);
@@ -876,7 +881,7 @@ export class FirstPersonFurnitureBuilder {
         const bodyGeom = this.getCachedGeometry('coffee_body_box', () => new THREE.BoxGeometry(0.28, 0.32, 0.28));
         const body = new THREE.Mesh(bodyGeom, steelMat);
         body.position.set(0, 0.16, 0);
-        body.castShadow = true;
+        body.castShadow = false;
         group.add(body);
 
         const hopperGeom = this.getCachedGeometry('coffee_hopper_cyl', () => new THREE.CylinderGeometry(0.075, 0.065, 0.08, 12));
@@ -919,7 +924,7 @@ export class FirstPersonFurnitureBuilder {
         const potGeom = this.getCachedGeometry('succulent_pot_cyl', () => new THREE.CylinderGeometry(0.09, 0.065, 0.12, 14));
         const pot = new THREE.Mesh(potGeom, ceramicMat);
         pot.position.set(0, 0.06, 0);
-        pot.castShadow = true;
+        pot.castShadow = false;
         group.add(pot);
 
         const soilGeom = this.getCachedGeometry('succulent_soil_cyl', () => new THREE.CylinderGeometry(0.084, 0.084, 0.02, 12));
@@ -946,11 +951,11 @@ export class FirstPersonFurnitureBuilder {
         const frameGeom = this.getCachedGeometry('art_frame_box', () => new THREE.BoxGeometry(1.2, 0.8, 0.04));
         const frame = new THREE.Mesh(frameGeom, woodMat);
         frame.position.set(0, 0, 0);
-        frame.castShadow = true;
+        frame.castShadow = false;
         group.add(frame);
 
         const canvasGeom = this.getCachedGeometry('art_canvas_box', () => new THREE.BoxGeometry(1.1, 0.7, 0.01));
-        const canvasMat = this.getCachedMaterial('art_canvas_mat', () => new THREE.MeshBasicMaterial({ color: 0x059669 }));
+        const canvasMat = this.getCachedMaterial('art_canvas_mat', () => new THREE.MeshStandardMaterial({ color: 0xddd3c3, roughness: 0.92, metalness: 0.0 }));
         const canvas = new THREE.Mesh(canvasGeom, canvasMat);
         canvas.position.set(0, 0, 0.022);
         group.add(canvas);
@@ -992,7 +997,7 @@ export class FirstPersonFurnitureBuilder {
         const counterGeom = this.getCachedGeometry('bar_counter_body', () => new THREE.BoxGeometry(2.4, 1.05, 0.75));
         const counter = new THREE.Mesh(counterGeom, darkWoodMat);
         counter.position.set(0, 0.525, 0);
-        counter.castShadow = true;
+        counter.castShadow = false;
         group.add(counter);
 
         const topGeom = this.getCachedGeometry('bar_counter_top', () => new THREE.BoxGeometry(2.5, 0.06, 0.82));
@@ -1016,7 +1021,7 @@ export class FirstPersonFurnitureBuilder {
         const cabinetGeom = this.getCachedGeometry('wardrobe_shelf_box', () => new THREE.BoxGeometry(1.5, 2.1, 0.55));
         const cabinet = new THREE.Mesh(cabinetGeom, darkWoodMat);
         cabinet.position.set(0, 1.05, 0);
-        cabinet.castShadow = true;
+        cabinet.castShadow = false;
         group.add(cabinet);
         break;
       }
@@ -1025,7 +1030,7 @@ export class FirstPersonFurnitureBuilder {
         const potGeom = this.getCachedGeometry('monstera_pot_cyl', () => new THREE.CylinderGeometry(0.24, 0.18, 0.48, 16));
         const pot = new THREE.Mesh(potGeom, ceramicMat);
         pot.position.set(0, 0.24, 0);
-        pot.castShadow = true;
+        pot.castShadow = false;
         group.add(pot);
 
         const soilGeom = this.getCachedGeometry('monstera_soil_cyl', () => new THREE.CylinderGeometry(0.22, 0.22, 0.04, 16));
@@ -1079,7 +1084,7 @@ export class FirstPersonFurnitureBuilder {
         const islandGeom = this.getCachedGeometry('kitchen_island_base', () => new THREE.BoxGeometry(2.4, 0.9, 0.9));
         const island = new THREE.Mesh(islandGeom, darkWoodMat);
         island.position.set(0, 0.45, 0);
-        island.castShadow = true;
+        island.castShadow = false;
         group.add(island);
 
         const topGeom = this.getCachedGeometry('kitchen_island_top', () => new THREE.BoxGeometry(2.5, 0.06, 0.98));
@@ -1098,7 +1103,7 @@ export class FirstPersonFurnitureBuilder {
         const tubGeom = this.getCachedGeometry('bath_tub_box', () => new THREE.BoxGeometry(1.6, 0.55, 0.8));
         const tub = new THREE.Mesh(tubGeom, ceramicMat);
         tub.position.set(-0.2, 0.275, 0);
-        tub.castShadow = true;
+        tub.castShadow = false;
         group.add(tub);
 
         const toiletGeom = this.getCachedGeometry('bath_toilet_box', () => new THREE.BoxGeometry(0.45, 0.75, 0.65));
@@ -1112,7 +1117,7 @@ export class FirstPersonFurnitureBuilder {
         const deskGeom = this.getCachedGeometry('reception_desk_base', () => new THREE.BoxGeometry(2.2, 1.1, 0.85));
         const desk = new THREE.Mesh(deskGeom, darkWoodMat);
         desk.position.set(0, 0.55, 0);
-        desk.castShadow = true;
+        desk.castShadow = false;
         group.add(desk);
 
         const topAccentGeom = this.getCachedGeometry('reception_top_accent', () => new THREE.BoxGeometry(2.3, 0.05, 0.9));
@@ -1128,7 +1133,7 @@ export class FirstPersonFurnitureBuilder {
       }
 
       case 'rug_nusantara': {
-        const rugMat = this.getCachedMaterial('rug_nusantara_mat', () => new THREE.MeshStandardMaterial({ color: 0x8b5a3c, roughness: 0.92, metalness: 0.0 }));
+        const rugMat = this.getCachedMaterial('rug_nusantara_mat', () => new THREE.MeshStandardMaterial({ color: 0xddd5c7, roughness: 0.94, metalness: 0.0 }));
         const rugGeom = this.getCachedGeometry('rug_nusantara_plane', () => new THREE.BoxGeometry(2.0, 0.025, 1.4));
         const rug = new THREE.Mesh(rugGeom, rugMat);
         rug.position.set(0, 0.0125, 0);
@@ -1146,23 +1151,73 @@ export class FirstPersonFurnitureBuilder {
       }
     }
 
+    this.enforceSolidOpaqueGroup(group);
     return group;
+  }
+
+  private static enforceSolidOpaqueGroup(group: THREE.Group): void {
+    group.visible = true;
+    group.frustumCulled = false;
+    group.matrixAutoUpdate = true;
+    if (group.scale.x === 0 || group.scale.y === 0 || group.scale.z === 0) {
+      group.scale.set(1, 1, 1);
+    }
+    group.traverse((child) => {
+      child.visible = true;
+      child.frustumCulled = false;
+      child.matrixAutoUpdate = true;
+      if ((child as THREE.Mesh).isMesh) {
+        const m = child as THREE.Mesh;
+        m.castShadow = false;
+        m.receiveShadow = true;
+        if (Array.isArray(m.material)) {
+          for (const mat of m.material) {
+            if (!mat) continue;
+            mat.transparent = false;
+            mat.opacity = 1.0;
+            mat.depthWrite = true;
+            mat.needsUpdate = true;
+          }
+        } else if (m.material) {
+          m.material.transparent = false;
+          m.material.opacity = 1.0;
+          m.material.depthWrite = true;
+          m.material.needsUpdate = true;
+        }
+      }
+    });
   }
 
   public static buildGhostPreview(type: string, isValid: boolean): THREE.Group {
     const group = this.buildFurniture(type);
-    const color = isValid ? 0x007aff : 0xff3b30;
+    group.visible = true;
+    group.frustumCulled = false;
+    group.userData.isGhost = true;
+    group.matrixAutoUpdate = true;
+
+    // Isolated per-ghost material instance so ghost translucency never mutates MaterialLibrary or solid furniture
+    const ghostMat = new THREE.MeshStandardMaterial({
+      color: isValid ? 0x007aff : 0xff3b30,
+      emissive: isValid ? 0x0055cc : 0xcc1111,
+      emissiveIntensity: 0.25,
+      transparent: true,
+      opacity: 0.45,
+      roughness: 0.5,
+      metalness: 0.1,
+      depthWrite: false
+    });
+    ghostMat.userData.isSharedMaterial = false;
+    ghostMat.userData.isGhostMaterial = true;
 
     group.traverse((child) => {
+      child.visible = true;
+      child.frustumCulled = false;
+      child.userData.isGhost = true;
+      child.userData.isSharedMaterial = false;
+      child.matrixAutoUpdate = true;
       if ((child as THREE.Mesh).isMesh) {
         const mesh = child as THREE.Mesh;
-        mesh.material = new THREE.MeshBasicMaterial({
-          color,
-          transparent: true,
-          opacity: 0.45,
-          wireframe: false,
-          depthWrite: false
-        });
+        mesh.material = ghostMat;
         mesh.castShadow = false;
         mesh.receiveShadow = false;
       }

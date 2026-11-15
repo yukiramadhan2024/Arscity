@@ -21,9 +21,9 @@ export const ROAD_MATERIAL_CONFIGS: Record<RoadType, RoadMaterialConfig> = {
     surfaceMaterialKey: 'road_asphalt',
     hasCenterMarking: true,
     centerMarkingType: 'double_solid',
-    centerMarkingColor: 0xf59e0b, // Kuning cerah ganda
+    centerMarkingColor: 0xd97706, // Kuning amber cat jalan matte
     hasEdgeMarking: true,
-    edgeMarkingColor: 0xffffff,
+    edgeMarkingColor: 0xcbd5e1, // Putih keabu-abuan alami cat aspal
     previewColor: 0xffffff,
   },
   collector: {
@@ -31,9 +31,9 @@ export const ROAD_MATERIAL_CONFIGS: Record<RoadType, RoadMaterialConfig> = {
     surfaceMaterialKey: 'road_asphalt',
     hasCenterMarking: true,
     centerMarkingType: 'dashed',
-    centerMarkingColor: 0xf59e0b, // Kuning putus-putus
+    centerMarkingColor: 0xd97706, // Kuning amber putus-putus
     hasEdgeMarking: true,
-    edgeMarkingColor: 0xffffff,
+    edgeMarkingColor: 0xcbd5e1,
     previewColor: 0xffffff,
   },
   local: {
@@ -41,9 +41,9 @@ export const ROAD_MATERIAL_CONFIGS: Record<RoadType, RoadMaterialConfig> = {
     surfaceMaterialKey: 'road_asphalt',
     hasCenterMarking: true,
     centerMarkingType: 'dashed',
-    centerMarkingColor: 0xffffff, // Putih putus-putus
+    centerMarkingColor: 0xcbd5e1, // Putih keabu-abuan putus-putus
     hasEdgeMarking: true,
-    edgeMarkingColor: 0xffffff,
+    edgeMarkingColor: 0xcbd5e1,
     previewColor: 0xffffff,
   },
   alley: {
@@ -51,9 +51,9 @@ export const ROAD_MATERIAL_CONFIGS: Record<RoadType, RoadMaterialConfig> = {
     surfaceMaterialKey: 'road_alley',
     hasCenterMarking: false,
     centerMarkingType: 'none',
-    centerMarkingColor: 0xffffff,
+    centerMarkingColor: 0xcbd5e1,
     hasEdgeMarking: true,
-    edgeMarkingColor: 0xe2e8f0,
+    edgeMarkingColor: 0xcbd5e1,
     previewColor: 0x334155,
   },
   cycle: {
@@ -61,9 +61,9 @@ export const ROAD_MATERIAL_CONFIGS: Record<RoadType, RoadMaterialConfig> = {
     surfaceMaterialKey: 'cycle_track',
     hasCenterMarking: true,
     centerMarkingType: 'dashed',
-    centerMarkingColor: 0xffffff,
+    centerMarkingColor: 0xcbd5e1,
     hasEdgeMarking: true,
-    edgeMarkingColor: 0xffffff,
+    edgeMarkingColor: 0xcbd5e1,
     previewColor: 0x166534, // Hijau arsitektural
   },
   pedestrian: {
@@ -71,16 +71,48 @@ export const ROAD_MATERIAL_CONFIGS: Record<RoadType, RoadMaterialConfig> = {
     surfaceMaterialKey: 'sidewalk_paving',
     hasCenterMarking: false,
     centerMarkingType: 'none',
-    centerMarkingColor: 0xffffff,
+    centerMarkingColor: 0xcbd5e1,
     hasEdgeMarking: false,
-    edgeMarkingColor: 0xffffff,
-    previewColor: 0xd1d5db, // Paving ubin
+    edgeMarkingColor: 0xcbd5e1,
+    previewColor: 0x475569, // Paving ubin beton
   },
 };
 
 export class RoadMaterialHelper {
   private static previewMaterialsCache: Map<string, THREE.Material> = new Map();
+  private static markingMaterialsCache: Map<number, THREE.MeshStandardMaterial> = new Map();
   private static invalidPreviewMaterial: THREE.MeshBasicMaterial | null = null;
+
+  public static getMarkingMaterial(colorHex: number = 0xcbd5e1): THREE.MeshStandardMaterial {
+    if (this.markingMaterialsCache.has(colorHex)) {
+      return this.markingMaterialsCache.get(colorHex)!;
+    }
+    const mat = new THREE.MeshStandardMaterial({
+      color: colorHex,
+      roughness: 0.88,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x000000),
+      emissiveIntensity: 0.0,
+      envMap: null,
+      envMapIntensity: 0.0,
+      side: THREE.DoubleSide,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+    });
+    mat.userData.isSharedMaterial = true;
+    mat.userData.isRoadMarking = true;
+    this.markingMaterialsCache.set(colorHex, mat);
+    return mat;
+  }
+
+  public static getWhiteMarkingMaterial(): THREE.MeshStandardMaterial {
+    return this.getMarkingMaterial(0xcbd5e1);
+  }
+
+  public static getYellowMarkingMaterial(): THREE.MeshStandardMaterial {
+    return this.getMarkingMaterial(0xd97706);
+  }
 
   public static getConfig(type: RoadType): RoadMaterialConfig {
     return ROAD_MATERIAL_CONFIGS[type] || ROAD_MATERIAL_CONFIGS.local;
@@ -93,6 +125,7 @@ export class RoadMaterialHelper {
     const config = this.getConfig(type);
     const mat = MaterialLibrary.get(config.surfaceMaterialKey);
     mat.side = THREE.DoubleSide;
+    mat.depthWrite = true;
     mat.polygonOffset = true;
     mat.polygonOffsetFactor = -1;
     mat.polygonOffsetUnits = -1;
@@ -130,6 +163,7 @@ export class RoadMaterialHelper {
 
     const mat = MaterialLibrary.get(materialKey);
     mat.side = THREE.DoubleSide;
+    mat.depthWrite = true;
     mat.polygonOffset = true;
     mat.polygonOffsetFactor = -1;
     mat.polygonOffsetUnits = -1;
@@ -161,31 +195,34 @@ export class RoadMaterialHelper {
       return this.previewMaterialsCache.get(cacheKey)!;
     }
 
-    let tex: THREE.Texture;
+    let pkg = ProceduralTextureGen.getAsphaltPackage(512);
     let color: number = 0xffffff;
 
     if (type === 'pedestrian') {
-      tex = ProceduralTextureGen.getPavingTexture(512);
+      pkg = ProceduralTextureGen.getPavingPackage(512);
       color = 0xffffff;
     } else if (type === 'cycle') {
-      tex = ProceduralTextureGen.getAsphaltTexture(512);
+      pkg = ProceduralTextureGen.getAsphaltPackage(512);
       color = 0x166534;
     } else if (type === 'alley') {
-      tex = ProceduralTextureGen.getAsphaltTexture(512);
+      pkg = ProceduralTextureGen.getAsphaltPackage(512);
       color = 0x334155;
     } else {
-      tex = ProceduralTextureGen.getAsphaltTexture(512);
+      pkg = ProceduralTextureGen.getAsphaltPackage(512);
       color = 0xffffff;
     }
 
-    tex.wrapS = THREE.RepeatWrapping;
-    tex.wrapT = THREE.RepeatWrapping;
-
     const mat = new THREE.MeshStandardMaterial({
-      map: tex,
+      map: pkg.map,
+      normalMap: pkg.normalMap,
+      normalScale: new THREE.Vector2(0.35, 0.35),
+      bumpMap: null,
+      roughnessMap: null,
       color,
-      roughness: 0.88,
-      metalness: 0.05,
+      roughness: 0.92,
+      metalness: 0.0,
+      envMap: null,
+      envMapIntensity: 0.0,
       transparent: true,
       opacity: 0.82,
       depthWrite: false,

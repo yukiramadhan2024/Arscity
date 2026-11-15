@@ -11,7 +11,7 @@ import { Terrain } from '../src/world/Terrain';
 import { AcousticAnalyzer } from '../src/analysis/AcousticAnalyzer';
 import { SolarAnalyzer } from '../src/analysis/SolarAnalyzer';
 import { CostEstimator } from '../src/simulation/CostEstimator';
-import { ScenarioComparator } from '../src/analysis/ScenarioComparator';
+import { ScenarioComparator } from '../src/analysis/CityScoreAnalyzer';
 import { ScreenshotExporter } from '../src/io/ScreenshotExporter';
 import { SimulationWorkerBridge } from '../src/simulation/SimulationWorkerBridge';
 import { BuildingInstance } from '../src/buildings/PrefabTypes';

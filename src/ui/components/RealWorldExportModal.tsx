@@ -85,12 +85,12 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
         {/* Header */}
         <div className="modal-sheet-header">
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-            <FileCode size={18} strokeWidth={1.75} style={{ color: '#007AFF' }} />
+            <FileCode size={18} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />
             <div>
-              <div id="export-modal-title" style={{ fontSize: '15px', fontWeight: 600, color: '#0F172A' }}>
+              <div id="export-modal-title" style={{ fontSize: '15px', fontWeight: 600, color: 'var(--label)' }}>
                 Jembatan Dunia Nyata (CAD & 3D Export)
               </div>
-              <div style={{ fontSize: '11px', color: '#475569' }}>
+              <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                 Interoperabilitas AutoCAD, SketchUp, Blender, dan Gambar Denah
               </div>
             </div>
@@ -103,13 +103,13 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
               width: '32px',
               height: '32px',
               borderRadius: '50%',
-              background: '#FFFFFF',
-              border: '1px solid #CBD5E1',
+              background: 'var(--surface-raised)',
+              border: '1px solid var(--border)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               cursor: 'pointer',
-              color: '#334155',
+              color: 'var(--label)',
               transition: 'all 0.15s ease'
             }}
           >
@@ -125,7 +125,7 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
             {/* DXF */}
             <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <div style={{ fontSize: '13px', fontWeight: 600 }}>Gambar Denah AutoCAD 2D (.DXF)</div>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Gambar Denah AutoCAD 2D (.DXF)</div>
                 <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                   Garis kavling, dinding luar, partisi dalam 15cm, dan label ruang
                 </div>
@@ -143,8 +143,8 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
             {/* glTF */}
             <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <div style={{ fontSize: '13px', fontWeight: 600, color: '#0F172A' }}>Model 3D Standar Web (.glTF)</div>
-                <div style={{ fontSize: '11px', color: '#475569' }}>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Model 3D Standar Web (.glTF)</div>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                   Format universal untuk Blender, Three.js, dan engine rendering
                 </div>
               </div>
@@ -155,9 +155,9 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
                   fontSize: '12px',
                   padding: '5px 12px',
                   gap: '6px',
-                  background: '#FFFFFF',
-                  border: '1px solid #CBD5E1',
-                  color: '#0F172A'
+                  background: 'var(--surface-raised)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--label)'
                 }}
               >
                 <Box size={13} strokeWidth={1.75} />
@@ -168,8 +168,8 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
             {/* OBJ */}
             <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <div style={{ fontSize: '13px', fontWeight: 600, color: '#0F172A' }}>Model Geometri Wavefront (.OBJ)</div>
-                <div style={{ fontSize: '11px', color: '#475569' }}>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Model Geometri Wavefront (.OBJ)</div>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                   Kompatibel dengan SketchUp, Rhino, ArchiCAD, dan Revit
                 </div>
               </div>
@@ -180,9 +180,9 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
                   fontSize: '12px',
                   padding: '5px 12px',
                   gap: '6px',
-                  background: '#FFFFFF',
-                  border: '1px solid #CBD5E1',
-                  color: '#0F172A'
+                  background: 'var(--surface-raised)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--label)'
                 }}
               >
                 <Download size={13} strokeWidth={1.75} />
@@ -191,12 +191,12 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
             </div>
 
             {/* Lembar Presentasi Studio A3 (2400x1697 px) */}
-            <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center', background: 'rgba(0, 122, 255, 0.05)' }}>
+            <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center', background: 'var(--accent-subtle)' }}>
               <div>
-                <div style={{ fontSize: '13px', fontWeight: 600, color: '#007AFF' }}>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
                   Papan Presentasi Studio Arsitektur (A3 Landscape PNG)
                 </div>
-                <div style={{ fontSize: '11px', color: '#475569' }}>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                   Resolusi 2400x1697 px: render 3D perspektif, data sains kota, dan kop gambar standar studio
                 </div>
               </div>
@@ -216,8 +216,8 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
           <div className="inset-group">
             <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
               <div>
-                <div style={{ fontSize: '13px', fontWeight: 600, color: '#0F172A' }}>Unggah Gambar Denah Arsitektur</div>
-                <div style={{ fontSize: '11px', color: '#475569' }}>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Unggah Gambar Denah Arsitektur</div>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                   {underlayFile ? `Berkas aktif: ${underlayFile}` : 'Pilih file PNG atau JPG denah rumah/site plan dari komputermu'}
                 </div>
               </div>
@@ -228,9 +228,9 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
                   padding: '5px 12px',
                   gap: '6px',
                   cursor: 'pointer',
-                  background: '#FFFFFF',
-                  border: '1px solid #CBD5E1',
-                  color: '#0F172A'
+                  background: 'var(--surface-raised)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--label)'
                 }}
               >
                 <Upload size={13} strokeWidth={1.75} />

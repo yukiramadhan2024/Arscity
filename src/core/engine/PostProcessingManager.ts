@@ -24,6 +24,7 @@ export class PostProcessingManager {
   private renderPass: RenderPass | null = null;
   private gtaoPass: GTAOPass | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private nightBloomFactor: number = 0;
   private smaaPass: SMAAPass | null = null;
   private outputPass: OutputPass | null = null;
 
@@ -88,15 +89,15 @@ export class PostProcessingManager {
         this.gtaoPass = null;
       }
 
-      // 4. Subtle Night & Hotspot Architectural Bloom (Ultra only)
+      // 4. Calibrated Architectural Bloom (Ultra/High, threshold = 1.35, daytime strength = 0.05)
       try {
         this.bloomPass = new UnrealBloomPass(
           new THREE.Vector2(width, height),
-          0.22, // subtle strength
-          0.4,  // radius
-          0.88  // high threshold: affects only hot highlights and night neon/emissives
+          0.05, // calm daytime strength = 0.05 (no glitter bleed on bright stone/plaster)
+          0.35, // subtle radius
+          1.35  // high HDR threshold = 1.35
         );
-        this.bloomPass.enabled = quality === 'high' || quality === 'ultra';
+        this.applyNightBloomState();
         this.composer.addPass(this.bloomPass);
       } catch (bErr) {
         this.bloomPass = null;
@@ -140,6 +141,29 @@ export class PostProcessingManager {
     this.gtaoPass.blendIntensity = baseIntensity * fadeFactor;
   }
 
+  public getBloomPass(): UnrealBloomPass | null {
+    return this.bloomPass;
+  }
+
+  /**
+   * Calibrates bloom to threshold = 1.35 with ultra-calm 0.05 strength in daylight
+   * so matte stone/plaster stays razor clean, rising smoothly to 0.22 at night.
+   */
+  public setNightBloomFactor(factor: number): void {
+    this.nightBloomFactor = THREE.MathUtils.clamp(factor, 0, 1);
+    this.applyNightBloomState();
+  }
+
+  private applyNightBloomState(): void {
+    if (!this.bloomPass) return;
+    const qualityAllowed = this.currentQuality === 'high' || this.currentQuality === 'ultra';
+    this.bloomPass.threshold = 1.35;
+    this.bloomPass.strength = qualityAllowed
+      ? THREE.MathUtils.lerp(0.05, 0.22, this.nightBloomFactor)
+      : 0.0;
+    this.bloomPass.enabled = qualityAllowed;
+  }
+
   public setQuality(quality: GraphicsQuality): void {
     this.currentQuality = quality;
     if (quality === 'low') {
@@ -152,7 +176,7 @@ export class PostProcessingManager {
       this.gtaoPass.blendIntensity = quality === 'medium' ? 0.45 : 0.80;
     }
     if (this.bloomPass) {
-      this.bloomPass.enabled = quality === 'high' || quality === 'ultra';
+      this.applyNightBloomState();
     }
     if (this.smaaPass) {
       this.smaaPass.enabled = quality === 'high' || quality === 'ultra';

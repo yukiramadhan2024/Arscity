@@ -149,3 +149,7 @@ export class TerraformTool {
     this.scene.remove(this.brushIndicator);
   }
 }
+
+export type TerrainBrushMode = TerraformBrushMode;
+export const TerrainTool = TerraformTool;
+export type TerrainTool = TerraformTool;

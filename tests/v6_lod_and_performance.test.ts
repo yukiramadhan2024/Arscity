@@ -261,7 +261,7 @@ describe('Tahap V6: 3-Tier LOD & Performance Optimization Suite', () => {
       expect(lot.visible, 'LotGroundContext remains visible in Orbit mode').toBe(true);
     });
 
-    it('performs Smart Distance Rendering in First-Person mode (< 30m vs >= 30m)', () => {
+    it('keeps 100% visibility in First-Person mode at both < 30m and >= 30m (no LOD culling)', () => {
       const grp = buildingManager.getBuildingGroup('tier_lod_bld')!;
       const ext = grp.getObjectByName('ExteriorShell')!;
       const details = grp.getObjectByName('DetailPropsGroup')!;
@@ -278,7 +278,8 @@ describe('Tahap V6: 3-Tier LOD & Performance Optimization Suite', () => {
       const farFpCam = new THREE.Vector3(50, 1.8, 50);
       buildingManager.updateLOD(farFpCam, 'first_person', false, false, 60, 'high');
       expect(ext.visible).toBe(true);
-      expect(int.visible, 'Interior culled >= 30m in first-person').toBe(false);
+      expect(details.visible).toBe(true);
+      expect(int.visible, 'Interior stays visible >= 30m in first-person').toBe(true);
     });
   });
 });

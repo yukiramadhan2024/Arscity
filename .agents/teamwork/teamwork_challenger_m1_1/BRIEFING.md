@@ -1,7 +1,7 @@
-# BRIEFING — 2026-11-02T08:03:00Z
+# BRIEFING — 2026-11-09T16:19:00Z
 
 ## Mission
-Adversarially challenge and empirically verify Tahap 1 (Perbaikan 9 Bug Kritis) implementations, focusing on T1.1 (PointLight removal/FPS audit), T1.2 (Star Dome fixes), and T1.3 (Malioboro building/road overlap), with build and test execution.
+Adversarially challenge and empirically verify Milestone M1 (UI & Snackbar) implementations, focusing on WorldHubModal folder cards (no liquid canvas, CSS solid colors, no backdrop-filter blur) and Snackbar queue constraint (burst/stress notifications, store length <= 1, timer clearing, styling, coordinates).
 
 ## 🔒 My Identity
 - Archetype: EMPIRICAL CHALLENGER
@@ -10,50 +10,58 @@ Adversarially challenge and empirically verify Tahap 1 (Perbaikan 9 Bug Kritis) 
 - Original parent: aafb2a0a-5e3b-45ab-a54f-5592069d1b2d
 - Milestone: Tahap 1: Perbaikan 9 Bug Kritis
 - Instance: 1 of 1
+- Milestone M1: UI & Snackbar Empirical Challenger
+- Parent Conversation ID: 6095ed43-d3b2-4257-bf4b-92eb856651fb
 
 ## 🔒 Key Constraints
 - Review-only — do NOT modify implementation code. (Adversarial stress-test scripts / tests outside implementation or in test harness are permitted for verification).
 - Empirical verification required: run code yourself, do not trust claims without reproduction.
 - Must deliver verdict: APPROVE or REJECT.
+- M1 Verdict: APPROVE or REQUEST_CHANGES.
+- State folder: c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\
 
 ## Current Parent
-- Conversation ID: aafb2a0a-5e3b-45ab-a54f-5592069d1b2d
-- Updated: 2026-11-02T08:03:00Z
+- Conversation ID: 6095ed43-d3b2-4257-bf4b-92eb856651fb
+- Updated: 2026-11-09T16:19:00Z
 
 ## Review Scope
 - **Files reviewed**:
-  - `tests/malioboro_no_overlap.test.ts`
-  - `src/world/MalioboroPreset.ts`
-  - `src/buildings/InteriorInteractiveSystem.ts`
-  - `src/core/engine/LightingSystem.ts`
-  - `src/core/engine/Engine.ts`
-  - `src/ui/components/TopHeader.tsx`
-  - `src/ui/components/SettingsModal.tsx`
   - `src/ui/components/WorldHubModal.tsx`
-  - `src/ui/components/FirstPersonHUD.tsx`
-- **Interface contracts**: `ORIGINAL_REQUEST.md`, `handoff.md` from worker
-- **Review criteria**: Correctness, stress testing, edge conditions, no regression, production build integrity
+  - `src/app/index.css`
+  - `src/ui/components/SnackbarHost.tsx`
+  - `src/ui/components/Snackbar.tsx`
+  - `src/ui/state/useSnackbarStore.ts`
+  - `tests/snackbar_feedback_system.test.ts`
+  - `tests/adversarial_ui_snackbar_stress.test.ts`
+- **Interface contracts**: `ORIGINAL_REQUEST.md` (FIX 1, FIX 3)
+- **Review criteria**: Correctness, stress testing under rapid bursts, timer race conditions, edge conditions, CSS/styling compliance, production build integrity
 
 ## Key Decisions Made
-- Authored and executed `tests/adversarial_malioboro_stress.test.ts` measuring exact minimum clearances (min footprint 2.500m, min roof 1.900m, 0 violations).
-- Authored and executed `tests/adversarial_star_dome_stress.test.ts` verifying fixed pixel size, camera tracking, and diurnal fade.
-- Empirically audited `PointLight` across entire codebase: confirmed 0 active point lights.
-- Executed `npx tsc --noEmit` (0 errors), `npm run build` (success in 15.84s), and full vitest suite (61 suites, 466 tests passed).
-- Final Verdict delivered: APPROVE.
+- Authored and executed comprehensive adversarial stress test harness: `tests/adversarial_ui_snackbar_stress.test.ts` (20 passed tests).
+- Confirmed single-capsule queue invariant holds under 5 rapid dispatches and 100 sequential stress bursts.
+- Confirmed timer race condition immunity: older short-lifespan timers do not dismiss newer preempting snackbars.
+- Confirmed 0 `<canvas>` elements and 0 `.gf-key` action buttons in `WorldHubModal` DOM output.
+- Confirmed exact CSS specifications in `src/app/index.css` and container coordinates in `SnackbarHost.tsx`.
+- Ran `npx tsc --noEmit` (0 errors) and `npm run build` (built in 10.25s).
+- Delivered verdict: **APPROVE**.
 
 ## Attack Surface
 - **Hypotheses tested**:
-  - T1.1: Malioboro road overlap - Min distance 1.900m roof, 2.500m footprint, zero collisions (PASS).
-  - T1.2: PointLight instantiation - MAX_ACTIVE_CEILING_LIGHTS=0, zero pointlights in scene (PASS).
-  - T1.3: Star dome - sizeAttenuation: false, camera tracking every frame, diurnal fade verified (PASS).
-- **Vulnerabilities found**: None. Implementations are solid and resilient.
-- **Untested angles**: None within Tahap 1 scope.
+  - Burst/rapid notification queue integrity: Passed (strictly <= 1 at every tick).
+  - Stale timer preemption: Passed (previous timer cleanly aborted, new message survives full duration).
+  - Canvas rendering in WorldHub: Passed (0 `<canvas>` elements in rendered modal).
+  - CSS override specificity: Passed (enforced with `!important` in `.wh-folders-stage`).
+  - Snackbar styling & coordinates: Passed (`top: 76px`, `left: 50%`, `transform: translateX(-50%)`, `z-index: 1100`, `#072D59` surface, `#FD6E8E` undo button).
+- **Vulnerabilities found**: None. Implementation is robust against async race conditions and burst traffic.
+- **Untested angles**: None within M1 scope.
 
 ## Loaded Skills
 - None specified by orchestrator dispatch.
 
 ## Artifact Index
-- `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\analysis.md` — Detailed stress test analysis
-- `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\handoff.md` — Final handoff report and verdict (APPROVE)
-- `tests/adversarial_malioboro_stress.test.ts` — Malioboro geometry stress test harness
-- `tests/adversarial_star_dome_stress.test.ts` — Star dome stress test harness
+- `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\BRIEFING.md`
+- `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\DISPATCH.md`
+- `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\progress.md`
+- `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\analysis.md`
+- `c:\Projects\Arscity\.agents\teamwork\teamwork_challenger_m1_1\handoff.md`
+- `tests/adversarial_ui_snackbar_stress.test.ts`

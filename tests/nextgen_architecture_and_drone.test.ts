@@ -30,10 +30,10 @@ describe('Next-Gen Architectural Scale Overhaul & Camera Tests', () => {
   });
 
   describe('1. Total Drone View & Camera System Overhaul', () => {
-    it('initializes perspective camera with near: 0.25-0.35 for logarithmic depth precision and far: >= 2500', () => {
+    it('initializes perspective camera with near: 0.25-0.35 for logarithmic depth precision and far: 3000', () => {
       expect([0.25, 0.35]).toContain(controller.camera.near);
-      expect([2500, 4000]).toContain(controller.camera.far);
-      expect([2500, 4000]).toContain(controller.orthoCamera.far);
+      expect(controller.camera.far).toBe(3000);
+      expect(controller.orthoCamera.far).toBe(3000);
     });
 
     it('activates 6-DOF Drone Mode with smooth initial orientation and callback', () => {
@@ -144,15 +144,19 @@ describe('Next-Gen Architectural Scale Overhaul & Camera Tests', () => {
 
       const startX = controller.walkPosition.x;
 
-      // KeyD -> player strafes to their right (-X when facing +Z)
+      // KeyD -> player strafes to their right (-X when facing +Z) across 0.2s (4x safeDt 0.05s)
       (controller as any).keysDown.add('KeyD');
-      controller.update(0.2);
+      for (let i = 0; i < 4; i++) {
+        controller.update(0.05);
+      }
       expect(controller.walkPosition.x).toBeLessThan(startX);
 
-      // KeyA -> player strafes to their left (+X when facing +Z)
+      // KeyA -> player strafes to their left (+X when facing +Z) across 0.4s (8x safeDt 0.05s)
       (controller as any).keysDown.clear();
       (controller as any).keysDown.add('KeyA');
-      controller.update(0.4);
+      for (let i = 0; i < 8; i++) {
+        controller.update(0.05);
+      }
       expect(controller.walkPosition.x).toBeGreaterThan(startX);
 
       controller.setWalkMode(false);

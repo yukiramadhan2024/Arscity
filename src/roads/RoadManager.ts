@@ -4,6 +4,7 @@ import { RoadNode, RoadEdge, RoadType, RoadProfile, ROAD_PROFILES } from './Road
 import { RoadGeometryBuilder } from './RoadGeometryBuilder';
 import { IntersectionBuilder } from './IntersectionBuilder';
 import { Terrain } from '../world/Terrain';
+import { constructionAnimator } from '../core/ConstructionAnimator';
 import type { LandscapeManager } from '../world/LandscapeManager';
 import type { LotManager } from '../zones/LotManager';
 import type { BuildingManager } from '../buildings/BuildingManager';
@@ -70,7 +71,9 @@ export class RoadManager {
     // Dispose old 3D group
     const oldGroup = this.edgeGroups.get(edgeId);
     if (oldGroup) {
+      constructionAnimator.cancelAnimation(oldGroup);
       this.masterGroup.remove(oldGroup);
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
       this.disposeGroup(oldGroup);
       this.edgeGroups.delete(edgeId);
     }
@@ -99,7 +102,8 @@ export class RoadManager {
     startPos: THREE.Vector3,
     endPos: THREE.Vector3,
     type: RoadType,
-    controlPoints?: THREE.Vector3[]
+    controlPoints?: THREE.Vector3[],
+    options?: { skipAnimation?: boolean; duration?: number }
   ): RoadEdge | null {
     // 1. Resolve start node: snap to existing node or snap-to-edge (T-junction / pertigaan)
     let effectiveStart = startPos.clone();
@@ -138,15 +142,29 @@ export class RoadManager {
     if (startNode.id === endNode.id) return null;
 
     // 3. Detect any intermediate road crossings (perempatan / 4-way intersections)
-    const crossings = this.graph.findCrossings(startNode.position, endNode.position);
+    const crossings = this.graph.findCrossings(startNode.position, endNode.position, controlPoints);
 
     if (crossings.length === 0) {
       // Direct edge with no collisions
       const edge = this.graph.addEdge(startNode.id, endNode.id, type, controlPoints);
       if (!edge) return null;
 
-      this.rebuildNodeAndConnectedEdges(startNode.id);
-      this.rebuildNodeAndConnectedEdges(endNode.id);
+      this.gradeTerrainForRoad(edge);
+      const impactedNodes = this.collectImpactedNodesForEdge(edge);
+      impactedNodes.add(startNode.id);
+      impactedNodes.add(endNode.id);
+      for (const nid of impactedNodes) {
+        this.rebuildNodeAndConnectedEdges(nid);
+      }
+
+      if (!options?.skipAnimation) {
+        const edgeGroup = this.edgeGroups.get(edge.id);
+        if (edgeGroup) {
+          constructionAnimator.animateRoadConstruction(edgeGroup, {
+            duration: options?.duration,
+          });
+        }
+      }
 
       if (this.onGraphChanged) {
         this.onGraphChanged(this.graph.getTotalLengthKm());
@@ -176,20 +194,54 @@ export class RoadManager {
     chainNodes.push(endNode);
 
     let primaryEdge: RoadEdge | null = null;
+    const createdSubEdges: RoadEdge[] = [];
+    let remainingCps = controlPoints && controlPoints.length === 4 ? controlPoints.map((p) => p.clone()) : null;
+
     for (let i = 0; i < chainNodes.length - 1; i++) {
       const nA = chainNodes[i];
       const nB = chainNodes[i + 1];
       if (nA.id === nB.id) continue;
 
-      const subEdge = this.graph.addEdge(nA.id, nB.id, type);
+      let subCps: THREE.Vector3[] | undefined;
+      if (remainingCps) {
+        if (i < chainNodes.length - 2) {
+          const splitT = this.graph.findParameterForPointOnBezier(remainingCps, nB.position);
+          const sub = this.graph.subdivideCubicBezier(remainingCps, splitT);
+          subCps = sub.left;
+          remainingCps = sub.right;
+        } else {
+          subCps = remainingCps;
+        }
+      }
+
+      const subEdge = this.graph.addEdge(nA.id, nB.id, type, subCps);
       if (subEdge) {
+        createdSubEdges.push(subEdge);
         if (!primaryEdge) primaryEdge = subEdge;
+      }
+    }
+
+    for (const subEdge of createdSubEdges) {
+      this.gradeTerrainForRoad(subEdge);
+      for (const nid of this.collectImpactedNodesForEdge(subEdge)) {
+        affectedNodeIds.add(nid);
       }
     }
 
     // Rebuild all affected intersections and their connected edges
     for (const nid of affectedNodeIds) {
       if (nid) this.rebuildNodeAndConnectedEdges(nid);
+    }
+
+    if (!options?.skipAnimation) {
+      for (const subEdge of createdSubEdges) {
+        const edgeGroup = this.edgeGroups.get(subEdge.id);
+        if (edgeGroup) {
+          constructionAnimator.animateRoadConstruction(edgeGroup, {
+            duration: options?.duration,
+          });
+        }
+      }
     }
 
     if (this.onGraphChanged) {
@@ -199,6 +251,10 @@ export class RoadManager {
     this.enforceRoadClearance();
 
     return primaryEdge;
+  }
+
+  public getEdgeGroup(edgeId: string): THREE.Group | undefined {
+    return this.edgeGroups.get(edgeId);
   }
 
   public removeRoad(edgeId: string): boolean {
@@ -211,7 +267,9 @@ export class RoadManager {
     // Remove 3D group
     const group = this.edgeGroups.get(edgeId);
     if (group) {
+      constructionAnimator.cancelAnimation(group);
       this.masterGroup.remove(group);
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
       this.disposeGroup(group);
       this.edgeGroups.delete(edgeId);
     }
@@ -255,13 +313,34 @@ export class RoadManager {
     // Remove existing if any
     const existingGroup = this.edgeGroups.get(edgeId);
     if (existingGroup) {
+      constructionAnimator.cancelAnimation(existingGroup);
       this.masterGroup.remove(existingGroup);
       this.disposeGroup(existingGroup);
     }
 
     const newGroup = RoadGeometryBuilder.buildRoadMeshGroup(edge, this.graph, this.terrain, this);
     this.masterGroup.add(newGroup);
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.edgeGroups.set(edgeId, newGroup);
+  }
+
+  public isAreaClearForCulDeSac(center: THREE.Vector3, radius: number): boolean {
+    if (this.buildingManager) {
+      for (const bld of this.buildingManager.buildings.values()) {
+        const bRadius = Math.hypot(bld.width || 6, bld.length || 10) * 0.5;
+        const dist = Math.hypot(center.x - bld.position.x, center.z - bld.position.z);
+        if (dist < radius + bRadius + 1.0) {
+          return false;
+        }
+      }
+    }
+    if (this.landscapeManager?.isPositionInWater(center.x, center.z, radius * 0.65)) {
+      return false;
+    }
+    if (this.terrain && this.terrain.getHeightAt(center.x, center.z) < -0.20) {
+      return false;
+    }
+    return true;
   }
 
   public rebuildNodeIntersections(nodeId: string): void {
@@ -279,11 +358,20 @@ export class RoadManager {
       this.intersectionMeshes.delete(nodeId);
     }
 
-    if (!node || node.connectedEdgeIds.length < 2) return;
+    if (!node || node.connectedEdgeIds.length === 0) return;
 
-    const newMesh = IntersectionBuilder.buildIntersectionMesh(node, this.graph, this.terrain);
+    const newMesh = node.connectedEdgeIds.length === 1
+      ? IntersectionBuilder.buildCulDeSacMesh(
+          node,
+          this.graph,
+          this.terrain,
+          (center, radius) => this.isAreaClearForCulDeSac(center, radius)
+        )
+      : IntersectionBuilder.buildIntersectionMesh(node, this.graph, this.terrain);
+
     if (newMesh) {
       this.masterGroup.add(newMesh);
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
       this.intersectionMeshes.set(nodeId, newMesh);
     }
   }
@@ -303,39 +391,39 @@ export class RoadManager {
 
     for (const edge of this.graph.edges.values()) {
       if (!edge.controlPoints || edge.controlPoints.length < 2) continue;
-      const pts = edge.controlPoints;
+      const steps = edge.controlPoints.length > 2 ? 16 : 1;
+      let pA = this.graph.sampleBezier(edge.controlPoints, 0);
 
-      for (let i = 0; i < pts.length - 1; i++) {
-        const pA = pts[i];
-        const pB = pts[i + 1];
+      for (let i = 1; i <= steps; i++) {
+        const pB = this.graph.sampleBezier(edge.controlPoints, i / steps);
 
         const dx = pB.x - pA.x;
         const dz = pB.z - pA.z;
         const segLenSq = dx * dx + dz * dz;
-        if (segLenSq < 0.0001) continue;
+        if (segLenSq >= 0.0001) {
+          let t = ((point.x - pA.x) * dx + (point.z - pA.z) * dz) / segLenSq;
+          t = Math.max(0, Math.min(1, t));
 
-        let t = ((point.x - pA.x) * dx + (point.z - pA.z) * dz) / segLenSq;
-        t = Math.max(0, Math.min(1, t));
+          const projX = pA.x + t * dx;
+          const projZ = pA.z + t * dz;
+          const dist = Math.hypot(point.x - projX, point.z - projZ);
 
-        const projX = pA.x + t * dx;
-        const projZ = pA.z + t * dz;
-        const dist = Math.hypot(point.x - projX, point.z - projZ);
+          if (dist < minDistance) {
+            minDistance = dist;
+            const segLen = Math.sqrt(segLenSq);
+            const tangent = new THREE.Vector3(dx / segLen, 0, dz / segLen);
+            const angle = Math.atan2(tangent.x, tangent.z);
 
-        if (dist < minDistance) {
-          minDistance = dist;
-          const segLen = Math.sqrt(segLenSq);
-          const tangent = new THREE.Vector3(dx / segLen, 0, dz / segLen);
-          // Angle facing road perpendicular or aligned
-          const angle = Math.atan2(tangent.x, tangent.z);
-
-          bestMatch = {
-            edge,
-            nearestPoint: new THREE.Vector3(projX, 0, projZ),
-            tangent,
-            distance: dist,
-            angle
-          };
+            bestMatch = {
+              edge,
+              nearestPoint: new THREE.Vector3(projX, 0, projZ),
+              tangent,
+              distance: dist,
+              angle
+            };
+          }
         }
+        pA = pB;
       }
     }
 
@@ -805,11 +893,15 @@ export class RoadManager {
     group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         const mesh = child as THREE.Mesh;
-        mesh.geometry?.dispose();
+        if (mesh.geometry && !mesh.geometry.userData?.isSharedGeometry) {
+          mesh.geometry.dispose();
+        }
         if (mesh.userData?.isUniqueMaterial && mesh.material) {
           if (Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => m?.dispose());
-          } else {
+            mesh.material.forEach((m) => {
+              if (m && !m.userData?.isSharedMaterial) m.dispose();
+            });
+          } else if (!mesh.material.userData?.isSharedMaterial) {
             mesh.material.dispose();
           }
         }
@@ -878,7 +970,231 @@ export class RoadManager {
     };
   }
 
+  /**
+   * Collects all graph node IDs whose roads/intersections fall within the grading
+   * influence zone of `edge` so nearby edges re-conform cleanly to updated terrain.
+   */
+  private collectImpactedNodesForEdge(edge: RoadEdge): Set<string> {
+    const impacted = new Set<string>([edge.startNodeId, edge.endNodeId]);
+    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+    for (let s = 0; s <= 12; s++) {
+      const p = this.graph.sampleBezier(edge.controlPoints, s / 12);
+      minX = Math.min(minX, p.x);
+      maxX = Math.max(maxX, p.x);
+      minZ = Math.min(minZ, p.z);
+      maxZ = Math.max(maxZ, p.z);
+    }
+    const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    const pad = (profile.width || 8) * 0.5 + (profile.sidewalkWidth || 0) + 12.0;
+    minX -= pad;
+    maxX += pad;
+    minZ -= pad;
+    maxZ += pad;
+
+    for (const node of this.graph.nodes.values()) {
+      if (
+        node.position.x >= minX &&
+        node.position.x <= maxX &&
+        node.position.z >= minZ &&
+        node.position.z <= maxZ
+      ) {
+        impacted.add(node.id);
+      }
+    }
+    return impacted;
+  }
+
+  /**
+   * Grades hillside terrain beneath a single road corridor and its junction pads
+   * so carriageways and intersections never suffer terrain poke-through or jagged ramps.
+   */
+  public gradeTerrainForRoad(edge: RoadEdge): void {
+    const terrainAny = this.terrain as any;
+    if (!this.terrain || typeof terrainAny.gradeRoadCorridor !== 'function') return;
+
+    const getDesignY = (x: number, z: number): number =>
+      typeof terrainAny.getDesignSurfaceHeightAt === 'function'
+        ? terrainAny.getDesignSurfaceHeightAt(x, z)
+        : this.terrain!.getHeightAt(x, z);
+
+    const segments = Math.max(12, Math.ceil((edge.length || 20) / 1.25));
+    const pts: THREE.Vector3[] = [];
+    const rawY: number[] = [];
+    const gradedY: number[] = [];
+    const isBridge: boolean[] = [];
+
+    for (let i = 0; i <= segments; i++) {
+      const pt = this.graph.sampleBezier(edge.controlPoints, i / segments);
+      pts.push(pt);
+      const y = getDesignY(pt.x, pt.z);
+      rawY.push(y);
+      gradedY.push(y);
+      isBridge.push(y < -0.20);
+    }
+
+    // Smooth non-bridge interior longitudinal profile (anchors start/end endpoints & river banks)
+    const scratch = [...gradedY];
+    for (let pass = 0; pass < 6; pass++) {
+      for (let i = 1; i < segments; i++) {
+        if (isBridge[i] || isBridge[i - 1] || isBridge[i + 1]) {
+          scratch[i] = gradedY[i];
+          continue;
+        }
+        let smoothed = 0.25 * gradedY[i - 1] + 0.5 * gradedY[i] + 0.25 * gradedY[i + 1];
+        if (rawY[i] >= 0.20) {
+          smoothed = Math.max(0.20, smoothed);
+        }
+        scratch[i] = smoothed;
+      }
+      for (let i = 1; i < segments; i++) {
+        gradedY[i] = scratch[i];
+      }
+    }
+
+    const samples = pts.map((pt, i) => ({
+      x: pt.x,
+      z: pt.z,
+      y: gradedY[i],
+      isBridge: isBridge[i],
+    }));
+
+    const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    const roadHalfWidth = (profile.width || 8.0) * 0.5 + (profile.sidewalkWidth || 0);
+    terrainAny.gradeRoadCorridor(samples, roadHalfWidth, 6.3);
+
+    if (typeof terrainAny.gradeCircularPad === 'function') {
+      for (const nid of [edge.startNodeId, edge.endNodeId]) {
+        const node = this.graph.nodes.get(nid);
+        if (!node) continue;
+        const nodeY = getDesignY(node.position.x, node.position.z);
+        if (nodeY < -0.20) continue;
+
+        if (this.graph.isJunctionNode(node.id)) {
+          let maxW = profile.width || 8.0;
+          let maxSw = profile.sidewalkWidth || 0;
+          for (const ceId of node.connectedEdgeIds) {
+            const ce = this.graph.edges.get(ceId);
+            if (!ce) continue;
+            const cp = { ...ROAD_PROFILES[ce.type], ...ce.customProfile };
+            maxW = Math.max(maxW, cp.width || 8.0);
+            maxSw = Math.max(maxSw, cp.sidewalkWidth || 0);
+          }
+          terrainAny.gradeCircularPad(
+            node.position.x,
+            node.position.z,
+            nodeY,
+            maxW * 0.62 + maxSw * 0.5 + 0.6,
+            4.5,
+            true
+          );
+        } else if (
+          IntersectionBuilder.canBuildCulDeSac(
+            node,
+            this.graph,
+            this.terrain,
+            (c, r) => this.isAreaClearForCulDeSac(c, r)
+          )
+        ) {
+          const culMetrics = IntersectionBuilder.getCulDeSacMetrics(
+            edge.type,
+            profile.width || 8.0,
+            profile.sidewalkWidth || 0
+          );
+          terrainAny.gradeCircularPad(
+            node.position.x,
+            node.position.z,
+            nodeY,
+            culMetrics.outerRadius + 1.2,
+            4.0,
+            true
+          );
+        }
+      }
+    }
+  }
+
+  /**
+   * Grades terrain for every road in the graph before mesh rebuilding.
+   */
+  public gradeTerrainForAllRoads(): void {
+    const terrainAny = this.terrain as any;
+    if (!this.terrain || typeof terrainAny.gradeRoadCorridor !== 'function') return;
+
+    if (typeof terrainAny.clearRoadBedMask === 'function') {
+      terrainAny.clearRoadBedMask();
+    }
+
+    const getDesignY = (x: number, z: number): number =>
+      typeof terrainAny.getDesignSurfaceHeightAt === 'function'
+        ? terrainAny.getDesignSurfaceHeightAt(x, z)
+        : this.terrain!.getHeightAt(x, z);
+
+    for (const edge of this.graph.edges.values()) {
+      this.gradeTerrainForRoad(edge);
+    }
+
+    if (typeof terrainAny.gradeCircularPad === 'function') {
+      for (const node of this.graph.nodes.values()) {
+        const nodeY = getDesignY(node.position.x, node.position.z);
+        if (nodeY < -0.20) continue;
+
+        if (this.graph.isJunctionNode(node.id)) {
+          let maxW = 8.0;
+          let maxSw = 0;
+          for (const ceId of node.connectedEdgeIds) {
+            const ce = this.graph.edges.get(ceId);
+            if (!ce) continue;
+            const cp = { ...ROAD_PROFILES[ce.type], ...ce.customProfile };
+            maxW = Math.max(maxW, cp.width || 8.0);
+            maxSw = Math.max(maxSw, cp.sidewalkWidth || 0);
+          }
+          terrainAny.gradeCircularPad(
+            node.position.x,
+            node.position.z,
+            nodeY,
+            maxW * 0.62 + maxSw * 0.5 + 0.6,
+            4.5,
+            true
+          );
+        } else if (
+          node.connectedEdgeIds.length === 1 &&
+          IntersectionBuilder.canBuildCulDeSac(
+            node,
+            this.graph,
+            this.terrain,
+            (c, r) => this.isAreaClearForCulDeSac(c, r)
+          )
+        ) {
+          const edge = this.graph.edges.get(node.connectedEdgeIds[0]);
+          if (edge) {
+            const cp = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+            const culMetrics = IntersectionBuilder.getCulDeSacMetrics(
+              edge.type,
+              cp.width || 8.0,
+              cp.sidewalkWidth || 0
+            );
+            terrainAny.gradeCircularPad(
+              node.position.x,
+              node.position.z,
+              nodeY,
+              culMetrics.outerRadius + 1.2,
+              4.0,
+              true
+            );
+          }
+        }
+      }
+    }
+
+    const pos = this.terrain.mesh?.geometry?.attributes?.position;
+    if (pos) {
+      pos.needsUpdate = true;
+      this.terrain.mesh.geometry.computeVertexNormals();
+    }
+  }
+
   public rebuildAll(): void {
+    this.gradeTerrainForAllRoads();
     for (const edgeId of this.graph.edges.keys()) {
       this.rebuildEdgeMesh(edgeId);
     }
@@ -890,6 +1206,7 @@ export class RoadManager {
   public clearAll(): void {
     this.selectEdge(null);
     for (const group of this.edgeGroups.values()) {
+      constructionAnimator.cancelAnimation(group);
       this.masterGroup.remove(group);
       this.disposeGroup(group);
     }
@@ -899,6 +1216,7 @@ export class RoadManager {
     }
     this.edgeGroups.clear();
     this.intersectionMeshes.clear();
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.graph.edges.clear();
     this.graph.nodes.clear();
     if (this.onGraphChanged) {
@@ -908,6 +1226,7 @@ export class RoadManager {
 
   public dispose(): void {
     for (const group of this.edgeGroups.values()) {
+      constructionAnimator.cancelAnimation(group);
       this.disposeGroup(group);
     }
     for (const mesh of this.intersectionMeshes.values()) {
@@ -915,6 +1234,7 @@ export class RoadManager {
     }
     this.edgeGroups.clear();
     this.intersectionMeshes.clear();
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.scene.remove(this.masterGroup);
   }
 }
