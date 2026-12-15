@@ -72,9 +72,9 @@ describe('PMREM Environment Reflections & 3D Water Ripples (Tahap 1 - 5)', () =>
     matLib.setNightGlow(1.0);
     const nightGlass = matLib.getMaterial('glass');
     expect(nightGlass.envMapIntensity).toBeCloseTo(0.18, 2);
-    expect(nightGlass.emissiveIntensity).toBeCloseTo(0.65, 2);
+    expect(nightGlass.emissiveIntensity).toBeCloseTo(0.45, 2);
     const nightGlassLit = matLib.getMaterial('glass_lit');
-    expect(nightGlassLit.emissiveIntensity).toBeCloseTo(0.85, 2);
+    expect(nightGlassLit.emissiveIntensity).toBeCloseTo(0.65, 2);
     matLib.setNightGlow(0);
   });
 

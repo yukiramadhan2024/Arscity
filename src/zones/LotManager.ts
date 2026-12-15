@@ -5,13 +5,21 @@ import { BuildingManager } from '../buildings/BuildingManager';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { freezeStaticHierarchy } from '../core/engine/MatrixOptimizer';
 import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
+import { InstancedWorldBatcher } from '../world/InstancedWorldBatcher';
+import { runoffSimulator } from '../simulation/RunoffSimulator';
+import { WasmPhase2Batch, WasmLotSpatialResult } from '../wasm/WasmPhase2Batch';
 import type { RoadManager } from '../roads/RoadManager';
 import type { LandscapeManager } from '../world/LandscapeManager';
 import type { Terrain } from '../world/Terrain';
 
+export const DISTRICT_GRASS_PALETTE = ['#5B8C5A', '#689B63', '#4F7D4E', '#72A36B'] as const;
+
 export class LotManager {
   public lots: Map<string, LotParcel> = new Map();
   public masterGroup: THREE.Group;
+  public readonly fenceBatcher: InstancedWorldBatcher;
+  private fenceUnitRailGeom: THREE.BoxGeometry | null = null;
+  private fenceUnitPostGeom: THREE.BoxGeometry | null = null;
   private scene: THREE.Scene;
   private buildingManager: BuildingManager;
   public roadManager?: RoadManager;
@@ -19,11 +27,60 @@ export class LotManager {
   public terrain?: Terrain;
 
   private lotMeshGroups: Map<string, THREE.Group> = new Map();
+  private districtMergedGroups: Map<string, THREE.Group> = new Map();
+  public rainPuddleGroup: THREE.Group;
+  public rainPuddleMeshes: Map<string, THREE.Mesh> = new Map();
+  private rainPuddleMat: THREE.MeshStandardMaterial | null = null;
+  private batchDepth: number = 0;
+  private pendingLotsUpdated: boolean = false;
+  private dirtyMergedBlocks: Set<string> = new Set();
   public selectedLotId: string | null = null;
   public onSelectionChanged?: () => void;
   public onLotsUpdated?: () => void;
 
   private nextLotId: number = 1;
+
+  public beginBatch(): void {
+    this.batchDepth++;
+  }
+
+  public endBatch(notify: boolean = true): void {
+    if (this.batchDepth > 0) this.batchDepth--;
+    if (this.batchDepth === 0) {
+      if (this.dirtyMergedBlocks.size > 0) {
+        const blocks = Array.from(this.dirtyMergedBlocks);
+        this.dirtyMergedBlocks.clear();
+        for (const blockId of blocks) {
+          if (!this.districtMergedGroups.has(blockId)) continue;
+          const remaining = Array.from(this.lots.values()).filter(
+            (l) => l.userData?.districtBlockId === blockId
+          );
+          if (remaining.length > 0) {
+            for (const rem of remaining) {
+              if (rem.userData) delete rem.userData.mergedBlockId;
+              this.rebuildLotMesh(rem);
+            }
+            this.mergeDistrictBlockMeshes(blockId, remaining);
+          } else {
+            this.disposeDistrictMergedBlock(blockId);
+          }
+        }
+      }
+      const needNotify = this.pendingLotsUpdated;
+      this.pendingLotsUpdated = false;
+      if (needNotify && notify && this.onLotsUpdated) {
+        this.onLotsUpdated();
+      }
+    }
+  }
+
+  private notifyLotsUpdatedOrDefer(): void {
+    if (this.batchDepth > 0) {
+      this.pendingLotsUpdated = true;
+      return;
+    }
+    if (this.onLotsUpdated) this.onLotsUpdated();
+  }
 
   constructor(
     scene: THREE.Scene,
@@ -38,6 +95,51 @@ export class LotManager {
     this.masterGroup = new THREE.Group();
     this.masterGroup.name = 'LotsMasterGroup';
     scene.add(this.masterGroup);
+    this.fenceBatcher = new InstancedWorldBatcher(this.masterGroup, 'LotInstancedFences');
+    this.rainPuddleGroup = new THREE.Group();
+    this.rainPuddleGroup.name = 'LowKdhRainPuddlesGroup';
+    if (scene && scene.userData) {
+      scene.userData._activeLotManager = this;
+    }
+  }
+
+  private ensureFenceBatcherRegistered(): void {
+    if (this.fenceBatcher.hasSpecies('lot_fence_rail') && this.fenceBatcher.hasSpecies('lot_fence_post')) {
+      return;
+    }
+    const matLib = MaterialLibrary.getInstance();
+    if (!this.fenceUnitRailGeom) {
+      this.fenceUnitRailGeom = new THREE.BoxGeometry(0.08, 0.90, 1.0);
+    }
+    if (!this.fenceUnitPostGeom) {
+      this.fenceUnitPostGeom = new THREE.BoxGeometry(0.14, 0.94, 0.14);
+    }
+    this.fenceBatcher.registerSpecies(
+      'lot_fence_rail',
+      [
+        {
+          name: 'InstancedLotFenceRails',
+          geometry: this.fenceUnitRailGeom,
+          material: matLib.getMaterial('wood', { color: 0x9a7b56, roughness: 0.85 }),
+          castShadow: true,
+          receiveShadow: true,
+        },
+      ],
+      128
+    );
+    this.fenceBatcher.registerSpecies(
+      'lot_fence_post',
+      [
+        {
+          name: 'InstancedLotFencePosts',
+          geometry: this.fenceUnitPostGeom,
+          material: matLib.getMaterial('stone_plinth', { color: 0xe2e8f0, roughness: 0.88 }),
+          castShadow: true,
+          receiveShadow: true,
+        },
+      ],
+      128
+    );
   }
 
   public setDependencies(roadManager?: RoadManager, landscapeManager?: LandscapeManager): void {
@@ -311,7 +413,8 @@ export class LotManager {
 
   public createPolygonLot(
     polygonPoints: Vec2D[],
-    zone: ZoneType = 'parking_lot'
+    zone: ZoneType = 'parking_lot',
+    dimensions?: { width?: number; length?: number; rotationY?: number }
   ): LotParcel {
     const cleanPoly = polygonPoints.map((p) => ({ x: p.x, y: p.y }));
     const { areaM2, centroid } = LotManager.computePolygonAreaAndCentroid(cleanPoly);
@@ -322,8 +425,8 @@ export class LotManager {
       minZ = Math.min(minZ, p.y);
       maxZ = Math.max(maxZ, p.y);
     }
-    const width = Math.max(4, maxX - minX);
-    const length = Math.max(4, maxZ - minZ);
+    const width = Math.max(4, dimensions?.width ?? (maxX - minX));
+    const length = Math.max(4, dimensions?.length ?? (maxZ - minZ));
     const id = `lot_${this.nextLotId++}`;
 
     const parcel: LotParcel = {
@@ -331,6 +434,7 @@ export class LotManager {
       name: zone === 'parking_lot' ? `Parkir Terpadu #${this.nextLotId - 1}` : `Kavling #${this.nextLotId - 1}`,
       zone,
       position: new THREE.Vector3(centroid.x, 0, centroid.y),
+      rotationY: dimensions?.rotationY,
       width,
       length,
       areaM2: Math.max(16, areaM2),
@@ -356,7 +460,7 @@ export class LotManager {
     this.lots.set(id, parcel);
     this.evaluateBuildingCode(parcel);
     this.rebuildLotMesh(parcel);
-    if (this.onLotsUpdated) this.onLotsUpdated();
+    this.notifyLotsUpdatedOrDefer();
     return parcel;
   }
 
@@ -406,6 +510,7 @@ export class LotManager {
   public removeLot(id: string): boolean {
     if (!this.lots.has(id)) return false;
 
+    this.fenceBatcher.removeByPrefix(`${id}:fence:`);
     const group = this.lotMeshGroups.get(id);
     if (group) {
       this.masterGroup.remove(group);
@@ -420,7 +525,26 @@ export class LotManager {
     }
 
     this.lots.delete(id);
-    if (this.onLotsUpdated) this.onLotsUpdated();
+    const mergedBlockId = group?.userData?.mergedBlockId || undefined;
+    if (mergedBlockId && this.districtMergedGroups.has(mergedBlockId)) {
+      if (this.batchDepth > 0) {
+        this.dirtyMergedBlocks.add(mergedBlockId);
+      } else {
+        const remaining = Array.from(this.lots.values()).filter(
+          (l) => l.userData?.districtBlockId === mergedBlockId
+        );
+        if (remaining.length > 0) {
+          for (const rem of remaining) {
+            if (rem.userData) delete rem.userData.mergedBlockId;
+            this.rebuildLotMesh(rem);
+          }
+          this.mergeDistrictBlockMeshes(mergedBlockId, remaining);
+        } else {
+          this.disposeDistrictMergedBlock(mergedBlockId);
+        }
+      }
+    }
+    this.notifyLotsUpdatedOrDefer();
     return true;
   }
 
@@ -449,6 +573,22 @@ export class LotManager {
     const hl = lot.length * 0.5;
     const cx = lot.position.x;
     const cz = lot.position.z;
+    const rotY = lot.rotationY ?? lot.userData?.rotationY ?? 0;
+
+    if (Math.abs(rotY) > 1e-4) {
+      const cosR = Math.cos(rotY);
+      const sinR = Math.sin(rotY);
+      const rotateCorner = (lx: number, lz: number): Vec2D => ({
+        x: cx + lx * cosR + lz * sinR,
+        y: cz - lx * sinR + lz * cosR,
+      });
+      return [
+        rotateCorner(-hw, -hl), // C0
+        rotateCorner(hw, -hl),  // C1
+        rotateCorner(hw, hl),   // C2
+        rotateCorner(-hw, hl),  // C3
+      ];
+    }
 
     return [
       { x: cx - hw, y: cz - hl }, // C0: North-West
@@ -460,7 +600,8 @@ export class LotManager {
 
   /**
    * Identifies lot edges and detects which edge faces the nearest road (Front Edge).
-   * Returns indices: front, rear, side1, side2.
+   * Supports both straight road edges and curved Bezier roads (`getNearestRoadSample`).
+   * Returns indices: front, rear, sideIndices.
    */
   public getLotEdgeClassification(lot: LotParcel): {
     frontIdx: number;
@@ -471,38 +612,56 @@ export class LotManager {
     const n = corners.length;
     let frontIdx = Math.min(2, n - 1);
 
-    if (this.roadManager && this.roadManager.graph.edges.size > 0) {
+    if (lot.userData?.lockFrontEdgeIndex && typeof lot.frontEdgeIndex === 'number') {
+      frontIdx = ((lot.frontEdgeIndex % n) + n) % n;
+    } else if (this.roadManager && this.roadManager.graph.edges.size > 0) {
       let minDistanceToRoad = Infinity;
+      const samplePt = new THREE.Vector2();
+      const hasBezierSampler = typeof this.roadManager.getNearestRoadSample === 'function';
 
       for (let i = 0; i < n; i++) {
         const p1 = corners[i];
         const p2 = corners[(i + 1) % n];
         const edgeMid = { x: (p1.x + p2.x) * 0.5, y: (p1.y + p2.y) * 0.5 };
 
-        for (const edge of this.roadManager.graph.edges.values()) {
-          const sNode = this.roadManager.graph.nodes.get(edge.startNodeId);
-          const eNode = this.roadManager.graph.nodes.get(edge.endNodeId);
-          if (!sNode || !eNode) continue;
-
-          const segA = { x: sNode.position.x, y: sNode.position.z };
-          const segB = { x: eNode.position.x, y: eNode.position.z };
-          const dist = PolygonMath.distancePointToSegment(edgeMid, segA, segB);
-
-          if (dist < minDistanceToRoad) {
-            minDistanceToRoad = dist;
+        if (hasBezierSampler) {
+          samplePt.set(edgeMid.x, edgeMid.y);
+          const s = this.roadManager.getNearestRoadSample(samplePt);
+          if (s && s.distance < minDistanceToRoad) {
+            minDistanceToRoad = s.distance;
             frontIdx = i;
+          }
+        } else {
+          for (const edge of this.roadManager.graph.edges.values()) {
+            const sNode = this.roadManager.graph.nodes.get(edge.startNodeId);
+            const eNode = this.roadManager.graph.nodes.get(edge.endNodeId);
+            if (!sNode || !eNode) continue;
+
+            const segA = { x: sNode.position.x, y: sNode.position.z };
+            const segB = { x: eNode.position.x, y: eNode.position.z };
+            const dist = PolygonMath.distancePointToSegment(edgeMid, segA, segB);
+
+            if (dist < minDistanceToRoad) {
+              minDistanceToRoad = dist;
+              frontIdx = i;
+            }
           }
         }
       }
     }
 
     const rearIdx = (frontIdx + Math.max(1, Math.floor(n / 2))) % n;
-    const sideIndices = [(frontIdx + 1) % n, (frontIdx + n - 1) % n];
+    const sideIndices: number[] = [];
+    for (let i = 0; i < n; i++) {
+      if (i !== frontIdx && i !== rearIdx) {
+        sideIndices.push(i);
+      }
+    }
 
     return { frontIdx, rearIdx, sideIndices };
   }
 
-  public evaluateBuildingCode(lot: LotParcel): void {
+  public evaluateBuildingCode(lot: LotParcel, precomputedSpatial?: WasmLotSpatialResult): void {
     if (lot.zone === 'parking_lot') {
       const poly = this.getLotCorners2D(lot);
       const layout = LotManager.computeParkingLotLayout(poly);
@@ -553,90 +712,123 @@ export class LotManager {
 
     const violations: BuildingCodeViolation[] = [];
 
-    // Find and evaluate all buildings against this lot's polygon footprint
-    for (const bld of this.buildingManager.buildings.values()) {
-      const bldFootprint = BuildingManager.getBuildingWorldFootprint(bld);
-      if (bldFootprint.length < 3) continue;
+    if (precomputedSpatial) {
+      groundArea = precomputedSpatial.groundArea;
+      totalFloorArea = precomputedSpatial.totalFloorArea;
+      highestFloor = precomputedSpatial.highestFloor;
+      minGsbFront = precomputedSpatial.minGsbFront;
+      minGsbSide = precomputedSpatial.minGsbSide;
+      minGsbRear = precomputedSpatial.minGsbRear;
 
-      const bldPoly: Vec2D[] = bldFootprint.map((p) => ({ x: p.x, y: p.y }));
-
-      // Check how many vertices are inside this lot
-      let insideCount = 0;
-      for (const v of bldPoly) {
-        if (PolygonMath.isPointInPolygon(v, lotCorners)) {
-          insideCount++;
+      for (const match of precomputedSpatial.matches) {
+        const bld = match.building;
+        insideBuildingIds.push(bld.id);
+        if (match.oobFlag === 2) {
+          violations.push({
+            code: 'CROSS_LOTS',
+            title: 'Bangunan Melintasi Batas Kavling',
+            actual: 'Melintasi 2 kavling',
+            allowed: '1 kavling utuh',
+            message: `Bangunan '${bld.name}' berdiri melintasi dua kavling berbeda.`,
+            advice: 'Posisikan bangunan seutuhnya dalam satu kepemilikan kavling atau satukan kavling terlebih dahulu.'
+          });
+        } else if (match.oobFlag === 1) {
+          violations.push({
+            code: 'OUT_OF_BOUNDS',
+            title: 'Bangunan Keluar Batas Kavling',
+            actual: 'Menjorok ke luar',
+            allowed: 'Dalam kavling',
+            message: `Sebagian tapak bangunan '${bld.name}' menjorok keluar dari batas kavling.`,
+            advice: 'Kecilkan ukuran bangunan atau geser posisinya agar seluruh tapak berada di dalam kavling.'
+          });
         }
       }
+    } else {
+      // Find and evaluate all buildings against this lot's polygon footprint
+      for (const bld of this.buildingManager.buildings.values()) {
+        const bldFootprint = BuildingManager.getBuildingWorldFootprint(bld);
+        if (bldFootprint.length < 3) continue;
 
-      // Check if center or any part is inside lot
-      const bldCenter: Vec2D = { x: bld.position.x, y: bld.position.z };
-      const centerInside = PolygonMath.isPointInPolygon(bldCenter, lotCorners);
+        const bldPoly: Vec2D[] = bldFootprint.map((p) => ({ x: p.x, y: p.y }));
 
-      if (insideCount > 0 || centerInside) {
-        insideBuildingIds.push(bld.id);
-
-        const bldGround = BuildingManager.getBuildingGroundArea(bld);
-        const bldTotal = BuildingManager.getBuildingTotalFloorArea(bld);
-        groundArea += bldGround;
-        totalFloorArea += bldTotal;
-        highestFloor = Math.max(highestFloor, bld.floorCount);
-
-        // Check OUT_OF_BOUNDS or CROSS_LOTS
-        if (insideCount < bldPoly.length) {
-          // Check if outer vertices fall into another lot
-          let fallsIntoOtherLot = false;
-          for (const otherLot of this.lots.values()) {
-            if (otherLot.id === lot.id) continue;
-            const otherCorners = this.getLotCorners2D(otherLot);
-            for (const v of bldPoly) {
-              if (PolygonMath.isPointInPolygon(v, otherCorners)) {
-                fallsIntoOtherLot = true;
-                break;
-              }
-            }
-            if (fallsIntoOtherLot) break;
-          }
-
-          if (fallsIntoOtherLot) {
-            violations.push({
-              code: 'CROSS_LOTS',
-              title: 'Bangunan Melintasi Batas Kavling',
-              actual: 'Melintasi 2 kavling',
-              allowed: '1 kavling utuh',
-              message: `Bangunan '${bld.name}' berdiri melintasi dua kavling berbeda.`,
-              advice: 'Posisikan bangunan seutuhnya dalam satu kepemilikan kavling atau satukan kavling terlebih dahulu.'
-            });
-          } else {
-            violations.push({
-              code: 'OUT_OF_BOUNDS',
-              title: 'Bangunan Keluar Batas Kavling',
-              actual: 'Menjorok ke luar',
-              allowed: 'Dalam kavling',
-              message: `Sebagian tapak bangunan '${bld.name}' menjorok keluar dari batas kavling.`,
-              advice: 'Kecilkan ukuran bangunan atau geser posisinya agar seluruh tapak berada di dalam kavling.'
-            });
+        // Check how many vertices are inside this lot
+        let insideCount = 0;
+        for (const v of bldPoly) {
+          if (PolygonMath.isPointInPolygon(v, lotCorners)) {
+            insideCount++;
           }
         }
 
-        // Measure GSB: Shortest distance to Front, Side, and Rear edges
-        const dFront = PolygonMath.minDistancePolygonToSegment(
-          bldPoly,
-          lotEdges[frontIdx].start,
-          lotEdges[frontIdx].end
-        );
-        const dRear = PolygonMath.minDistancePolygonToSegment(
-          bldPoly,
-          lotEdges[rearIdx].start,
-          lotEdges[rearIdx].end
-        );
-        const dSide = Math.min(
-          PolygonMath.minDistancePolygonToSegment(bldPoly, lotEdges[sideIndices[0]].start, lotEdges[sideIndices[0]].end),
-          PolygonMath.minDistancePolygonToSegment(bldPoly, lotEdges[sideIndices[1]].start, lotEdges[sideIndices[1]].end)
-        );
+        // Check if center or any part is inside lot
+        const bldCenter: Vec2D = { x: bld.position.x, y: bld.position.z };
+        const centerInside = PolygonMath.isPointInPolygon(bldCenter, lotCorners);
 
-        if (dFront < minGsbFront) minGsbFront = dFront;
-        if (dSide < minGsbSide) minGsbSide = dSide;
-        if (dRear < minGsbRear) minGsbRear = dRear;
+        if (insideCount > 0 || centerInside) {
+          insideBuildingIds.push(bld.id);
+
+          const bldGround = BuildingManager.getBuildingGroundArea(bld);
+          const bldTotal = BuildingManager.getBuildingTotalFloorArea(bld);
+          groundArea += bldGround;
+          totalFloorArea += bldTotal;
+          highestFloor = Math.max(highestFloor, bld.floorCount);
+
+          // Check OUT_OF_BOUNDS or CROSS_LOTS
+          if (insideCount < bldPoly.length) {
+            // Check if outer vertices fall into another lot
+            let fallsIntoOtherLot = false;
+            for (const otherLot of this.lots.values()) {
+              if (otherLot.id === lot.id) continue;
+              const otherCorners = this.getLotCorners2D(otherLot);
+              for (const v of bldPoly) {
+                if (PolygonMath.isPointInPolygon(v, otherCorners)) {
+                  fallsIntoOtherLot = true;
+                  break;
+                }
+              }
+              if (fallsIntoOtherLot) break;
+            }
+
+            if (fallsIntoOtherLot) {
+              violations.push({
+                code: 'CROSS_LOTS',
+                title: 'Bangunan Melintasi Batas Kavling',
+                actual: 'Melintasi 2 kavling',
+                allowed: '1 kavling utuh',
+                message: `Bangunan '${bld.name}' berdiri melintasi dua kavling berbeda.`,
+                advice: 'Posisikan bangunan seutuhnya dalam satu kepemilikan kavling atau satukan kavling terlebih dahulu.'
+              });
+            } else {
+              violations.push({
+                code: 'OUT_OF_BOUNDS',
+                title: 'Bangunan Keluar Batas Kavling',
+                actual: 'Menjorok ke luar',
+                allowed: 'Dalam kavling',
+                message: `Sebagian tapak bangunan '${bld.name}' menjorok keluar dari batas kavling.`,
+                advice: 'Kecilkan ukuran bangunan atau geser posisinya agar seluruh tapak berada di dalam kavling.'
+              });
+            }
+          }
+
+          // Measure GSB: Shortest distance to Front, Side, and Rear edges
+          const dFront = PolygonMath.minDistancePolygonToSegment(
+            bldPoly,
+            lotEdges[frontIdx].start,
+            lotEdges[frontIdx].end
+          );
+          const dRear = PolygonMath.minDistancePolygonToSegment(
+            bldPoly,
+            lotEdges[rearIdx].start,
+            lotEdges[rearIdx].end
+          );
+          const dSide = Math.min(
+            PolygonMath.minDistancePolygonToSegment(bldPoly, lotEdges[sideIndices[0]].start, lotEdges[sideIndices[0]].end),
+            PolygonMath.minDistancePolygonToSegment(bldPoly, lotEdges[sideIndices[1]].start, lotEdges[sideIndices[1]].end)
+          );
+
+          if (dFront < minGsbFront) minGsbFront = dFront;
+          if (dSide < minGsbSide) minGsbSide = dSide;
+          if (dRear < minGsbRear) minGsbRear = dRear;
+        }
       }
     }
 
@@ -794,8 +986,12 @@ export class LotManager {
   }
 
   public evaluateAllLots(): void {
+    const spatialBatch =
+      this.lots.size > 0 && this.buildingManager?.buildings?.size > 0
+        ? WasmPhase2Batch.evaluateLotsSpatialBatch(this, this.buildingManager)
+        : null;
     for (const lot of this.lots.values()) {
-      this.evaluateBuildingCode(lot);
+      this.evaluateBuildingCode(lot, spatialBatch?.get(lot.id));
       this.rebuildLotMesh(lot);
     }
     if (this.buildingManager && typeof (this.buildingManager as any).updateArcadeCanopies === 'function') {
@@ -1327,6 +1523,7 @@ export class LotManager {
   }
 
   public rebuildLotMesh(lot: LotParcel): void {
+    this.fenceBatcher.removeByPrefix(`${lot.id}:fence:`);
     const existing = this.lotMeshGroups.get(lot.id);
     if (existing) {
       this.masterGroup.remove(existing);
@@ -1339,7 +1536,16 @@ export class LotManager {
       ? (this.terrain.getDesignSurfaceHeightAt?.(lot.position.x, lot.position.z) ?? this.terrain.getHeightAt(lot.position.x, lot.position.z))
       : (lot.position.y || 0);
     group.position.set(lot.position.x, baseGroundY + 0.06, lot.position.z);
-    group.userData = { lotId: lot.id, type: 'lot', zone: lot.zone };
+    const activeMergedBlock =
+      typeof lot.userData?.mergedBlockId === 'string' && this.districtMergedGroups.has(lot.userData.mergedBlockId)
+        ? (lot.userData.mergedBlockId as string)
+        : null;
+    group.userData = {
+      lotId: lot.id,
+      type: 'lot',
+      zone: lot.zone,
+      ...(activeMergedBlock ? { mergedBlockId: activeMergedBlock } : {}),
+    };
 
     if (lot.zone === 'parking_lot') {
       this.buildParkingLotMeshGroup(lot, group);
@@ -1356,10 +1562,37 @@ export class LotManager {
     const COLOR_GOOD = 0x30d158;
     const matLib = MaterialLibrary.getInstance();
 
-    // 1. Transparent tinted zone surface plane (reduced opacity for natural city look)
+    const corners = this.getLotCorners2D(lot);
+    const isQuadOriented = Boolean((lot.polygon && lot.polygon.length === 4) || Math.abs(lot.rotationY ?? lot.userData?.rotationY ?? 0) > 1e-4);
+
+    // 1. Transparent tinted zone surface plane & thin terrain-conforming grass yard for subdivided parcels
     const planeGeom = new THREE.PlaneGeometry(lot.width - 0.2, lot.length - 0.2, 8, 8);
     planeGeom.rotateX(-Math.PI / 2);
-    if (this.terrain) {
+    if (isQuadOriented && corners.length >= 4) {
+      const c0 = corners[0];
+      const c1 = corners[1];
+      const c2 = corners[2];
+      const c3 = corners[3];
+      const posAttr = planeGeom.attributes.position;
+      const halfW = Math.max(0.1, (lot.width - 0.2) * 0.5);
+      const halfL = Math.max(0.1, (lot.length - 0.2) * 0.5);
+      for (let i = 0; i < posAttr.count; i++) {
+        const u = THREE.MathUtils.clamp((posAttr.getX(i) + halfW) / (2 * halfW), 0, 1);
+        const v = THREE.MathUtils.clamp((posAttr.getZ(i) + halfL) / (2 * halfL), 0, 1);
+        const topX = THREE.MathUtils.lerp(c0.x, c1.x, u);
+        const topZ = THREE.MathUtils.lerp(c0.y, c1.y, u);
+        const botX = THREE.MathUtils.lerp(c3.x, c2.x, u);
+        const botZ = THREE.MathUtils.lerp(c3.y, c2.y, u);
+        const wx = THREE.MathUtils.lerp(topX, botX, v);
+        const wz = THREE.MathUtils.lerp(topZ, botZ, v);
+        const gy = this.terrain
+          ? (this.terrain.getDesignSurfaceHeightAt?.(wx, wz) ?? this.terrain.getHeightAt(wx, wz))
+          : baseGroundY;
+        posAttr.setXYZ(i, wx - lot.position.x, gy - baseGroundY, wz - lot.position.z);
+      }
+      posAttr.needsUpdate = true;
+      planeGeom.computeVertexNormals();
+    } else if (this.terrain) {
       const posAttr = planeGeom.attributes.position;
       for (let i = 0; i < posAttr.count; i++) {
         const lx = posAttr.getX(i);
@@ -1383,36 +1616,78 @@ export class LotManager {
       depthWrite: false
     }));
     const surfaceMesh = new THREE.Mesh(planeGeom, planeMat);
+    surfaceMesh.name = 'LotZoneOverlaySurface';
+    surfaceMesh.userData.isZoneOverlay = true;
     group.add(surfaceMesh);
 
-    // 2. Lot Boundary Border Line (with opening for entrance gate if present)
+    // 1b. Thin terrain-conforming grass turf (y + 0.015m) with varied natural green tone per lot
+    if (lot.userData?.subdividedParcel) {
+      if (activeMergedBlock) {
+        const marker = new THREE.Group();
+        marker.name = 'LotGrassYardTurf';
+        marker.userData = { isZoneOverlay: false, isPersistentLotStructure: true, mergedInBlock: activeMergedBlock };
+        group.add(marker);
+      } else {
+        const lawnGeom = planeGeom.clone();
+        lawnGeom.translate(0, -0.045, 0); // group.y = baseGroundY + 0.06 => turf sits at ground + 0.015m
+        const grassHex =
+          typeof lot.userData?.grassColorHex === 'string'
+            ? lot.userData.grassColorHex
+            : DISTRICT_GRASS_PALETTE[
+                Math.abs((lot.id.charCodeAt(lot.id.length - 1) || 0) + Math.round(lot.position.x + lot.position.z)) %
+                  DISTRICT_GRASS_PALETTE.length
+              ];
+        const grassMat = matLib.getMaterial('grass', { color: grassHex, roughness: 0.94 });
+        const lawnMesh = new THREE.Mesh(lawnGeom, grassMat);
+        lawnMesh.name = 'LotGrassYardTurf';
+        lawnMesh.userData.isZoneOverlay = false;
+        lawnMesh.userData.isPersistentLotStructure = true;
+        lawnMesh.userData.grassColorHex = grassHex;
+        lawnMesh.receiveShadow = true;
+        lawnMesh.castShadow = false;
+        group.add(lawnMesh);
+      }
+    }
+
+    // 2. Lot Boundary Border Line (supporting rotated/polygon parcels + gate opening)
     const hw = lot.width * 0.5;
     const hl = lot.length * 0.5;
     const borderSegments: THREE.Vector3[] = [];
 
-    // Top: (-hw, -hl) -> (hw, -hl)
-    borderSegments.push(new THREE.Vector3(-hw, 0.01, -hl), new THREE.Vector3(hw, 0.01, -hl));
-    // Right: (hw, -hl) -> (hw, hl)
-    borderSegments.push(new THREE.Vector3(hw, 0.01, -hl), new THREE.Vector3(hw, 0.01, hl));
-
-    // Bottom (Front): check if gate opening
-    if (lot.userData?.gateOpening) {
-      const gateW = lot.userData.gateOpening.width || 1.4;
-      const rawGateX = lot.userData.gateOpening.x - lot.position.x;
-      const gateX = Math.max(-hw + 0.8, Math.min(hw - 0.8, rawGateX));
-      const gMin = Math.max(-hw, gateX - gateW * 0.5);
-      const gMax = Math.min(hw, gateX + gateW * 0.5);
-
-      // (hw, hl) -> (gMax, hl)
-      borderSegments.push(new THREE.Vector3(hw, 0.01, hl), new THREE.Vector3(gMax, 0.01, hl));
-      // (gMin, hl) -> (-hw, hl)
-      borderSegments.push(new THREE.Vector3(gMin, 0.01, hl), new THREE.Vector3(-hw, 0.01, hl));
+    if (isQuadOriented && corners.length >= 3) {
+      for (let i = 0; i < corners.length; i++) {
+        const pA = corners[i];
+        const pB = corners[(i + 1) % corners.length];
+        borderSegments.push(
+          new THREE.Vector3(pA.x - lot.position.x, 0.01, pA.y - lot.position.z),
+          new THREE.Vector3(pB.x - lot.position.x, 0.01, pB.y - lot.position.z)
+        );
+      }
     } else {
-      borderSegments.push(new THREE.Vector3(hw, 0.01, hl), new THREE.Vector3(-hw, 0.01, hl));
-    }
+      // Top: (-hw, -hl) -> (hw, -hl)
+      borderSegments.push(new THREE.Vector3(-hw, 0.01, -hl), new THREE.Vector3(hw, 0.01, -hl));
+      // Right: (hw, -hl) -> (hw, hl)
+      borderSegments.push(new THREE.Vector3(hw, 0.01, -hl), new THREE.Vector3(hw, 0.01, hl));
 
-    // Left: (-hw, hl) -> (-hw, -hl)
-    borderSegments.push(new THREE.Vector3(-hw, 0.01, hl), new THREE.Vector3(-hw, 0.01, -hl));
+      // Bottom (Front): check if gate opening
+      if (lot.userData?.gateOpening) {
+        const gateW = lot.userData.gateOpening.width || 1.4;
+        const rawGateX = lot.userData.gateOpening.x - lot.position.x;
+        const gateX = Math.max(-hw + 0.8, Math.min(hw - 0.8, rawGateX));
+        const gMin = Math.max(-hw, gateX - gateW * 0.5);
+        const gMax = Math.min(hw, gateX + gateW * 0.5);
+
+        // (hw, hl) -> (gMax, hl)
+        borderSegments.push(new THREE.Vector3(hw, 0.01, hl), new THREE.Vector3(gMax, 0.01, hl));
+        // (gMin, hl) -> (-hw, hl)
+        borderSegments.push(new THREE.Vector3(gMin, 0.01, hl), new THREE.Vector3(-hw, 0.01, hl));
+      } else {
+        borderSegments.push(new THREE.Vector3(hw, 0.01, hl), new THREE.Vector3(-hw, 0.01, hl));
+      }
+
+      // Left: (-hw, hl) -> (-hw, -hl)
+      borderSegments.push(new THREE.Vector3(-hw, 0.01, hl), new THREE.Vector3(-hw, 0.01, -hl));
+    }
 
     const elevatedBorderSegments = borderSegments.map((pt) => {
       const wx = lot.position.x + pt.x;
@@ -1429,7 +1704,113 @@ export class LotManager {
       linewidth: 2
     });
     const lineMesh = new THREE.LineSegments(lineGeom, lineMat);
+    lineMesh.name = 'LotZoneOverlayBorder';
+    lineMesh.userData.isZoneOverlay = true;
     group.add(lineMesh);
+
+    // 2b. Neat 3D Side & Rear Perimeter Fences / Low Hedges (0.9m height, open on street-facing front edge)
+    if (lot.userData?.hasPerimeterFence && corners.length >= 3) {
+      if (activeMergedBlock) {
+        const marker = new THREE.Group();
+        marker.name = 'LotPerimeterFence';
+        marker.userData = { isZoneOverlay: false, isPersistentLotStructure: true, mergedInBlock: activeMergedBlock };
+        group.add(marker);
+      } else {
+        this.ensureFenceBatcherRegistered();
+        const { frontIdx } = this.getLotEdgeClassification(lot);
+        const railSpecs: Array<{ wx: number; wy: number; wz: number; angleY: number; segLen: number }> = [];
+        const postSpecs: Array<{ wx: number; wy: number; wz: number }> = [];
+        const placedPostKeys = new Set<string>();
+        const fenceH = 0.90;
+        const postH = 0.94;
+        const tmpMat = new THREE.Matrix4();
+        const tmpPos = new THREE.Vector3();
+        const tmpQuat = new THREE.Quaternion();
+        const tmpScale = new THREE.Vector3();
+        const tmpEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+
+        const addUniquePost = (wx: number, wz: number) => {
+          const pKey = `${Math.round(wx * 20)}_${Math.round(wz * 20)}`;
+          if (placedPostKeys.has(pKey)) return;
+          placedPostKeys.add(pKey);
+          const groundY = this.terrain
+            ? (this.terrain.getDesignSurfaceHeightAt?.(wx, wz) ?? this.terrain.getHeightAt(wx, wz))
+            : baseGroundY;
+          const wy = groundY + 0.06 - 0.06 + postH * 0.5;
+          postSpecs.push({ wx, wy, wz });
+        };
+
+        for (let i = 0; i < corners.length; i++) {
+          if (i === frontIdx) continue; // Keep road frontage open for entrance/driveway
+          const pA = corners[i];
+          const pB = corners[(i + 1) % corners.length];
+          const dx = pB.x - pA.x;
+          const dz = pB.y - pA.y;
+          const edgeLen = Math.hypot(dx, dz);
+          if (edgeLen < 1.0) continue;
+
+          const segCount = Math.max(1, Math.min(6, Math.ceil(edgeLen / 5.5)));
+          const angleY = Math.atan2(dx, dz);
+
+          for (let s = 0; s < segCount; s++) {
+            const t0 = s / segCount;
+            const t1 = (s + 1) / segCount;
+            const ax = THREE.MathUtils.lerp(pA.x, pB.x, t0);
+            const az = THREE.MathUtils.lerp(pA.y, pB.y, t0);
+            const bx = THREE.MathUtils.lerp(pA.x, pB.x, t1);
+            const bz = THREE.MathUtils.lerp(pA.y, pB.y, t1);
+            const midX = (ax + bx) * 0.5;
+            const midZ = (az + bz) * 0.5;
+            const segLen = Math.max(0.2, Math.hypot(bx - ax, bz - az) - 0.14);
+            const midGroundY = this.terrain
+              ? (this.terrain.getDesignSurfaceHeightAt?.(midX, midZ) ?? this.terrain.getHeightAt(midX, midZ))
+              : baseGroundY;
+            const wy = midGroundY + 0.06 - 0.06 + fenceH * 0.5;
+
+            railSpecs.push({ wx: midX, wy, wz: midZ, angleY, segLen });
+            addUniquePost(ax, az);
+          }
+
+          addUniquePost(pB.x, pB.y);
+        }
+
+        for (let r = 0; r < railSpecs.length; r++) {
+          const rs = railSpecs[r];
+          tmpPos.set(rs.wx, rs.wy, rs.wz);
+          tmpEuler.set(0, rs.angleY, 0);
+          tmpQuat.setFromEuler(tmpEuler);
+          tmpScale.set(1, 1, rs.segLen);
+          tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+          this.fenceBatcher.upsertInstance(`${lot.id}:fence:rail:${r}`, 'lot_fence_rail', tmpMat, {
+            userData: { lotId: lot.id },
+          });
+        }
+
+        for (let p = 0; p < postSpecs.length; p++) {
+          const ps = postSpecs[p];
+          tmpPos.set(ps.wx, ps.wy, ps.wz);
+          tmpQuat.identity();
+          tmpScale.set(1, 1, 1);
+          tmpMat.compose(tmpPos, tmpQuat, tmpScale);
+          this.fenceBatcher.upsertInstance(`${lot.id}:fence:post:${p}`, 'lot_fence_post', tmpMat, {
+            userData: { lotId: lot.id },
+          });
+        }
+
+        if (railSpecs.length > 0 || postSpecs.length > 0) {
+          const marker = new THREE.Group();
+          marker.name = 'LotPerimeterFence';
+          marker.userData = {
+            isZoneOverlay: false,
+            isPersistentLotStructure: true,
+            isInstancedFence: true,
+            railSpecs,
+            postSpecs,
+          };
+          group.add(marker);
+        }
+      }
+    }
 
     // 3. Setback (GSB) Envelope Line: Inward permissible building envelope
     const gsbFront = rule.minGSBFront || 3.0;
@@ -1441,7 +1822,7 @@ export class LotManager {
     const envTop = -hl + gsbRear;
     const envBottom = hl - gsbFront;
 
-    if (envRight > envLeft && envBottom > envTop) {
+    if (!isQuadOriented && envRight > envLeft && envBottom > envTop) {
       const setbackPoints = [
         new THREE.Vector3(envLeft, 0.045, envTop),
         new THREE.Vector3(envRight, 0.045, envTop),
@@ -1468,6 +1849,8 @@ export class LotManager {
         opacity: 0.85
       });
       const setbackLine = new THREE.Line(setbackGeom, setbackMat);
+      setbackLine.name = 'LotZoneOverlaySetback';
+      setbackLine.userData.isZoneOverlay = true;
       setbackLine.computeLineDistances();
       setbackLine.renderOrder = 920;
       group.add(setbackLine);
@@ -1555,14 +1938,23 @@ export class LotManager {
       const isHovered = lotId === hoveredLotId;
       const lot = this.lots.get(lotId);
       const isParkingLot = lot?.zone === 'parking_lot';
+      const isPersistentSubdivided = Boolean(
+        lot?.userData?.subdividedParcel || lot?.userData?.hasPerimeterFence
+      );
       const hasViolations = Boolean(lot && lot.violations && lot.violations.length > 0);
+      const showOverlay =
+        showAll || isSelected || isHovered || (hasViolations && activeToolName === 'analyze');
 
-      if (isParkingLot || showAll || isSelected || isHovered) {
-        group.visible = true;
-      } else if (hasViolations && activeToolName === 'analyze') {
+      if (isParkingLot || isPersistentSubdivided || showOverlay) {
         group.visible = true;
       } else {
         group.visible = false;
+      }
+
+      for (const child of group.children) {
+        if (child.userData?.isZoneOverlay) {
+          child.visible = showOverlay;
+        }
       }
 
       const parkingBadge = group.getObjectByName('ParkingInfoBadge');
@@ -1665,25 +2057,403 @@ export class LotManager {
     }
   }
 
+  private disposeDistrictMergedBlock(blockId: string): void {
+    const grp = this.districtMergedGroups.get(blockId);
+    if (!grp) return;
+    this.masterGroup.remove(grp);
+    this.disposeGroup(grp);
+    this.districtMergedGroups.delete(blockId);
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
+  }
+
+  /**
+   * Merges parcel grass slabs and 0.9m side/rear perimeter fences across a district block
+   * into 1 BufferGeometry for turf (with per-lot vertex color variations) and 1 BufferGeometry
+   * for fences (+ 1 for posts), drastically cutting GPU draw calls without altering per-lot queries.
+   */
+  public mergeDistrictBlockMeshes(blockId: string, blockLots: LotParcel[]): { grassMerged: boolean; fenceMerged: boolean } {
+    this.disposeDistrictMergedBlock(blockId);
+    if (!blockLots || blockLots.length === 0) {
+      return { grassMerged: false, fenceMerged: false };
+    }
+
+    const matLib = MaterialLibrary.getInstance();
+    const mergedGroup = new THREE.Group();
+    mergedGroup.name = `DistrictBlockMerged_${blockId}`;
+    mergedGroup.userData = { districtBlockId: blockId, isZoneOverlay: false };
+
+    const grassGeoms: THREE.BufferGeometry[] = [];
+    const fenceRailGeoms: THREE.BufferGeometry[] = [];
+    const fencePostGeoms: THREE.BufferGeometry[] = [];
+    const seenRailCentroids = new Set<string>();
+    const seenPostCentroids = new Set<string>();
+
+    const deduplicateBoxSubGeometries = (
+      geo: THREE.BufferGeometry,
+      seenSet: Set<string>,
+      gridScale: number = 5
+    ): THREE.BufferGeometry | null => {
+      const pos = geo.getAttribute('position') as THREE.BufferAttribute | undefined;
+      if (!pos || pos.count === 0 || pos.count % 36 !== 0) return geo;
+      const norm = geo.getAttribute('normal') as THREE.BufferAttribute | undefined;
+      const uv = geo.getAttribute('uv') as THREE.BufferAttribute | undefined;
+      const boxCount = pos.count / 36;
+      const keepIndices: number[] = [];
+      for (let b = 0; b < boxCount; b++) {
+        let sx = 0;
+        let sz = 0;
+        const base = b * 36;
+        for (let v = 0; v < 36; v++) {
+          sx += pos.getX(base + v);
+          sz += pos.getZ(base + v);
+        }
+        const cx = sx / 36;
+        const cz = sz / 36;
+        const key = `${Math.round(cx * gridScale)}_${Math.round(cz * gridScale)}`;
+        if (!seenSet.has(key)) {
+          seenSet.add(key);
+          keepIndices.push(b);
+        }
+      }
+      if (keepIndices.length === 0) {
+        geo.dispose();
+        return null;
+      }
+      if (keepIndices.length === boxCount) return geo;
+      const newCount = keepIndices.length * 36;
+      const newPos = new Float32Array(newCount * 3);
+      const newNorm = norm ? new Float32Array(newCount * 3) : null;
+      const newUv = uv ? new Float32Array(newCount * 2) : null;
+      for (let k = 0; k < keepIndices.length; k++) {
+        const srcBase = keepIndices[k] * 36;
+        const dstBase = k * 36;
+        for (let v = 0; v < 36; v++) {
+          const si = srcBase + v;
+          const di = dstBase + v;
+          newPos[di * 3] = pos.getX(si);
+          newPos[di * 3 + 1] = pos.getY(si);
+          newPos[di * 3 + 2] = pos.getZ(si);
+          if (newNorm && norm) {
+            newNorm[di * 3] = norm.getX(si);
+            newNorm[di * 3 + 1] = norm.getY(si);
+            newNorm[di * 3 + 2] = norm.getZ(si);
+          }
+          if (newUv && uv) {
+            newUv[di * 2] = uv.getX(si);
+            newUv[di * 2 + 1] = uv.getY(si);
+          }
+        }
+      }
+      geo.dispose();
+      const out = new THREE.BufferGeometry();
+      out.setAttribute('position', new THREE.BufferAttribute(newPos, 3));
+      if (newNorm) out.setAttribute('normal', new THREE.BufferAttribute(newNorm, 3));
+      if (newUv) out.setAttribute('uv', new THREE.BufferAttribute(newUv, 2));
+      return out;
+    };
+
+    const normalizeGeo = (src: THREE.BufferGeometry, worldOffset: THREE.Vector3, vertexColor?: THREE.Color): THREE.BufferGeometry => {
+      const g = src.index ? src.toNonIndexed() : src.clone();
+      g.translate(worldOffset.x, worldOffset.y, worldOffset.z);
+      if (!g.hasAttribute('normal')) g.computeVertexNormals();
+      const count = g.attributes.position.count;
+      if (!g.hasAttribute('uv')) {
+        g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(count * 2), 2));
+      }
+      if (vertexColor) {
+        const colors = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) {
+          colors[i * 3] = vertexColor.r;
+          colors[i * 3 + 1] = vertexColor.g;
+          colors[i * 3 + 2] = vertexColor.b;
+        }
+        g.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      } else if (g.hasAttribute('color')) {
+        g.deleteAttribute('color');
+      }
+      return g;
+    };
+
+    for (const lot of blockLots) {
+      if (lot.zone === 'parking_lot') continue;
+      lot.userData = { ...(lot.userData || {}), districtBlockId: blockId, mergedBlockId: blockId };
+      const lotGrp = this.lotMeshGroups.get(lot.id);
+      if (!lotGrp) continue;
+      lotGrp.userData.mergedBlockId = blockId;
+
+      const worldPos = lotGrp.position;
+      const grassHex =
+        typeof lot.userData?.grassColorHex === 'string'
+          ? lot.userData.grassColorHex
+          : DISTRICT_GRASS_PALETTE[0];
+      const vColor = new THREE.Color(grassHex);
+
+      const turfObj = lotGrp.getObjectByName('LotGrassYardTurf');
+      if (turfObj && (turfObj as THREE.Mesh).isMesh) {
+        const turfMesh = turfObj as THREE.Mesh;
+        if (turfMesh.geometry) {
+          grassGeoms.push(normalizeGeo(turfMesh.geometry, worldPos, vColor));
+          turfMesh.geometry.dispose();
+        }
+        lotGrp.remove(turfMesh);
+        const marker = new THREE.Group();
+        marker.name = 'LotGrassYardTurf';
+        marker.userData = { isZoneOverlay: false, isPersistentLotStructure: true, mergedInBlock: blockId };
+        lotGrp.add(marker);
+      }
+
+      const fenceObj = lotGrp.getObjectByName('LotPerimeterFence');
+      if (fenceObj && fenceObj.userData?.isInstancedFence) {
+        const rSpecs = (fenceObj.userData.railSpecs || []) as Array<{ wx: number; wy: number; wz: number; angleY: number; segLen: number }>;
+        const pSpecs = (fenceObj.userData.postSpecs || []) as Array<{ wx: number; wy: number; wz: number }>;
+        const zeroOrigin = new THREE.Vector3(0, 0, 0);
+        for (const rs of rSpecs) {
+          const key = `${Math.round(rs.wx * 5)}_${Math.round(rs.wz * 5)}`;
+          if (seenRailCentroids.has(key)) continue;
+          seenRailCentroids.add(key);
+          const rail = new THREE.BoxGeometry(0.08, 0.90, rs.segLen);
+          rail.rotateY(rs.angleY);
+          rail.translate(rs.wx, rs.wy, rs.wz);
+          fenceRailGeoms.push(normalizeGeo(rail, zeroOrigin));
+          rail.dispose();
+        }
+        for (const ps of pSpecs) {
+          const key = `${Math.round(ps.wx * 10)}_${Math.round(ps.wz * 10)}`;
+          if (seenPostCentroids.has(key)) continue;
+          seenPostCentroids.add(key);
+          const post = new THREE.BoxGeometry(0.14, 0.94, 0.14);
+          post.translate(ps.wx, ps.wy, ps.wz);
+          fencePostGeoms.push(normalizeGeo(post, zeroOrigin));
+          post.dispose();
+        }
+        this.fenceBatcher.removeByPrefix(`${lot.id}:fence:`);
+        fenceObj.userData = { isZoneOverlay: false, isPersistentLotStructure: true, mergedInBlock: blockId };
+      } else if (fenceObj && (fenceObj as THREE.Mesh).isMesh) {
+        const fenceMesh = fenceObj as THREE.Mesh;
+        if (fenceMesh.geometry) {
+          const deduped = deduplicateBoxSubGeometries(normalizeGeo(fenceMesh.geometry, worldPos), seenRailCentroids, 5);
+          if (deduped) fenceRailGeoms.push(deduped);
+          fenceMesh.geometry.dispose();
+        }
+        lotGrp.remove(fenceMesh);
+        const marker = new THREE.Group();
+        marker.name = 'LotPerimeterFence';
+        marker.userData = { isZoneOverlay: false, isPersistentLotStructure: true, mergedInBlock: blockId };
+        lotGrp.add(marker);
+      }
+
+      const postsObj = lotGrp.getObjectByName('LotPerimeterFencePosts');
+      if (postsObj && (postsObj as THREE.Mesh).isMesh) {
+        const postsMesh = postsObj as THREE.Mesh;
+        if (postsMesh.geometry) {
+          const deduped = deduplicateBoxSubGeometries(normalizeGeo(postsMesh.geometry, worldPos), seenPostCentroids, 10);
+          if (deduped) fencePostGeoms.push(deduped);
+          postsMesh.geometry.dispose();
+        }
+        lotGrp.remove(postsMesh);
+      }
+    }
+
+    let grassMerged = false;
+    if (grassGeoms.length > 0) {
+      const mergedGrassGeo = mergeGeometries(grassGeoms, false);
+      grassGeoms.forEach((g) => g.dispose());
+      if (mergedGrassGeo) {
+        const mergedGrassMat = matLib.getPooledStandardMaterial('district_merged_grass_vc', () => {
+          const baseGrass = matLib.getMaterial('grass', { roughness: 0.94 }) as THREE.MeshStandardMaterial;
+          const m = baseGrass.clone();
+          m.color.setHex(0xffffff);
+          m.vertexColors = true;
+          return m;
+        });
+        const mergedGrassMesh = new THREE.Mesh(mergedGrassGeo, mergedGrassMat);
+        mergedGrassMesh.name = `DistrictMergedGrass_${blockId}`;
+        mergedGrassMesh.userData = { isZoneOverlay: false, isPersistentLotStructure: true, districtBlockId: blockId };
+        mergedGrassMesh.receiveShadow = true;
+        mergedGrassMesh.castShadow = false;
+        mergedGroup.add(mergedGrassMesh);
+        grassMerged = true;
+      }
+    }
+
+    let fenceMerged = false;
+    if (fenceRailGeoms.length > 0) {
+      const mergedFenceGeo = mergeGeometries(fenceRailGeoms, false);
+      fenceRailGeoms.forEach((g) => g.dispose());
+      if (mergedFenceGeo) {
+        const fenceWallMat = matLib.getMaterial('wood', { color: 0x9a7b56, roughness: 0.85 });
+        const mergedFenceMesh = new THREE.Mesh(mergedFenceGeo, fenceWallMat);
+        mergedFenceMesh.name = `DistrictMergedFence_${blockId}`;
+        mergedFenceMesh.userData = { isZoneOverlay: false, isPersistentLotStructure: true, districtBlockId: blockId };
+        mergedFenceMesh.castShadow = true;
+        mergedFenceMesh.receiveShadow = true;
+        mergedGroup.add(mergedFenceMesh);
+        fenceMerged = true;
+      }
+    }
+
+    if (fencePostGeoms.length > 0) {
+      const mergedPostsGeo = mergeGeometries(fencePostGeoms, false);
+      fencePostGeoms.forEach((g) => g.dispose());
+      if (mergedPostsGeo) {
+        const postMat = matLib.getMaterial('stone_plinth', { color: 0xe2e8f0, roughness: 0.88 });
+        const mergedPostsMesh = new THREE.Mesh(mergedPostsGeo, postMat);
+        mergedPostsMesh.name = `DistrictMergedFencePosts_${blockId}`;
+        mergedPostsMesh.userData = { isZoneOverlay: false, isPersistentLotStructure: true, districtBlockId: blockId };
+        mergedPostsMesh.castShadow = true;
+        mergedPostsMesh.receiveShadow = true;
+        mergedGroup.add(mergedPostsMesh);
+      }
+    }
+
+    if (mergedGroup.children.length > 0) {
+      freezeStaticHierarchy(mergedGroup);
+      this.masterGroup.add(mergedGroup);
+      this.districtMergedGroups.set(blockId, mergedGroup);
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
+    }
+
+    return { grassMerged, fenceMerged };
+  }
+
+  /**
+   * Renders visual low-KDH (< 15%) rain puddles across parcels during rain events
+   * based on RunoffSimulator telemetry as direct educational urban planning feedback (Arscity v5.0).
+   */
+  public updateRainPuddles(wetnessFactor: number, landscapeManager?: LandscapeManager): number {
+    const w = THREE.MathUtils.clamp(wetnessFactor, 0, 1);
+    const activeLm = landscapeManager ?? this.landscapeManager;
+
+    if (w <= 0.02 || this.lots.size === 0) {
+      this.clearRainPuddles();
+      return 0;
+    }
+
+    const specs = runoffSimulator.evaluateLowKdhRainPuddles(this, activeLm, w);
+    const activeIds = new Set<string>();
+
+    if (!this.rainPuddleMat) {
+      this.rainPuddleMat = new THREE.MeshStandardMaterial({
+        color: 0x1e3a5f,
+        roughness: 0.14,
+        metalness: 0.0,
+        envMap: MaterialLibrary.getGlobalEnvMap(),
+        envMapIntensity: 0.65,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      this.rainPuddleMat.userData.isLowKdhPuddleMaterial = true;
+    }
+    this.rainPuddleMat.envMap = MaterialLibrary.getGlobalEnvMap();
+
+    for (const spec of specs) {
+      activeIds.add(spec.lotId);
+      let mesh = this.rainPuddleMeshes.get(spec.lotId);
+      if (!mesh) {
+        // Organic elliptical rain puddle disk conforming inside the low-KDH lot
+        const geo = new THREE.CircleGeometry(0.5, 20);
+        geo.rotateX(-Math.PI / 2);
+        const mat = this.rainPuddleMat.clone();
+        mesh = new THREE.Mesh(geo, mat);
+        mesh.name = `LowKdhRainPuddle_${spec.lotId}`;
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        mesh.renderOrder = 3;
+        this.rainPuddleGroup.add(mesh);
+        this.rainPuddleMeshes.set(spec.lotId, mesh);
+      }
+
+      const groundY = this.terrain
+        ? this.terrain.getHeightAt(spec.position.x, spec.position.z)
+        : spec.position.y;
+      mesh.position.set(spec.position.x, Math.max(groundY, spec.position.y) + 0.075, spec.position.z);
+      mesh.rotation.y = spec.rotationY;
+      mesh.scale.set(spec.width * (0.65 + 0.35 * spec.puddleIntensity), 1, spec.length * (0.65 + 0.35 * spec.puddleIntensity));
+      const pMat = mesh.material as THREE.MeshStandardMaterial;
+      pMat.opacity = THREE.MathUtils.clamp(spec.puddleIntensity * 0.68, 0.05, 0.68);
+      pMat.roughness = THREE.MathUtils.lerp(0.32, 0.12, spec.puddleIntensity);
+      mesh.visible = true;
+      mesh.userData = {
+        isLowKdhRainPuddle: true,
+        lotId: spec.lotId,
+        kdhPercent: spec.kdhPercent,
+        puddleIntensity: spec.puddleIntensity,
+        floodDepthCm: spec.floodDepthCm,
+      };
+    }
+
+    // Remove puddles for lots that are now green (KDH >= 15%) or deleted
+    for (const [lotId, mesh] of Array.from(this.rainPuddleMeshes.entries())) {
+      if (!activeIds.has(lotId)) {
+        this.rainPuddleGroup.remove(mesh);
+        mesh.geometry.dispose();
+        (mesh.material as THREE.Material).dispose();
+        this.rainPuddleMeshes.delete(lotId);
+      }
+    }
+
+    if (this.rainPuddleMeshes.size > 0 && this.rainPuddleGroup.parent !== this.masterGroup) {
+      this.masterGroup.add(this.rainPuddleGroup);
+    } else if (this.rainPuddleMeshes.size === 0 && this.rainPuddleGroup.parent === this.masterGroup) {
+      this.masterGroup.remove(this.rainPuddleGroup);
+    }
+
+    return this.rainPuddleMeshes.size;
+  }
+
+  public clearRainPuddles(): void {
+    for (const mesh of this.rainPuddleMeshes.values()) {
+      this.rainPuddleGroup.remove(mesh);
+      mesh.geometry.dispose();
+      (mesh.material as THREE.Material).dispose();
+    }
+    this.rainPuddleMeshes.clear();
+    if (this.rainPuddleGroup.parent === this.masterGroup) {
+      this.masterGroup.remove(this.rainPuddleGroup);
+    }
+  }
+
   public clearAll(): void {
     this.selectLot(null);
+    this.clearRainPuddles();
+    this.fenceBatcher.clearAll();
+    for (const blockId of Array.from(this.districtMergedGroups.keys())) {
+      this.disposeDistrictMergedBlock(blockId);
+    }
     for (const g of this.lotMeshGroups.values()) {
       this.masterGroup.remove(g);
       this.disposeGroup(g);
     }
     this.lots.clear();
     this.lotMeshGroups.clear();
+    this.districtMergedGroups.clear();
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     if (this.onLotsUpdated) this.onLotsUpdated();
     if (this.onSelectionChanged) this.onSelectionChanged();
   }
 
   public dispose(): void {
+    this.clearRainPuddles();
+    this.rainPuddleMat?.dispose();
+    this.rainPuddleMat = null;
+    this.fenceBatcher.dispose();
+    this.fenceUnitRailGeom?.dispose();
+    this.fenceUnitPostGeom?.dispose();
+    this.fenceUnitRailGeom = null;
+    this.fenceUnitPostGeom = null;
+    for (const g of this.districtMergedGroups.values()) {
+      this.disposeGroup(g);
+    }
     for (const g of this.lotMeshGroups.values()) {
       this.disposeGroup(g);
     }
     this.lots.clear();
     this.lotMeshGroups.clear();
+    this.districtMergedGroups.clear();
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.scene.remove(this.masterGroup);
   }

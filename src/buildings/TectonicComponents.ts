@@ -62,16 +62,26 @@ export class TectonicComponents {
     const frame = frameMat || this.getMaterial('dark_aluminum');
     const glass = glassMat || this.getMaterial('glass');
 
+    if ('emissive' in frame && (frame as THREE.MeshStandardMaterial).emissive) {
+      (frame as THREE.MeshStandardMaterial).emissive.setHex(0x000000);
+      (frame as THREE.MeshStandardMaterial).emissiveIntensity = 0.0;
+    }
+
     const mullionWidth = 0.08;
     const colW = width / cols;
     const rowH = height / rows;
     const glassZ = 0.12; // >= 0.12m forward offset from mounting wall surface (eliminates Z-fighting)
-    const frameZ = glassZ + Math.max(0.03, frameDepth * 0.35);
+    const frameZ = glassZ + Math.max(0.04, frameDepth * 0.35); // >= +0.04m proud of glass pane
 
-    // Vertical Mullions
+    // Vertical Mullions (with baked Contact AO along inner recess sill/head edges)
     for (let c = 0; c <= cols; c++) {
       const x = -width * 0.5 + c * colW;
       const geom = new THREE.BoxGeometry(mullionWidth, height, Math.min(0.08, frameDepth));
+      MaterialLibrary.applyContactAOVertexColors(geom, {
+        minY: -height * 0.5,
+        fadeHeight: Math.min(0.35, height * 0.25),
+        darkening: 0.18,
+      });
       const mesh = new THREE.Mesh(geom, frame);
       mesh.position.set(x, height * 0.5, frameZ);
       mesh.castShadow = false;
@@ -82,10 +92,62 @@ export class TectonicComponents {
     for (let r = 0; r <= rows; r++) {
       const y = r * rowH;
       const geom = new THREE.BoxGeometry(width, mullionWidth, Math.min(0.07, frameDepth * 0.85));
+      MaterialLibrary.applyContactAOVertexColors(geom, {
+        minY: -mullionWidth * 0.5,
+        fadeHeight: mullionWidth,
+        darkening: 0.18,
+      });
       const mesh = new THREE.Mesh(geom, frame);
       mesh.position.set(0, y, frameZ);
       mesh.castShadow = false;
       group.add(mesh);
+    }
+
+    // Window Recess Contact AO Cavity Liner (20% subtle darkening tucked strictly inside the frame reveal behind glassZ)
+    const recessDepth = 0.024;
+    const recessZ = glassZ - 0.032; // Strict clearance: z in [0.076 .. 0.100], behind glassZ (0.12) & proud of wall (0.0)
+    const revealBand = Math.min(0.11, Math.min(width, height) * 0.14);
+    const recessParts: THREE.BufferGeometry[] = [
+      // Top lintel recess shadow strip
+      (() => {
+        const g = new THREE.BoxGeometry(Math.max(0.1, width - 0.04), revealBand, recessDepth);
+        g.translate(0, height - revealBand * 0.5 - 0.02, recessZ);
+        return g;
+      })(),
+      // Bottom sill recess shadow strip
+      (() => {
+        const g = new THREE.BoxGeometry(Math.max(0.1, width - 0.04), revealBand * 0.75, recessDepth);
+        g.translate(0, revealBand * 0.375 + 0.02, recessZ);
+        return g;
+      })(),
+      // Left jamb recess shadow strip
+      (() => {
+        const g = new THREE.BoxGeometry(revealBand * 0.75, Math.max(0.1, height - revealBand * 1.8), recessDepth);
+        g.translate(-width * 0.5 + revealBand * 0.375 + 0.02, height * 0.5, recessZ);
+        return g;
+      })(),
+      // Right jamb recess shadow strip
+      (() => {
+        const g = new THREE.BoxGeometry(revealBand * 0.75, Math.max(0.1, height - revealBand * 1.8), recessDepth);
+        g.translate(width * 0.5 - revealBand * 0.375 - 0.02, height * 0.5, recessZ);
+        return g;
+      })(),
+    ];
+    const mergedRecess = mergeGeometries(recessParts, false);
+    recessParts.forEach((p) => p.dispose());
+    if (mergedRecess) {
+      MaterialLibrary.applyContactAOVertexColors(mergedRecess, { minY: 0, fadeHeight: 0.35, darkening: 0.20 });
+      const recessAOMesh = new THREE.Mesh(mergedRecess, this.matLib.getContactAOSkirtMaterial(0.20));
+      recessAOMesh.name = 'WindowRecessContactAO';
+      recessAOMesh.castShadow = false;
+      recessAOMesh.receiveShadow = false;
+      recessAOMesh.renderOrder = 1;
+      recessAOMesh.userData = {
+        isContactAOSkirt: true,
+        contactAOZone: 'window_recess',
+        aoDarkening: 0.20,
+      };
+      group.add(recessAOMesh);
     }
 
     // Glass Panes split by bay so multi-bay curtain walls & storefronts exhibit 50% 2700K / 25% 3200K / 25% dim night variation
@@ -272,26 +334,26 @@ export class TectonicComponents {
     soffit.position.set(0, -0.015, depth * 0.5);
     group.add(soffit);
 
-    // Perimeter Warm LED Light Strip
+    // Perimeter edge trim in dark aluminum (keeps canopy edge sleek without glowing wireframe lines)
     const ledThickness = 0.02;
-    const ledFront = new THREE.Mesh(new THREE.BoxGeometry(width - 0.2, ledThickness, 0.04), led);
+    const ledFront = new THREE.Mesh(new THREE.BoxGeometry(width - 0.2, ledThickness, 0.04), frame);
     ledFront.position.set(0, -0.03, depth - 0.1);
     group.add(ledFront);
 
-    const ledLeft = new THREE.Mesh(new THREE.BoxGeometry(0.04, ledThickness, depth - 0.2), led);
+    const ledLeft = new THREE.Mesh(new THREE.BoxGeometry(0.04, ledThickness, depth - 0.2), frame);
     ledLeft.position.set(-width * 0.5 + 0.1, -0.03, depth * 0.5);
     group.add(ledLeft);
 
-    const ledRight = new THREE.Mesh(new THREE.BoxGeometry(0.04, ledThickness, depth - 0.2), led);
+    const ledRight = new THREE.Mesh(new THREE.BoxGeometry(0.04, ledThickness, depth - 0.2), frame);
     ledRight.position.set(width * 0.5 - 0.1, -0.03, depth * 0.5);
     group.add(ledRight);
 
-    // Warm recessed ceiling diffuser panel under veranda/arcade soffit
+    // Warm recessed ceiling point/diffuser panel hidden under entrance veranda/arcade soffit
     const soffitPanel = new THREE.Mesh(
-      new THREE.BoxGeometry(Math.max(0.6, width * 0.52), 0.015, Math.max(0.35, depth * 0.4)),
-      this.getMaterial('warm_light')
+      new THREE.BoxGeometry(Math.max(0.5, Math.min(1.6, width * 0.36)), 0.015, Math.max(0.32, Math.min(0.8, depth * 0.34))),
+      this.getMaterial('warm_light', '#ffd28e')
     );
-    soffitPanel.position.set(0, -0.032, depth * 0.5);
+    soffitPanel.position.set(0, -0.032, depth * 0.45);
     group.add(soffitPanel);
 
     return group;
@@ -373,6 +435,11 @@ export class TectonicComponents {
     const group = new THREE.Group();
     const frame = frameMat || this.getMaterial('dark_aluminum');
     const glass = glassMat || this.getMaterial('glass');
+
+    if ('emissive' in frame && (frame as THREE.MeshStandardMaterial).emissive) {
+      (frame as THREE.MeshStandardMaterial).emissive.setHex(0x000000);
+      (frame as THREE.MeshStandardMaterial).emissiveIntensity = 0.0;
+    }
 
     const ridgeY = height;
     const halfW = width * 0.5;
@@ -456,13 +523,13 @@ export class TectonicComponents {
     pylon.castShadow = true;
     group.add(pylon);
 
-    // Glowing Architectural Brand Slot
-    const slot = new THREE.Mesh(new THREE.BoxGeometry(width * 0.75, pylonH * 0.45, 0.48), gold);
+    // Glowing Architectural Brand Slot (protrudes >= +0.04m beyond pylon surface)
+    const slot = new THREE.Mesh(new THREE.BoxGeometry(width * 0.75, pylonH * 0.45, 0.53), gold);
     slot.position.set(0, baseH + pylonH * 0.65, 0);
     group.add(slot);
 
-    // Vertical LED Light Line
-    const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(0.06, pylonH * 0.85, 0.49), led);
+    // Vertical LED Light Line (protrudes >= +0.045m beyond pylon surface)
+    const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(0.06, pylonH * 0.85, 0.54), led);
     ledStrip.position.set(-width * 0.35, baseH + pylonH * 0.5, 0);
     group.add(ledStrip);
 
@@ -630,11 +697,13 @@ export class TectonicComponents {
 
   public static buildInteriorFurnitureSet(
     archetype: string,
-    width: number,
-    depth: number,
+    rawWidth: number,
+    rawDepth: number,
     floorHeight: number = 4.2,
     variant: 'variant_a' | 'variant_b' | 'variant_c' = 'variant_a'
   ): THREE.Group {
+    const width = Math.max(1.2, rawWidth - 0.36);
+    const depth = Math.max(1.2, rawDepth - 0.36);
     const group = new THREE.Group();
     const wood = this.getMaterial('teak_wood');
     const darkWood = this.getMaterial('wood_slat', '#451a03');
@@ -1191,6 +1260,32 @@ export class TectonicComponents {
       group.add(fridge);
     }
 
+    // Enforce strict inset bounding envelope (width/depth already inset >= 0.36m from outer walls)
+    const halfW = width * 0.5;
+    const halfD = depth * 0.5;
+    group.updateMatrixWorld(true);
+    const clampBox = new THREE.Box3();
+    for (const child of group.children) {
+      clampBox.setFromObject(child);
+      if (clampBox.isEmpty()) continue;
+      const spanX = clampBox.max.x - clampBox.min.x;
+      const spanZ = clampBox.max.z - clampBox.min.z;
+      if (spanX > width) {
+        child.scale.x *= width / spanX;
+        child.updateMatrixWorld(true);
+        clampBox.setFromObject(child);
+      }
+      if (spanZ > depth) {
+        child.scale.z *= depth / spanZ;
+        child.updateMatrixWorld(true);
+        clampBox.setFromObject(child);
+      }
+      if (clampBox.min.x < -halfW) child.position.x += -halfW - clampBox.min.x;
+      else if (clampBox.max.x > halfW) child.position.x -= clampBox.max.x - halfW;
+      if (clampBox.min.z < -halfD) child.position.z += -halfD - clampBox.min.z;
+      else if (clampBox.max.z > halfD) child.position.z -= clampBox.max.z - halfD;
+    }
+
     return group;
   }
 
@@ -1441,12 +1536,12 @@ export class TectonicComponents {
     width: number,
     height: number,
     depth: number = 0.24,
-    thicknessProtrusion: number = 0.032
+    thicknessProtrusion: number = 0.04
   ): THREE.BufferGeometry {
     const safeW = Math.max(0.15, width);
     const safeH = Math.max(0.15, height);
     const safeD = Math.max(0.10, depth);
-    const baseProtrusion = THREE.MathUtils.clamp(thicknessProtrusion, 0.025, 0.04);
+    const baseProtrusion = THREE.MathUtils.clamp(thicknessProtrusion, 0.035, 0.04);
 
     const geometries: THREE.BufferGeometry[] = [];
     const coreGeom = new THREE.BoxGeometry(safeW, safeH, safeD).toNonIndexed();
@@ -1471,7 +1566,7 @@ export class TectonicComponents {
           const availW = safeW * 0.5 - mortar * 0.5 - xCursor;
           const blockW = Math.min(availW, Math.max(0.16, targetW - mortar));
           if (blockW >= 0.12) {
-            const prot = THREE.MathUtils.clamp(baseProtrusion, 0.025, 0.04);
+            const prot = THREE.MathUtils.clamp(baseProtrusion, 0.035, 0.04);
             const blockGeom = new THREE.BoxGeometry(blockW, stoneH, prot).toNonIndexed();
             const posAttr = blockGeom.attributes.position;
             const halfP = prot * 0.5;
@@ -1511,7 +1606,7 @@ export class TectonicComponents {
           const availD = safeD * 0.5 - mortar * 0.5 - zCursor;
           const blockD = Math.min(availD, Math.max(0.16, targetD - mortar));
           if (blockD >= 0.12) {
-            const prot = THREE.MathUtils.clamp(baseProtrusion, 0.025, 0.04);
+            const prot = THREE.MathUtils.clamp(baseProtrusion, 0.035, 0.04);
             const blockGeom = new THREE.BoxGeometry(prot, stoneH, blockD).toNonIndexed();
             const posAttr = blockGeom.attributes.position;
             const halfP = prot * 0.5;

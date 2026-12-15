@@ -47,9 +47,9 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
       if (active) {
         return {
           backgroundColor: 'var(--accent)',
-          color: '#FFFFFF',
+          color: 'var(--on-accent, #072D59)',
           border: '1px solid var(--accent)',
-          boxShadow: '0 2px 8px rgba(10, 132, 255, 0.35)',
+          boxShadow: 'var(--shadow-accent, 0 4px 12px rgba(7, 45, 89, 0.08))',
         };
       }
 
@@ -57,9 +57,9 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
         case 'primary':
           return {
             backgroundColor: 'var(--accent)',
-            color: '#FFFFFF',
+            color: 'var(--on-accent, #072D59)',
             border: '1px solid var(--accent)',
-            boxShadow: '0 2px 8px rgba(10, 132, 255, 0.3)',
+            boxShadow: 'var(--shadow-accent, 0 4px 12px rgba(7, 45, 89, 0.08))',
           };
         case 'danger':
           return {
@@ -124,7 +124,7 @@ export const IconButton = forwardRef<HTMLButtonElement, IconButtonProps>(
               padding: '1px 5px',
               borderRadius: '9999px',
               backgroundColor: 'var(--accent)',
-              color: '#FFFFFF',
+              color: 'var(--on-accent, #072D59)',
               fontSize: '10px',
               fontWeight: 700,
               fontFamily: 'var(--font-mono)',

@@ -9,6 +9,158 @@ import { LandscapeManager } from '../../world/LandscapeManager';
 
 export type EnvMapPhase = 'day' | 'golden_hour' | 'night' | 'overcast';
 
+export type GeographicAtmospherePreset =
+  | 'tropical_sunny'
+  | 'coastal_breeze'
+  | 'highland_mist'
+  | 'archipelago_sunset'
+  | 'caldera_serenity'
+  | 'monsoon_rain';
+
+export interface GeographicAtmosphereConfig {
+  id: GeographicAtmospherePreset;
+  label: string;
+  hour: number;
+  isRain: boolean;
+  zenithColor: number;
+  midSkyColor: number;
+  horizonColor: number;
+  sunGlowColor: number;
+  sunGlowStrength: number;
+  sunColor: number;
+  sunIntensity: number;
+  hemiSkyColor: number;
+  hemiGroundColor: number;
+  hemiIntensity: number;
+  ambientColor: number;
+  ambientIntensity: number;
+  fogColor: number;
+  fogDensity: number;
+}
+
+export const GEOGRAPHIC_ATMOSPHERE_PRESETS: Record<GeographicAtmospherePreset, GeographicAtmosphereConfig> = {
+  tropical_sunny: {
+    id: 'tropical_sunny',
+    label: 'Khatulistiwa Cerah',
+    hour: 10.5,
+    isRain: false,
+    zenithColor: 0x0a2e5b,
+    midSkyColor: 0x60a5fa,
+    horizonColor: 0xd3effa,
+    sunGlowColor: 0xfff7ed,
+    sunGlowStrength: 0.25,
+    sunColor: 0xfffaec,
+    sunIntensity: 1.26,
+    hemiSkyColor: 0xd3effa,
+    hemiGroundColor: 0x6c806a,
+    hemiIntensity: 1.12,
+    ambientColor: 0x7a7772,
+    ambientIntensity: 0.38,
+    fogColor: 0xd3effa,
+    fogDensity: 0.00048,
+  },
+  coastal_breeze: {
+    id: 'coastal_breeze',
+    label: 'Pesisir Pantai Toska',
+    hour: 9.5,
+    isRain: false,
+    zenithColor: 0x0284c7,
+    midSkyColor: 0x7dd3fc,
+    horizonColor: 0xd3effa,
+    sunGlowColor: 0xfde68a,
+    sunGlowStrength: 0.42,
+    sunColor: 0xfff5d6,
+    sunIntensity: 1.22,
+    hemiSkyColor: 0xd3effa,
+    hemiGroundColor: 0xead6b8,
+    hemiIntensity: 1.08,
+    ambientColor: 0x57534e,
+    ambientIntensity: 0.38,
+    fogColor: 0xd3effa,
+    fogDensity: 0.00055,
+  },
+  highland_mist: {
+    id: 'highland_mist',
+    label: 'Kabut Pegunungan Sejuk',
+    hour: 7.75,
+    isRain: false,
+    zenithColor: 0x334155,
+    midSkyColor: 0x94a3b8,
+    horizonColor: 0xd3effa,
+    sunGlowColor: 0xe2e8f0,
+    sunGlowStrength: 0.30,
+    sunColor: 0xf8fafc,
+    sunIntensity: 1.04,
+    hemiSkyColor: 0xcbd5e1,
+    hemiGroundColor: 0x2d5a40,
+    hemiIntensity: 0.96,
+    ambientColor: 0x475569,
+    ambientIntensity: 0.40,
+    fogColor: 0xd3effa,
+    fogDensity: 0.0021,
+  },
+  archipelago_sunset: {
+    id: 'archipelago_sunset',
+    label: 'Senja Kepulauan',
+    hour: 16.8,
+    isRain: false,
+    zenithColor: 0x0a2e5b,
+    midSkyColor: 0x475569,
+    horizonColor: 0xfc8296,
+    sunGlowColor: 0xfdba74,
+    sunGlowStrength: 0.85,
+    sunColor: 0xf5a265,
+    sunIntensity: 1.18,
+    hemiSkyColor: 0x94a3b8,
+    hemiGroundColor: 0x334155,
+    hemiIntensity: 0.78,
+    ambientColor: 0x4f4844,
+    ambientIntensity: 0.34,
+    fogColor: 0xfc8296,
+    fogDensity: 0.00068,
+  },
+  caldera_serenity: {
+    id: 'caldera_serenity',
+    label: 'Danau Asri',
+    hour: 8.4,
+    isRain: false,
+    zenithColor: 0x0a2e5b,
+    midSkyColor: 0x7dd3fc,
+    horizonColor: 0xd3effa,
+    sunGlowColor: 0xfef3c7,
+    sunGlowStrength: 0.35,
+    sunColor: 0xfff8e7,
+    sunIntensity: 1.16,
+    hemiSkyColor: 0xd3effa,
+    hemiGroundColor: 0x3a6b4e,
+    hemiIntensity: 1.02,
+    ambientColor: 0x52525b,
+    ambientIntensity: 0.37,
+    fogColor: 0xd3effa,
+    fogDensity: 0.00092,
+  },
+  monsoon_rain: {
+    id: 'monsoon_rain',
+    label: 'Hujan Monsun',
+    hour: 14.5,
+    isRain: true,
+    zenithColor: 0x1e293b,
+    midSkyColor: 0x475569,
+    horizonColor: 0x94a3b8,
+    sunGlowColor: 0x94a3b8,
+    sunGlowStrength: 0.08,
+    sunColor: 0xcbd5e1,
+    sunIntensity: 0.78,
+    hemiSkyColor: 0x94a3b8,
+    hemiGroundColor: 0x334155,
+    hemiIntensity: 0.72,
+    ambientColor: 0x334155,
+    ambientIntensity: 0.35,
+    fogColor: 0x94a3b8,
+    fogDensity: 0.00155,
+  },
+};
+
 export interface SkyDomePalette {
   zenithColor: THREE.Color;
   midSkyColor: THREE.Color;
@@ -219,6 +371,16 @@ export class LightingSystem {
   public isShadowDirty: boolean = true;
   public starPoints: THREE.Points | null = null;
 
+  public static readonly STREET_POINT_LIGHT_COUNT = 16;
+  public streetPointLights: THREE.PointLight[] = [];
+  private attachedRoadManager: { masterGroup?: THREE.Group } | null = null;
+  private lastPointLightUpdateMs: number = -1;
+  private lastPointLightCamPos: THREE.Vector3 = new THREE.Vector3();
+  private streetPointLightsAllOff: boolean = true;
+  private readonly _tmpInstMat: THREE.Matrix4 = new THREE.Matrix4();
+  private readonly _tmpWorldMat: THREE.Matrix4 = new THREE.Matrix4();
+  private readonly _tmpBulbPos: THREE.Vector3 = new THREE.Vector3();
+
   constructor(scene: THREE.Scene) {
     this.scene = scene;
 
@@ -328,6 +490,16 @@ export class LightingSystem {
     this.starPoints.renderOrder = -1000;
     scene.add(this.starPoints);
 
+    // 16-instance Pooled Real Streetlight PointLights (144 FPS safe, castShadow = false)
+    for (let i = 0; i < LightingSystem.STREET_POINT_LIGHT_COUNT; i++) {
+      const ptLight = new THREE.PointLight(0xffd699, 0.0, 22.0, 1.6);
+      ptLight.castShadow = false;
+      ptLight.visible = false;
+      ptLight.name = `StreetPointLightPool_${i}`;
+      scene.add(ptLight);
+      this.streetPointLights.push(ptLight);
+    }
+
     // Initial update for 16:15 WIB (16.25)
     this.currentSolarCoords = calculateSolarPosition(16.25);
     this.syncEnvironmentPhase(16.25, true);
@@ -372,15 +544,37 @@ export class LightingSystem {
   }
 
   public setWeatherOvercast(isOvercast: boolean): void {
-    if (this.isWeatherOvercast === isOvercast) return;
+    if (this.isWeatherOvercast === isOvercast) {
+      this.syncAerialFogWithSkyDome();
+      return;
+    }
     this.isWeatherOvercast = isOvercast;
     this.updateSkyDomeUniforms(this.currentHour, this.currentSolarCoords);
+    this.syncAerialFogWithSkyDome();
     this.updateNightGlowOutputs(this.currentHour);
     this.syncEnvironmentPhase(this.currentHour, true);
   }
 
   public getSkyPaletteForHour(hour: number = this.currentHour): SkyDomePalette {
     return computeSkyDomePalette(hour, this.isWeatherOvercast);
+  }
+
+  /**
+   * Synchronizes THREE.FogExp2 color in real time with SkyDome's active uHorizonColor
+   * so distant mountains and 1200m map horizons fade naturally with atmospheric aerial perspective.
+   */
+  public syncAerialFogWithSkyDome(densityOverride?: number): THREE.Color {
+    const horizonColor = (this.skyDomeMaterial?.uniforms?.uHorizonColor?.value as THREE.Color | undefined)
+      ?? this.getSkyPaletteForHour(this.currentHour).horizonColor;
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      this.scene.fog.color.copy(horizonColor);
+      if (densityOverride !== undefined) {
+        this.scene.fog.density = densityOverride;
+      }
+    } else {
+      this.scene.fog = new THREE.FogExp2(horizonColor.getHex(), densityOverride ?? 0.00065);
+    }
+    return horizonColor.clone();
   }
 
   private updateSkyDomeUniforms(hour: number, coords: SolarCoordinates): void {
@@ -444,6 +638,138 @@ export class LightingSystem {
     MaterialLibrary.getInstance().setNightGlow(Math.max(nightGlowFactor, isStreetlightHours || this.isWeatherOvercast ? streetlightGlow : 0));
     RoadPropPlacer.setNightGlow(streetlightGlow);
     LandscapeManager.setNightGlow(streetlightGlow);
+
+    if (streetlightGlow <= 0.01) {
+      for (const pl of this.streetPointLights) {
+        pl.intensity = 0;
+        pl.visible = false;
+      }
+    } else if (this.attachedRoadManager) {
+      this.updateStreetPointLights(this.lastPointLightCamPos, this.attachedRoadManager, true);
+    }
+  }
+
+  public setRoadManager(roadManager: { masterGroup?: THREE.Group } | null): void {
+    this.attachedRoadManager = roadManager;
+  }
+
+  /**
+   * Attaches the 16 pooled real THREE.PointLight(0xFFD699, 2.4, 22.0, 1.6) lights to the
+   * 16 nearest streetlight bulb positions (y = poleTopY - 0.2m) from camera at night/overcast.
+   * Throttled every 120ms for rock-solid 144 FPS performance.
+   */
+  public updateStreetPointLights(
+    cameraPos: THREE.Vector3,
+    roadManager?: { masterGroup?: THREE.Group } | null,
+    force: boolean = false
+  ): number {
+    if (roadManager !== undefined) {
+      this.attachedRoadManager = roadManager;
+    }
+
+    const glow = this.currentStreetlightGlowFactor;
+    if (glow <= 0.01) {
+      if (this.streetPointLightsAllOff && !force) {
+        return 0;
+      }
+      for (const pl of this.streetPointLights) {
+        pl.intensity = 0;
+        pl.visible = false;
+      }
+      this.streetPointLightsAllOff = true;
+      return 0;
+    }
+
+    const activeRoadMgr = roadManager ?? this.attachedRoadManager;
+    const masterGroup = activeRoadMgr?.masterGroup;
+    if (!masterGroup) {
+      if (!this.streetPointLightsAllOff || force) {
+        for (const pl of this.streetPointLights) {
+          pl.intensity = 0;
+          pl.visible = false;
+        }
+        this.streetPointLightsAllOff = true;
+      }
+      return 0;
+    }
+
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const camMovedSq = cameraPos.distanceToSquared(this.lastPointLightCamPos);
+    if (
+      !force &&
+      !this.streetPointLightsAllOff &&
+      this.lastPointLightUpdateMs >= 0 &&
+      now - this.lastPointLightUpdateMs < 120 &&
+      camMovedSq < 4.0
+    ) {
+      let activeCount = 0;
+      for (const pl of this.streetPointLights) {
+        if (pl.visible && pl.intensity > 0.01) activeCount++;
+      }
+      return activeCount;
+    }
+    this.streetPointLightsAllOff = false;
+    this.lastPointLightCamPos.copy(cameraPos);
+    this.lastPointLightUpdateMs = now;
+
+    masterGroup.updateMatrixWorld(true);
+    const bulbOffset = RoadPropPlacer.BULB_LOCAL_OFFSET;
+    const candidates: Array<{ x: number; y: number; z: number; distSq: number }> = [];
+
+    masterGroup.traverse((obj) => {
+      if (obj.name === 'StreetLightPoles' && (obj as THREE.InstancedMesh).isInstancedMesh) {
+        const inst = obj as THREE.InstancedMesh;
+        for (let i = 0; i < inst.count; i++) {
+          inst.getMatrixAt(i, this._tmpInstMat);
+          this._tmpWorldMat.multiplyMatrices(inst.matrixWorld, this._tmpInstMat);
+          this._tmpBulbPos.copy(bulbOffset).applyMatrix4(this._tmpWorldMat);
+          const dx = this._tmpBulbPos.x - cameraPos.x;
+          const dy = this._tmpBulbPos.y - cameraPos.y;
+          const dz = this._tmpBulbPos.z - cameraPos.z;
+          candidates.push({
+            x: this._tmpBulbPos.x,
+            y: this._tmpBulbPos.y,
+            z: this._tmpBulbPos.z,
+            distSq: dx * dx + dy * dy + dz * dz,
+          });
+        }
+      } else if (obj.name === 'StreetLightBulb' && (obj as THREE.Mesh).isMesh && !(obj as THREE.InstancedMesh).isInstancedMesh) {
+        this._tmpBulbPos.copy(bulbOffset).applyMatrix4(obj.matrixWorld);
+        const dx = this._tmpBulbPos.x - cameraPos.x;
+        const dy = this._tmpBulbPos.y - cameraPos.y;
+        const dz = this._tmpBulbPos.z - cameraPos.z;
+        candidates.push({
+          x: this._tmpBulbPos.x,
+          y: this._tmpBulbPos.y,
+          z: this._tmpBulbPos.z,
+          distSq: dx * dx + dy * dy + dz * dz,
+        });
+      }
+    });
+
+    if (candidates.length > LightingSystem.STREET_POINT_LIGHT_COUNT) {
+      candidates.sort((a, b) => a.distSq - b.distSq);
+    }
+
+    const activeIntensity = 2.4 * THREE.MathUtils.clamp(glow, 0, 1);
+    const count = Math.min(LightingSystem.STREET_POINT_LIGHT_COUNT, candidates.length);
+    for (let i = 0; i < this.streetPointLights.length; i++) {
+      const pl = this.streetPointLights[i];
+      if (i < count) {
+        const c = candidates[i];
+        pl.position.set(c.x, c.y, c.z);
+        pl.color.setHex(0xffd699);
+        pl.distance = 22.0;
+        pl.decay = 1.6;
+        pl.castShadow = false;
+        pl.intensity = activeIntensity;
+        pl.visible = activeIntensity > 0.01;
+      } else {
+        pl.intensity = 0;
+        pl.visible = false;
+      }
+    }
+    return count;
   }
 
   /**
@@ -560,10 +886,10 @@ export class LightingSystem {
       sun: new THREE.Color(0xffd5b3), // Gentle warm sunrise gold
       sunIntensity: 1.10,
       moonIntensity: 0.0,
-      ambient: new THREE.Color(0x524e47), // Balanced warm neutral ambient
+      ambient: new THREE.Color(0x757068), // Warm neutral ambient fill lifting shadow sides
       ambientIntensity: 0.35,
       hemiSky: new THREE.Color(0x93c5fd), // Soft morning blue sky bounce
-      hemiGround: new THREE.Color(0x38342e), // Neutral warm earth bounce
+      hemiGround: new THREE.Color(0x645e56), // Soft neutral earth bounce
       hemiIntensity: 0.85,
       fog: new THREE.Color(0xf3e4c3),
       fogDensity: 0.00070
@@ -573,10 +899,10 @@ export class LightingSystem {
       sun: new THREE.Color(0xfffaec), // Balanced natural sunlight
       sunIntensity: 1.25,             // Calibrated natural tropical sun (1.1 - 1.35)
       moonIntensity: 0.0,
-      ambient: new THREE.Color(0x55524d), // Neutral warm ambient fill
+      ambient: new THREE.Color(0x807d78), // Balanced ambient fill preventing crushed dark facades/NPCs
       ambientIntensity: 0.38,
       hemiSky: new THREE.Color(0x9ac4e6), // Natural daylight sky bounce
-      hemiGround: new THREE.Color(0x383e30), // Neutral foliage/earth bounce
+      hemiGround: new THREE.Color(0x6d7568), // Soft daylight pavement/foliage bounce
       hemiIntensity: 1.1,
       fog: new THREE.Color(0xdbeafe),
       fogDensity: 0.00055
@@ -586,10 +912,10 @@ export class LightingSystem {
       sun: new THREE.Color(0xf5a265), // Warm low-angle golden sun
       sunIntensity: 1.20,             // Balanced golden hour contrast
       moonIntensity: 0.0,
-      ambient: new THREE.Color(0x4f4844), // Balanced dusk ambient
+      ambient: new THREE.Color(0x726963), // Soft dusk ambient
       ambientIntensity: 0.32,
       hemiSky: new THREE.Color(0x94a3b8), // Dusk slate sky bounce (keeps upper roofs cool-balanced, not mud orange)
-      hemiGround: new THREE.Color(0x334155), // Cool shadow bounce
+      hemiGround: new THREE.Color(0x5b687a), // Soft cool shadow bounce
       hemiIntensity: 0.72,
       fog: new THREE.Color(0x9d7a72),
       fogDensity: 0.00058
@@ -720,10 +1046,7 @@ export class LightingSystem {
     this.hemiLight.groundColor.copy(curHemiGround);
     this.hemiLight.intensity = curHemiIntensity;
 
-    if (this.scene.fog && this.scene.fog instanceof THREE.FogExp2) {
-      this.scene.fog.color.copy(curFog);
-      this.scene.fog.density = curFogDensity;
-    }
+    this.syncAerialFogWithSkyDome(curFogDensity);
 
     this.updateNightGlowOutputs(hour);
     MaterialLibrary.getInstance().setSunDirection(coords.direction);
@@ -831,6 +1154,45 @@ export class LightingSystem {
     this.sunLight.castShadow = enabled;
   }
 
+  public activeAtmospherePreset: GeographicAtmospherePreset = 'tropical_sunny';
+
+  /**
+   * Applies one of the 6 Geographic Atmosphere Presets live in-game (Tahap 5.1):
+   * 'tropical_sunny', 'coastal_breeze', 'highland_mist', 'archipelago_sunset',
+   * 'caldera_serenity', or 'monsoon_rain'.
+   */
+  public applyAtmospherePreset(
+    preset: GeographicAtmospherePreset,
+    targetCenter: THREE.Vector3 = this.lastShadowCenter
+  ): GeographicAtmosphereConfig {
+    const cfg = GEOGRAPHIC_ATMOSPHERE_PRESETS[preset] || GEOGRAPHIC_ATMOSPHERE_PRESETS.tropical_sunny;
+    this.activeAtmospherePreset = cfg.id;
+    this.isWeatherOvercast = cfg.isRain;
+    this.setTime(cfg.hour, this.currentDayOfYear, targetCenter, false);
+
+    // Override sky dome uniforms, light colors, and THREE.FogExp2 with preset atmosphere calibration
+    const uniforms = this.skyDomeMaterial.uniforms;
+    uniforms.uZenithColor.value.setHex(cfg.zenithColor);
+    uniforms.uMidSkyColor.value.setHex(cfg.midSkyColor);
+    uniforms.uHorizonColor.value.setHex(cfg.horizonColor);
+    uniforms.uSunGlowColor.value.setHex(cfg.sunGlowColor);
+    uniforms.uSunGlowStrength.value = cfg.sunGlowStrength;
+
+    this.scene.background = new THREE.Color(cfg.horizonColor);
+    this.sunLight.color.setHex(cfg.sunColor);
+    this.sunLight.intensity = cfg.sunIntensity;
+    this.hemiLight.color.setHex(cfg.hemiSkyColor);
+    this.hemiLight.groundColor.setHex(cfg.hemiGroundColor);
+    this.hemiLight.intensity = cfg.hemiIntensity;
+    this.ambientLight.color.setHex(cfg.ambientColor);
+    this.ambientLight.intensity = cfg.ambientIntensity;
+
+    this.syncAerialFogWithSkyDome(cfg.fogDensity);
+
+    this.markShadowsDirty();
+    return cfg;
+  }
+
   public dispose(): void {
     this.scene.remove(this.sunLight);
     this.scene.remove(this.sunLight.target);
@@ -869,5 +1231,11 @@ export class LightingSystem {
       (this.starPoints.material as THREE.Material).dispose();
       this.starPoints = null;
     }
+
+    for (const pl of this.streetPointLights) {
+      this.scene.remove(pl);
+    }
+    this.streetPointLights = [];
+    this.attachedRoadManager = null;
   }
 }

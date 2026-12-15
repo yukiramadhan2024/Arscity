@@ -105,10 +105,15 @@ describe('Arscity v3.1 Sprint: Performance, Memory & Zero-Jank Optimization Suit
       buildingManager.updateLOD(fpCamNear, 'first_person', false, false, 60);
       expect(intGroup.visible, 'Interior details must be visible in first_person mode < 30m').toBe(true);
 
-      // First person mode far (>= 30m) -> spatial LOD disabled in First-Person, keeps interior visible!
-      const fpCamFar = new THREE.Vector3(45, 10, 45);
+      // First person mode far (>= 55m) -> Smart Hybrid Culling hides distant interior while keeping exterior 100% visible!
+      const fpCamFar = new THREE.Vector3(60, 10, 60);
       buildingManager.updateLOD(fpCamFar, 'first_person', false, false, 60);
-      expect(intGroup.visible, 'Interior details remain visible in first_person mode at any distance').toBe(true);
+      expect(grp.visible).toBe(true);
+      expect(intGroup.visible, 'Interior details smart-culled >= 55m in first_person mode').toBe(false);
+
+      // First person mode with X-Ray active -> interior revealed even at >= 55m
+      buildingManager.updateLOD(fpCamFar, 'first_person', false, false, 60, 'high', null, 0, 55.0, true);
+      expect(intGroup.visible, 'Interior details visible when X-Ray active in first_person mode').toBe(true);
 
       // Camera far away (150m) but section cut is active -> interior MUST be visible!
       buildingManager.updateLOD(farCam, 'orbit', true, false, 60);

@@ -26,13 +26,13 @@ describe('Tahap V7: Mode Malam, Mode Foto, Label Jalan & QA Akhir', () => {
       expect((glassLit as any).emissiveIntensity).toBe(0);
       expect((glassDark as any).emissiveIntensity).toBe(0);
 
-      // Di malam hari (glow = 1), glass_lit menyala warm 2700K (0xffcc80 @ 0.85) sedangkan glass_dark redup (0x1e293b @ 0.12)
+      // Di malam hari (glow = 1), glass_lit menyala warm 2700K (0xffd28e @ 0.65) sedangkan glass_dark gelap (0x000000 @ 0.0)
       matLib.setNightGlow(1.0);
-      expect((glassLit as any).emissiveIntensity).toBeCloseTo(0.85, 2);
-      expect((glassLit as any).emissive.getHex()).toBe(0xffcc80);
+      expect((glassLit as any).emissiveIntensity).toBeCloseTo(0.65, 2);
+      expect((glassLit as any).emissive.getHex()).toBe(0xffd28e);
 
-      expect((glassDark as any).emissiveIntensity).toBeCloseTo(0.12, 2);
-      expect((glassDark as any).emissive.getHex()).toBe(0x1e293b);
+      expect((glassDark as any).emissiveIntensity).toBeCloseTo(0.0, 2);
+      expect((glassDark as any).emissive.getHex()).toBe(0x000000);
     });
 
     it('menyalakan papan nama ruko/toko (storefront_sign) secara otomatis di malam hari', () => {

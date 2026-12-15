@@ -34,7 +34,13 @@ import {
   AddLandscapeItemCommand
 } from '../commands/CityCommands';
 import { showSnackbar } from '../../ui/state/useSnackbarStore';
+import { WasmCoreBridge, WasmCoreInstance } from '../../wasm/WasmCoreBridge';
+import { WasmPhase3Batch, WasmFurnitureColliderInput } from '../../wasm/WasmPhase3Batch';
 import type { Engine } from './Engine';
+
+const FURNITURE_CATALOG_BY_ID = new Map<string, FurnitureCatalogItem>(
+  FIRST_PERSON_FURNITURE_CATALOG.map((it) => [it.id, it])
+);
 
 export { computeRotatedFurnitureHalfExtents };
 
@@ -84,6 +90,8 @@ export interface FirstPersonState {
   isDrawerOpen: boolean;
   isGrabbingFurniture?: boolean;
   isFloorFading?: boolean;
+  isDrivingMode?: boolean;
+  isVehicleHeadlightOn?: boolean;
 }
 
 export class FirstPersonController {
@@ -101,10 +109,18 @@ export class FirstPersonController {
   // Speeds & Physics
   public walkSpeed: number = 4.0;   // m/s
   public sprintSpeed: number = 7.5; // m/s
+  public drivingSpeed: number = 14.5; // m/s (Driving Mode V)
+  public drivingBoostSpeed: number = 22.0; // m/s (Shift in Driving Mode)
   public jumpSpeed: number = 6.0;   // m/s
   public gravity: number = -18.0;   // m/s²
   public eyeHeight: number = 1.65;  // Human scale 1.65m
   public ceilingHeadClearance: number = 0.25; // 0.25m head clearance from ceiling
+
+  // Driving Mode (Key V) & Single Vehicle-Nose Headlight SpotLight (Arscity v5.0)
+  public isDrivingMode: boolean = false;
+  public vehicleHeadlight: THREE.SpotLight | null = null;
+  public vehicleHeadlightTarget: THREE.Object3D | null = null;
+  public isVehicleHeadlightOn: boolean = false;
 
   // Smooth horizontal velocity (m/s)
   public currentVelocityX: number = 0;
@@ -176,6 +192,14 @@ export class FirstPersonController {
   private lastXRaySyncTime: number = 0;
   private lastXRaySyncPos: THREE.Vector3 = new THREE.Vector3(Infinity, Infinity, Infinity);
   private seatYawTarget: number | null = null;
+  private wasmCore: WasmCoreInstance | null = null;
+  private wasmOptOut: boolean = false;
+  private _wasmSyncedBldId: string = '';
+  private _wasmSyncedPlinth: number = Number.NaN;
+  private _wasmSyncedLen: number = -1;
+  private _wasmSyncedHashA: number = 0;
+  private _wasmSyncedHashB: number = 0;
+  private _wasmFurnitureIdMap: Map<string, number> = new Map();
 
   // Center Raycaster & Builder Dock State
   public centerRaycaster: THREE.Raycaster;
@@ -632,8 +656,11 @@ export class FirstPersonController {
         this.grabHoveredFurniture();
       }
     } else if (e.code === 'KeyV') {
-      if (!this.fpHandsFreeMode) {
+      if (!this.fpHandsFreeMode && this.hoveredFurniture) {
         this.cloneHoveredFurniture();
+      } else {
+        e.preventDefault();
+        this.toggleDrivingMode();
       }
     } else if (e.code === 'KeyC') {
       if (!this.fpHandsFreeMode) {
@@ -936,6 +963,7 @@ export class FirstPersonController {
     this.seatYawTarget = null;
     this.isDrawerOpen = false;
     this.isPhotoModeOpen = false;
+    this.setDrivingMode(false);
     this.keysDown.clear();
     this.currentVelocityX = 0;
     this.currentVelocityZ = 0;
@@ -1085,6 +1113,9 @@ export class FirstPersonController {
           this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch)
         );
         this.camera.lookAt(this._scratchLookTarget);
+
+    // Update Driving Mode single vehicle-nose headlight SpotLight (auto ON during 17:40-05:45 WIB or dark rain)
+    this.updateVehicleHeadlight();
         this.syncIndoorLightingTransition();
         this.updateCenterRaycast();
         this.updateGhostPreview();
@@ -1107,9 +1138,11 @@ export class FirstPersonController {
       this.nearbySeat = seatCandidate;
     }
 
-    // Smooth horizontal velocity acceleration & deceleration (lambda = 14.0)
+    // Smooth horizontal velocity acceleration & deceleration (heavier momentum in Driving Mode)
     const isSprinting = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
-    const maxSpeed = isSprinting ? this.sprintSpeed : this.walkSpeed;
+    const maxSpeed = this.isDrivingMode
+      ? (isSprinting ? this.drivingBoostSpeed : this.drivingSpeed)
+      : (isSprinting ? this.sprintSpeed : this.walkSpeed);
 
     let forward = 0;
     let strafe = 0;
@@ -1135,8 +1168,9 @@ export class FirstPersonController {
       targetVz = (cosY * forward + sinY * strafe) * maxSpeed;
     }
 
-    this.currentVelocityX = THREE.MathUtils.damp(this.currentVelocityX, targetVx, 14.0, dt);
-    this.currentVelocityZ = THREE.MathUtils.damp(this.currentVelocityZ, targetVz, 14.0, dt);
+    const velLambda = this.isDrivingMode ? 6.5 : 14.0;
+    this.currentVelocityX = THREE.MathUtils.damp(this.currentVelocityX, targetVx, velLambda, dt);
+    this.currentVelocityZ = THREE.MathUtils.damp(this.currentVelocityZ, targetVz, velLambda, dt);
 
     if (Math.abs(this.currentVelocityX) < 0.0005) this.currentVelocityX = 0;
     if (Math.abs(this.currentVelocityZ) < 0.0005) this.currentVelocityZ = 0;
@@ -1150,17 +1184,30 @@ export class FirstPersonController {
         this.position.z += dz;
       } else {
         const stepUp = this.evaluatePredictiveStepUp(dx, dz);
-        const canMove = !stepUp.blocked && this.testWallCollision(dx, dz);
+        const canMove =
+          !stepUp.blocked &&
+          this.testWallCollision(dx, dz) &&
+          !this.isDeepUnbridgedWater(this.position.x + dx, this.position.z + dz);
         if (canMove) {
           this.position.x += dx;
           this.position.z += dz;
         } else {
           const stepX = this.evaluatePredictiveStepUp(dx, 0);
           const stepZ = this.evaluatePredictiveStepUp(0, dz);
-          if (Math.abs(dx) > 0.00001 && !stepX.blocked && this.testWallCollision(dx, 0)) {
+          if (
+            Math.abs(dx) > 0.00001 &&
+            !stepX.blocked &&
+            this.testWallCollision(dx, 0) &&
+            !this.isDeepUnbridgedWater(this.position.x + dx, this.position.z)
+          ) {
             this.position.x += dx;
             this.currentVelocityZ = 0;
-          } else if (Math.abs(dz) > 0.00001 && !stepZ.blocked && this.testWallCollision(0, dz)) {
+          } else if (
+            Math.abs(dz) > 0.00001 &&
+            !stepZ.blocked &&
+            this.testWallCollision(0, dz) &&
+            !this.isDeepUnbridgedWater(this.position.x, this.position.z + dz)
+          ) {
             this.position.z += dz;
             this.currentVelocityX = 0;
           } else {
@@ -1171,8 +1218,12 @@ export class FirstPersonController {
       }
     }
 
-    // Ground and Multi-Floor Elevation Evaluation
-    const groundY = this.calculateGroundHeight(this.position.x, this.position.z);
+    // Ground and Multi-Floor Elevation Evaluation (auto-clamps outdoor deep water/underdeck traps)
+    const rawGroundY = this.calculateGroundHeight(this.position.x, this.position.z);
+    const groundY =
+      !this.insideBuildingId && !this.fpGhostWalkXRay && rawGroundY < -0.15
+        ? Math.max(rawGroundY, -0.12)
+        : rawGroundY;
     const targetY = groundY + this.eyeHeight;
 
     // Apply gravity & jumping with Indoor Ceiling Head-Bump Check (0.25m clearance)
@@ -1268,7 +1319,7 @@ export class FirstPersonController {
       Boolean(this.hoveredFurniture)
     );
 
-    const shouldBob = isSettingEnabled && !isReducedMotion && isMoving && !isAimingOrPlacing;
+    const shouldBob = isSettingEnabled && !isReducedMotion && isMoving && !isAimingOrPlacing && !this.isDrivingMode;
     const targetBobAmp = shouldBob ? this.bobbingAmplitude : 0.0;
 
     // Smoothly damp to stop within ~0.15s when idle or aiming (lambda = 20)
@@ -1290,6 +1341,9 @@ export class FirstPersonController {
       this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch)
     );
     this.camera.lookAt(this._scratchLookTarget);
+
+    // Update Driving Mode single vehicle-nose headlight SpotLight (auto ON during 17:40-05:45 WIB or dark rain)
+    this.updateVehicleHeadlight();
 
     // Sync X-Ray translucency across nearby <= 35m buildings when active
     if (this.fpGhostWalkXRay && this.buildingManager && typeof this.buildingManager.updateXRayMode === 'function') {
@@ -1524,6 +1578,79 @@ export class FirstPersonController {
    * 2D bounding-box collision test against placed furniture with height > 0.4m
    * (tables, beds, cafe counters, wardrobes), allowing smooth sliding along sides.
    */
+  public attachWasmCore(core: WasmCoreInstance | null): void {
+    this.wasmCore = core;
+    this.wasmOptOut = core === null;
+    this._wasmSyncedBldId = '';
+    this._wasmSyncedLen = -1;
+  }
+
+  public isUsingWasm(): boolean {
+    return (this.wasmCore ?? (!this.wasmOptOut ? WasmCoreBridge.getShared() : null)) !== null;
+  }
+
+  private resolveWasmCore(): WasmCoreInstance | null {
+    return this.wasmCore ?? (!this.wasmOptOut ? WasmCoreBridge.getShared() : null);
+  }
+
+  private syncFurnitureCollidersToWasm(bld: BuildingInstance, plinth: number, core: WasmCoreInstance): void {
+    const placed = (bld.userData?.placedFurniture || []) as PlacedFurnitureData[];
+    const len = placed.length;
+    let hA = 2166136261;
+    let hB = 0;
+    for (let i = 0; i < len; i++) {
+      const f = placed[i];
+      const px = f.position[0];
+      const py = f.position[1] || 0;
+      const pz = f.position[2];
+      const rot = f.rotationY || 0;
+      const fl = f.floorIndex || 1;
+      const loc = f.isGroupLocalY ? 1 : 0;
+      const t0 = f.type.charCodeAt(0) || 0;
+      const idLen = f.id.length;
+      const idLast = idLen > 0 ? f.id.charCodeAt(idLen - 1) : 0;
+      hA = ((hA * 33) + fl * 97 + loc * 13 + t0 * 7 + idLen * 29 + idLast) | 0;
+      hB += (px * 13.37 + py * 7.91 + pz * 19.73 + rot * 31.11) * (i + 1);
+    }
+
+    if (
+      bld.id === this._wasmSyncedBldId &&
+      plinth === this._wasmSyncedPlinth &&
+      len === this._wasmSyncedLen &&
+      hA === this._wasmSyncedHashA &&
+      hB === this._wasmSyncedHashB
+    ) {
+      return;
+    }
+
+    this._wasmFurnitureIdMap.clear();
+    const colliders: WasmFurnitureColliderInput[] = new Array(len);
+    for (let i = 0; i < len; i++) {
+      const fur = placed[i];
+      const itemId = i + 1;
+      this._wasmFurnitureIdMap.set(fur.id, itemId);
+      const furItem = FURNITURE_CATALOG_BY_ID.get(fur.type);
+      const furBaseY = fur.isGroupLocalY ? (fur.position[1] - plinth) : (fur.position[1] || 0);
+      colliders[i] = {
+        itemId,
+        floorIndex: fur.floorIndex || 1,
+        localX: fur.position[0],
+        localZ: fur.position[2],
+        baseY: furBaseY,
+        height: furItem?.height ?? 0.85,
+        width: furItem?.width ?? 0.8,
+        depth: furItem?.depth ?? 0.8,
+        rotationY: fur.rotationY || 0,
+      };
+    }
+    WasmPhase3Batch.syncFurnitureCollidersWasm(colliders, 4.0, core);
+    this._wasmSyncedBldId = bld.id;
+    this._wasmSyncedPlinth = plinth;
+    this._wasmSyncedLen = len;
+    this._wasmSyncedHashA = hA;
+    this._wasmSyncedHashB = hB;
+  }
+
   public testFurnitureCollision2D(dx: number, dz: number, playerRadius: number = 0.20): boolean {
     if (!this.buildingManager) return true;
 
@@ -1558,11 +1685,31 @@ export class FirstPersonController {
     const plinth = bld.plinthHeight ?? 0.35;
     const playerFeetLocalY = (this.position.y - this.eyeHeight) - (bld.position.y + plinth);
 
+    const core = this.resolveWasmCore();
+    if (core && typeof core.exports.phys_test_furniture_move_local === 'function') {
+      this.syncFurnitureCollidersToWasm(bld, plinth, core);
+      const ignoredId = this.grabbedFurniture
+        ? (this._wasmFurnitureIdMap.get(this.grabbedFurniture.data.id) ?? -1)
+        : -1;
+      return (
+        core.exports.phys_test_furniture_move_local(
+          curLocalX,
+          curLocalZ,
+          nextLocalX,
+          nextLocalZ,
+          playerFeetLocalY,
+          this.currentFloor,
+          ignoredId,
+          playerRadius
+        ) === 1
+      );
+    }
+
     for (const fur of bld.userData.placedFurniture as PlacedFurnitureData[]) {
       if (this.grabbedFurniture && fur.id === this.grabbedFurniture.data.id) continue;
       if ((fur.floorIndex || 1) !== this.currentFloor) continue;
 
-      const furItem = FIRST_PERSON_FURNITURE_CATALOG.find((it) => it.id === fur.type);
+      const furItem = FURNITURE_CATALOG_BY_ID.get(fur.type);
       const furHeight = furItem?.height ?? 0.85;
       if (furHeight <= 0.4) continue;
 
@@ -1870,11 +2017,17 @@ export class FirstPersonController {
     }
 
     // Raycast walkable road asphalt, sidewalks, intersections, cul-de-sacs, and bridges
-    // so player walks flush on raised road decks rather than dropping into the subgrade trench.
+    // Cast from overhead (max(terrainY + 6, 20)) so if feet ever slip underneath a bridge/road deck,
+    // the player is automatically rescued back up onto the top surface.
     const roadMaster =
       (this.engine as any)?.roadManager?.masterGroup ??
       (this.buildingManager as any)?.roadManager?.masterGroup;
     if (roadMaster && roadMaster.children && roadMaster.children.length > 0) {
+      const roadRayStartY = Math.max(rayCastStartY, terrainY + 6.0, 20.0);
+      this._scratchRayOrigin.set(x, roadRayStartY, z);
+      this.downRaycaster.set(this._scratchRayOrigin, this._scratchDownDir);
+      this.downRaycaster.far = Math.max(25.0, roadRayStartY - terrainY + 5.0);
+
       const nearbyRoads = this.filterNearbyRayTargets(
         roadMaster.children,
         this._scratchRayOrigin,
@@ -1904,7 +2057,8 @@ export class FirstPersonController {
               .copy(hit.face.normal)
               .applyQuaternion(obj.getWorldQuaternion(this._scratchWorldQuat));
             if (this._scratchWorldNormal.y > 0.6) {
-              if (isSpawning || hit.point.y <= currentFeetY + 0.55) {
+              const underDeckRescue = !this.insideBuildingId && currentFeetY < hit.point.y - 0.15;
+              if (isSpawning || hit.point.y <= currentFeetY + 0.55 || underDeckRescue) {
                 if (hit.point.y > highestFloorY) {
                   highestFloorY = hit.point.y;
                 }
@@ -1924,6 +2078,70 @@ export class FirstPersonController {
     }
 
     return Math.max(terrainY, highestFloorY);
+  }
+
+  /**
+   * Prevents First-Person from stepping off bridges or riverbanks into deep unbridged water (terrainY < -0.15m)
+   * unless there is a walkable road bridge deck, sidewalk, or waterfront platform overhead.
+   */
+  public isDeepUnbridgedWater(wx: number, wz: number): boolean {
+    if (!this.terrain || this.insideBuildingId || this.fpGhostWalkXRay) return false;
+    const terrainY = this.terrain.getHeightAt(wx, wz);
+    if (terrainY >= -0.15) return false;
+
+    const rayStartY = Math.max(terrainY + 8.0, 20.0);
+    this._scratchRayOrigin.set(wx, rayStartY, wz);
+    this.downRaycaster.set(this._scratchRayOrigin, this._scratchDownDir);
+    this.downRaycaster.far = Math.max(30.0, rayStartY - terrainY + 5.0);
+
+    const roadMaster =
+      (this.engine as any)?.roadManager?.masterGroup ??
+      (this.buildingManager as any)?.roadManager?.masterGroup;
+    if (roadMaster && roadMaster.children && roadMaster.children.length > 0) {
+      const nearbyRoads = this.filterNearbyRayTargets(
+        roadMaster.children,
+        this._scratchRayOrigin,
+        1.0,
+        this._nearbyTargetsScratch,
+        this.downRaycaster.ray,
+        true
+      );
+      if (nearbyRoads.length > 0) {
+        const roadHits = this.downRaycaster.intersectObjects(nearbyRoads, true);
+        for (const hit of roadHits) {
+          const objName = hit.object.name || '';
+          if (
+            (hit.object as THREE.InstancedMesh).isInstancedMesh ||
+            objName.startsWith('RoadProps') ||
+            objName.startsWith('BridgeParapet') ||
+            objName.startsWith('BridgePier') ||
+            objName.includes('Skirt')
+          ) {
+            continue;
+          }
+          if (hit.point.y >= -0.10) return false;
+        }
+      }
+    }
+
+    if (this.buildingManager?.masterGroup && this.buildingManager.masterGroup.children.length > 0) {
+      const nearbyBlds = this.filterNearbyRayTargets(
+        this.buildingManager.masterGroup.children,
+        this._scratchRayOrigin,
+        1.0,
+        this._nearbyTargetsScratch,
+        this.downRaycaster.ray,
+        true
+      );
+      if (nearbyBlds.length > 0) {
+        const bldHits = this.downRaycaster.intersectObjects(nearbyBlds, true);
+        for (const hit of bldHits) {
+          if (hit.point.y >= -0.10) return false;
+        }
+      }
+    }
+
+    return true;
   }
 
   public checkIfUnderRoof(pos: THREE.Vector3): boolean {
@@ -1953,6 +2171,8 @@ export class FirstPersonController {
    * Outdoor baseline 1.05; under roof rises by factor ~1.22 to 1.28.
    */
   public updateEyeLightAdaptation(dt: number): void {
+    // Pause auto-exposure while Architectural Photo Mode manual EV slider is active
+    if (this.isPhotoModeOpen) return;
     const targetFactor = this.isUnderRoof ? this.indoorExposureFactor : 1.0;
     this.targetExposure = this.baseDiurnalExposure * targetFactor;
     this.currentExposure = THREE.MathUtils.damp(this.currentExposure, this.targetExposure, 3.0, dt);
@@ -3410,6 +3630,130 @@ export class FirstPersonController {
     return this.insideBuildingId;
   }
 
+  /**
+   * Toggles Driving Mode (Key V) with realistic driver height (1.42m), road cruise speed,
+   * and an automatic night/dark-rain vehicle-nose SpotLight headlamp.
+   */
+  public toggleDrivingMode(): boolean {
+    this.setDrivingMode(!this.isDrivingMode);
+    return this.isDrivingMode;
+  }
+
+  public setDrivingMode(enabled: boolean): void {
+    if (enabled) {
+      if (this.isSeated) this.standUp();
+      this.cancelGrabFurniture();
+      this.clearGhostPreview();
+      this.isDrivingMode = true;
+      this.eyeHeight = 1.42;
+      this.ensureVehicleHeadlight();
+      this.updateVehicleHeadlight();
+    } else {
+      this.isDrivingMode = false;
+      this.eyeHeight = this.isSeated ? 1.12 : 1.65;
+      this.isVehicleHeadlightOn = false;
+      if (this.vehicleHeadlight) {
+        this.vehicleHeadlight.intensity = 0.0;
+        this.vehicleHeadlight.visible = false;
+      }
+    }
+    this.emitState();
+  }
+
+  private resolveAttachedScene(): THREE.Scene | null {
+    if (this.engine?.scene) return this.engine.scene;
+    const bmScene = (this.buildingManager as any)?.scene;
+    if (bmScene) return bmScene as THREE.Scene;
+    const terrainParent = (this.terrain as any)?.mesh?.parent;
+    if (terrainParent && (terrainParent as THREE.Scene).isScene) return terrainParent as THREE.Scene;
+    return null;
+  }
+
+  private ensureVehicleHeadlight(): void {
+    if (this.vehicleHeadlight && this.vehicleHeadlightTarget) {
+      const scene = this.resolveAttachedScene();
+      if (scene) {
+        if (this.vehicleHeadlight.parent !== scene) scene.add(this.vehicleHeadlight);
+        if (this.vehicleHeadlightTarget.parent !== scene) scene.add(this.vehicleHeadlightTarget);
+      }
+      return;
+    }
+
+    const spot = new THREE.SpotLight(0xfff3d6, 0.0, 62.0, Math.PI / 4.2, 0.55, 1.4);
+    spot.name = 'DrivingVehicleHeadlight';
+    spot.castShadow = false; // Zero extra shadow-map pass -> stays 144 FPS
+    spot.visible = false;
+
+    const target = new THREE.Object3D();
+    target.name = 'DrivingVehicleHeadlightTarget';
+    spot.target = target;
+
+    const scene = this.resolveAttachedScene();
+    if (scene) {
+      scene.add(spot);
+      scene.add(target);
+    }
+
+    this.vehicleHeadlight = spot;
+    this.vehicleHeadlightTarget = target;
+  }
+
+  /**
+   * Determines whether the Driving Mode headlight should automatically illuminate:
+   * active during night (17:40 - 05:45 WIB) or dark rain/overcast conditions.
+   */
+  public shouldVehicleHeadlightBeOn(): boolean {
+    if (!this.isDrivingMode) return false;
+    const rawHour = this.engine?.lightingSystem?.currentHour ?? 12.0;
+    const h = ((rawHour % 24) + 24) % 24;
+    const isNightWindow = h >= 17 + 40 / 60 - 1e-4 || h <= 5 + 45 / 60 + 1e-4;
+    const weather = this.engine?.weatherSystem?.currentWeather ?? 'clear';
+    const isDarkRain = weather === 'rain' || (weather === 'overcast' && (h >= 16.5 || h <= 6.5));
+    const streetlightGlow = this.engine?.lightingSystem?.currentStreetlightGlowFactor ?? 0;
+    return isNightWindow || isDarkRain || streetlightGlow >= 0.5;
+  }
+
+  /**
+   * Positions the single vehicle-nose SpotLight forward and angled slightly downward onto hilly roads.
+   */
+  public updateVehicleHeadlight(): void {
+    if (!this.isDrivingMode) {
+      this.isVehicleHeadlightOn = false;
+      if (this.vehicleHeadlight) {
+        this.vehicleHeadlight.visible = false;
+        this.vehicleHeadlight.intensity = 0.0;
+      }
+      return;
+    }
+
+    this.ensureVehicleHeadlight();
+    if (!this.vehicleHeadlight || !this.vehicleHeadlightTarget) return;
+
+    const dirX = Math.sin(this.yaw);
+    const dirZ = Math.cos(this.yaw);
+    const noseY = Math.max(0.45, this.smoothedCameraY - 0.62);
+
+    // Mount at front bumper/nose (~1.65m ahead of driver eye)
+    this.vehicleHeadlight.position.set(
+      this.position.x + dirX * 1.65,
+      noseY,
+      this.position.z + dirZ * 1.65
+    );
+    // Point forward-downward onto the road ahead (~18m forward, dipping -2.6m downward)
+    const aimPitchOffset = Math.sin(THREE.MathUtils.clamp(this.pitch, -0.35, 0.25)) * 5.0;
+    this.vehicleHeadlightTarget.position.set(
+      this.position.x + dirX * 19.65,
+      noseY - 2.6 + aimPitchOffset,
+      this.position.z + dirZ * 19.65
+    );
+    this.vehicleHeadlightTarget.updateMatrixWorld();
+
+    const shouldLight = this.shouldVehicleHeadlightBeOn();
+    this.isVehicleHeadlightOn = shouldLight;
+    this.vehicleHeadlight.visible = shouldLight;
+    this.vehicleHeadlight.intensity = shouldLight ? 4.5 : 0.0;
+  }
+
   public emitState(): void {
     const uiState = useUIStore.getState();
     if (uiState.fpHandsFreeMode !== this.fpHandsFreeMode || uiState.fpGhostWalkXRay !== this.fpGhostWalkXRay) {
@@ -3450,12 +3794,23 @@ export class FirstPersonController {
       fpGhostWalkXRay: this.fpGhostWalkXRay,
       isDrawerOpen: this.isDrawerOpen,
       isGrabbingFurniture: Boolean(this.grabbedFurniture),
-      isFloorFading: this.isFloorFading
+      isFloorFading: this.isFloorFading,
+      isDrivingMode: this.isDrivingMode,
+      isVehicleHeadlightOn: this.isVehicleHeadlightOn
     });
   }
 
   public dispose(): void {
     this.exit();
+    if (this.vehicleHeadlight) {
+      this.vehicleHeadlight.parent?.remove(this.vehicleHeadlight);
+      this.vehicleHeadlight.dispose();
+      this.vehicleHeadlight = null;
+    }
+    if (this.vehicleHeadlightTarget) {
+      this.vehicleHeadlightTarget.parent?.remove(this.vehicleHeadlightTarget);
+      this.vehicleHeadlightTarget = null;
+    }
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
       document.removeEventListener('pointerlockchange', this.onPointerLockChange);
       document.removeEventListener('mousemove', this.onMouseMove);

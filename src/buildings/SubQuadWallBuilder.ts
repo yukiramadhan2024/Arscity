@@ -106,7 +106,7 @@ export class SubQuadWallBuilder {
       const opH = op.y1 - op.y0;
       const frameCasingThickness = 0.05;
       const facadeOffsetZ = thickness * 0.5 + 0.12;
-      const frameDepth = 0.10;
+      const frameDepth = 0.12;
       const sillProjection = 0.08;
 
       if (op.type.startsWith('window')) {
@@ -151,8 +151,9 @@ export class SubQuadWallBuilder {
         glassMesh.userData.isWindowGlass = true;
         wallSubGroup.add(glassMesh);
       } else {
-        // Door Head Casing
-        const headGeom = new THREE.BoxGeometry(opW + frameCasingThickness * 2, frameCasingThickness, thickness + 0.04);
+        // Door Head Casing (protrudes >= +0.04m on both exterior & interior wall faces)
+        const doorCasingDepth = thickness + 0.08;
+        const headGeom = new THREE.BoxGeometry(opW + frameCasingThickness * 2, frameCasingThickness, doorCasingDepth);
         headGeom.translate(op.x0 + opW * 0.5, baseY + op.y1 - frameCasingThickness * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(headGeom, 3.0);
         const headMesh = new THREE.Mesh(headGeom, frameMaterial);
@@ -160,7 +161,7 @@ export class SubQuadWallBuilder {
         wallSubGroup.add(headMesh);
 
         // Left Jamb Casing
-        const jambLeftGeom = new THREE.BoxGeometry(frameCasingThickness, opH, thickness + 0.04);
+        const jambLeftGeom = new THREE.BoxGeometry(frameCasingThickness, opH, doorCasingDepth);
         jambLeftGeom.translate(op.x0 + frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(jambLeftGeom, 3.0);
         const jambLeftMesh = new THREE.Mesh(jambLeftGeom, frameMaterial);
@@ -168,7 +169,7 @@ export class SubQuadWallBuilder {
         wallSubGroup.add(jambLeftMesh);
 
         // Right Jamb Casing
-        const jambRightGeom = new THREE.BoxGeometry(frameCasingThickness, opH, thickness + 0.04);
+        const jambRightGeom = new THREE.BoxGeometry(frameCasingThickness, opH, doorCasingDepth);
         jambRightGeom.translate(op.x1 - frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(jambRightGeom, 3.0);
         const jambRightMesh = new THREE.Mesh(jambRightGeom, frameMaterial);

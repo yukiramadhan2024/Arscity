@@ -25,7 +25,7 @@ export interface HudLayoutProps {
  * - Bottom Center: Bottom Toolbar and contextual sub-toolbars
  */
 export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
-  const { activeTool, isSideDockExpanded, engine } = useUIStore();
+  const { activeTool, isSideDockExpanded, isCanvasDragging, engine } = useUIStore();
   const isAnalyzeActive = activeTool === 'analyze';
   const [gizmoTelemetry, setGizmoTelemetry] = useState<{
     active: boolean;
@@ -240,7 +240,14 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
           alignItems: 'flex-end',
         }}
       >
-        <div style={{ pointerEvents: 'auto' }}>
+        <div
+          data-hud-ghost={isCanvasDragging ? 'true' : 'false'}
+          style={{
+            pointerEvents: isCanvasDragging ? 'none' : 'auto',
+            opacity: isCanvasDragging ? 0.12 : 1,
+            transition: 'opacity 150ms ease',
+          }}
+        >
           <AnimatePresence>
             <InspectorPanel />
           </AnimatePresence>
@@ -261,7 +268,12 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
           justifyContent: 'center',
         }}
       >
-        <div style={{ pointerEvents: 'auto' }}>
+        <div
+          data-hud-ghost={isCanvasDragging ? 'true' : 'false'}
+          style={{
+            pointerEvents: isCanvasDragging ? 'none' : 'auto',
+          }}
+        >
           <BottomToolbar />
         </div>
       </div>

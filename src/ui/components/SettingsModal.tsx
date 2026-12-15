@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { useUIStore, GraphicsQuality } from '../state/useUIStore';
+import { useUIStore, GraphicsQuality, UrbanLifeDensity } from '../state/useUIStore';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 import { X, Settings, ChevronDown } from 'lucide-react';
 import { useModalA11y } from '../hooks/useModalA11y';
@@ -21,6 +21,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     setHighContrast,
     graphicsQuality,
     setGraphicsQuality,
+    urbanLifeEnabled,
+    setUrbanLifeEnabled,
+    urbanLifeDensity,
+    setUrbanLifeDensity,
     soundEnabled,
     toggleSound,
     mousepadSensitivity,
@@ -494,6 +498,114 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     {cleanGpuName}
                   </div>
                 </div>
+              </div>
+            </div>
+          </div>
+
+          {/* BAGIAN 2B: KEHIDUPAN KOTA (LALU LINTAS & PEJALAN KAKI) */}
+          <div>
+            <div
+              className="inset-header"
+              style={{
+                fontSize: '11px',
+                fontWeight: 800,
+                color: 'var(--label)',
+                letterSpacing: '0.06em',
+                textTransform: 'uppercase',
+                marginBottom: '8px'
+              }}
+            >
+              KEHIDUPAN KOTA &amp; SIMULASI
+            </div>
+            <div
+              className="inset-group"
+              style={{
+                background: '#FFFFFF',
+                borderRadius: '16px',
+                border: '1.5px solid rgba(7, 45, 89, 0.14)',
+                boxShadow: '0 4px 12px rgba(7, 45, 89, 0.06)',
+                overflow: 'hidden',
+                color: 'var(--label)',
+                '--label': '#072D59',
+                '--label-secondary': 'rgba(7, 45, 89, 0.70)',
+                '--labelSecondary': 'rgba(7, 45, 89, 0.70)',
+                '--foreground': '#072D59',
+                '--fill-control': '#DBF2FC',
+                '--hairline': 'rgba(7, 45, 89, 0.16)',
+              } as React.CSSProperties}
+            >
+              {/* Switch Kehidupan Kota */}
+              <div
+                className="inset-row"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '12px 16px',
+                  borderBottom: '1px solid rgba(7, 45, 89, 0.08)'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                    Kehidupan Kota (Lalu Lintas &amp; Pejalan Kaki)
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
+                    Kendaraan lajur kiri Nusantara dan pejalan kaki di trotoar serta plaza
+                  </div>
+                </div>
+                <label className="ios-switch">
+                  <input
+                    type="checkbox"
+                    aria-label="Kehidupan Kota (Lalu Lintas & Pejalan Kaki)"
+                    checked={urbanLifeEnabled}
+                    onChange={(e) => {
+                      setUrbanLifeEnabled(e.target.checked);
+                      proceduralAudio.playClick();
+                    }}
+                  />
+                  <span className="ios-switch-slider" />
+                </label>
+              </div>
+
+              {/* Segmented Control Kepadatan Kehidupan Kota */}
+              <div
+                className="inset-row"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  gap: '10px',
+                  padding: '14px 16px',
+                  opacity: urbanLifeEnabled ? 1 : 0.55,
+                  transition: 'opacity 0.2s ease'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                    Kepadatan Aktivitas Kota
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
+                    Atur volume kendaraan dan pejalan kaki aktif tanpa membebani GPU
+                  </div>
+                </div>
+                <SegmentedControl<UrbanLifeDensity>
+                  ariaLabel="Kepadatan Kehidupan Kota"
+                  options={[
+                    { value: 'low', label: 'Sepi' },
+                    { value: 'normal', label: 'Normal' },
+                    { value: 'high', label: 'Ramai' }
+                  ]}
+                  value={urbanLifeDensity}
+                  onChange={(d) => {
+                    setUrbanLifeDensity(d);
+                    proceduralAudio.playClick();
+                  }}
+                  style={{
+                    width: '100%',
+                    backgroundColor: '#DBF2FC',
+                    border: '1.5px solid rgba(7, 45, 89, 0.16)'
+                  }}
+                />
               </div>
             </div>
           </div>

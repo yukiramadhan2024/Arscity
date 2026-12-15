@@ -17,32 +17,22 @@ describe('T1.8: Mode Foto Arsitektur Unifikasi Bar & 35mm Lens', () => {
     expect(DSLR_LENS_MAP['35mm'].name).toContain('35mm');
   });
 
-  it('verifies FirstPersonHUD restricts photo mode to first-person and drone modes', () => {
+  it('verifies FirstPersonHUD defers Photo Mode viewfinder to unified PhotoModeOverlay without duplicates', () => {
     const fpHudPath = path.resolve(__dirname, '../src/ui/components/FirstPersonHUD.tsx');
     const content = fs.readFileSync(fpHudPath, 'utf-8');
-
-    // Ensure FirstPersonHUD gates photo viewfinder and bottom bar
-    expect(content).toContain('{isPhotoMode && (isFirstPerson || isDrone) && (');
 
     // Ensure FirstPersonHUD returns null when not in first person, drone, or recording video
     expect(content).toContain('if (!isFirstPerson && !isDrone && !isRecordingVideo) {');
+    // Ensure FirstPersonHUD no longer renders a duplicate photo viewfinder bar
+    expect(content).not.toContain('<span>Ambil Foto PNG</span>');
   });
 
-  it('verifies FirstPersonHUD contains 35mm lens in the lens list and unified Ambil Foto PNG button', () => {
-    const fpHudPath = path.resolve(__dirname, '../src/ui/components/FirstPersonHUD.tsx');
-    const content = fs.readFileSync(fpHudPath, 'utf-8');
-
-    // Lens selector contains all 4 lenses
-    expect(content).toContain("'24mm', '35mm', '50mm', '85mm'");
-
-    // Shutter button label is Ambil Foto PNG
-    expect(content).toContain('<span>Ambil Foto PNG</span>');
-  });
-
-  it('verifies PhotoModeOverlay is restricted to orbit mode only, preventing duplicate bars', () => {
+  it('verifies PhotoModeOverlay unifies Orbit, Drone, and First-Person with 24/35/50/85mm lenses and 4K PNG capture', () => {
     const photoOverlayPath = path.resolve(__dirname, '../src/ui/components/PhotoModeOverlay.tsx');
     const content = fs.readFileSync(photoOverlayPath, 'utf-8');
 
-    expect(content).toContain("if (!isPhotoMode || cameraMode !== 'orbit') return null;");
+    expect(content).toContain("if (!isPhotoMode) return null;");
+    expect(content).toContain("'24mm', '35mm', '50mm', '85mm'");
+    expect(content).toContain('<span>Potret Resolusi Tinggi (4K PNG)</span>');
   });
 });

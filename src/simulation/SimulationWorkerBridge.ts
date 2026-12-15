@@ -171,10 +171,75 @@ export class SimulationWorkerBridge {
 
   /**
    * Evaluates solar daylight and rooftop PV for buildings in batch.
+   * Uses the background Web Worker when building count exceeds threshold and falls back synchronously.
    */
   public async evaluateSolarDaylightBatch(
     buildings: BuildingInstance[]
   ): Promise<Record<string, { daylight: DaylightEvaluation; solar: RooftopSolarEstimate }>> {
+    if (this.shouldRunAsync(buildings.length)) {
+      try {
+        const payload = {
+          buildings: buildings.map((b) => ({
+            id: b.id,
+            catalogId: b.presetKey,
+            width: b.width,
+            length: b.length,
+            floorCount: b.floorCount,
+            footprintAreaM2: b.width * b.length,
+            roofType: b.roofType,
+          })),
+        };
+        const workerRes = (await this.postToWorker('EVALUATE_SOLAR_DAYLIGHT', payload)) as Record<string, any>;
+        const mapped: Record<string, { daylight: DaylightEvaluation; solar: RooftopSolarEstimate }> = {};
+        for (const b of buildings) {
+          const entry = workerRes[b.id];
+          if (entry) {
+            const depth = Math.min(b.width, b.length);
+            const floorH = b.floorHeight || 3.2;
+            const ratio = Math.round((depth / floorH) * 10) / 10;
+            const df = Number(entry.daylightFactor ?? 2.4);
+            const score = Math.max(15, Math.min(100, Math.round(df * 28)));
+            const capKwp = Number(entry.capacityKwp ?? 0);
+            const genKwh = Number(entry.annualKwh ?? 0);
+            const savIdr = Number(entry.annualSavingsIdr ?? 0);
+            const capexIdr = Math.round(capKwp * 13_500_000);
+            mapped[b.id] = {
+              daylight: {
+                buildingId: b.id,
+                daylightAutonomyScore: score,
+                status: score < 55 ? 'insufficient' : score < 75 ? 'adequate' : 'optimal',
+                statusLabel: entry.daylightAdequate ? 'Cukup / Standar' : 'Kurang (Ruang Tengah Gelap)',
+                depthToHeightRatio: ratio,
+                hasCourtyard: Boolean(b.presetKey?.includes('courtyard')),
+                hasSkylightOrSawtooth: b.roofType === 'sawtooth' || b.roofType === 'shed_industrial',
+                coreDaylightSufficiency: score,
+                recommendations: [],
+              },
+              solar: {
+                buildingId: b.id,
+                effectiveRoofAreaM2: Number(entry.effectiveRoofAreaM2 ?? 0),
+                installedCapacityKwp: capKwp,
+                annualGenerationKwh: genKwh,
+                annualElectricitySavingsIdr: savIdr,
+                tenYearSavingsIdr: savIdr * 10,
+                installationCapexIdr: capexIdr,
+                paybackPeriodYears: savIdr > 0 ? Math.round((capexIdr / savIdr) * 10) / 10 : 0,
+                co2ReductionTonsPerYear: Math.round(((genKwh * 0.85) / 1000) * 10) / 10,
+              },
+            };
+          } else {
+            mapped[b.id] = {
+              daylight: solarAnalyzer.evaluateDaylightAutonomy(b),
+              solar: solarAnalyzer.estimateRooftopSolar(b),
+            };
+          }
+        }
+        return mapped;
+      } catch {
+        // Seamless synchronous fallback
+      }
+    }
+
     const result: Record<string, { daylight: DaylightEvaluation; solar: RooftopSolarEstimate }> = {};
 
     for (const b of buildings) {
@@ -185,6 +250,44 @@ export class SimulationWorkerBridge {
     }
 
     return result;
+  }
+
+  /**
+   * Executes an off-thread 2D flood step inside the WASM Web Worker when available.
+   */
+  public async evaluateFloodOffThread(
+    worldSize: number,
+    dtSec: number,
+    rainfallMmHr: number,
+    drainageMultiplier: number
+  ): Promise<{ usedWasm: boolean; maxDepthM: number; floodedAreaM2: number; totalVolumeM3: number; floodedCellCount: number }> {
+    if (!this.worker || this.workerFailed) {
+      const areaEstimate = Math.max(0, Math.round((rainfallMmHr * 3.2) / Math.max(0.5, drainageMultiplier)));
+      return {
+        usedWasm: false,
+        maxDepthM: Number((rainfallMmHr / 450).toFixed(3)),
+        floodedAreaM2: areaEstimate,
+        totalVolumeM3: Math.round(areaEstimate * 0.08),
+        floodedCellCount: Math.round(areaEstimate / 40),
+      };
+    }
+    try {
+      return await this.postToWorker('EVALUATE_FLOOD_STEP', {
+        worldSize,
+        dtSec,
+        rainfallMmHr,
+        drainageMultiplier,
+      });
+    } catch {
+      const areaEstimate = Math.max(0, Math.round((rainfallMmHr * 3.2) / Math.max(0.5, drainageMultiplier)));
+      return {
+        usedWasm: false,
+        maxDepthM: Number((rainfallMmHr / 450).toFixed(3)),
+        floodedAreaM2: areaEstimate,
+        totalVolumeM3: Math.round(areaEstimate * 0.08),
+        floodedCellCount: Math.round(areaEstimate / 40),
+      };
+    }
   }
 }
 

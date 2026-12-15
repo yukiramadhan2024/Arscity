@@ -209,12 +209,37 @@ export class SpatialAudioSystem {
   }
 
   /**
+   * Returns acoustic lowpass profile depending on roof cladding & weather.
+   */
+  public getRainRoofAcousticProfile(
+    weather: WeatherType,
+    isUnderRoof: boolean,
+    roofMaterial?: string
+  ): { targetCutoffHz: number; rainCladdingGain: number } {
+    if (!isUnderRoof) {
+      return {
+        targetCutoffHz: weather === 'rain' ? 3500 : 20000,
+        rainCladdingGain: weather === 'rain' ? 1.0 : 0.4,
+      };
+    }
+    const rm = (roofMaterial || '').toLowerCase();
+    if (rm.includes('spandek') || rm.includes('metal') || rm.includes('seng') || rm.includes('acp')) {
+      return { targetCutoffHz: weather === 'rain' ? 1450 : 900, rainCladdingGain: 1.25 };
+    }
+    if (rm.includes('clay') || rm.includes('genteng') || rm.includes('concrete') || rm.includes('terracotta')) {
+      return { targetCutoffHz: weather === 'rain' ? 620 : 680, rainCladdingGain: 0.72 };
+    }
+    return { targetCutoffHz: 700, rainCladdingGain: 0.85 };
+  }
+
+  /**
    * Updates positional sound volume based on camera / player distance
    */
   public update(
     cameraPos: THREE.Vector3,
     weather: WeatherType,
-    isUnderRoof: boolean = false
+    isUnderRoof: boolean = false,
+    roofMaterial?: string
   ): void {
     this.lastPlayerPos.copy(cameraPos);
     this.isUnderRoof = isUnderRoof;
@@ -264,10 +289,10 @@ export class SpatialAudioSystem {
       this.parkGain.gain.setTargetAtTime(parkVolume, this.ctx.currentTime, 0.1);
     }
 
-    // Rain lowpass filter when indoor/under roof
+    // Rain lowpass filter when indoor/under roof (roof material timbre aware)
     if (this.lowpassFilter) {
-      const targetCutoff = isUnderRoof ? 700 : weather === 'rain' ? 3500 : 20000;
-      this.lowpassFilter.frequency.setTargetAtTime(targetCutoff, this.ctx.currentTime, 0.15);
+      const profile = this.getRainRoofAcousticProfile(weather, isUnderRoof, roofMaterial);
+      this.lowpassFilter.frequency.setTargetAtTime(profile.targetCutoffHz, this.ctx.currentTime, 0.15);
     }
   }
 

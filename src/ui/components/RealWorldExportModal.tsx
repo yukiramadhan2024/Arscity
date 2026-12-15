@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
 import { useUIStore } from '../state/useUIStore';
 import { RealWorldExporter } from '../../io/RealWorldExporter';
+import { GeoJSONImporter, REAL_WORLD_INDONESIA_DISTRICTS, RealWorldDistrictId } from '../../io/GeoJSONImporter';
 import { ScreenshotExporter } from '../../io/ScreenshotExporter';
 import { UnderlaySettings } from '../../world/UnderlayPlanManager';
-import { X, FileCode, Box, Image, Download, Upload, Check, Eye, Layout } from 'lucide-react';
+import { X, FileCode, Box, Image, Download, Upload, Check, Eye, Layout, MapPin, FileText, Share2 } from 'lucide-react';
+import { useSnackbarStore } from '../state/useSnackbarStore';
 import { useModalA11y } from '../hooks/useModalA11y';
 
 interface RealWorldExportModalProps {
@@ -46,6 +48,51 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
 
   const handleExportA3Sheet = () => {
     ScreenshotExporter.downloadA3PresentationSheet(engine, 'Masterplan Kawasan Studio');
+  };
+
+  const handleExportSectionDXF = () => {
+    const targetZ = engine.sectionCutManager?.slicePlane?.constant ?? 0;
+    const dxfString = RealWorldExporter.exportSectionCutToDXF(engine, 'z', -targetZ);
+    RealWorldExporter.downloadDXF(dxfString, 'arscity_potongan_2d.dxf');
+  };
+
+  const handleExportStudioReport = () => {
+    RealWorldExporter.exportArchitecturalStudioReport(engine, 'Laporan Studio Arscity');
+  };
+
+  const handleCopyShareCode = async () => {
+    const code = RealWorldExporter.encodeShareableCityCode(engine);
+    try {
+      if (navigator?.clipboard?.writeText) {
+        await navigator.clipboard.writeText(code);
+      }
+      useSnackbarStore.getState().showSnackbar({
+        variant: 'success',
+        title: 'Kode Proyek Disalin',
+        detail: `${code.length} karakter siap dibagikan.`,
+        durationMs: 2200,
+      });
+    } catch {
+      useSnackbarStore.getState().showSnackbar({
+        variant: 'info',
+        title: 'Kode Proyek Dibuat',
+        detail: `${code.slice(0, 28)}...`,
+        durationMs: 2200,
+      });
+    }
+  };
+
+  const handleImportDistrict = async (districtId: RealWorldDistrictId) => {
+    const res = await GeoJSONImporter.importRealWorldDistrict(engine, districtId, {
+      tryLiveOverpass: true,
+      timeoutMs: 4500,
+    });
+    useSnackbarStore.getState().showSnackbar({
+      variant: 'success',
+      title: `Kawasan ${res.districtName} Dimuat`,
+      detail: `${res.importedRoads} jalan & ${res.importedBuildings} bangunan (${res.source === 'overpass' ? 'Live OSM' : 'Preset Lokal'}).`,
+      durationMs: 2800,
+    });
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -208,6 +255,97 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
                 <Layout size={13} strokeWidth={1.75} />
                 <span>Unduh A3 PNG</span>
               </button>
+            </div>
+
+            {/* Section Cut 2D DXF */}
+            <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Potongan Bangunan 2D (.DXF)</div>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
+                  Profil elevasi terain, dinding terpotong, pelat lantai, &amp; atap CAD
+                </div>
+              </div>
+              <button
+                onClick={handleExportSectionDXF}
+                className="ios-btn"
+                style={{
+                  fontSize: '12px',
+                  padding: '5px 12px',
+                  gap: '6px',
+                  background: 'var(--surface-raised)',
+                  border: '1px solid var(--border)',
+                  color: 'var(--label)',
+                }}
+              >
+                <Download size={13} strokeWidth={1.75} />
+                <span>Section DXF</span>
+              </button>
+            </div>
+
+            {/* Laporan Studio HTML / PDF + Share Code */}
+            <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Laporan Studio PDF/HTML &amp; Kode Berbagi</div>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
+                  Rekap KDB/KLB/KDH/GSB, skor estetika, RAB, banjir, &amp; portabel link
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                <button
+                  onClick={handleExportStudioReport}
+                  className="ios-btn ios-btn-primary"
+                  style={{ fontSize: '12px', padding: '5px 10px', gap: '5px' }}
+                >
+                  <FileText size={13} strokeWidth={1.75} />
+                  <span>Laporan Studio</span>
+                </button>
+                <button
+                  onClick={handleCopyShareCode}
+                  className="ios-btn"
+                  style={{
+                    fontSize: '12px',
+                    padding: '5px 10px',
+                    gap: '5px',
+                    background: 'var(--surface-raised)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--label)',
+                  }}
+                >
+                  <Share2 size={13} strokeWidth={1.75} />
+                  <span>Salin Kode</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 1B: 1-Klik Impor Kawasan Dunia Nyata Indonesia */}
+          <div className="inset-header">IMPOR LOKASI DUNIA NYATA (1-KLIK OSM / NUSANTARA)</div>
+          <div className="inset-group" style={{ padding: '10px 12px' }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: '8px' }}>
+              {REAL_WORLD_INDONESIA_DISTRICTS.map((dist) => (
+                <button
+                  key={dist.id}
+                  type="button"
+                  onClick={() => handleImportDistrict(dist.id)}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '8px 10px',
+                    borderRadius: '10px',
+                    border: '1.5px solid #0A2E5B',
+                    background: '#D3EFFA',
+                    color: '#0A2E5B',
+                    fontSize: '12px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                  }}
+                >
+                  <MapPin size={14} strokeWidth={2} />
+                  <span>{dist.name}</span>
+                </button>
+              ))}
             </div>
           </div>
 

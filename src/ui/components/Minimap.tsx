@@ -7,7 +7,7 @@ import { proceduralAudio } from '../../audio/ProceduralAudio';
 
 export const Minimap: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const { engine, activeTool } = useUIStore();
+  const { engine, activeTool, mapSize } = useUIStore();
   const [isManuallyCollapsed, setIsManuallyCollapsed] = useState<boolean>(false);
 
   const isCollapsed = isManuallyCollapsed;
@@ -37,8 +37,8 @@ export const Minimap: React.FC = () => {
 
       const w = displaySize;
       const h = displaySize;
-      const worldSize = engine?.terrain?.size || 1600;
-      const scale = w / (worldSize * 0.40); // Clean close-up city core scale
+      const worldSize = engine?.terrain?.size || mapSize || 400;
+      const scale = w / Math.max(240, worldSize * 0.85); // Dynamically adapts coverage to live mapSize (400m..1200m)
 
       // Rounded clip path for cartographic card
       ctx.beginPath();
@@ -200,7 +200,7 @@ export const Minimap: React.FC = () => {
 
     animId = requestAnimationFrame(renderMinimap);
     return () => cancelAnimationFrame(animId);
-  }, [engine, isCollapsed]);
+  }, [engine, isCollapsed, mapSize]);
 
   const handleMinimapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
     if (!engine || !canvasRef.current) return;
@@ -210,8 +210,8 @@ export const Minimap: React.FC = () => {
 
     const w = rect.width;
     const h = rect.height;
-    const worldSize = engine?.terrain?.size || 1600;
-    const scale = w / (worldSize * 0.40);
+    const worldSize = engine?.terrain?.size || mapSize || 400;
+    const scale = w / Math.max(240, worldSize * 0.85);
 
     const cam = engine.cameraController;
     const deltaX = (clickX - w / 2) / scale;

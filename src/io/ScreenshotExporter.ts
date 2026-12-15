@@ -5,6 +5,7 @@ import { proceduralAudio } from '../audio/ProceduralAudio';
 export interface PhotoExportOptions {
   resolution?: '1080p' | '1440p' | '4k';
   enableTiltShift?: boolean;
+  enableDepthVignette?: boolean;
   tiltShiftFocusY?: number; // 0..1 (default 0.52)
   accumulationPasses?: number; // 1 to 4
   showWatermark?: boolean;
@@ -28,6 +29,7 @@ export class ScreenshotExporter {
     const {
       resolution = '1080p',
       enableTiltShift = false,
+      enableDepthVignette = false,
       tiltShiftFocusY = 0.52,
       accumulationPasses = 2,
       showWatermark = true,
@@ -36,11 +38,16 @@ export class ScreenshotExporter {
 
     if (!engine || !engine.renderer) return null;
 
+    const curClientW = Math.max(640, engine.renderer.domElement.clientWidth || 1920);
+    const curClientH = Math.max(360, engine.renderer.domElement.clientHeight || 1080);
+    const aspect = curClientW / curClientH;
+
     let targetW = 1920;
     let targetH = 1080;
     if (resolution === '4k') {
-      targetW = 3840;
-      targetH = 2160;
+      // High-res 2x up to 3840px width preserving viewport aspect cleanly
+      targetW = Math.min(3840, Math.max(2560, Math.round(curClientW * 2)));
+      targetH = Math.max(1080, Math.min(2160, Math.round(targetW / aspect)));
     } else if (resolution === '1440p') {
       targetW = 2560;
       targetH = 1440;
@@ -126,6 +133,22 @@ export class ScreenshotExporter {
             ctx.drawImage(blurCanvas, 0, 0);
           }
         }
+      }
+
+      // Subtle optical Depth Vignette framing
+      if (enableDepthVignette) {
+        const vigGrad = ctx.createRadialGradient(
+          targetW * 0.5,
+          targetH * 0.5,
+          Math.min(targetW, targetH) * 0.34,
+          targetW * 0.5,
+          targetH * 0.5,
+          Math.max(targetW, targetH) * 0.72
+        );
+        vigGrad.addColorStop(0, 'rgba(10, 46, 91, 0)');
+        vigGrad.addColorStop(1, 'rgba(10, 46, 91, 0.28)');
+        ctx.fillStyle = vigGrad;
+        ctx.fillRect(0, 0, targetW, targetH);
       }
 
       // Watermark

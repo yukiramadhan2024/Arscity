@@ -1,207 +1,795 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useUIStore } from '../state/useUIStore';
 import { ScreenshotExporter } from '../../io/ScreenshotExporter';
-import { Camera, X, Sliders, Stamp } from 'lucide-react';
+import {
+  PHOTO_MODE_LENSES,
+  PhotoLensId,
+  CompositionGridMode,
+} from '../../core/engine/CameraController';
+import type { GeographicAtmospherePreset } from '../../core/engine/LightingSystem';
+import type { PresentationMaquetteMode } from '../../core/engine/MaquetteModeController';
+import {
+  Camera,
+  X,
+  Grid,
+  Sun,
+  CloudRain,
+  CloudFog,
+  Sunset,
+  Sliders,
+  Aperture,
+  Film,
+  Plus,
+  Play,
+  Box,
+} from 'lucide-react';
+import { proceduralAudio } from '../../audio/ProceduralAudio';
+
+const LENS_ORDER: PhotoLensId[] = ['24mm', '35mm', '50mm', '85mm'];
+
+const COMPOSITION_OPTIONS: { id: CompositionGridMode; label: string }[] = [
+  { id: 'none', label: 'Tanpa Garis' },
+  { id: 'thirds', label: 'Rule of Thirds' },
+  { id: 'diagonals', label: 'Diagonal' },
+];
+
+const WEATHER_PRESETS: {
+  id: GeographicAtmospherePreset;
+  label: string;
+  icon: 'sun' | 'sunset' | 'fog' | 'rain';
+}[] = [
+  { id: 'tropical_sunny', label: 'Cerah', icon: 'sun' },
+  { id: 'archipelago_sunset', label: 'Senja', icon: 'sunset' },
+  { id: 'highland_mist', label: 'Kabut Gunung', icon: 'fog' },
+  { id: 'monsoon_rain', label: 'Hujan', icon: 'rain' },
+];
+
+function formatHourWib(hour: number): string {
+  const clamped = Math.max(0, Math.min(23.99, hour));
+  const hh = Math.floor(clamped);
+  const mm = Math.round((clamped - hh) * 60) % 60;
+  return `${hh.toString().padStart(2, '0')}:${mm.toString().padStart(2, '0')} WIB`;
+}
 
 export const PhotoModeOverlay: React.FC = () => {
-  const { engine, isPhotoMode, setIsPhotoMode, cameraMode } = useUIStore();
-  const [resolution, setResolution] = useState<'1080p' | '1440p' | '4k'>('1080p');
-  const [enableTiltShift, setEnableTiltShift] = useState<boolean>(false);
-  const [showWatermark, setShowWatermark] = useState<boolean>(true);
+  const {
+    engine,
+    isPhotoMode,
+    setIsPhotoMode,
+    cameraMode,
+    timeOfDay,
+    setTimeOfDay,
+    activeAtmospherePreset,
+    setAtmospherePreset,
+  } = useUIStore();
 
-  if (!isPhotoMode || cameraMode !== 'orbit') return null;
+  const [activeLens, setActiveLens] = useState<PhotoLensId>('50mm');
+  const [gridMode, setGridMode] = useState<CompositionGridMode>('thirds');
+  const [exposureEv, setExposureEv] = useState<number>(0.0);
+  const [enableDepthVignette, setEnableDepthVignette] = useState<boolean>(false);
+  const [isCapturing, setIsCapturing] = useState<boolean>(false);
+  const [maquetteMode, setMaquetteMode] = useState<PresentationMaquetteMode>('normal');
+  const [isTimelapseActive, setIsTimelapseActive] = useState<boolean>(false);
+  const [keyframeCount, setKeyframeCount] = useState<number>(0);
+  const [isRecordingWebm, setIsRecordingWebm] = useState<boolean>(false);
 
-  const handleCapture = () => {
+  // Enter / exit camera optical photo mode with exact FOV, exposure & maquette restoration
+  useEffect(() => {
     if (!engine) return;
-    ScreenshotExporter.captureHighResPhoto(engine, {
-      resolution,
-      enableTiltShift,
-      showWatermark,
-      accumulationPasses: resolution === '4k' ? 2 : 2
-    });
+    if (isPhotoMode) {
+      setActiveLens('50mm');
+      setExposureEv(0.0);
+      setMaquetteMode('normal');
+      setIsTimelapseActive(false);
+      setKeyframeCount(engine.cinematicDroneController?.customKeyframes?.length || 0);
+      engine.cameraController.enterPhotoMode(engine.renderer, '50mm');
+      return () => {
+        engine.cameraController.exitPhotoMode(engine.renderer);
+        engine.setPresentationMaquetteMode?.('normal');
+        if (engine.cinematicDroneController?.isRecording) {
+          engine.cinematicDroneController.stopVideoRecording?.();
+        }
+      };
+    } else {
+      engine.cameraController.exitPhotoMode(engine.renderer);
+      engine.setPresentationMaquetteMode?.('normal');
+    }
+  }, [engine, isPhotoMode]);
+
+  // Smooth 06:00 -> 18:00 WIB shadow timelapse loop
+  useEffect(() => {
+    if (!isPhotoMode || !isTimelapseActive) return;
+    let rafId = 0;
+    let lastTs = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(0.1, (now - lastTs) / 1000);
+      lastTs = now;
+      const cur = useUIStore.getState().timeOfDay;
+      let next = cur + dt * 1.4;
+      if (next > 18.0 || next < 6.0) next = 6.0;
+      setTimeOfDay(next);
+      rafId = requestAnimationFrame(tick);
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [isPhotoMode, isTimelapseActive, setTimeOfDay]);
+
+  if (!isPhotoMode) return null;
+
+  const handleSelectLens = (lens: PhotoLensId) => {
+    setActiveLens(lens);
+    engine?.cameraController?.setPhotoLens(lens);
+    proceduralAudio.playClick();
+  };
+
+  const handleExposureChange = (nextEv: number) => {
+    const clamped = Math.max(-1.0, Math.min(1.0, nextEv));
+    setExposureEv(clamped);
+    engine?.cameraController?.setPhotoExposureEv(clamped, engine.renderer);
+  };
+
+  const handleWeatherPreset = (preset: GeographicAtmospherePreset) => {
+    setAtmospherePreset(preset);
+    proceduralAudio.playClick();
+  };
+
+  const handleExitPhotoMode = () => {
+    setIsTimelapseActive(false);
+    setMaquetteMode('normal');
+    engine?.setPresentationMaquetteMode?.('normal');
+    if (engine?.cinematicDroneController?.isRecording) {
+      engine.cinematicDroneController.stopVideoRecording?.();
+      setIsRecordingWebm(false);
+    }
+    engine?.cameraController?.exitPhotoMode(engine.renderer);
+    if (cameraMode === 'first_person' || cameraMode === 'fps') {
+      engine?.firstPersonController?.setPhotoModeActive(false);
+    }
+    setIsPhotoMode(false);
+    proceduralAudio.playClick();
+  };
+
+  const handleSelectMaquette = (mode: PresentationMaquetteMode) => {
+    setMaquetteMode(mode);
+    engine?.setPresentationMaquetteMode?.(mode);
+    proceduralAudio.playClick();
+  };
+
+  const handleAddKeyframe = () => {
+    if (!engine?.cinematicDroneController) return;
+    engine.cinematicDroneController.addKeyframe(undefined, timeOfDay);
+    setKeyframeCount(engine.cinematicDroneController.customKeyframes.length);
+    proceduralAudio.playClick();
+  };
+
+  const handlePlayCustomTour = () => {
+    if (!engine?.cinematicDroneController) return;
+    if (engine.cinematicDroneController.customKeyframes.length >= 2) {
+      engine.cinematicDroneController.startCustomTour?.();
+    } else {
+      engine.cinematicDroneController.startTour?.();
+    }
+    proceduralAudio.playClick();
+  };
+
+  const handleToggleRecordVideo = () => {
+    const dc = engine?.cinematicDroneController;
+    if (!dc) return;
+    if (dc.isRecording) {
+      dc.stopVideoRecording?.();
+      setIsRecordingWebm(false);
+    } else {
+      const ok = typeof MediaRecorder !== 'undefined' ? dc.startVideoRecording?.() : false;
+      setIsRecordingWebm(Boolean(ok));
+    }
+    proceduralAudio.playClick();
+  };
+
+  const handleCapture4K = () => {
+    if (!engine || isCapturing) return;
+    setIsCapturing(true);
+    try {
+      ScreenshotExporter.captureHighResPhoto(engine, {
+        resolution: '4k',
+        enableTiltShift: enableDepthVignette,
+        enableDepthVignette,
+        showWatermark: false,
+        accumulationPasses: 2,
+      });
+    } finally {
+      setIsCapturing(false);
+    }
+  };
+
+  const lensSpec = PHOTO_MODE_LENSES[activeLens];
+
+  const renderPresetIcon = (kind: 'sun' | 'sunset' | 'fog' | 'rain') => {
+    if (kind === 'sun') return <Sun size={13} strokeWidth={2.1} />;
+    if (kind === 'sunset') return <Sunset size={13} strokeWidth={2.1} />;
+    if (kind === 'fog') return <CloudFog size={13} strokeWidth={2.1} />;
+    return <CloudRain size={13} strokeWidth={2.1} />;
   };
 
   return (
     <div
+      data-testid="photo-mode-studio-overlay"
       style={{
-        position: 'absolute',
-        top: 0,
-        left: 0,
-        width: '100%',
-        height: '100%',
+        position: 'fixed',
+        inset: 0,
         pointerEvents: 'none',
-        zIndex: 90,
+        zIndex: 120,
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        padding: '16px'
+        padding: '18px 20px',
+        fontFamily: '"Plus Jakarta Sans", sans-serif',
       }}
     >
-      {/* Top Banner */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      {/* Subtle Optical Depth Vignette / Tilt-Shift Framing Preview */}
+      {enableDepthVignette && (
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            pointerEvents: 'none',
+            background:
+              'radial-gradient(ellipse at center, rgba(10,46,91,0) 52%, rgba(10,46,91,0.34) 100%)',
+            boxShadow: 'inset 0 28px 44px rgba(10,46,91,0.16), inset 0 -28px 44px rgba(10,46,91,0.16)',
+          }}
+        />
+      )}
+
+      {/* Minimalist Architectural Viewfinder Corner Brackets & Composition Grid */}
+      <div
+        aria-hidden="true"
+        style={{
+          position: 'fixed',
+          inset: '26px',
+          pointerEvents: 'none',
+        }}
+      >
+        {/* 4 Corner Brackets in Matte Seal Blue (Top-Left Corner Bracket .. Bottom-Right Corner Bracket) */}
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            left: 0,
+            width: '26px',
+            height: '26px',
+            borderTop: '2.5px solid #D3EFFA',
+            borderLeft: '2.5px solid #D3EFFA',
+            borderTopLeftRadius: '6px',
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            top: 0,
+            right: 0,
+            width: '26px',
+            height: '26px',
+            borderTop: '2.5px solid #D3EFFA',
+            borderRight: '2.5px solid #D3EFFA',
+            borderTopRightRadius: '6px',
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 0,
+            left: 0,
+            width: '26px',
+            height: '26px',
+            borderBottom: '2.5px solid #D3EFFA',
+            borderLeft: '2.5px solid #D3EFFA',
+            borderBottomLeftRadius: '6px',
+          }}
+        />
+        <div
+          style={{
+            position: 'absolute',
+            bottom: 0,
+            right: 0,
+            width: '26px',
+            height: '26px',
+            borderBottom: '2.5px solid #D3EFFA',
+            borderRight: '2.5px solid #D3EFFA',
+            borderBottomRightRadius: '6px',
+          }}
+        />
+
+        {/* Composition Grid: Rule of Thirds (3x3) */}
+        {gridMode === 'thirds' && (
+          <div data-grid-mode="thirds" style={{ position: 'absolute', inset: 0 }}>
+            <div style={{ position: 'absolute', top: '33.33%', left: 0, right: 0, height: '1px', background: 'rgba(211, 239, 250, 0.45)' }} />
+            <div style={{ position: 'absolute', top: '66.66%', left: 0, right: 0, height: '1px', background: 'rgba(211, 239, 250, 0.45)' }} />
+            <div style={{ position: 'absolute', left: '33.33%', top: 0, bottom: 0, width: '1px', background: 'rgba(211, 239, 250, 0.45)' }} />
+            <div style={{ position: 'absolute', left: '66.66%', top: 0, bottom: 0, width: '1px', background: 'rgba(211, 239, 250, 0.45)' }} />
+          </div>
+        )}
+
+        {/* Composition Grid: Architectural Diagonals */}
+        {gridMode === 'diagonals' && (
+          <svg
+            data-grid-mode="diagonals"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            style={{ position: 'absolute', inset: 0, width: '100%', height: '100%' }}
+          >
+            <line x1="0" y1="0" x2="100" y2="100" stroke="rgba(211, 239, 250, 0.48)" strokeWidth="0.22" />
+            <line x1="100" y1="0" x2="0" y2="100" stroke="rgba(211, 239, 250, 0.48)" strokeWidth="0.22" />
+            <line x1="0" y1="50" x2="100" y2="50" stroke="rgba(211, 239, 250, 0.28)" strokeWidth="0.18" strokeDasharray="1.5 1.5" />
+            <line x1="50" y1="0" x2="50" y2="100" stroke="rgba(211, 239, 250, 0.28)" strokeWidth="0.18" strokeDasharray="1.5 1.5" />
+          </svg>
+        )}
+      </div>
+
+      {/* Top Studio Viewfinder Header (Navy & Seal Blue Matte Pastel) */}
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', zIndex: 2 }}>
         <div
           className="interactive"
           style={{
-            background: 'var(--surface)',
-            backdropFilter: 'blur(24px) saturate(180%)',
-            WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-            border: '1px solid var(--border)',
-            boxShadow: 'var(--shadow-glass)',
-            borderRadius: '9999px',
-            padding: '6px 14px',
+            pointerEvents: 'auto',
+            background: '#0A2E5B',
+            border: '2px solid #D3EFFA',
+            borderRadius: '16px',
+            padding: '8px 16px',
             display: 'flex',
             alignItems: 'center',
-            gap: '8px'
+            gap: '12px',
+            color: '#D3EFFA',
           }}
         >
-          <Camera size={15} strokeWidth={1.75} style={{ color: 'var(--accent)' }} />
-          <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
-            Mode Foto Arsitektur
+          <Aperture size={16} strokeWidth={2.2} style={{ color: '#FC8296' }} />
+          <span style={{ fontSize: '13px', fontWeight: 700, letterSpacing: '-0.01em' }}>
+            Studio Foto Arsitektur
           </span>
-          <span style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
-            (Resolusi Tinggi Hingga 4K Tanpa Antarmuka)
+          <span
+            style={{
+              fontFamily: '"JetBrains Mono", monospace',
+              fontSize: '11px',
+              fontWeight: 700,
+              color: '#0A2E5B',
+              background: '#D3EFFA',
+              padding: '2px 8px',
+              borderRadius: '8px',
+            }}
+          >
+            {lensSpec.label} / FOV {lensSpec.fov}°
+          </span>
+          <span
+            style={{
+              fontFamily: '"JetBrains Mono", monospace',
+              fontSize: '11px',
+              color: 'rgba(211, 239, 250, 0.85)',
+            }}
+          >
+            {formatHourWib(timeOfDay)} | EV {exposureEv >= 0 ? `+${exposureEv.toFixed(1)}` : exposureEv.toFixed(1)}
           </span>
         </div>
 
         <button
-          onClick={() => setIsPhotoMode(false)}
-          className="ios-btn interactive"
+          type="button"
+          onClick={handleExitPhotoMode}
+          className="interactive"
+          aria-label="Keluar dari Mode Foto"
           style={{
-            padding: '6px 14px',
+            pointerEvents: 'auto',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '8px 14px',
+            borderRadius: '14px',
+            background: '#D3EFFA',
+            border: '2px solid #0A2E5B',
+            color: '#0A2E5B',
             fontSize: '12px',
-            background: 'var(--surface-raised)',
-            border: '1px solid var(--border)',
-            color: 'var(--label)',
-            borderRadius: '9999px'
+            fontWeight: 700,
+            cursor: 'pointer',
           }}
         >
-          <X size={14} strokeWidth={1.75} />
-          <span>Keluar (Esc)</span>
+          <X size={14} strokeWidth={2.4} />
+          <span>Keluar (Esc / P)</span>
         </button>
       </div>
 
-      {/* Center Rule of Thirds subtle lines */}
-      <div
-        style={{
-          position: 'absolute',
-          top: '15%',
-          left: '15%',
-          width: '70%',
-          height: '70%',
-          border: '0.5px solid var(--hairline)',
-          pointerEvents: 'none'
-        }}
-      >
-        <div style={{ position: 'absolute', top: '33.3%', left: 0, width: '100%', height: '0.5px', background: 'var(--hairline)' }} />
-        <div style={{ position: 'absolute', top: '66.6%', left: 0, width: '100%', height: '0.5px', background: 'var(--hairline)' }} />
-        <div style={{ position: 'absolute', left: '33.3%', top: 0, height: '100%', width: '0.5px', background: 'var(--hairline)' }} />
-        <div style={{ position: 'absolute', left: '66.6%', top: 0, height: '100%', width: '0.5px', background: 'var(--hairline)' }} />
-      </div>
-
-      {/* Bottom Shutter & Controls Bar */}
-      <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center' }}>
+      {/* Bottom Matte Pastel Studio Control Panel */}
+      <div style={{ display: 'flex', justifyContent: 'center', zIndex: 2 }}>
         <div
           className="interactive"
           style={{
-            background: 'var(--surface)',
-            backdropFilter: 'blur(24px) saturate(180%)',
-            WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-            border: '1px solid var(--border)',
-            boxShadow: 'var(--shadow-glass)',
-            borderRadius: '9999px',
-            padding: '8px 16px',
+            pointerEvents: 'auto',
+            background: '#D3EFFA',
+            border: '2px solid #0A2E5B',
+            borderRadius: '20px',
+            padding: '12px 16px',
             display: 'flex',
-            alignItems: 'center',
-            gap: '12px'
+            flexDirection: 'column',
+            gap: '10px',
+            maxWidth: '960px',
+            width: 'min(96vw, 960px)',
+            color: '#0A2E5B',
           }}
         >
-          {/* Resolution Selector */}
-          <div style={{ display: 'flex', background: 'var(--fill-control)', borderRadius: '9999px', padding: '2px', gap: '2px' }}>
-            {(['1080p', '1440p', '4k'] as const).map((res) => (
-              <button
-                key={res}
-                onClick={() => setResolution(res)}
+          {/* Row 1: Optical Lenses (24/35/50/85mm), Composition Grid, & Weather/Atmosphere */}
+          <div
+            style={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '10px',
+            }}
+          >
+            {/* Optical Lenses */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span style={{ fontSize: '11px', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                Lensa
+              </span>
+              <div
                 style={{
-                  padding: '4px 10px',
-                  fontSize: '11px',
-                  fontWeight: 600,
-                  borderRadius: '9999px',
-                  background: resolution === res ? 'var(--accent)' : 'transparent',
-                  color: resolution === res ? 'var(--on-accent)' : 'var(--label-secondary)',
-                  boxShadow: resolution === res ? 'var(--shadow-accent)' : 'none',
-                  border: 'none',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease'
+                  display: 'flex',
+                  background: '#0A2E5B',
+                  borderRadius: '12px',
+                  padding: '3px',
+                  gap: '3px',
                 }}
               >
-                {res.toUpperCase()}
-              </button>
-            ))}
+                {LENS_ORDER.map((lensId) => {
+                  const spec = PHOTO_MODE_LENSES[lensId];
+                  const selected = activeLens === lensId;
+                  return (
+                    <button
+                      type="button"
+                      key={lensId}
+                      onClick={() => handleSelectLens(lensId)}
+                      title={`${spec.label} - ${spec.subtitle} (FOV ${spec.fov}°)`}
+                      style={{
+                        fontFamily: '"JetBrains Mono", monospace',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '5px 10px',
+                        borderRadius: '9px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: selected ? '#FC8296' : 'transparent',
+                        color: selected ? '#0A2E5B' : '#D3EFFA',
+                      }}
+                    >
+                      {spec.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Composition Grid Toggle */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Grid size={13} strokeWidth={2.2} />
+              <div
+                style={{
+                  display: 'flex',
+                  background: '#FFFFFF',
+                  border: '1.5px solid #0A2E5B',
+                  borderRadius: '12px',
+                  padding: '2px',
+                  gap: '2px',
+                }}
+              >
+                {COMPOSITION_OPTIONS.map((opt) => {
+                  const selected = gridMode === opt.id;
+                  return (
+                    <button
+                      type="button"
+                      key={opt.id}
+                      onClick={() => {
+                        setGridMode(opt.id);
+                        proceduralAudio.playClick();
+                      }}
+                      style={{
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        padding: '4px 9px',
+                        borderRadius: '9px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: selected ? '#0A2E5B' : 'transparent',
+                        color: selected ? '#D3EFFA' : '#0A2E5B',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Quick Weather / Atmosphere Presets */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              {WEATHER_PRESETS.map((wp) => {
+                const selected = activeAtmospherePreset === wp.id;
+                return (
+                  <button
+                    type="button"
+                    key={wp.id}
+                    onClick={() => handleWeatherPreset(wp.id)}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      fontSize: '11px',
+                      fontWeight: 700,
+                      padding: '5px 9px',
+                      borderRadius: '10px',
+                      border: '1.5px solid #0A2E5B',
+                      cursor: 'pointer',
+                      background: selected ? '#0A2E5B' : '#FFFFFF',
+                      color: selected ? '#D3EFFA' : '#0A2E5B',
+                    }}
+                  >
+                    {renderPresetIcon(wp.icon)}
+                    <span>{wp.label}</span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div style={{ width: '1px', height: '20px', background: 'var(--separator)' }} />
-
-          {/* Tilt Shift Toggle */}
-          <button
-            onClick={() => setEnableTiltShift(!enableTiltShift)}
+          {/* Row 2: Live Sun Time (05:00-23:00 WIB), Exposure (-1.0..+1.0 EV), Vignette Toggle, & 4K Capture */}
+          <div
             style={{
               display: 'flex',
+              flexWrap: 'wrap',
               alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              fontSize: '11px',
-              fontWeight: 600,
-              borderRadius: '9999px',
-              background: enableTiltShift ? 'var(--accent-soft)' : 'transparent',
-              color: enableTiltShift ? 'var(--accent)' : 'var(--label-secondary)',
-              border: enableTiltShift ? '1px solid var(--accent)' : '1px solid transparent',
-              cursor: 'pointer'
+              justifyContent: 'space-between',
+              gap: '12px',
+              paddingTop: '8px',
+              borderTop: '1px solid rgba(10, 46, 91, 0.16)',
             }}
           >
-            <Sliders size={13} strokeWidth={1.75} />
-            <span>Tilt-Shift Miniatur</span>
-          </button>
+            {/* Sun Time Slider (05:00 - 23:00 WIB) */}
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                minWidth: '215px',
+                flex: '1 1 210px',
+              }}
+            >
+              <span style={{ fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap' }}>Jam</span>
+              <input
+                type="range"
+                aria-label="Jam Matahari (05:00 - 23:00 WIB)"
+                min={5}
+                max={23}
+                step={0.25}
+                value={Math.max(5, Math.min(23, timeOfDay))}
+                onChange={(e) => setTimeOfDay(parseFloat(e.target.value))}
+                style={{ flex: 1, accentColor: '#0A2E5B', cursor: 'pointer' }}
+              />
+              <span
+                style={{
+                  fontFamily: '"JetBrains Mono", monospace',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  minWidth: '64px',
+                  textAlign: 'right',
+                }}
+              >
+                {formatHourWib(timeOfDay)}
+              </span>
+            </label>
 
-          {/* Watermark Toggle */}
-          <button
-            onClick={() => setShowWatermark(!showWatermark)}
+            {/* Exposure Compensation Slider (-1.0 EV .. +1.0 EV) */}
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                minWidth: '185px',
+                flex: '1 1 180px',
+              }}
+            >
+              <span style={{ fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap' }}>Exposure</span>
+              <input
+                type="range"
+                aria-label="Exposure (-1.0 EV hingga +1.0 EV)"
+                min={-1.0}
+                max={1.0}
+                step={0.1}
+                value={exposureEv}
+                onChange={(e) => handleExposureChange(parseFloat(e.target.value))}
+                style={{ flex: 1, accentColor: '#FC8296', cursor: 'pointer' }}
+              />
+              <span
+                style={{
+                  fontFamily: '"JetBrains Mono", monospace',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  minWidth: '50px',
+                  textAlign: 'right',
+                }}
+              >
+                {exposureEv >= 0 ? `+${exposureEv.toFixed(1)}` : exposureEv.toFixed(1)} EV
+              </span>
+            </label>
+
+            {/* Depth Vignette / Tilt-Shift Toggle */}
+            <button
+              type="button"
+              onClick={() => {
+                setEnableDepthVignette(!enableDepthVignette);
+                proceduralAudio.playClick();
+              }}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '6px 11px',
+                borderRadius: '11px',
+                border: '1.5px solid #0A2E5B',
+                background: enableDepthVignette ? '#0A2E5B' : '#FFFFFF',
+                color: enableDepthVignette ? '#D3EFFA' : '#0A2E5B',
+                fontSize: '11px',
+                fontWeight: 700,
+                cursor: 'pointer',
+              }}
+            >
+              <Sliders size={13} strokeWidth={2.2} />
+              <span>Tilt-Shift &amp; Vignette</span>
+            </button>
+
+            {/* Primary 4K PNG Shutter Button */}
+            <button
+              type="button"
+              onClick={handleCapture4K}
+              disabled={isCapturing}
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                padding: '8px 16px',
+                borderRadius: '12px',
+                border: '2px solid #0A2E5B',
+                background: '#FC8296',
+                color: '#0A2E5B',
+                fontSize: '12px',
+                fontWeight: 800,
+                cursor: isCapturing ? 'wait' : 'pointer',
+              }}
+            >
+              <Camera size={15} strokeWidth={2.3} />
+              <span>Potret Resolusi Tinggi (4K PNG)</span>
+            </button>
+          </div>
+
+          {/* Row 3: Architectural Clay/Balsa Maquette, Shadow Timelapse, Keyframe & WebM Recorder */}
+          <div
             style={{
               display: 'flex',
+              flexWrap: 'wrap',
               alignItems: 'center',
-              gap: '6px',
-              padding: '6px 12px',
-              fontSize: '11px',
-              fontWeight: 600,
-              borderRadius: '9999px',
-              background: showWatermark ? 'var(--fill-control)' : 'transparent',
-              color: showWatermark ? 'var(--label)' : 'var(--label-tertiary)',
-              border: '1px solid transparent',
-              cursor: 'pointer'
+              justifyContent: 'space-between',
+              gap: '8px',
+              paddingTop: '8px',
+              borderTop: '1px solid rgba(10, 46, 91, 0.16)',
             }}
           >
-            <Stamp size={13} strokeWidth={1.75} />
-            <span>Tanda Air Studio</span>
-          </button>
+            {/* Maquette Mode */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+              <Box size={13} strokeWidth={2.2} />
+              {(
+                [
+                  { id: 'normal', label: 'Normal' },
+                  { id: 'clay_white', label: 'Maket Putih' },
+                  { id: 'balsa_wood', label: 'Kayu Balsa' },
+                ] as const
+              ).map((m) => (
+                <button
+                  type="button"
+                  key={m.id}
+                  onClick={() => handleSelectMaquette(m.id)}
+                  style={{
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    padding: '4px 9px',
+                    borderRadius: '9px',
+                    border: '1.5px solid #0A2E5B',
+                    cursor: 'pointer',
+                    background: maquetteMode === m.id ? '#0A2E5B' : '#FFFFFF',
+                    color: maquetteMode === m.id ? '#D3EFFA' : '#0A2E5B',
+                  }}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
 
-          <div style={{ width: '1px', height: '20px', background: 'var(--separator)' }} />
+            {/* Timelapse + Keyframe Walkthrough + Video Recorder */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                onClick={() => setIsTimelapseActive(!isTimelapseActive)}
+                style={{
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '5px 10px',
+                  borderRadius: '9px',
+                  border: '1.5px solid #0A2E5B',
+                  cursor: 'pointer',
+                  background: isTimelapseActive ? '#FC8296' : '#FFFFFF',
+                  color: '#0A2E5B',
+                }}
+              >
+                {isTimelapseActive ? 'Stop Timelapse' : 'Timelapse 06-18'}
+              </button>
 
-          {/* Shutter Button */}
-          <button
-            onClick={handleCapture}
-            className="ios-btn ios-btn-primary"
-            style={{
-              padding: '8px 20px',
-              fontSize: '13px',
-              fontWeight: 700,
-              borderRadius: '9999px',
-              background: 'var(--accent)',
-              color: 'var(--on-accent)',
-              boxShadow: 'var(--shadow-accent)'
-            }}
-          >
-            <Camera size={16} strokeWidth={1.75} />
-            <span>Ambil Foto ({resolution.toUpperCase()})</span>
-          </button>
+              <button
+                type="button"
+                onClick={handleAddKeyframe}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '5px 10px',
+                  borderRadius: '9px',
+                  border: '1.5px solid #0A2E5B',
+                  cursor: 'pointer',
+                  background: '#FFFFFF',
+                  color: '#0A2E5B',
+                }}
+              >
+                <Plus size={12} />
+                <span>Keyframe ({keyframeCount})</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handlePlayCustomTour}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '5px 10px',
+                  borderRadius: '9px',
+                  border: '1.5px solid #0A2E5B',
+                  cursor: 'pointer',
+                  background: '#FFFFFF',
+                  color: '#0A2E5B',
+                }}
+              >
+                <Play size={12} />
+                <span>Putar Tur</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={handleToggleRecordVideo}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '11px',
+                  fontWeight: 700,
+                  padding: '5px 10px',
+                  borderRadius: '9px',
+                  border: '1.5px solid #0A2E5B',
+                  cursor: 'pointer',
+                  background: isRecordingWebm ? '#FC8296' : '#0A2E5B',
+                  color: isRecordingWebm ? '#0A2E5B' : '#D3EFFA',
+                }}
+              >
+                <Film size={12} />
+                <span>{isRecordingWebm ? 'Stop Rekam' : 'Rekam Video'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       </div>
     </div>

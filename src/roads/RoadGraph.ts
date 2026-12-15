@@ -504,10 +504,18 @@ export class RoadGraph {
     // Add two new edges connecting startNode -> splitNode and splitNode -> endNode BEFORE removing old edge
     // (prevents removeEdge from deleting startNode/endNode as temporary orphans)
     const edge1 = this.addEdge(startNode.id, splitNode.id, roadType, cps1);
-    if (edge1 && customProfile) edge1.customProfile = { ...customProfile };
+    if (edge1) {
+      if (customProfile) edge1.customProfile = { ...customProfile };
+      if (edge.disableCulDeSac) edge1.disableCulDeSac = true;
+      if (typeof edge.culDeSacOuterRadius === 'number') edge1.culDeSacOuterRadius = edge.culDeSacOuterRadius;
+    }
 
     const edge2 = this.addEdge(splitNode.id, endNode.id, roadType, cps2);
-    if (edge2 && customProfile) edge2.customProfile = { ...customProfile };
+    if (edge2) {
+      if (customProfile) edge2.customProfile = { ...customProfile };
+      if (edge.disableCulDeSac) edge2.disableCulDeSac = true;
+      if (typeof edge.culDeSacOuterRadius === 'number') edge2.culDeSacOuterRadius = edge.culDeSacOuterRadius;
+    }
 
     // Remove the old unsplit edge
     this.removeEdge(edgeId);

@@ -414,7 +414,7 @@ describe('v4.12 Regression: First-Person Furniture Visibility, Coordinate Sync &
       expect(pendopoDyn.visible, 'Pendopo placed furniture stays visible < 110m in First-Person Mode').toBe(true);
       expect(pendopoInterior.visible, 'Open-plan Pendopo interior stays visible < 110m').toBe(true);
 
-      // Verify closed building interior remains visible in First-Person without distance culling
+      // Verify neighbor interior follows v5.0 Smart Hybrid Culling (< 55m visible, >= 55m culled unless X-Ray)
       buildingManager.updateLOD(
         new THREE.Vector3(0, 1.65, -45),
         'first_person',
@@ -424,7 +424,19 @@ describe('v4.12 Regression: First-Person Furniture Visibility, Coordinate Sync &
         'high',
         'bld_pendopo_lod'
       );
-      expect(rukoInterior.visible, 'Neighbor interior remains 100% visible in First-Person').toBe(true);
+      expect(rukoGrp.visible, 'Neighbor exterior remains 100% visible in First-Person').toBe(true);
+      expect(rukoInterior.visible, 'Neighbor interior >= 55m is smart-culled in First-Person').toBe(false);
+
+      buildingManager.updateLOD(
+        new THREE.Vector3(0, 1.65, -20),
+        'first_person',
+        false,
+        false,
+        60,
+        'high',
+        'bld_pendopo_lod'
+      );
+      expect(rukoInterior.visible, 'Neighbor interior < 55m remains visible in First-Person').toBe(true);
 
       // Verify windowGlassMeshes NEVER captures placed furniture
       const glassList = (pendopoGrp.userData.windowGlassMeshes || []) as THREE.Mesh[];
@@ -432,7 +444,8 @@ describe('v4.12 Regression: First-Person Furniture Visibility, Coordinate Sync &
         expect(gm.userData?.isFurniture).not.toBe(true);
       }
 
-      // Case C: Beyond 115m in First-Person Mode -> placedFurniture remains 100% visible (no LOD culling) while preserving G6 placedFurniture array
+      // Case C: Beyond 55m (140m) in First-Person Smart Hybrid Culling -> exterior stays 100% visible,
+      // interior/placedFurniture culls until < 55m or X-Ray active, while preserving G6 placedFurniture array
       buildingManager.updateLOD(
         new THREE.Vector3(0, 1.65, 140),
         'first_person',
@@ -442,8 +455,24 @@ describe('v4.12 Regression: First-Person Furniture Visibility, Coordinate Sync &
         'high',
         null
       );
-      expect(pendopoDyn.visible).toBe(true);
+      expect(pendopoGrp.visible).toBe(true);
+      expect(pendopoDyn.visible).toBe(false);
       expect(pendopo.userData?.placedFurniture?.length).toBe(1);
+
+      // X-Ray active restores visibility even at 140m
+      buildingManager.updateLOD(
+        new THREE.Vector3(0, 1.65, 140),
+        'first_person',
+        false,
+        false,
+        60,
+        'high',
+        null,
+        0,
+        55.0,
+        true
+      );
+      expect(pendopoDyn.visible).toBe(true);
     });
   });
 });

@@ -6,6 +6,7 @@ import { proceduralAudio } from '../audio/ProceduralAudio';
 import { RoadMaterialHelper } from '../roads/RoadMaterialHelper';
 import { showSnackbar } from '../ui/state/useSnackbarStore';
 import { constructionAnimator } from '../core/ConstructionAnimator';
+import { useUIStore } from '../ui/state/useUIStore';
 
 export class RoadTool {
   public static readonly SNAP_RADIUS = 8.0;
@@ -377,6 +378,14 @@ export class RoadTool {
     this.cancelDrawing();
   }
 
+  public handlePointerDown(_snappedPos?: THREE.Vector3): void {
+    useUIStore.getState().setIsCanvasDragging(true);
+  }
+
+  public handlePointerUp(_snappedPos?: THREE.Vector3): void {
+    useUIStore.getState().setIsCanvasDragging(false);
+  }
+
   public handleClick(snappedPos: THREE.Vector3): void {
     const resolved = this.resolveSnappedEndpoint(snappedPos);
     const targetPos = resolved.point;
@@ -656,6 +665,7 @@ export class RoadTool {
     this.ghostMesh.visible = false;
     if (this.guideGroup) this.guideGroup.visible = false;
     if (this.onLengthUpdate) this.onLengthUpdate(0, false);
+    useUIStore.getState().setIsCanvasDragging(false);
   }
 
   public dispose(): void {

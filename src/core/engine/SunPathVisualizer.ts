@@ -28,6 +28,10 @@ export class SunPathVisualizer {
   private centerPosition: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
   private curve: THREE.CatmullRomCurve3 | null = null;
   private readonly radius = 46.0;
+  private lastUpdatedHour: number = NaN;
+  private lastUpdatedDay: number = -1;
+  private lastUpdatedVisible: boolean = false;
+  private readonly _tmpSunPos: THREE.Vector3 = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -203,8 +207,25 @@ export class SunPathVisualizer {
   }
 
   public updateTime(timeOfDay: number, _lightingSystem?: LightingSystem, dayOfYear?: number): void {
-    const isDay = timeOfDay >= 5.5 && timeOfDay <= 18.25;
+    const currentDay = dayOfYear ?? this.currentDayOfYear;
     this.masterGroup.visible = this.isVisible;
+    if (!this.isVisible) {
+      this.lastUpdatedVisible = false;
+      return;
+    }
+
+    if (
+      this.lastUpdatedVisible &&
+      Math.abs(timeOfDay - this.lastUpdatedHour) < 1e-4 &&
+      currentDay === this.lastUpdatedDay
+    ) {
+      return;
+    }
+    this.lastUpdatedHour = timeOfDay;
+    this.lastUpdatedDay = currentDay;
+    this.lastUpdatedVisible = true;
+
+    const isDay = timeOfDay >= 5.5 && timeOfDay <= 18.25;
 
     if (!isDay || !this.sunSphere) {
       if (this.sunSphere) this.sunSphere.visible = false;
@@ -215,17 +236,16 @@ export class SunPathVisualizer {
     this.sunSphere.visible = true;
     if (this.groundShadowVectorLine) this.groundShadowVectorLine.visible = true;
 
-    const currentDay = dayOfYear ?? this.currentDayOfYear;
     const coords = calculateSolarPosition(timeOfDay, currentDay);
-    const pos = coords.direction.clone().multiplyScalar(this.radius);
-    pos.y = Math.max(0.6, pos.y);
+    this._tmpSunPos.copy(coords.direction).multiplyScalar(this.radius);
+    this._tmpSunPos.y = Math.max(0.6, this._tmpSunPos.y);
 
-    this.sunSphere.position.copy(pos);
+    this.sunSphere.position.copy(this._tmpSunPos);
 
     if (this.groundShadowVectorLine) {
       const positions = (this.groundShadowVectorLine.geometry.attributes.position as THREE.BufferAttribute);
       positions.setXYZ(0, 0, 0.1, 0);
-      positions.setXYZ(1, pos.x, pos.y, pos.z);
+      positions.setXYZ(1, this._tmpSunPos.x, this._tmpSunPos.y, this._tmpSunPos.z);
       positions.needsUpdate = true;
     }
   }

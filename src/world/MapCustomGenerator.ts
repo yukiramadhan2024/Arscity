@@ -7,6 +7,9 @@ import {
 } from '../io/CitySerializer';
 import { createMalioboroMapData } from './MalioboroPreset';
 import { createModernGridMapData } from './ModernGridPreset';
+import type { Terrain } from './Terrain';
+import type { RoadManager } from '../roads/RoadManager';
+import type { LandscapeManager } from './LandscapeManager';
 
 export type RoadLayoutPattern =
   | 'blank_canvas'
@@ -533,28 +536,43 @@ function buildWaterfrontCoastalData(config: CustomMapConfig): CitySaveData {
   };
 }
 
-export function createCustomMapCityData(config: CustomMapConfig): CitySaveData | null {
+export function createCustomMapCityData(
+  config: CustomMapConfig,
+  terrain?: Terrain,
+  roadManager?: RoadManager,
+  landscapeManager?: LandscapeManager
+): CitySaveData | null {
   const title = config.cityName?.trim() || 'Kota Tropis Nusantara';
+  let result: CitySaveData | null = null;
   if (config.layoutTemplate === 'blank_canvas') {
-    return null;
-  }
-  if (config.layoutTemplate === 'malioboro_corridor') {
-    const data = createMalioboroMapData();
+    result = null;
+  } else if (config.layoutTemplate === 'malioboro_corridor') {
+    const data = createMalioboroMapData(terrain, roadManager, landscapeManager);
     data.cityTitle = title;
-    return applyArchitecturalStyleToSaveData(data, config.architecturalStyle);
-  }
-  if (config.layoutTemplate === 'modern_grid') {
+    result = applyArchitecturalStyleToSaveData(data, config.architecturalStyle);
+  } else if (config.layoutTemplate === 'modern_grid') {
     const data = createModernGridMapData();
     data.cityTitle = title;
-    return applyArchitecturalStyleToSaveData(data, config.architecturalStyle);
+    result = applyArchitecturalStyleToSaveData(data, config.architecturalStyle);
+  } else if (config.layoutTemplate === 'radial_boulevard') {
+    result = buildRadialBoulevardData({ ...config, cityName: title });
+  } else if (config.layoutTemplate === 'waterfront_coastal') {
+    result = buildWaterfrontCoastalData({ ...config, cityName: title });
   }
-  if (config.layoutTemplate === 'radial_boulevard') {
-    return buildRadialBoulevardData({ ...config, cityName: title });
+
+  if (result && result.landscape && terrain && typeof terrain.getHeightAt === 'function') {
+    for (const item of result.landscape) {
+      item.position = [
+        item.position[0],
+        terrain.getHeightAt(item.position[0], item.position[2]),
+        item.position[2],
+      ];
+    }
   }
-  if (config.layoutTemplate === 'waterfront_coastal') {
-    return buildWaterfrontCoastalData({ ...config, cityName: title });
+  if (landscapeManager && terrain) {
+    landscapeManager.resnapAllPropsToTerrain(terrain, roadManager);
   }
-  return null;
+  return result;
 }
 
 /**

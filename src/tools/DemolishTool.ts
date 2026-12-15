@@ -73,10 +73,24 @@ export class DemolishTool {
       }
     }
 
-    // Check landscape items
+    // Check landscape items (supports both individual groups and GPU-instanced batches)
     const landHits = this.raycastManager.raycastObjects([this.engine.landscapeManager.masterGroup]);
     if (landHits.length > 0) {
-      let curr: THREE.Object3D | null = landHits[0].object;
+      const firstHit = landHits[0];
+      const instancedId = this.engine.landscapeManager.resolveHitToItemId?.(firstHit) ?? null;
+      if (instancedId) {
+        const instBox = this.engine.landscapeManager.getItemBoundingBox?.(instancedId);
+        this.hoveredTarget = { type: 'landscape', id: instancedId };
+        if (instBox && !instBox.isEmpty()) {
+          this.targetBox.copy(instBox);
+          this.highlightBox.visible = true;
+        } else {
+          this.setHoveredTarget('landscape', instancedId, firstHit.object);
+        }
+        return;
+      }
+
+      let curr: THREE.Object3D | null = firstHit.object;
       let itemId: string | null = null;
       while (curr && curr !== this.engine.landscapeManager.masterGroup) {
         if (curr.userData && (curr.userData.itemId || curr.userData.landscapeId)) {
@@ -86,7 +100,7 @@ export class DemolishTool {
         curr = curr.parent;
       }
       if (itemId) {
-        this.setHoveredTarget('landscape', itemId, curr || landHits[0].object);
+        this.setHoveredTarget('landscape', itemId, curr || firstHit.object);
         return;
       }
     }

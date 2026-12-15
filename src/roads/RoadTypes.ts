@@ -122,6 +122,8 @@ export interface RoadNode {
   id: string;
   position: THREE.Vector3;
   connectedEdgeIds: string[];
+  disableCulDeSac?: boolean;
+  culDeSacOuterRadius?: number;
 }
 
 export interface RoadEdge {
@@ -134,4 +136,6 @@ export interface RoadEdge {
   length: number;                 // Length in meters
   customProfile?: Partial<RoadProfile>;
   isBridge?: boolean;
+  disableCulDeSac?: boolean;
+  culDeSacOuterRadius?: number;
 }

@@ -5,9 +5,9 @@ export class GridSystem {
   public snapStep: number = 1; // 1, 5, or 10 meters
   public isVisible: boolean = true;
   private scene: THREE.Scene;
-  private size: number;
+  public size: number;
 
-  constructor(scene: THREE.Scene, size: number = 1600, defaultStep: number = 1) {
+  constructor(scene: THREE.Scene, size: number = 400, defaultStep: number = 1) {
     this.scene = scene;
     this.size = size;
     this.snapStep = defaultStep;
@@ -20,6 +20,28 @@ export class GridSystem {
     this.gridHelper.name = 'GridHelper';
 
     scene.add(this.gridHelper);
+  }
+
+  public resize(newSize: number): void {
+    const safeSize = Math.max(100, Math.round(newSize));
+    if (this.size === safeSize) return;
+    const wasVisible = this.isVisible;
+    this.scene.remove(this.gridHelper);
+    this.gridHelper.geometry.dispose();
+    if (Array.isArray(this.gridHelper.material)) {
+      this.gridHelper.material.forEach((m) => m.dispose());
+    } else {
+      (this.gridHelper.material as THREE.Material).dispose();
+    }
+
+    this.size = safeSize;
+    this.gridHelper = new THREE.GridHelper(safeSize, Math.min(safeSize, 800), 0x64748b, 0x334155);
+    this.gridHelper.position.y = 0.04;
+    (this.gridHelper.material as THREE.Material).transparent = true;
+    (this.gridHelper.material as THREE.Material).opacity = 0.25;
+    this.gridHelper.name = 'GridHelper';
+    this.gridHelper.visible = wasVisible;
+    this.scene.add(this.gridHelper);
   }
 
   public setSnapStep(step: number): void {

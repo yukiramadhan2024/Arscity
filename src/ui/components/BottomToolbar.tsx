@@ -43,18 +43,41 @@ import {
   Bus,
   Zap,
   Church,
-  Trash2
+  Trash2,
+  ChevronUp,
+  ChevronDown
 } from 'lucide-react';
 import { ProceduralTextureGen } from '../../materials/ProceduralTextureGen';
 import { BuildingCatalogRegistry, BuildingCategory, BuildingCatalogItem } from '../../buildings/BuildingCatalogRegistry';
 import { BuildingThumbnailRenderer } from '../../buildings/BuildingThumbnailRenderer';
 import { ROAD_PROFILES, RoadType } from '../../roads/RoadTypes';
-import { ZONE_RULES, ZoneType } from '../../zones/ZoneTypes';
+import {
+  ZONE_RULES,
+  ZoneType,
+  DistrictTopology,
+  LotDensityMode,
+  ParkingPolicyMode,
+  ZoneDrawMode,
+  BlockSizeMode,
+} from '../../zones/ZoneTypes';
 import { AutoZoningService } from '../../zones/AutoZoningService';
 import { LandscapeType } from '../../world/LandscapeManager';
 import { LandscapeSubToolbar } from './LandscapeSubToolbar';
-import { TerraformSubToolbar } from './TerraformSubToolbar';
+import {
+  TerraformSubToolbar,
+  TERRAFORM_BRUSH_MODES,
+  GEOGRAPHIC_PRESET_BUTTONS,
+  ATMOSPHERE_PRESET_BUTTONS,
+  MAP_EXPANSION_SIZES,
+} from './TerraformSubToolbar';
 import { MAIN_TOOLS_I18N } from '../constants/i18n';
+
+export {
+  TERRAFORM_BRUSH_MODES,
+  GEOGRAPHIC_PRESET_BUTTONS,
+  ATMOSPHERE_PRESET_BUTTONS,
+  MAP_EXPANSION_SIZES,
+};
 
 interface ToolItem {
   id: MainToolType;
@@ -96,6 +119,17 @@ export const BottomToolbar: React.FC = React.memo(() => {
   const canRedo = useUIStore((s) => s.canRedo);
   const setCustomBuildingModalOpen = useUIStore((s) => s.setCustomBuildingModalOpen);
   const setShowCustomBuildingStudio = useUIStore((s) => s.setShowCustomBuildingStudio);
+  const districtTopology = useUIStore((s) => s.districtTopology);
+  const setDistrictTopology = useUIStore((s) => s.setDistrictTopology);
+  const lotDensity = useUIStore((s) => s.lotDensity);
+  const setLotDensity = useUIStore((s) => s.setLotDensity);
+  const parkingPolicy = useUIStore((s) => s.parkingPolicy);
+  const setParkingPolicy = useUIStore((s) => s.setParkingPolicy);
+  const zoneDrawingMode = useUIStore((s) => s.zoneDrawingMode);
+  const setZoneDrawingMode = useUIStore((s) => s.setZoneDrawingMode);
+  const blockSize = useUIStore((s) => s.blockSize);
+  const setBlockSize = useUIStore((s) => s.setBlockSize);
+  const isCanvasDragging = useUIStore((s) => s.isCanvasDragging);
 
   // Building Catalog Sub-tier state
   const [activeCategory, setActiveCategory] = useState<'all' | BuildingCategory>('all');
@@ -111,6 +145,16 @@ export const BottomToolbar: React.FC = React.memo(() => {
   const [hoveredToolIndex, setHoveredToolIndex] = useState<number | null>(null);
   const [activeZone, setActiveZone] = useState<ZoneType>('residential');
   const [activeLotSize, setActiveLotSize] = useState<string>('15×20m');
+  const [isZoneParamsCollapsed, setIsZoneParamsCollapsed] = useState<boolean>(false);
+
+  useEffect(() => {
+    const mapByDensity: Record<string, string> = {
+      compact: '',
+      roomy: '15×20m',
+      spacious: '',
+    };
+    setActiveLotSize(mapByDensity[lotDensity] ?? '');
+  }, [lotDensity]);
 
   const handleLotSizeChange = (w: number, l: number, label: string) => {
     setActiveLotSize(label);
@@ -212,7 +256,8 @@ export const BottomToolbar: React.FC = React.memo(() => {
 
   return (
     <div
-      className="interactive"
+      className={isCanvasDragging ? '' : 'interactive'}
+      data-hud-ghost={isCanvasDragging ? 'true' : 'false'}
       style={{
         position: 'absolute',
         bottom: '20px',
@@ -222,7 +267,8 @@ export const BottomToolbar: React.FC = React.memo(() => {
         flexDirection: 'column',
         alignItems: 'center',
         zIndex: 'var(--z-hud)' as any,
-        userSelect: 'none'
+        userSelect: 'none',
+        pointerEvents: isCanvasDragging ? 'none' : 'auto'
       }}
     >
       {/* Tier 1: Main Dock (Navy Blue Structural Capsule + Crimson Pink Active Pill) */}
@@ -236,7 +282,10 @@ export const BottomToolbar: React.FC = React.memo(() => {
           gap: '6px',
           padding: '6px 14px',
           borderRadius: 'var(--radius-capsule)',
-          zIndex: 'var(--z-hud)' as any
+          zIndex: 'var(--z-hud)' as any,
+          pointerEvents: isCanvasDragging ? 'none' : 'auto',
+          opacity: isCanvasDragging ? 0.12 : 1,
+          transition: 'opacity 150ms ease'
         }}
       >
         {TOOLS.map((tool, index) => {
@@ -383,7 +432,16 @@ export const BottomToolbar: React.FC = React.memo(() => {
           zIndex: 'var(--z-hud)' as any
         }}
       >
-        <div style={{ pointerEvents: 'auto', width: '100%', display: 'flex', justifyContent: 'center' }}>
+        <div
+          style={{
+            pointerEvents: isCanvasDragging ? 'none' : 'auto',
+            opacity: isCanvasDragging ? 0.12 : 1,
+            transition: 'opacity 150ms ease',
+            width: '100%',
+            display: 'flex',
+            justifyContent: 'center'
+          }}
+        >
           <AnimatePresence mode="popLayout">
             {/* 2B. 'build' Mode: Full Building Catalog with Category Tabs & Search */}
             {activeTool === 'build' && (
@@ -781,7 +839,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
           </motion.div>
         )}
 
-        {/* 2D. 'zone' Mode: Integrated Zoning Palette (2-row responsive pastel layout) */}
+        {/* 2D. 'zone' Mode: Compact 2-Row Dept. of Planning District Planner (Collapsible) */}
         {activeTool === 'zone' && (
           <motion.div
             key="subtoolbar-zone"
@@ -794,19 +852,20 @@ export const BottomToolbar: React.FC = React.memo(() => {
               display: 'flex',
               flexDirection: 'column',
               alignItems: 'stretch',
-              gap: '8px',
-              padding: '10px 14px',
-              borderRadius: '20px',
-              width: '100%',
-              maxWidth: '100%',
+              gap: '5px',
+              padding: '6px 10px',
+              borderRadius: '16px',
+              width: 'max-content',
+              maxWidth: 'min(960px, calc(100vw - 260px))',
               boxSizing: 'border-box',
-              zIndex: 'var(--z-hud)' as any
+              zIndex: 'var(--z-hud)' as any,
+              pointerEvents: isCanvasDragging ? 'none' : 'auto'
             }}
             className="arscity-glass-bar"
           >
-            {/* Row 1: Zone Type Pills + Close Button */}
-            <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '8px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: '6px', flex: 1 }}>
+            {/* Row 1 (Single Dense Primary Row): Zone Type Pills + Bangun Otomatis + Collapse + Close */}
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'nowrap', overflowX: 'auto', gap: '4px', flex: 1, scrollbarWidth: 'none' }}>
                 {(Object.keys(ZONE_RULES) as ZoneType[]).map((zt) => {
                   const rule = ZONE_RULES[zt];
                   const isSel = activeZone === zt;
@@ -820,53 +879,282 @@ export const BottomToolbar: React.FC = React.memo(() => {
                       style={{
                         display: 'flex',
                         alignItems: 'center',
-                        gap: '6px',
-                        padding: '4px 10px',
+                        gap: '5px',
+                        padding: '3px 8px',
                         borderRadius: '9999px',
                         border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
                         background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
                         color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                        boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
-                        fontSize: '11px',
+                        boxShadow: isSel ? '1.5px 1.5px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                        fontSize: '10.5px',
                         fontWeight: isSel ? 800 : 500,
                         cursor: 'pointer',
-                        whiteSpace: 'nowrap'
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0
                       }}
                     >
-                      <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: rule.color, border: isSel ? '1px solid var(--on-accent)' : 'none' }} />
+                      <span style={{ width: '7px', height: '7px', borderRadius: '50%', background: rule.color, border: isSel ? '1px solid var(--on-accent)' : 'none' }} />
                       <span>{rule.name.split(' (')[0]}</span>
                     </motion.button>
                   );
                 })}
               </div>
 
-              <button
-                onClick={() => setActiveTool('select')}
-                onPointerDown={() => proceduralAudio.playTaptic('light')}
-                aria-label="Tutup Zona"
-                style={{
-                  width: '24px',
-                  height: '24px',
-                  borderRadius: '50%',
-                  background: 'var(--fill-control)',
-                  border: '1px solid var(--border)',
-                  color: 'var(--label-secondary)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  cursor: 'pointer',
-                  flexShrink: 0
-                }}
-              >
-                <X size={12} />
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                <motion.button
+                  whileTap={{ scale: 0.95 }}
+                  onPointerDown={() => proceduralAudio.playTaptic('medium')}
+                  onClick={() => {
+                    if (!engine) return;
+                    const cmd = AutoZoningService.createAutoDevelopAllLotsCommand(engine);
+                    if (cmd) engine.executeCommand(cmd);
+                  }}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '4px 10px',
+                    borderRadius: '9999px',
+                    background: 'var(--good-subtle)',
+                    border: '1px solid var(--good-border)',
+                    color: 'var(--good-ink)',
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    whiteSpace: 'nowrap',
+                    cursor: 'pointer'
+                  }}
+                  title="Bangun Seluruh Kavling Kosong Secara Otomatis"
+                >
+                  <Sparkles size={11} />
+                  <span>Bangun Otomatis</span>
+                </motion.button>
+
+                <button
+                  onClick={() => setIsZoneParamsCollapsed((prev) => !prev)}
+                  onPointerDown={() => proceduralAudio.playTaptic('light')}
+                  aria-label={isZoneParamsCollapsed ? 'Buka Parameter Zona' : 'Lipat Parameter Zona'}
+                  title={isZoneParamsCollapsed ? 'Buka Parameter Blok & Kavling' : 'Lipat Parameter Blok & Kavling'}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '3px',
+                    height: '22px',
+                    padding: '0 7px',
+                    borderRadius: '9999px',
+                    background: 'var(--fill-control)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--label)',
+                    fontSize: '10px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  {isZoneParamsCollapsed ? <ChevronUp size={11} /> : <ChevronDown size={11} />}
+                  <span>{isZoneParamsCollapsed ? 'Parameter' : 'Lipat'}</span>
+                </button>
+
+                <button
+                  onClick={() => setActiveTool('select')}
+                  onPointerDown={() => proceduralAudio.playTaptic('light')}
+                  aria-label="Tutup Zona"
+                  style={{
+                    width: '22px',
+                    height: '22px',
+                    borderRadius: '50%',
+                    background: 'var(--fill-control)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--label-secondary)',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    cursor: 'pointer',
+                    flexShrink: 0
+                  }}
+                >
+                  <X size={11} />
+                </button>
+              </div>
             </div>
 
-            {/* Row 2: Lot Size Selector & Auto Develop CTA */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', flexWrap: 'wrap', gap: '10px' }}>
-              <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                <span style={{ fontSize: '11px', color: 'var(--label-secondary)', fontWeight: 600 }}>Kavling:</span>
-                <div style={{ display: 'flex', alignItems: 'center', background: 'var(--fill-control)', borderRadius: '9999px', padding: '2px', border: '1px solid var(--border)' }}>
+            {/* Row 2 (Collapsible Dense Single Parameter Strip): Pola Blok, Kavling, Blok, Parkir, Gambar, & Lot Cepat */}
+            {!isZoneParamsCollapsed && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'flex-start',
+                  flexWrap: 'nowrap',
+                  overflowX: 'auto',
+                  scrollbarWidth: 'none',
+                  gap: '5px',
+                  paddingTop: '2px'
+                }}
+              >
+                {/* Pola Jalan Blok */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '3px', background: 'var(--fill-control)', padding: '2px 5px', borderRadius: '9999px', border: '1px solid var(--border)', flexShrink: 0 }}>
+                  <span style={{ fontSize: '9.5px', color: 'var(--label-secondary)', fontWeight: 700, paddingRight: '2px' }}>Pola:</span>
+                  {([
+                    { id: 'grid' as DistrictTopology, label: 'Grid' },
+                    { id: 'curvy' as DistrictTopology, label: 'Curvy' },
+                    { id: 'cul_de_sac' as DistrictTopology, label: 'Cul-de-sac' },
+                    { id: 'superblock' as DistrictTopology, label: 'Superblok' },
+                  ]).map((topo) => {
+                    const isSel = districtTopology === topo.id;
+                    return (
+                      <button
+                        key={topo.id}
+                        onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                        onClick={() => setDistrictTopology(topo.id)}
+                        style={{
+                          padding: '2px 6px',
+                          borderRadius: '9999px',
+                          border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                          background: isSel ? 'var(--accent)' : 'transparent',
+                          color: isSel ? 'var(--on-accent)' : 'var(--label)',
+                          fontSize: '10px',
+                          fontWeight: isSel ? 700 : 500,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                        title={`Pola Jalan ${topo.label}`}
+                      >
+                        {topo.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Kepadatan Kavling (Lots) */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', background: 'var(--fill-control)', padding: '2px 5px', borderRadius: '9999px', border: '1px solid var(--border)', flexShrink: 0 }}>
+                  <span style={{ fontSize: '9.5px', color: 'var(--label-secondary)', fontWeight: 700 }}>Kavling:</span>
+                  {([
+                    { id: 'compact' as LotDensityMode, label: 'Padat 8m' },
+                    { id: 'roomy' as LotDensityMode, label: 'Lega 13m' },
+                    { id: 'spacious' as LotDensityMode, label: 'Luas 19m' },
+                  ]).map((d) => {
+                    const isSel = lotDensity === d.id;
+                    return (
+                      <button
+                        key={d.id}
+                        onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                        onClick={() => setLotDensity(d.id)}
+                        style={{
+                          padding: '2px 6px',
+                          borderRadius: '9999px',
+                          border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                          background: isSel ? 'var(--accent)' : 'transparent',
+                          color: isSel ? 'var(--on-accent)' : 'var(--label)',
+                          fontSize: '10px',
+                          fontWeight: isSel ? 700 : 500,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {d.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Kebijakan Parkir */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', background: 'var(--fill-control)', padding: '2px 5px', borderRadius: '9999px', border: '1px solid var(--border)', flexShrink: 0 }}>
+                  <span style={{ fontSize: '9.5px', color: 'var(--label-secondary)', fontWeight: 700 }}>Parkir:</span>
+                  {([
+                    { id: 'none' as ParkingPolicyMode, label: 'Tanpa' },
+                    { id: 'standard' as ParkingPolicyMode, label: 'Std' },
+                    { id: 'generous' as ParkingPolicyMode, label: 'Lega' },
+                  ]).map((pk) => {
+                    const isSel = parkingPolicy === pk.id;
+                    return (
+                      <button
+                        key={pk.id}
+                        onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                        onClick={() => setParkingPolicy(pk.id)}
+                        style={{
+                          padding: '2px 6px',
+                          borderRadius: '9999px',
+                          border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                          background: isSel ? 'var(--accent)' : 'transparent',
+                          color: isSel ? 'var(--on-accent)' : 'var(--label)',
+                          fontSize: '10px',
+                          fontWeight: isSel ? 700 : 500,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {pk.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Mode Gambar */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', background: 'var(--fill-control)', padding: '2px 5px', borderRadius: '9999px', border: '1px solid var(--border)', flexShrink: 0 }}>
+                  <span style={{ fontSize: '9.5px', color: 'var(--label-secondary)', fontWeight: 700 }}>Gambar:</span>
+                  {([
+                    { id: 'rectangle' as ZoneDrawMode, label: 'Kotak' },
+                    { id: 'corners' as ZoneDrawMode, label: 'Sudut' },
+                    { id: 'freehand' as ZoneDrawMode, label: 'Kurva' },
+                  ]).map((dm) => {
+                    const isSel = zoneDrawingMode === dm.id;
+                    return (
+                      <button
+                        key={dm.id}
+                        onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                        onClick={() => setZoneDrawingMode(dm.id)}
+                        style={{
+                          padding: '2px 6px',
+                          borderRadius: '9999px',
+                          border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                          background: isSel ? 'var(--accent)' : 'transparent',
+                          color: isSel ? 'var(--on-accent)' : 'var(--label)',
+                          fontSize: '10px',
+                          fontWeight: isSel ? 700 : 500,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {dm.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Ukuran Blok */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px', background: 'var(--fill-control)', padding: '2px 5px', borderRadius: '9999px', border: '1px solid var(--border)', flexShrink: 0 }}>
+                  <span style={{ fontSize: '9.5px', color: 'var(--label-secondary)', fontWeight: 700 }}>Blok:</span>
+                  {([
+                    { id: 'small' as BlockSizeMode, label: '36m' },
+                    { id: 'auto' as BlockSizeMode, label: '50m' },
+                    { id: 'large' as BlockSizeMode, label: '72m' },
+                  ]).map((bs) => {
+                    const isSel = blockSize === bs.id;
+                    return (
+                      <button
+                        key={bs.id}
+                        onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                        onClick={() => setBlockSize(bs.id)}
+                        style={{
+                          padding: '2px 6px',
+                          borderRadius: '9999px',
+                          border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                          background: isSel ? 'var(--accent)' : 'transparent',
+                          color: isSel ? 'var(--on-accent)' : 'var(--label)',
+                          fontSize: '10px',
+                          fontWeight: isSel ? 700 : 500,
+                          cursor: 'pointer',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {bs.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Quick Lot Presets */}
+                <div style={{ display: 'flex', alignItems: 'center', background: 'var(--fill-control)', borderRadius: '9999px', padding: '2px', border: '1px solid var(--border)', flexShrink: 0 }}>
                   {[
                     { w: 12, l: 15, label: '12×15m' },
                     { w: 15, l: 20, label: '15×20m' },
@@ -874,77 +1162,29 @@ export const BottomToolbar: React.FC = React.memo(() => {
                   ].map((sz) => {
                     const isSel = activeLotSize === sz.label;
                     return (
-                      <motion.button
+                      <button
                         key={sz.label}
-                        whileTap={{ scale: 0.95 }}
                         onPointerDown={() => proceduralAudio.playTaptic('selection')}
                         onClick={() => handleLotSizeChange(sz.w, sz.l, sz.label)}
                         style={{
-                          position: 'relative',
-                          padding: '3px 8px',
+                          padding: '2px 6px',
                           borderRadius: '9999px',
-                          border: 'none',
-                          background: 'transparent',
+                          border: isSel ? '1.5px solid #072D59' : '1px solid transparent',
+                          background: isSel ? 'var(--accent)' : 'transparent',
                           color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                          fontSize: '11px',
+                          fontSize: '10px',
                           fontWeight: isSel ? 700 : 500,
                           cursor: 'pointer',
                           whiteSpace: 'nowrap',
-                          zIndex: 1
                         }}
                       >
-                        {isSel && (
-                          <motion.div
-                            layoutId="activeLotSizePill"
-                            transition={SPRING_TACTILE}
-                            style={{
-                              position: 'absolute',
-                              inset: 0,
-                              borderRadius: '9999px',
-                              background: 'var(--accent)',
-                              border: '1.5px solid #072D59',
-                              boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
-                              zIndex: -1
-                            }}
-                          />
-                        )}
                         <span className="font-mono tabular-nums">{sz.label}</span>
-                      </motion.button>
+                      </button>
                     );
                   })}
                 </div>
               </div>
-
-              <div style={{ width: '1px', height: '20px', background: 'var(--hairline)' }} />
-
-              <motion.button
-                whileTap={{ scale: 0.95 }}
-                onPointerDown={() => proceduralAudio.playTaptic('medium')}
-                onClick={() => {
-                  if (!engine) return;
-                  const cmd = AutoZoningService.createAutoDevelopAllLotsCommand(engine);
-                  if (cmd) engine.executeCommand(cmd);
-                }}
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '5px 12px',
-                  borderRadius: '9999px',
-                  background: 'var(--good-subtle)',
-                  border: '1px solid var(--good-border)',
-                  color: 'var(--good-ink)',
-                  fontSize: '11px',
-                  fontWeight: 700,
-                  whiteSpace: 'nowrap',
-                  cursor: 'pointer'
-                }}
-                title="Bangun Seluruh Kavling Kosong Secara Otomatis"
-              >
-                <Sparkles size={12} />
-                <span>Bangun Otomatis</span>
-              </motion.button>
-            </div>
+            )}
           </motion.div>
         )}
 

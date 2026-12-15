@@ -19,6 +19,8 @@ import { freezeStaticHierarchy } from '../core/engine/MatrixOptimizer';
 import { FirstPersonFurnitureBuilder, FIRST_PERSON_FURNITURE_CATALOG } from './FirstPersonFurnitureCatalog';
 import type { PlacedFurnitureData } from '../core/commands/CityCommands';
 import type { Terrain } from '../world/Terrain';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmPhase3Batch, WasmLodBuildingInput } from '../wasm/WasmPhase3Batch';
 
 export class BuildingManager {
   public buildings: Map<string, BuildingInstance> = new Map();
@@ -51,6 +53,9 @@ export class BuildingManager {
   private chunkMap: Map<string, Set<string>> = new Map();
   private dirtyChunks: Set<string> = new Set();
   private batchedMeshChunks: Map<string, THREE.BatchedMesh[]> = new Map();
+  private batchedSourceMeshes: Map<string, THREE.Mesh[]> = new Map();
+  private batchBuildingLookup: WeakMap<THREE.BatchedMesh, string[]> = new WeakMap();
+  public chunkBatchingEnabled: boolean = true;
 
   public onStatsChanged?: (count: number, totalBuiltAreaM2: number) => void;
   public onSelectionChanged?: () => void;
@@ -67,6 +72,24 @@ export class BuildingManager {
   private xrayOriginalMaterials: WeakMap<THREE.Mesh, THREE.Material | THREE.Material[]> = new WeakMap();
   private xrayAppliedMeshes: Set<THREE.Mesh> = new Set();
   private xrayMaterialPool: Map<string, THREE.Material> = new Map();
+  private batchDepth: number = 0;
+
+  public beginBatch(): void {
+    this.batchDepth++;
+  }
+
+  public endBatch(notify: boolean = true): void {
+    if (this.batchDepth > 0) this.batchDepth--;
+    if (this.batchDepth === 0) {
+      if (this.chunkBatchingEnabled && !this.isXRayModeActive) {
+        this.flushDirtyChunkBatches();
+      }
+      if (notify) {
+        this.updateArcadeCanopies();
+        this.notifyStatsChanged();
+      }
+    }
+  }
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -517,14 +540,18 @@ export class BuildingManager {
     this.markChunkDirty(chunkKey);
 
     this.updateEntranceWalkway(building.id);
-    this.updateArcadeCanopies();
-    this.notifyStatsChanged();
+    if (this.batchDepth === 0) {
+      this.updateArcadeCanopies();
+      this.notifyStatsChanged();
+    }
     return building;
   }
 
   public removeBuilding(id: string): boolean {
     const building = this.buildings.get(id);
     if (!building) return false;
+    const chunkKeyBefore = BuildingManager.getChunkKey(building.position);
+    this.restoreChunkSourceMeshes(chunkKeyBefore);
 
     // Clean up entrance walkway
     if (this.walkwaysGroup) {
@@ -581,13 +608,16 @@ export class BuildingManager {
     }
 
     this.buildings.delete(id);
-    this.updateArcadeCanopies();
-    this.notifyStatsChanged();
+    if (this.batchDepth === 0) {
+      this.updateArcadeCanopies();
+      this.notifyStatsChanged();
+    }
     return true;
   }
 
   public updateBuilding(building: BuildingInstance): void {
     if (!this.buildings.has(building.id)) return;
+    this.restoreChunkSourceMeshes(BuildingManager.getChunkKey(building.position));
 
     // Clean up interactive doors and seats before rebuild
     InteriorInteractiveSystem.getInstance().clearBuilding(building.id);
@@ -910,36 +940,285 @@ export class BuildingManager {
     this.previewBackup.delete(id);
   }
 
-  /**
-   * Evaluates dynamic batching for static chunks using THREE.BatchedMesh.
-   * If a chunk contains multiple static buildings with shared materials,
-   * geometries can be consolidated into BatchedMesh instances per material.
-   */
-  public evaluateChunkBatching(targetChunkKey?: string): void {
-    const chunksToEvaluate = targetChunkKey ? [targetChunkKey] : Array.from(this.chunkMap.keys());
+  public resolveBuildingGroupFromHit(hit: THREE.Intersection | null | undefined): THREE.Group | null {
+    if (!hit || !hit.object) return null;
+    const obj = hit.object as any;
+    if (obj.isBatchedMesh && typeof (hit as any).batchId === 'number') {
+      const lookup = this.batchBuildingLookup.get(obj as THREE.BatchedMesh);
+      const bldId = lookup?.[(hit as any).batchId];
+      if (bldId) {
+        return this.buildingGroups.get(bldId) ?? null;
+      }
+    }
+    let curr: THREE.Object3D | null = hit.object;
+    while (curr && curr.parent !== this.masterGroup) {
+      curr = curr.parent;
+    }
+    return curr ? (curr as THREE.Group) : null;
+  }
 
-    for (const cKey of chunksToEvaluate) {
-      // Clear previous batched meshes for this chunk if any
-      const oldBatches = this.batchedMeshChunks.get(cKey);
-      if (oldBatches) {
-        for (const b of oldBatches) {
-          this.masterGroup.remove(b);
-          b.dispose();
+  public getBatchedDrawCallStats(): {
+    batchedChunks: number;
+    batchedMeshes: number;
+    consolidatedSourceMeshes: number;
+  } {
+    let batchedMeshes = 0;
+    let consolidatedSourceMeshes = 0;
+    for (const batches of this.batchedMeshChunks.values()) {
+      batchedMeshes += batches.length;
+    }
+    for (const sources of this.batchedSourceMeshes.values()) {
+      consolidatedSourceMeshes += sources.length;
+    }
+    return {
+      batchedChunks: this.batchedMeshChunks.size,
+      batchedMeshes,
+      consolidatedSourceMeshes,
+    };
+  }
+
+  public restoreChunkSourceMeshes(chunkKey: string): void {
+    const oldBatches = this.batchedMeshChunks.get(chunkKey);
+    if (oldBatches) {
+      for (const b of oldBatches) {
+        this.masterGroup.remove(b);
+        b.dispose();
+      }
+      this.batchedMeshChunks.delete(chunkKey);
+    }
+    const sources = this.batchedSourceMeshes.get(chunkKey);
+    if (sources) {
+      for (const m of sources) {
+        m.visible = true;
+        if (m.userData) {
+          delete m.userData._batchedIntoChunk;
         }
-        this.batchedMeshChunks.delete(cKey);
       }
-
-      const buildingIds = this.chunkMap.get(cKey);
-      if (!buildingIds || buildingIds.size < 4) {
-        // For chunks with few buildings, standard individual groups remain optimal and interactive
-        continue;
-      }
+      this.batchedSourceMeshes.delete(chunkKey);
     }
   }
 
+  public setChunkBatchingEnabled(enabled: boolean): void {
+    if (this.chunkBatchingEnabled === enabled) return;
+    this.chunkBatchingEnabled = enabled;
+    if (!enabled) {
+      for (const cKey of Array.from(this.batchedMeshChunks.keys())) {
+        this.restoreChunkSourceMeshes(cKey);
+        this.markChunkDirty(cKey);
+      }
+    } else if (!this.isXRayModeActive && this.batchDepth === 0) {
+      this.evaluateChunkBatching();
+    }
+  }
+
+  public flushDirtyChunkBatches(): { chunksBatched: number; batchesCreated: number; meshesConsolidated: number } {
+    if (this.dirtyChunks.size === 0) {
+      return { chunksBatched: 0, batchesCreated: 0, meshesConsolidated: 0 };
+    }
+    let chunksBatched = 0;
+    let batchesCreated = 0;
+    let meshesConsolidated = 0;
+    for (const cKey of Array.from(this.dirtyChunks)) {
+      const res = this.evaluateChunkBatching(cKey);
+      chunksBatched += res.chunksBatched;
+      batchesCreated += res.batchesCreated;
+      meshesConsolidated += res.meshesConsolidated;
+    }
+    return { chunksBatched, batchesCreated, meshesConsolidated };
+  }
+
+  /**
+   * Evaluates dynamic batching for static chunks using THREE.BatchedMesh.
+   * Consolidates opaque ExteriorShell meshes sharing the exact same material & attribute layout per 64x64m chunk
+   * into zero-downgrade THREE.BatchedMesh draw calls while preserving raycast resolution & X-Ray/Selection unbatching.
+   */
+  public evaluateChunkBatching(targetChunkKey?: string): {
+    chunksBatched: number;
+    batchesCreated: number;
+    meshesConsolidated: number;
+  } {
+    const chunksToEvaluate = targetChunkKey ? [targetChunkKey] : Array.from(this.chunkMap.keys());
+    if (!this.chunkBatchingEnabled || this.isXRayModeActive) {
+      for (const cKey of chunksToEvaluate) {
+        this.restoreChunkSourceMeshes(cKey);
+      }
+      return { chunksBatched: 0, batchesCreated: 0, meshesConsolidated: 0 };
+    }
+
+    let chunksBatched = 0;
+    let totalBatchesCreated = 0;
+    let totalMeshesConsolidated = 0;
+
+    for (const cKey of chunksToEvaluate) {
+      this.restoreChunkSourceMeshes(cKey);
+      this.dirtyChunks.delete(cKey);
+
+      const buildingIds = this.chunkMap.get(cKey);
+      if (!buildingIds || buildingIds.size < 4) {
+        continue;
+      }
+
+      const eligible: Array<{ id: string; grp: THREE.Group; ext: THREE.Object3D }> = [];
+      for (const id of buildingIds) {
+        if (id === this.selectedBuildingId) continue;
+        const grp = this.buildingGroups.get(id);
+        if (!grp || !grp.visible || grp.scale.y < 0.99 || constructionAnimator.isActivelyStepping(grp)) {
+          continue;
+        }
+        const ext = grp.getObjectByName('ExteriorShell') || grp.userData?.exteriorShell;
+        if (ext && ext.visible) {
+          eligible.push({ id, grp, ext });
+        }
+      }
+
+      if (eligible.length < 4) {
+        continue;
+      }
+
+      interface BatchBucket {
+        material: THREE.Material;
+        isIndexed: boolean;
+        items: Array<{ bldId: string; mesh: THREE.Mesh; vertCount: number; indexCount: number }>;
+        totalVerts: number;
+        totalIndices: number;
+      }
+      const buckets = new Map<string, BatchBucket>();
+
+      for (const { id, grp, ext } of eligible) {
+        grp.updateMatrixWorld(true);
+        ext.traverse((child: THREE.Object3D) => {
+          if (!(child as THREE.Mesh).isMesh || (child as THREE.InstancedMesh).isInstancedMesh || (child as any).isBatchedMesh) {
+            return;
+          }
+          const mesh = child as THREE.Mesh;
+          if (!mesh.visible || Array.isArray(mesh.material) || !mesh.material || !mesh.geometry) {
+            return;
+          }
+          if (mesh.material.transparent || mesh.userData?.isAnimated || mesh.userData?.skipBatching || mesh.userData?.isGhost) {
+            return;
+          }
+          const geom = mesh.geometry;
+          const posAttr = geom.getAttribute('position');
+          if (!posAttr || posAttr.count <= 0) return;
+
+          const attrSignature = Object.keys(geom.attributes)
+            .sort()
+            .map((k) => {
+              const a = geom.getAttribute(k) as THREE.BufferAttribute;
+              return `${k}:${a.itemSize}:${a.normalized ? 1 : 0}`;
+            })
+            .join(',');
+          const isIndexed = geom.index !== null;
+          const bucketKey = `${mesh.material.uuid}|${isIndexed ? 'I' : 'N'}|${attrSignature}`;
+
+          let bucket = buckets.get(bucketKey);
+          if (!bucket) {
+            bucket = {
+              material: mesh.material,
+              isIndexed,
+              items: [],
+              totalVerts: 0,
+              totalIndices: 0,
+            };
+            buckets.set(bucketKey, bucket);
+          }
+
+          const idxCount = isIndexed && geom.index ? geom.index.count : 0;
+          bucket.items.push({
+            bldId: id,
+            mesh,
+            vertCount: posAttr.count,
+            indexCount: idxCount,
+          });
+          bucket.totalVerts += posAttr.count;
+          bucket.totalIndices += idxCount;
+        });
+      }
+
+      const chunkBatches: THREE.BatchedMesh[] = [];
+      const chunkSources: THREE.Mesh[] = [];
+
+      for (const bucket of buckets.values()) {
+        if (bucket.items.length < 2 || bucket.totalVerts <= 0) {
+          continue;
+        }
+        try {
+          const maxIndexAlloc = bucket.isIndexed
+            ? bucket.totalIndices
+            : Math.max(bucket.totalVerts, 1);
+          const batched = new THREE.BatchedMesh(
+            bucket.items.length,
+            bucket.totalVerts,
+            maxIndexAlloc,
+            bucket.material
+          );
+          batched.name = `BatchedExteriorChunk_${cKey}`;
+          batched.castShadow = true;
+          batched.receiveShadow = true;
+          batched.frustumCulled = true;
+
+          const bldIdsByBatch: string[] = [];
+          for (const item of bucket.items) {
+            const batchId = batched.addGeometry(item.mesh.geometry);
+            batched.setMatrixAt(batchId, item.mesh.matrixWorld);
+            batched.setVisibleAt(batchId, true);
+            bldIdsByBatch[batchId] = item.bldId;
+            item.mesh.visible = false;
+            item.mesh.userData._batchedIntoChunk = cKey;
+            chunkSources.push(item.mesh);
+            totalMeshesConsolidated++;
+          }
+
+          batched.computeBoundingBox();
+          batched.computeBoundingSphere();
+          batched.userData.chunkKey = cKey;
+          batched.userData.isChunkBatchedMesh = true;
+          this.batchBuildingLookup.set(batched, bldIdsByBatch);
+          this.masterGroup.add(batched);
+          chunkBatches.push(batched);
+          totalBatchesCreated++;
+        } catch (err) {
+          for (const item of bucket.items) {
+            item.mesh.visible = true;
+            if (item.mesh.userData) delete item.mesh.userData._batchedIntoChunk;
+          }
+          console.warn('[BuildingManager] Skipping incompatible chunk batch:', err);
+        }
+      }
+
+      if (chunkBatches.length > 0) {
+        this.batchedMeshChunks.set(cKey, chunkBatches);
+        this.batchedSourceMeshes.set(cKey, chunkSources);
+        chunksBatched++;
+      }
+    }
+
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
+    return {
+      chunksBatched,
+      batchesCreated: totalBatchesCreated,
+      meshesConsolidated: totalMeshesConsolidated,
+    };
+  }
+
   public selectBuilding(id: string | null, subPart: BuildingSubPartType | null = null): void {
+    const prevSelected = this.selectedBuildingId;
+    if (prevSelected && prevSelected !== id) {
+      const prevBld = this.buildings.get(prevSelected);
+      if (prevBld) {
+        this.markChunkDirty(BuildingManager.getChunkKey(prevBld.position));
+      }
+    }
     this.selectedBuildingId = id;
     this.selectedSubPart = id ? (subPart || 'main_tower') : null;
+    if (id) {
+      const nextBld = this.buildings.get(id);
+      if (nextBld) {
+        this.restoreChunkSourceMeshes(BuildingManager.getChunkKey(nextBld.position));
+      }
+    } else if (this.batchDepth === 0 && this.dirtyChunks.size > 0) {
+      this.flushDirtyChunkBatches();
+    }
     this.refreshHighlight();
     if (this.onSelectionChanged) this.onSelectionChanged();
   }
@@ -1626,6 +1905,7 @@ export class BuildingManager {
     }
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.batchedMeshChunks.clear();
+    this.batchedSourceMeshes.clear();
     this.buildings.clear();
     this.buildingGroups.clear();
     this.chunkMap.clear();
@@ -1676,9 +1956,30 @@ export class BuildingManager {
     );
   }
 
+  public static readonly FP_INTERIOR_CULL_RADIUS_M = 55.0;
+  public static readonly FP_FRUSTUM_UNCULLED_RADIUS_M = 20.0;
+
+  private applyBuildingFrustumCulling(grp: THREE.Group, frustumCulled: boolean): void {
+    if (grp.userData._lastFrustumCulled === frustumCulled && grp.frustumCulled === frustumCulled) {
+      return;
+    }
+    grp.frustumCulled = frustumCulled;
+    grp.userData._lastFrustumCulled = frustumCulled;
+    grp.traverse((child: THREE.Object3D) => {
+      if (child === grp) return;
+      if (child.userData?.isConstructionEffect) return;
+      child.frustumCulled = frustumCulled;
+    });
+  }
+
   /**
    * Applies layer visibility and shared glass material references per building zone.
    * G6 invariant: Visibility only alters rendering, never deletes data or changes collision.
+   *
+   * Arscity v5.0 Smart Hybrid Culling (First-Person):
+   * - Exterior shell, roofs, facades, and lot context stay 100% visible up to far = 4500m.
+   * - InteriorDetails & DynamicFurnitureGroup are visible ONLY if dist < 55m, indoor host, or X-Ray active.
+   * - frustumCulled = false ONLY for buildings < 20m (or indoor host); frustumCulled = true for >= 20m.
    */
   public applyBuildingZoneVisibility(
     grp: THREE.Group,
@@ -1688,12 +1989,14 @@ export class BuildingManager {
     kacaDekat?: THREE.Material,
     kacaJauh?: THREE.Material,
     footprintDistance: number = zone === 0 ? 0 : zone === 1 ? 35 : 80,
-    isFirstPerson: boolean = false
+    isFirstPerson: boolean = false,
+    isXRayActive: boolean = false
   ): void {
     const isSelected = grp.userData?.buildingId === this.selectedBuildingId;
     const forceFullDetail = isSelected || isIndoorHost || isFirstPerson;
     const bld = grp.userData?.buildingId ? this.buildings.get(grp.userData.buildingId) : undefined;
     const isOpenWall = BuildingManager.isOpenWallBuilding(bld, grp);
+    const effectiveXRay = isXRayActive || this.isXRayModeActive;
 
     if (isFirstPerson) {
       grp.visible = true;
@@ -1708,7 +2011,7 @@ export class BuildingManager {
       lod2Massing.visible = isLOD2Far;
     }
 
-    // Exterior shell visible in Zone 0, 1, First-Person, or if LOD2 massing is not active
+    // Exterior shell visible in Zone 0, 1, First-Person (100% up to 4500m), or if LOD2 massing is not active
     const ext = grp.getObjectByName('ExteriorShell') || grp.userData?.exteriorShell;
     if (ext) {
       ext.visible = isFirstPerson || !isLOD2Far || !lod2Massing;
@@ -1722,7 +2025,7 @@ export class BuildingManager {
       details.visible = forceFullDetail || zone === 0 || zone === 1;
     }
 
-    // Lot Ground Context: 100% visible in First-Person and Zone 0
+    // Lot Ground Context: 100% visible in First-Person and Zone 0/1
     const lotContext = grp.getObjectByName('LotGroundContextGroup') || grp.userData?.lotGroundContext;
     if (lotContext && !isAnimatingNow) {
       lotContext.visible = forceFullDetail || zone !== 2;
@@ -1732,9 +2035,10 @@ export class BuildingManager {
       }
     }
 
-    // Interior: 100% visible in First-Person Mode without distance culling
+    // Smart Hybrid Culling for InteriorDetails & DynamicFurnitureGroup in First-Person:
+    // visible ONLY if distance < 55m, player is inside this building, or X-Ray mode is active.
     const showInterior = isFirstPerson
-      ? true
+      ? isIndoorHost || effectiveXRay || footprintDistance < BuildingManager.FP_INTERIOR_CULL_RADIUS_M
       : forceFullDetail || (currentIndoorBuildingId !== null ? isIndoorHost : zone === 0 || isOpenWall);
 
     const interiorGroup = grp.getObjectByName('InteriorDetails') || grp.userData?.interiorDetails;
@@ -1742,19 +2046,27 @@ export class BuildingManager {
       interiorGroup.visible = showInterior;
     }
 
-    // Placed Furniture: 100% visible in First-Person Mode without 110m/30m distance culling
     const showPlacedFurniture = isFirstPerson
-      ? true
+      ? isIndoorHost || effectiveXRay || footprintDistance < BuildingManager.FP_INTERIOR_CULL_RADIUS_M
       : forceFullDetail || (currentIndoorBuildingId !== null ? isIndoorHost : footprintDistance < 30.0);
 
     const dynamicFurniture = grp.getObjectByName('DynamicFurnitureGroup') || grp.userData?.dynamicFurnitureGroup;
+    const keepUnculled = isFirstPerson
+      ? isIndoorHost || footprintDistance < BuildingManager.FP_FRUSTUM_UNCULLED_RADIUS_M
+      : isIndoorHost;
+
+    if (isFirstPerson) {
+      this.applyBuildingFrustumCulling(grp, !keepUnculled);
+    }
+
     if (dynamicFurniture) {
       dynamicFurniture.visible = showPlacedFurniture;
-      dynamicFurniture.frustumCulled = false;
+      const furFrustumCulled = isFirstPerson ? !keepUnculled : false;
+      dynamicFurniture.frustumCulled = furFrustumCulled;
       if (showPlacedFurniture) {
         dynamicFurniture.traverse((child: THREE.Object3D) => {
           child.visible = true;
-          child.frustumCulled = false;
+          child.frustumCulled = furFrustumCulled;
         });
       }
     }
@@ -1793,7 +2105,9 @@ export class BuildingManager {
           const isRailingOrRoofGlass =
             matName.startsWith('balcony_glass') ||
             matName.startsWith('ultra_glass') ||
-            matName.startsWith('glass_balustrade');
+            matName.startsWith('glass_balustrade') ||
+            matName.startsWith('warm_') ||
+            matName.startsWith('water');
           const isGlass =
             !isRailingOrRoofGlass &&
             (m.name === 'WindowGlass' ||
@@ -1899,7 +2213,8 @@ export class BuildingManager {
     cameraPosition: THREE.Vector3,
     isFirstPerson: boolean = false,
     currentIndoorBuildingId: string | null = null,
-    forceUpdate: boolean = false
+    forceUpdate: boolean = false,
+    isXRayActive: boolean = false
   ): boolean {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const displacement = cameraPosition.distanceTo(this.lastLodCameraPosition);
@@ -1920,6 +2235,92 @@ export class BuildingManager {
     const kacaDekat = matLib.kacaDekat;
     const kacaJauh = matLib.kacaJauh;
 
+    // C++20/WASM Phase 3 batch path for large cities (>= 16 buildings, <= 2048)
+    if (WasmCoreBridge.isReady() && this.buildings.size >= 16 && this.buildings.size <= 2048) {
+      const entries: Array<{ id: string; bld: BuildingInstance; grp: THREE.Group; hasCustomPoly: boolean }> = [];
+      const wasmInputs: WasmLodBuildingInput[] = [];
+
+      for (const [id, bld] of this.buildings.entries()) {
+        const grp = this.buildingGroups.get(id);
+        if (!grp) continue;
+        const isSelected = id === this.selectedBuildingId;
+        const isIndoorHost = currentIndoorBuildingId !== null && id === currentIndoorBuildingId;
+        const hasCustomPoly =
+          Boolean(bld.footprintPolygon && bld.footprintPolygon.length >= 3) ||
+          Boolean(bld.floors && bld.floors.length > 0 && bld.floors[0].footprint.length >= 3);
+        const prevZone = this.buildingZones.get(id);
+
+        entries.push({ id, bld, grp, hasCustomPoly });
+        wasmInputs.push({
+          x: bld.position.x,
+          z: bld.position.z,
+          width: bld.width,
+          length: bld.length,
+          rotationY: bld.rotationY || 0,
+          prevZone: typeof prevZone === 'number' ? prevZone : -1,
+          isSelected,
+          isIndoorHost,
+          isOpenWall: BuildingManager.isOpenWallBuilding(bld, grp),
+        });
+      }
+
+      const batchOut = WasmPhase3Batch.evaluateBuildingLodBatchWasm(
+        wasmInputs,
+        cameraPosition.x,
+        cameraPosition.z,
+        isFirstPerson,
+        currentIndoorBuildingId !== null,
+        isXRayActive || this.isXRayModeActive
+      );
+
+      if (batchOut) {
+        for (let i = 0; i < entries.length; i++) {
+          const { id, bld, grp, hasCustomPoly } = entries[i];
+          const isSelected = wasmInputs[i].isSelected;
+          const isIndoorHost = wasmInputs[i].isIndoorHost;
+          const dist = hasCustomPoly
+            ? BuildingManager.getDistanceToBuildingFootprint(bld, cameraPosition)
+            : batchOut.distances[i];
+
+          let zone: 0 | 1 | 2;
+          if (!hasCustomPoly) {
+            zone = batchOut.zones[i] as 0 | 1 | 2;
+          } else if (isFirstPerson || isSelected || isIndoorHost) {
+            zone = 0;
+          } else {
+            const prevZone = this.buildingZones.get(id) ?? (dist < 24.0 ? 0 : dist > 65.0 ? 2 : 1);
+            zone = this.computeLODZoneWithHysteresis(prevZone, dist);
+          }
+
+          this.buildingZones.set(id, zone);
+          grp.userData.currentZone = zone;
+          if (zone === 0) z0++;
+          else if (zone === 1) z1++;
+          else z2++;
+
+          this.applyBuildingZoneVisibility(
+            grp,
+            zone,
+            currentIndoorBuildingId,
+            isIndoorHost,
+            kacaDekat,
+            kacaJauh,
+            dist,
+            isFirstPerson,
+            isXRayActive
+          );
+        }
+
+        this.currentLodZoneCounts = {
+          zone0: z0,
+          zone1: z1,
+          zone2: z2,
+          totalBuildings: this.buildings.size,
+        };
+        return true;
+      }
+    }
+
     for (const [id, bld] of this.buildings.entries()) {
       const grp = this.buildingGroups.get(id);
       if (!grp) continue;
@@ -1930,7 +2331,7 @@ export class BuildingManager {
       // Distance to footprint edge (0 if inside footprint)
       const dist = BuildingManager.getDistanceToBuildingFootprint(bld, cameraPosition);
 
-      // Determine LOD zone: First-Person Mode disables spatial LOD culling (100% Zone 0 full detail)
+      // Determine LOD zone: First-Person Mode keeps 100% exterior Zone 0 with Smart Hybrid Interior/Frustum Culling
       let zone: 0 | 1 | 2;
       if (isFirstPerson || isSelected || isIndoorHost) {
         zone = 0;
@@ -1946,7 +2347,17 @@ export class BuildingManager {
       else if (zone === 1) z1++;
       else z2++;
 
-      this.applyBuildingZoneVisibility(grp, zone, currentIndoorBuildingId, isIndoorHost, kacaDekat, kacaJauh, dist, isFirstPerson);
+      this.applyBuildingZoneVisibility(
+        grp,
+        zone,
+        currentIndoorBuildingId,
+        isIndoorHost,
+        kacaDekat,
+        kacaJauh,
+        dist,
+        isFirstPerson,
+        isXRayActive
+      );
     }
 
     this.currentLodZoneCounts = {
@@ -1979,11 +2390,13 @@ export class BuildingManager {
     _graphicsPreset: string = 'high',
     currentIndoorBuildingId: string | null = null,
     active2DFloorIndex: number = 0,
-    fpNearRadius: number = 30.0
+    _fpNearRadius: number = BuildingManager.FP_INTERIOR_CULL_RADIUS_M,
+    isXRayActive: boolean = false
   ): void {
     const isFirstPerson = cameraMode === 'first_person';
     const is2D = cameraMode === '2d';
     const safeFloorIdx = Number.isFinite(active2DFloorIndex) ? Math.max(0, Math.floor(active2DFloorIndex)) : 0;
+    const effectiveXRay = isXRayActive || this.isXRayModeActive;
 
     for (const [id, bld] of this.buildings.entries()) {
       const grp = this.buildingGroups.get(id);
@@ -2063,12 +2476,21 @@ export class BuildingManager {
       }
 
       // =========================================================================
-      // 2. FIRST-PERSON MODE: Spatial LOD Culling Disabled (100% Full Detail)
+      // 2. FIRST-PERSON MODE: Arscity v5.0 Smart Hybrid Culling (144 FPS Target)
+      // - 100% Exterior visible up to far = 4500m (no distant building pop-in)
+      // - Interior & DynamicFurnitureGroup visible ONLY if < 55m, indoor host, or X-Ray active
+      // - frustumCulled = false ONLY if < 20m (or indoor host); true for >= 20m
       // =========================================================================
       grp.userData.fpOuterVisible = true;
       grp.visible = true;
 
       const isAnimatingNow = constructionAnimator.isActivelyStepping(grp);
+      const showInteriorAndFurniture =
+        isIndoorHost || effectiveXRay || footprintDist < BuildingManager.FP_INTERIOR_CULL_RADIUS_M;
+      const keepUnculled =
+        isIndoorHost || footprintDist < BuildingManager.FP_FRUSTUM_UNCULLED_RADIUS_M;
+
+      this.applyBuildingFrustumCulling(grp, !keepUnculled);
 
       if (lod2Massing) lod2Massing.visible = false;
       if (ext && !isAnimatingNow) ext.visible = true;
@@ -2078,15 +2500,18 @@ export class BuildingManager {
         const lotDetails = lotContext.getObjectByName('LotDetailProps') || lotContext.userData?.detailPropsGroup;
         if (lotDetails) lotDetails.visible = true;
       }
-      if (interior) interior.visible = true;
+      if (interior) interior.visible = showInteriorAndFurniture;
 
       if (dynamicFurniture) {
-        dynamicFurniture.visible = true;
-        dynamicFurniture.frustumCulled = false;
-        dynamicFurniture.traverse((child: THREE.Object3D) => {
-          child.visible = true;
-          child.frustumCulled = false;
-        });
+        dynamicFurniture.visible = showInteriorAndFurniture;
+        const furFrustumCulled = !keepUnculled;
+        dynamicFurniture.frustumCulled = furFrustumCulled;
+        if (showInteriorAndFurniture) {
+          dynamicFurniture.traverse((child: THREE.Object3D) => {
+            child.visible = true;
+            child.frustumCulled = furFrustumCulled;
+          });
+        }
       }
 
       if (subsurface) {
@@ -2202,6 +2627,11 @@ export class BuildingManager {
       return;
     }
 
+    for (const cKey of Array.from(this.batchedMeshChunks.keys())) {
+      this.restoreChunkSourceMeshes(cKey);
+      this.markChunkDirty(cKey);
+    }
+
     const activeSet = new Set<THREE.Mesh>();
 
     for (const [id, bld] of this.buildings.entries()) {
@@ -2259,6 +2689,9 @@ export class BuildingManager {
       this.xrayOriginalMaterials.delete(mesh);
     }
     this.xrayAppliedMeshes.clear();
+    if (this.chunkBatchingEnabled && this.batchDepth === 0 && this.dirtyChunks.size > 0) {
+      this.flushDirtyChunkBatches();
+    }
   }
 
   public dispose(): void {
@@ -2285,6 +2718,7 @@ export class BuildingManager {
     }
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.batchedMeshChunks.clear();
+    this.batchedSourceMeshes.clear();
     this.buildings.clear();
     this.buildingGroups.clear();
     this.chunkMap.clear();

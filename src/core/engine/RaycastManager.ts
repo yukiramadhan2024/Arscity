@@ -252,6 +252,7 @@ export class RaycastManager {
     return false;
   }
 
+  public pointerGeneration: number = 0;
   private rafPending: boolean = false;
   private pendingClientX: number = 0;
   private pendingClientY: number = 0;
@@ -273,6 +274,7 @@ export class RaycastManager {
         }
         this.mouse.x = ((this.pendingClientX - rect.left) / rect.width) * 2 - 1;
         this.mouse.y = -((this.pendingClientY - rect.top) / rect.height) * 2 + 1;
+        this.pointerGeneration++;
         this.update();
         this.rafPending = false;
       });
@@ -281,6 +283,7 @@ export class RaycastManager {
 
   private onMouseLeave = (): void => {
     this.mouse.set(-999, -999);
+    this.pointerGeneration++;
     this.isHoveringGround = false;
     this.cursorMarker.visible = false;
   };
@@ -290,6 +293,7 @@ export class RaycastManager {
     if (rect.width <= 0 || rect.height <= 0) return;
     this.mouse.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.mouse.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.pointerGeneration++;
     this.update();
   }
 
@@ -417,7 +421,10 @@ export class RaycastManager {
           } else if (obj.children && obj.children.length > 0) {
             for (let c = 0; c < obj.children.length; c++) {
               const child = obj.children[c];
-              if (candidateSet.has(child) && doesRayIntersectCachedSphere(ray, child)) {
+              if (
+                (candidateSet.has(child) || ((child as any).isBatchedMesh && child.visible)) &&
+                doesRayIntersectCachedSphere(ray, child)
+              ) {
                 const ext = child.getObjectByName('ExteriorShell');
                 pushUniqueTarget(ext && ext.visible ? ext : child);
               }

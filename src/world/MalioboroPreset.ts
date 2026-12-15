@@ -1,4 +1,7 @@
 import { CitySaveData, SerializedRoadNode, SerializedRoadEdge, SerializedBuilding, SerializedLot, SerializedLandscapeItem } from '../io/CitySerializer';
+import type { Terrain } from './Terrain';
+import type { RoadManager } from '../roads/RoadManager';
+import type { LandscapeManager } from './LandscapeManager';
 
 /**
  * MalioboroPreset.ts
@@ -14,7 +17,11 @@ import { CitySaveData, SerializedRoadNode, SerializedRoadEdge, SerializedBuildin
  *   shade trees, and eco-drainage (sumur resapan & biopori).
  * - Colonial/Heritage Hub: Dutch Indies heritage villas at the South intersection (Titik Nol Km).
  */
-export function createMalioboroMapData(): CitySaveData {
+export function createMalioboroMapData(
+  terrain?: Terrain,
+  roadManager?: RoadManager,
+  landscapeManager?: LandscapeManager
+): CitySaveData {
   // 1. Road Nodes
   const nodes: SerializedRoadNode[] = [
     // Main Malioboro Corridor (North -> South along x = 0)
@@ -610,9 +617,22 @@ export function createMalioboroMapData(): CitySaveData {
     // ----------------------------------------------------
     { id: 'land_frangipani_joglo', type: 'tree_frangipani', position: [-40, 0, -42], width: 4.0, length: 4.0, radius: 2.0 },
     { id: 'land_bambusa_joglo', type: 'flora_yellow_bamboo', position: [-40, 0, -56], width: 4.0, length: 2.0 },
-    { id: 'land_arch_cafe', type: 'flora_bougainvillea_arch', position: [-28, 0, 16], width: 3.0, length: 4.0 },
+    { id: 'land_arch_cafe', type: 'flora_bougainvillea_arch', position: [-22.5, 0, 16], width: 3.0, length: 4.0 },
     { id: 'land_frangipani_cafe', type: 'tree_frangipani', position: [-38, 0, 24], width: 4.0, length: 4.0, radius: 2.0 }
   ];
+
+  if (terrain && typeof terrain.getHeightAt === 'function') {
+    for (const item of landscape) {
+      item.position = [
+        item.position[0],
+        terrain.getHeightAt(item.position[0], item.position[2]),
+        item.position[2],
+      ];
+    }
+  }
+  if (landscapeManager && terrain) {
+    landscapeManager.resnapAllPropsToTerrain(terrain, roadManager);
+  }
 
   return {
     version: '2.0.0',

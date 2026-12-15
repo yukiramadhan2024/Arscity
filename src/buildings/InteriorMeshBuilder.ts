@@ -13,15 +13,19 @@ export class InteriorMeshBuilder {
     const totalFloors = Math.max(1, building.floorCount || 1);
     const flH = building.floorHeight || 3.8;
     const effW = building.subParts?.main_tower?.partWidth ?? building.width ?? 12;
-    const stairW = 2.8;
-    const stairL = 4.2;
+    const effL = building.subParts?.main_tower?.partDepth ?? building.length ?? 12;
+    const insetHalfW = Math.max(0.6, effW * 0.5 - 0.18);
+    const insetHalfL = Math.max(0.6, effL * 0.5 - 0.18);
+    const stairW = Math.min(2.8, Math.max(1.2, insetHalfW * 1.6));
+    const stairL = Math.min(4.2, Math.max(1.6, insetHalfL * 1.8));
     const halfW = stairW * 0.5;
     const halfL = stairL * 0.5;
-    const coreX = -Math.max(1.2, Math.min(effW * 0.35, effW * 0.22));
+    const rawCoreX = -Math.max(1.2, Math.min(effW * 0.35, effW * 0.22));
+    const coreX = Math.max(-insetHalfW + 0.85, Math.min(insetHalfW - 1.35, rawCoreX));
     const coreZ = 0;
-    const runLength = 3.2;
-    const flightW = 1.25;
-    const flightX = coreX - 0.68;
+    const runLength = Math.min(3.2, Math.max(1.2, (insetHalfL - 0.5) * 1.6));
+    const flightW = Math.min(1.25, Math.max(0.7, insetHalfW * 0.55));
+    const flightX = Math.max(-insetHalfW + flightW * 0.5, coreX - 0.68);
 
     const localMinX = coreX - halfW;
     const localMaxX = coreX + halfW;
@@ -134,22 +138,22 @@ export class InteriorMeshBuilder {
       const baseFloorY = zone.baseFloorY;
       const topFloorY = zone.topFloorY;
 
-      // 2. 3D Flight of Steps (16 treads & risers per floor)
+      // 2. 3D Flight of Steps (15 floating treads & risers per floor)
       const flightGroup = new THREE.Group();
       flightGroup.position.set(0, 0, 0);
 
-      const stepCount = 16;
+      const stepCount = 15;
       const riserH = flH / stepCount;
-      const treadD = runLength / stepCount; // 0.20m tread
+      const treadD = runLength / stepCount;
 
       for (let s = 0; s < stepCount; s++) {
         const stepY = baseFloorY + (s + 0.5) * riserH;
         const stepZ = (coreZ - runLength * 0.5) + (s + 0.5) * treadD;
 
-        // Tread block
-        const stepGeo = new THREE.BoxGeometry(flightW, (s + 1) * riserH, treadD);
+        // Floating tread & riser step block (leaves space underneath stairs open)
+        const stepGeo = new THREE.BoxGeometry(flightW, riserH, treadD);
         const stepMesh = new THREE.Mesh(stepGeo, woodMat);
-        stepMesh.position.set(flightX, baseFloorY + (s + 1) * riserH * 0.5, stepZ);
+        stepMesh.position.set(flightX, stepY, stepZ);
         stepMesh.castShadow = true;
         stepMesh.receiveShadow = true;
         flightGroup.add(stepMesh);
@@ -189,30 +193,33 @@ export class InteriorMeshBuilder {
         flightGroup.add(balMesh);
       }
 
-      // 5. Interactive Elevator Shaft Beside Stairs
-      const elevatorX = coreX + 0.72;
-      const shaftGeo = new THREE.BoxGeometry(1.2, flH, 1.8);
-      const shaftMesh = new THREE.Mesh(shaftGeo, concreteMat);
-      shaftMesh.position.set(elevatorX, baseFloorY + flH * 0.5, coreZ);
-      flightGroup.add(shaftMesh);
+      // 5. Interactive Elevator Shaft Beside Stairs (for wide multi-story buildings)
+      const effW = building.subParts?.main_tower?.partWidth ?? building.width ?? 12;
+      if (effW >= 11.5) {
+        const elevatorX = coreX + 0.72;
+        const shaftGeo = new THREE.BoxGeometry(1.2, flH, 1.8);
+        const shaftMesh = new THREE.Mesh(shaftGeo, concreteMat);
+        shaftMesh.position.set(elevatorX, baseFloorY + flH * 0.5, coreZ);
+        flightGroup.add(shaftMesh);
 
-      // Elevator Doors
-      const doorGeo = new THREE.BoxGeometry(0.04, 2.2, 1.1);
-      const doorMesh = new THREE.Mesh(doorGeo, metalMat);
-      doorMesh.position.set(elevatorX + 0.62, baseFloorY + 1.1, coreZ);
-      flightGroup.add(doorMesh);
+        // Elevator Doors
+        const doorGeo = new THREE.BoxGeometry(0.04, 2.2, 1.1);
+        const doorMesh = new THREE.Mesh(doorGeo, metalMat);
+        doorMesh.position.set(elevatorX + 0.62, baseFloorY + 1.1, coreZ);
+        flightGroup.add(doorMesh);
 
-      // Digital Floor Indicator ("L1", "L2", ...)
-      const indicatorGeo = new THREE.BoxGeometry(0.04, 0.18, 0.45);
-      const indicatorMesh = new THREE.Mesh(indicatorGeo, indicatorMat);
-      indicatorMesh.position.set(elevatorX + 0.63, baseFloorY + 2.35, coreZ);
-      flightGroup.add(indicatorMesh);
+        // Digital Floor Indicator ("L1", "L2", ...)
+        const indicatorGeo = new THREE.BoxGeometry(0.04, 0.18, 0.45);
+        const indicatorMesh = new THREE.Mesh(indicatorGeo, indicatorMat);
+        indicatorMesh.position.set(elevatorX + 0.63, baseFloorY + 2.35, coreZ);
+        flightGroup.add(indicatorMesh);
 
-      // Elevator Call Button
-      const buttonGeo = new THREE.BoxGeometry(0.04, 0.12, 0.08);
-      const buttonMesh = new THREE.Mesh(buttonGeo, ledMat);
-      buttonMesh.position.set(elevatorX + 0.63, baseFloorY + 1.1, coreZ + 0.7);
-      flightGroup.add(buttonMesh);
+        // Elevator Call Button
+        const buttonGeo = new THREE.BoxGeometry(0.04, 0.12, 0.08);
+        const buttonMesh = new THREE.Mesh(buttonGeo, ledMat);
+        buttonMesh.position.set(elevatorX + 0.63, baseFloorY + 1.1, coreZ + 0.7);
+        flightGroup.add(buttonMesh);
+      }
 
       stairGroup.add(flightGroup);
     }
@@ -239,10 +246,85 @@ export class InteriorMeshBuilder {
     buildingArchetype: string = 'residential',
     buildingWorldPos: THREE.Vector3 = new THREE.Vector3(0, 0, 0),
     overrideFloorMaterial?: string,
-    overrideFloorColor?: string
+    overrideFloorColor?: string,
+    exteriorBounds?: { width: number; length: number; insetPerSide?: number; centerX?: number; centerZ?: number }
   ): THREE.Group {
     const group = new THREE.Group();
     group.name = `FloorInterior_L${layout.floorIndex}`;
+
+    // Compute strict interior inset envelope (>= 0.18m inset per side -> >= 0.36m narrower W & D)
+    // so partition walls, floor plates, ceiling fixtures, and backing boxes NEVER sit coplanar with exterior walls.
+    let rawMinX = Infinity;
+    let rawMaxX = -Infinity;
+    let rawMinZ = Infinity;
+    let rawMaxZ = -Infinity;
+    for (const w of layout.walls) {
+      rawMinX = Math.min(rawMinX, w.start.x, w.end.x);
+      rawMaxX = Math.max(rawMaxX, w.start.x, w.end.x);
+      rawMinZ = Math.min(rawMinZ, w.start.y, w.end.y);
+      rawMaxZ = Math.max(rawMaxZ, w.start.y, w.end.y);
+    }
+    for (const r of layout.rooms) {
+      for (const pt of r.boundary) {
+        rawMinX = Math.min(rawMinX, pt.x);
+        rawMaxX = Math.max(rawMaxX, pt.x);
+        rawMinZ = Math.min(rawMinZ, pt.y);
+        rawMaxZ = Math.max(rawMaxZ, pt.y);
+      }
+    }
+    // Compute strict interior inset envelope (>= 0.29m per side clears 0.25m exterior walls by >= +0.04m and reduces W & D by >= 0.58m >= 0.36m)
+    const insetPerSide = Math.max(0.29, exteriorBounds?.insetPerSide ?? 0.29);
+    const centerX = exteriorBounds?.centerX ?? 0;
+    const centerZ = exteriorBounds?.centerZ ?? 0;
+    const safeMinX = exteriorBounds
+      ? centerX - exteriorBounds.width * 0.5 + insetPerSide
+      : Number.isFinite(rawMinX)
+        ? rawMinX + insetPerSide
+        : -2;
+    const safeMaxX = exteriorBounds
+      ? centerX + exteriorBounds.width * 0.5 - insetPerSide
+      : Number.isFinite(rawMaxX)
+        ? rawMaxX - insetPerSide
+        : 2;
+    const safeMinZ = exteriorBounds
+      ? centerZ - exteriorBounds.length * 0.5 + insetPerSide
+      : Number.isFinite(rawMinZ)
+        ? rawMinZ + insetPerSide
+        : -2;
+    const safeMaxZ = exteriorBounds
+      ? centerZ + exteriorBounds.length * 0.5 - insetPerSide
+      : Number.isFinite(rawMaxZ)
+        ? rawMaxZ - insetPerSide
+        : 2;
+
+    const minXLimit = Math.min(safeMinX, (safeMinX + safeMaxX) * 0.5 - 0.1);
+    const maxXLimit = Math.max(safeMaxX, (safeMinX + safeMaxX) * 0.5 + 0.1);
+    const minZLimit = Math.min(safeMinZ, (safeMinZ + safeMaxZ) * 0.5 - 0.1);
+    const maxZLimit = Math.max(safeMaxZ, (safeMinZ + safeMaxZ) * 0.5 + 0.1);
+    const rawSpanX = Number.isFinite(rawMaxX - rawMinX) && rawMaxX - rawMinX > 0.2 ? rawMaxX - rawMinX : maxXLimit - minXLimit;
+    const rawSpanZ = Number.isFinite(rawMaxZ - rawMinZ) && rawMaxZ - rawMinZ > 0.2 ? rawMaxZ - rawMinZ : maxZLimit - minZLimit;
+    const extW = exteriorBounds ? exteriorBounds.width : rawSpanX;
+    const extL = exteriorBounds ? exteriorBounds.length : rawSpanZ;
+    const needsAffineScaleX =
+      Number.isFinite(rawMinX) && (rawSpanX > extW + 0.4 || Math.abs((rawMinX + rawMaxX) * 0.5 - centerX) > 0.25);
+    const needsAffineScaleZ =
+      Number.isFinite(rawMinZ) && (rawSpanZ > extL + 0.4 || Math.abs((rawMinZ + rawMaxZ) * 0.5 - centerZ) > 0.25);
+    const clampToInterior = (pt: THREE.Vector2, pad: number = 0): THREE.Vector2 => {
+      const targetMinX = Math.min(minXLimit + pad, (minXLimit + maxXLimit) * 0.5 - 0.05);
+      const targetMaxX = Math.max(maxXLimit - pad, (minXLimit + maxXLimit) * 0.5 + 0.05);
+      const targetMinZ = Math.min(minZLimit + pad, (minZLimit + maxZLimit) * 0.5 - 0.05);
+      const targetMaxZ = Math.max(maxZLimit - pad, (minZLimit + maxZLimit) * 0.5 + 0.05);
+      const mappedX = needsAffineScaleX
+        ? targetMinX + ((pt.x - rawMinX) / rawSpanX) * (targetMaxX - targetMinX)
+        : pt.x;
+      const mappedZ = needsAffineScaleZ
+        ? targetMinZ + ((pt.y - rawMinZ) / rawSpanZ) * (targetMaxZ - targetMinZ)
+        : pt.y;
+      return new THREE.Vector2(
+        THREE.MathUtils.clamp(mappedX, targetMinX, targetMaxX),
+        THREE.MathUtils.clamp(mappedZ, targetMinZ, targetMaxZ)
+      );
+    };
 
     // Japandi & Modern Tropical Architectural Material Palette (Natural Teak, Oat Linen, Honed Terrazzo)
     const wallMat = this.getMaterial('plaster', '#F4F1EA');
@@ -267,14 +349,15 @@ export class InteriorMeshBuilder {
 
     // 1. Build Interior Partition Walls with 8cm Warm Teak Skirting & 2.2m Doorways
     for (const wall of layout.walls) {
-      const p1 = wall.start;
-      const p2 = wall.end;
+      const th = wall.thickness || 0.15;
+      const wallPad = th * 0.5 + 0.02;
+      const p1 = clampToInterior(wall.start, wallPad);
+      const p2 = clampToInterior(wall.end, wallPad);
       const dir = new THREE.Vector2().subVectors(p2, p1);
       const len = dir.length();
       if (len < 0.1) continue;
 
       const angle = Math.atan2(dir.y, dir.x);
-      const th = wall.thickness || 0.15;
       const h = wall.height || floorHeight;
       const skirtingH = 0.08;
 
@@ -303,9 +386,10 @@ export class InteriorMeshBuilder {
       } else {
         // Wall with door opening (standard 2.2m height)
         const op = wall.doorOpening;
-        const doorW = op.width || 0.95;
+        const doorW = Math.min(op.width || 0.95, Math.max(0.24, len - 0.14));
         const doorH = Math.min(h - 0.2, Math.max(2.2, op.height || 2.2));
-        const doorCenter = op.positionRatio * len;
+        const halfDoorClear = Math.min(len * 0.5, doorW * 0.5 + 0.05);
+        const doorCenter = THREE.MathUtils.clamp(op.positionRatio * len, halfDoorClear, Math.max(halfDoorClear, len - halfDoorClear));
 
         const leftLen = Math.max(0, doorCenter - doorW * 0.5);
         const rightLen = Math.max(0, len - (doorCenter + doorW * 0.5));
@@ -493,8 +577,9 @@ export class InteriorMeshBuilder {
 
     // 2. Build Room Floor Tiles & Contextual Procedural Furniture
     for (const room of layout.rooms) {
-      const b = room.boundary;
-      if (b.length < 3) continue;
+      const rawBoundary = room.boundary;
+      if (rawBoundary.length < 3) continue;
+      const b = rawBoundary.map((pt) => clampToInterior(pt));
 
       // Calculate room horizontal bounds
       let minX = Infinity,
@@ -508,7 +593,7 @@ export class InteriorMeshBuilder {
         if (pt.y > maxZ) maxZ = pt.y;
       }
 
-      // Interior Floor Surface
+      // Interior Floor Surface (strictly inset >= 0.18m per side from exterior shell)
       const shape = new THREE.Shape();
       shape.moveTo(b[0].x, b[0].y);
       for (let i = 1; i < b.length; i++) {
@@ -534,7 +619,8 @@ export class InteriorMeshBuilder {
       floorMesh.receiveShadow = true;
       group.add(floorMesh);
 
-      const lp = room.labelPosition;
+      const lp = clampToInterior(room.labelPosition, 0.2);
+      const roomObjectsStartIdx = group.children.length;
 
       // -------------------------------------------------------------
       // CEILING FIXTURES: Tropical Ceiling Fan, Warm 2700K Cove Strip & Downlight
@@ -566,15 +652,18 @@ export class InteriorMeshBuilder {
         fanGroup.add(bladesGroup);
         group.add(fanGroup);
 
-        // Warm 2700K Recessed Ceiling Cove Light Accent
-        const coveSpanW = Math.min(3.2, Math.max(1.0, (maxX - minX) * 0.58));
+        // Warm 2700K Recessed Ceiling Cove Light Accent (inset cleanly from outer walls)
+        const maxAllowedCoveW = Math.max(0.3, (maxXLimit - lp.x) * 1.9, (lp.x - minXLimit) * 1.9);
+        const coveSpanW = Math.min(3.2, Math.max(0.4, (maxX - minX) * 0.58), maxXLimit - minXLimit - 0.08, maxAllowedCoveW);
+        const coveHalfX = coveSpanW * 0.5;
+        const covePosX = THREE.MathUtils.clamp(lp.x, minXLimit + coveHalfX + 0.02, maxXLimit - coveHalfX - 0.02);
         const coveStrip = new THREE.Mesh(new THREE.BoxGeometry(coveSpanW, 0.016, 0.035), ledWarm);
-        coveStrip.position.set(lp.x, baseY + floorHeight - 0.015, lp.y);
+        coveStrip.position.set(covePosX, baseY + floorHeight - 0.04, lp.y);
         group.add(coveStrip);
 
         // Recessed Architectural Downlight Trim
         const lightMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.11, 0.025, 16), ledWarm);
-        lightMesh.position.set(lp.x, baseY + floorHeight - 0.02, lp.y);
+        lightMesh.position.set(lp.x, baseY + floorHeight - 0.045, lp.y);
         group.add(lightMesh);
 
         InteriorInteractiveSystem.getInstance().registerFixture({
@@ -1067,20 +1156,20 @@ export class InteriorMeshBuilder {
       // I. KITCHEN & DINING (Dapur Terazo & Meja Makan Kayu)
       // -------------------------------------------------------------
       else if (room.type === 'kitchen') {
-        const islandBase = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.86, 0.66), darkWoodMat);
-        islandBase.position.set(lp.x - 0.6, baseY + 0.43, lp.y);
+        const islandBase = new THREE.Mesh(new THREE.BoxGeometry(1.65, 0.86, 0.66), darkWoodMat);
+        islandBase.position.set(lp.x - 0.32, baseY + 0.43, lp.y);
         group.add(islandBase);
 
-        const counterTop = new THREE.Mesh(new THREE.BoxGeometry(2.16, 0.05, 0.72), tileMat);
-        counterTop.position.set(lp.x - 0.6, baseY + 0.885, lp.y);
+        const counterTop = new THREE.Mesh(new THREE.BoxGeometry(1.72, 0.05, 0.72), tileMat);
+        counterTop.position.set(lp.x - 0.32, baseY + 0.885, lp.y);
         group.add(counterTop);
 
-        const sinkMesh = new THREE.Mesh(new THREE.BoxGeometry(0.62, 0.03, 0.44), stainlessMat);
-        sinkMesh.position.set(lp.x - 0.6, baseY + 0.915, lp.y);
+        const sinkMesh = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.03, 0.44), stainlessMat);
+        sinkMesh.position.set(lp.x - 0.32, baseY + 0.915, lp.y);
         group.add(sinkMesh);
 
-        const fridge = new THREE.Mesh(new THREE.BoxGeometry(0.72, 1.85, 0.68), ceramicMat);
-        fridge.position.set(lp.x - 1.8, baseY + 0.925, lp.y);
+        const fridge = new THREE.Mesh(new THREE.BoxGeometry(0.68, 1.85, 0.58), ceramicMat);
+        fridge.position.set(lp.x - 1.58, baseY + 0.925, lp.y - 0.05);
         group.add(fridge);
 
         const dinTableTop = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.045, 0.85), woodMat);
@@ -1211,6 +1300,81 @@ export class InteriorMeshBuilder {
           label: 'Bangku Galeri'
         });
       }
+
+      // Clamp all room fixtures & procedural furniture as a coherent cluster inside both the room's own
+      // partition-cleared bounds (0.14m clear of partition walls/door frames) and the >= 0.18m/side exterior inset envelope.
+      group.updateMatrixWorld(true);
+      const wallClearPad = 0.14;
+      const roomMinX = Math.min(
+        Math.max(minXLimit, minX + wallClearPad),
+        (minX + maxX) * 0.5 - 0.2
+      );
+      const roomMaxX = Math.max(
+        Math.min(maxXLimit, maxX - wallClearPad),
+        (minX + maxX) * 0.5 + 0.2
+      );
+      const roomMinZ = Math.min(
+        Math.max(minZLimit, minZ + wallClearPad),
+        (minZ + maxZ) * 0.5 - 0.2
+      );
+      const roomMaxZ = Math.max(
+        Math.min(maxZLimit, maxZ - wallClearPad),
+        (minZ + maxZ) * 0.5 + 0.2
+      );
+      const targetMinX = THREE.MathUtils.clamp(roomMinX, minXLimit, maxXLimit);
+      const targetMaxX = THREE.MathUtils.clamp(roomMaxX, targetMinX + 0.2, maxXLimit);
+      const targetMinZ = THREE.MathUtils.clamp(roomMinZ, minZLimit, maxZLimit);
+      const targetMaxZ = THREE.MathUtils.clamp(roomMaxZ, targetMinZ + 0.2, maxZLimit);
+      const interiorSpanX = Math.max(0.2, targetMaxX - targetMinX);
+      const interiorSpanZ = Math.max(0.2, targetMaxZ - targetMinZ);
+      const clusterBox = new THREE.Box3();
+      const itemBox = new THREE.Box3();
+      for (let ci = roomObjectsStartIdx; ci < group.children.length; ci++) {
+        itemBox.setFromObject(group.children[ci]);
+        if (!itemBox.isEmpty()) clusterBox.union(itemBox);
+      }
+      if (!clusterBox.isEmpty()) {
+        const cSpanX = clusterBox.max.x - clusterBox.min.x;
+        const cSpanZ = clusterBox.max.z - clusterBox.min.z;
+        const cCenterX = (clusterBox.min.x + clusterBox.max.x) * 0.5;
+        const cCenterZ = (clusterBox.min.z + clusterBox.max.z) * 0.5;
+        const sx = cSpanX > interiorSpanX ? interiorSpanX / cSpanX : 1;
+        const sz = cSpanZ > interiorSpanZ ? interiorSpanZ / cSpanZ : 1;
+        if (sx < 1 || sz < 1) {
+          for (let ci = roomObjectsStartIdx; ci < group.children.length; ci++) {
+            const obj = group.children[ci];
+            obj.position.x = cCenterX + (obj.position.x - cCenterX) * sx;
+            obj.position.z = cCenterZ + (obj.position.z - cCenterZ) * sz;
+            obj.scale.x *= sx;
+            obj.scale.z *= sz;
+            obj.updateMatrixWorld(true);
+          }
+          clusterBox.makeEmpty();
+          for (let ci = roomObjectsStartIdx; ci < group.children.length; ci++) {
+            itemBox.setFromObject(group.children[ci]);
+            if (!itemBox.isEmpty()) clusterBox.union(itemBox);
+          }
+        }
+        let shiftX = 0;
+        let shiftZ = 0;
+        if (clusterBox.min.x < targetMinX) {
+          shiftX = targetMinX - clusterBox.min.x;
+        } else if (clusterBox.max.x > targetMaxX) {
+          shiftX = -(clusterBox.max.x - targetMaxX);
+        }
+        if (clusterBox.min.z < targetMinZ) {
+          shiftZ = targetMinZ - clusterBox.min.z;
+        } else if (clusterBox.max.z > targetMaxZ) {
+          shiftZ = -(clusterBox.max.z - targetMaxZ);
+        }
+        if (shiftX !== 0 || shiftZ !== 0) {
+          for (let ci = roomObjectsStartIdx; ci < group.children.length; ci++) {
+            const obj = group.children[ci];
+            obj.position.x += shiftX;
+            obj.position.z += shiftZ;
+          }
+        }
+      }
     }
 
     // Freeze static interior matrices (doors & animated fan blades keep matrixAutoUpdate = true)
@@ -1220,6 +1384,7 @@ export class InteriorMeshBuilder {
         child.updateMatrix();
       }
     });
+    group.updateMatrixWorld(true);
 
     return group;
   }

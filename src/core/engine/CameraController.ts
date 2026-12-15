@@ -3,6 +3,23 @@ import { proceduralAudio } from '../../audio/ProceduralAudio';
 
 export type OrthographicViewMode = 'top' | 'front' | 'side' | 'section' | 'plan';
 
+export type PhotoLensId = '24mm' | '35mm' | '50mm' | '85mm';
+export type CompositionGridMode = 'none' | 'thirds' | 'diagonals';
+
+export interface PhotoLensSpec {
+  id: PhotoLensId;
+  label: string;
+  subtitle: string;
+  fov: number;
+}
+
+export const PHOTO_MODE_LENSES: Record<PhotoLensId, PhotoLensSpec> = {
+  '24mm': { id: '24mm', label: '24mm', subtitle: 'Arsitektur Lebar', fov: 74 },
+  '35mm': { id: '35mm', label: '35mm', subtitle: 'Jalanan', fov: 54 },
+  '50mm': { id: '50mm', label: '50mm', subtitle: 'Mata Manusia', fov: 39 },
+  '85mm': { id: '85mm', label: '85mm', subtitle: 'Potret Detail', fov: 24 },
+};
+
 export interface CameraOptions {
   fov?: number;
   minDistance?: number;
@@ -53,8 +70,14 @@ export class CameraController {
   private lastDeltaPanY: number = 0;
 
   // Apple iOS Hooke's Rubber-Banding parameters
-  public readonly worldBound: number = 750;
+  public worldBound: number = 750;
   public readonly maxRubberStretch: number = 100;
+
+  public setWorldBounds(mapSize: number): void {
+    const safeSize = Math.max(400, mapSize);
+    this.worldBound = Math.max(220, safeSize * 0.55);
+    this.maxDistance = Math.max(1200, safeSize * 1.45);
+  }
 
   // Lapis 4: Zero-GC scratchpad vectors
   private readonly _scratchForward: THREE.Vector3 = new THREE.Vector3();
@@ -121,6 +144,16 @@ export class CameraController {
     distanceGoal: number;
     target: THREE.Vector3;
   };
+
+  // Architectural Photo Mode Optical Lens & Exposure Restoration State (Arscity v5.0)
+  public isPhotoModeActive: boolean = false;
+  public activePhotoLens: PhotoLensId = '50mm';
+  public photoExposureEv: number = 0.0;
+  private savedPhotoCameraState: {
+    fov: number;
+    exposure: number;
+    renderer?: THREE.WebGLRenderer;
+  } | null = null;
 
   private getSafeAspect(): number {
     const w = this.domElement?.clientWidth ?? 0;
@@ -716,9 +749,10 @@ export class CameraController {
         if (this.droneVelocity.y < 0) this.droneVelocity.y = 0;
       }
 
-      // World boundary clamping (-780m to 780m)
-      this.dronePosition.x = THREE.MathUtils.clamp(this.dronePosition.x, -780, 780);
-      this.dronePosition.z = THREE.MathUtils.clamp(this.dronePosition.z, -780, 780);
+      // World boundary clamping
+      const droneBound = Math.max(780, this.worldBound + 30);
+      this.dronePosition.x = THREE.MathUtils.clamp(this.dronePosition.x, -droneBound, droneBound);
+      this.dronePosition.z = THREE.MathUtils.clamp(this.dronePosition.z, -droneBound, droneBound);
 
       // Apply transform to camera
       this.camera.position.copy(this.dronePosition);
@@ -751,8 +785,9 @@ export class CameraController {
         this.walkPosition.z += (cosY * forward + sinY * strafe) * walkSpeed;
       }
 
-      this.walkPosition.x = THREE.MathUtils.clamp(this.walkPosition.x, -780, 780);
-      this.walkPosition.z = THREE.MathUtils.clamp(this.walkPosition.z, -780, 780);
+      const walkBound = Math.max(780, this.worldBound + 30);
+      this.walkPosition.x = THREE.MathUtils.clamp(this.walkPosition.x, -walkBound, walkBound);
+      this.walkPosition.z = THREE.MathUtils.clamp(this.walkPosition.z, -walkBound, walkBound);
 
       this.camera.position.set(this.walkPosition.x, 1.65, this.walkPosition.z);
       this._scratchLookTarget.set(
@@ -999,6 +1034,69 @@ export class CameraController {
       this.orthoCamera.top = orthoSize / 2;
       this.orthoCamera.bottom = -orthoSize / 2;
       this.orthoCamera.updateProjectionMatrix();
+    }
+  }
+
+  /**
+   * Enters Architectural Photo Mode (Arscity v5.0), snapshotting exact pre-photo FOV & renderer exposure
+   * so exiting restores the camera seamlessly without drift.
+   */
+  public enterPhotoMode(renderer?: THREE.WebGLRenderer, initialLens: PhotoLensId = '50mm'): void {
+    if (!this.savedPhotoCameraState) {
+      this.savedPhotoCameraState = {
+        fov: this.camera.fov,
+        exposure: renderer ? renderer.toneMappingExposure : 1.05,
+        renderer,
+      };
+    } else if (renderer && !this.savedPhotoCameraState.renderer) {
+      this.savedPhotoCameraState.renderer = renderer;
+    }
+    this.isPhotoModeActive = true;
+    this.photoExposureEv = 0.0;
+    this.setPhotoLens(initialLens);
+  }
+
+  /**
+   * Switches active studio optical focal length:
+   * 24mm (74 deg), 35mm (54 deg), 50mm (39 deg), 85mm (24 deg).
+   */
+  public setPhotoLens(lens: PhotoLensId): number {
+    const spec = PHOTO_MODE_LENSES[lens] || PHOTO_MODE_LENSES['50mm'];
+    this.activePhotoLens = spec.id;
+    this.camera.fov = spec.fov;
+    this.camera.updateProjectionMatrix();
+    return spec.fov;
+  }
+
+  /**
+   * Adjusts studio photographic exposure compensation (-1.0 EV .. +1.0 EV) relative to the saved baseline.
+   */
+  public setPhotoExposureEv(ev: number, renderer?: THREE.WebGLRenderer): number {
+    const clampedEv = THREE.MathUtils.clamp(ev, -1.0, 1.0);
+    this.photoExposureEv = clampedEv;
+    const baseExp = this.savedPhotoCameraState?.exposure ?? (renderer?.toneMappingExposure ?? 1.05);
+    const targetRenderer = renderer ?? this.savedPhotoCameraState?.renderer;
+    const computedExposure = THREE.MathUtils.clamp(baseExp * Math.pow(2, clampedEv), 0.35, 2.6);
+    if (targetRenderer) {
+      targetRenderer.toneMappingExposure = computedExposure;
+    }
+    return computedExposure;
+  }
+
+  /**
+   * Exits Architectural Photo Mode and restores exact camera FOV and renderer toneMappingExposure.
+   */
+  public exitPhotoMode(renderer?: THREE.WebGLRenderer): void {
+    this.isPhotoModeActive = false;
+    this.photoExposureEv = 0.0;
+    if (this.savedPhotoCameraState) {
+      this.camera.fov = this.savedPhotoCameraState.fov;
+      this.camera.updateProjectionMatrix();
+      const targetRenderer = renderer ?? this.savedPhotoCameraState.renderer;
+      if (targetRenderer) {
+        targetRenderer.toneMappingExposure = this.savedPhotoCameraState.exposure;
+      }
+      this.savedPhotoCameraState = null;
     }
   }
 }

@@ -261,25 +261,25 @@ describe('Tahap V6: 3-Tier LOD & Performance Optimization Suite', () => {
       expect(lot.visible, 'LotGroundContext remains visible in Orbit mode').toBe(true);
     });
 
-    it('keeps 100% visibility in First-Person mode at both < 30m and >= 30m (no LOD culling)', () => {
+    it('keeps 100% exterior visibility in First-Person while smart-culling interior >= 55m', () => {
       const grp = buildingManager.getBuildingGroup('tier_lod_bld')!;
       const ext = grp.getObjectByName('ExteriorShell')!;
       const details = grp.getObjectByName('DetailPropsGroup')!;
       const int = grp.getObjectByName('InteriorDetails')!;
 
-      // 1. Near in First-Person (< 30m)
+      // 1. Near in First-Person (< 55m)
       const nearFpCam = new THREE.Vector3(12, 1.8, 12);
       buildingManager.updateLOD(nearFpCam, 'first_person', false, false, 60, 'high');
       expect(ext.visible).toBe(true);
       expect(details.visible).toBe(true);
-      expect(int.visible, 'Interior visible < 30m in first-person').toBe(true);
+      expect(int.visible, 'Interior visible < 55m in first-person').toBe(true);
 
-      // 2. Far in First-Person (>= 30m)
-      const farFpCam = new THREE.Vector3(50, 1.8, 50);
+      // 2. Far in First-Person (>= 55m): exterior & details remain 100% visible, interior smart-culled
+      const farFpCam = new THREE.Vector3(60, 1.8, 60);
       buildingManager.updateLOD(farFpCam, 'first_person', false, false, 60, 'high');
       expect(ext.visible).toBe(true);
       expect(details.visible).toBe(true);
-      expect(int.visible, 'Interior stays visible >= 30m in first-person').toBe(true);
+      expect(int.visible, 'Interior smart-culled >= 55m in first-person').toBe(false);
     });
   });
 });

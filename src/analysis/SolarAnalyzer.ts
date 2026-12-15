@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { BuildingManager } from '../buildings/BuildingManager';
 import { BuildingInstance } from '../buildings/PrefabTypes';
 import { calculateSolarPosition } from '../core/math/SolarPosition';
+import { WasmPhase2Batch, WasmSolarBatchResult } from '../wasm/WasmPhase2Batch';
 
 export interface FacadeHeatData {
   buildingId: string;
@@ -51,6 +52,8 @@ export class SolarAnalyzer {
   private pendingHeatmapBuildingIds: string[] = [];
   private pendingHeatmapHour: number = 14.0;
   private pendingHeatmapDay: number = 172;
+  private cachedWasmSolarBatch: Map<string, WasmSolarBatchResult> | null = null;
+  private cachedShadowDirection: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
 
   constructor(buildingManager: BuildingManager, scene: THREE.Scene) {
     this.buildingManager = buildingManager;
@@ -177,8 +180,23 @@ export class SolarAnalyzer {
 
     if (!visible) {
       this.pendingHeatmapBuildingIds = [];
+      this.cachedWasmSolarBatch = null;
       return;
     }
+
+    const solarCoords = calculateSolarPosition(currentHour, dayOfYear);
+    const horizSun = new THREE.Vector3(solarCoords.direction.x, 0, solarCoords.direction.z);
+    const horizLen = horizSun.length();
+    if (horizLen > 0.001) {
+      this.cachedShadowDirection.set(-horizSun.x / horizLen, 0, -horizSun.z / horizLen);
+    } else {
+      this.cachedShadowDirection.set(0, 0, 0);
+    }
+    this.cachedWasmSolarBatch = WasmPhase2Batch.evaluateCitySolar(
+      this.buildingManager,
+      currentHour,
+      dayOfYear
+    );
 
     // 1. Build 3D Sun-Path Arc around focal center
     let focalCenter = new THREE.Vector3(0, 0, 0);
@@ -227,7 +245,15 @@ export class SolarAnalyzer {
   }
 
   private buildBuildingHeatmapMesh(bld: BuildingInstance, currentHour: number, dayOfYear: number): void {
-      const data = this.analyzeBuilding(bld.id, currentHour, dayOfYear);
+      const batch = this.cachedWasmSolarBatch?.get(bld.id);
+      const data = batch
+        ? {
+            eastScore: batch.eastScore,
+            westScore: batch.westScore,
+            shadowLengthMeters: batch.shadowLengthMeters,
+            shadowDirection: this.cachedShadowDirection,
+          }
+        : this.analyzeBuilding(bld.id, currentHour, dayOfYear);
       if (!data) return;
 
       const group = new THREE.Group();

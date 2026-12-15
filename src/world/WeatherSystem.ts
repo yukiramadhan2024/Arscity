@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { RoadPropPlacer } from '../roads/RoadPropPlacer';
 import { GraphicsQuality, GRAPHICS_PRESETS } from '../core/engine/GraphicsPresets';
 
 import { proceduralAudio } from '../audio/ProceduralAudio';
@@ -7,43 +8,69 @@ import { proceduralAudio } from '../audio/ProceduralAudio';
 export type WeatherType = 'clear' | 'overcast' | 'rain' | 'fog';
 
 export class WeatherSystem {
+  public static readonly WETNESS_TRANSITION_DURATION_SEC = 4.0;
+
   public currentWeather: WeatherType = 'clear';
   private scene: THREE.Scene;
   private rainParticles: THREE.Points | null = null;
   private rainCount: number = 2500;
   private rainGeometry: THREE.BufferGeometry | null = null;
 
-  // Dynamic PBR surface wetness factor (0.0 = completely dry, 1.0 = heavy rain puddles)
+  // Dynamic PBR surface wetness factor (0.0 = completely dry, 1.0 = saturated rain puddles over 4s ramp)
+  public wetnessFactor: number = 0;
   public currentWetness: number = 0;
+  public targetWetnessFactor: number = 0;
+  private lastPushedWetness: number = -1;
+  // Wind sway multiplier driven by active weather (feeds GPU WindShader uniforms)
+  public currentWindStrength: number = 0.85;
+
+  public getWindStrength(): number {
+    return this.currentWindStrength;
+  }
+
+  public getWetnessFactor(): number {
+    return this.wetnessFactor;
+  }
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
-    this.setWeather('clear');
+    this.setWeather('clear', { immediate: true });
   }
 
-  public setWeather(weather: WeatherType): void {
+  public setWeather(weather: WeatherType, options?: { immediate?: boolean }): void {
     this.currentWeather = weather;
 
-    const wetness = weather === 'rain' ? 1.0 : 0.0;
-    this.currentWetness = wetness;
-    MaterialLibrary.getInstance().setWetness(wetness);
+    const targetWet = weather === 'rain' ? 1.0 : 0.0;
+    this.targetWetnessFactor = targetWet;
+    this.currentWindStrength =
+      weather === 'rain' ? 2.25 : weather === 'overcast' ? 1.35 : weather === 'fog' ? 0.55 : 0.85;
 
-    if (weather === 'clear') {
-      this.scene.fog = new THREE.FogExp2(0x7fb8f5, 0.002);
-      this.toggleRain(false);
-      proceduralAudio.stopRainAmbience();
-    } else if (weather === 'overcast') {
-      this.scene.fog = new THREE.FogExp2(0x8a9ba8, 0.0045);
-      this.toggleRain(false);
-      proceduralAudio.stopRainAmbience();
-    } else if (weather === 'fog') {
-      this.scene.fog = new THREE.FogExp2(0xa0abb5, 0.014);
-      this.toggleRain(false);
-      proceduralAudio.stopRainAmbience();
-    } else if (weather === 'rain') {
-      this.scene.fog = new THREE.FogExp2(0x6e7b85, 0.008);
+    if (options?.immediate) {
+      this.wetnessFactor = targetWet;
+      this.currentWetness = targetWet;
+      this.lastPushedWetness = targetWet;
+      MaterialLibrary.getInstance().setWetness(targetWet);
+      RoadPropPlacer.setWetness(targetWet);
+    }
+
+    const fogDensity =
+      weather === 'rain' ? 0.0018 : weather === 'fog' ? 0.0085 : weather === 'overcast' ? 0.0014 : 0.00058;
+    const fallbackColor =
+      weather === 'rain' ? 0x6e7b85 : weather === 'fog' ? 0xa0abb5 : weather === 'overcast' ? 0x8a9ba8 : 0xdbeafe;
+
+    if (this.scene.fog instanceof THREE.FogExp2) {
+      // Preserve SkyDome-synchronized horizon color; only adapt aerial density for weather
+      this.scene.fog.density = fogDensity;
+    } else {
+      this.scene.fog = new THREE.FogExp2(fallbackColor, fogDensity);
+    }
+
+    if (weather === 'rain') {
       this.toggleRain(true);
       proceduralAudio.startRainAmbience(true);
+    } else {
+      this.toggleRain(false);
+      proceduralAudio.stopRainAmbience();
     }
   }
 
@@ -111,11 +138,28 @@ export class WeatherSystem {
   }
 
   public update(deltaTime: number, cameraPosition: THREE.Vector3): void {
-    // Smoothly interpolate PBR wetness across materials
+    const dt = Math.max(0, deltaTime);
+    // Smooth 4-second transition for wetnessFactor (0.0 clear -> 1.0 rain in 4.0s, and dries back to 0.0)
     const targetWetness = this.currentWeather === 'rain' ? 1.0 : 0.0;
-    const wetnessSpeed = this.currentWeather === 'rain' ? 0.35 : 0.20;
-    this.currentWetness = THREE.MathUtils.damp(this.currentWetness, targetWetness, wetnessSpeed, deltaTime);
-    MaterialLibrary.getInstance().setWetness(this.currentWetness);
+    this.targetWetnessFactor = targetWetness;
+    const maxStep = dt / WeatherSystem.WETNESS_TRANSITION_DURATION_SEC;
+    if (this.wetnessFactor < targetWetness) {
+      this.wetnessFactor = Math.min(targetWetness, this.wetnessFactor + maxStep);
+    } else if (this.wetnessFactor > targetWetness) {
+      this.wetnessFactor = Math.max(targetWetness, this.wetnessFactor - maxStep);
+    }
+    if (this.wetnessFactor < 0.0005 && targetWetness === 0) {
+      this.wetnessFactor = 0.0;
+    } else if (this.wetnessFactor > 0.9995 && targetWetness === 1.0) {
+      this.wetnessFactor = 1.0;
+    }
+    this.currentWetness = this.wetnessFactor;
+
+    if (Math.abs(this.wetnessFactor - this.lastPushedWetness) > 1e-4 || (this.wetnessFactor === 0 && this.lastPushedWetness !== 0)) {
+      this.lastPushedWetness = this.wetnessFactor;
+      MaterialLibrary.getInstance().setWetness(this.wetnessFactor);
+      RoadPropPlacer.setWetness(this.wetnessFactor);
+    }
 
     if (this.rainParticles) {
       this.rainParticles.visible = this.currentWeather === 'rain';

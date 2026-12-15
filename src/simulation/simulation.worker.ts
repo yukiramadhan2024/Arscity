@@ -3,9 +3,20 @@
  * Prevents main-thread micro-stutter in 50+ to 300+ building cities, ensuring a steady 60+ FPS Three.js viewport.
  */
 
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+
+let workerWasmInitPromise: Promise<boolean> | null = null;
+async function ensureWorkerWasm(): Promise<boolean> {
+  if (WasmCoreBridge.isReady()) return true;
+  if (!workerWasmInitPromise) {
+    workerWasmInitPromise = WasmCoreBridge.init('/wasm/arscity_core.wasm').catch(() => false);
+  }
+  return workerWasmInitPromise;
+}
+
 export interface SimulationWorkerRequest {
   id: string;
-  action: 'EVALUATE_ACOUSTICS' | 'EVALUATE_SOLAR_DAYLIGHT' | 'EVALUATE_RUNOFF';
+  action: 'EVALUATE_ACOUSTICS' | 'EVALUATE_SOLAR_DAYLIGHT' | 'EVALUATE_RUNOFF' | 'EVALUATE_FLOOD_STEP';
   payload: any;
 }
 
@@ -208,10 +219,44 @@ function computeSolarDaylightOffThread(payload: {
 }
 
 // ---------------------------------------------------------------------
-// 3. Worker Event Listener
+// 3. Off-Thread 2D Flood Step (WASM SIMD128 when available, TS fallback)
+// ---------------------------------------------------------------------
+async function computeFloodStepOffThread(payload: {
+  worldSize: number;
+  dtSec: number;
+  rainfallMmHr: number;
+  drainageMultiplier: number;
+}) {
+  const ready = await ensureWorkerWasm();
+  const core = ready ? WasmCoreBridge.getShared() : null;
+  if (core && typeof core.exports.flood_step === 'function') {
+    const ex = core.exports;
+    if (Math.abs(ex.flood_grid_dim()) > 0) {
+      ex.flood_step(payload.dtSec, payload.rainfallMmHr, payload.drainageMultiplier);
+      return {
+        usedWasm: true,
+        maxDepthM: ex.flood_out_max_depth(),
+        floodedAreaM2: ex.flood_out_flooded_area(),
+        totalVolumeM3: ex.flood_out_volume(),
+        floodedCellCount: ex.flood_out_cell_count(),
+      };
+    }
+  }
+  const areaEstimate = Math.max(0, Math.round((payload.rainfallMmHr * 3.2) / Math.max(0.5, payload.drainageMultiplier)));
+  return {
+    usedWasm: false,
+    maxDepthM: Number((payload.rainfallMmHr / 450).toFixed(3)),
+    floodedAreaM2: areaEstimate,
+    totalVolumeM3: Math.round(areaEstimate * 0.08),
+    floodedCellCount: Math.round(areaEstimate / 40),
+  };
+}
+
+// ---------------------------------------------------------------------
+// 4. Worker Event Listener
 // ---------------------------------------------------------------------
 if (typeof self !== 'undefined') {
-  self.onmessage = (e: MessageEvent<SimulationWorkerRequest>) => {
+  self.onmessage = async (e: MessageEvent<SimulationWorkerRequest>) => {
     const { id, action, payload } = e.data;
 
     try {
@@ -224,6 +269,12 @@ if (typeof self !== 'undefined') {
 
         case 'EVALUATE_SOLAR_DAYLIGHT': {
           const data = computeSolarDaylightOffThread(payload);
+          self.postMessage({ id, action, success: true, data } as SimulationWorkerResponse);
+          break;
+        }
+
+        case 'EVALUATE_FLOOD_STEP': {
+          const data = await computeFloodStepOffThread(payload);
           self.postMessage({ id, action, success: true, data } as SimulationWorkerResponse);
           break;
         }

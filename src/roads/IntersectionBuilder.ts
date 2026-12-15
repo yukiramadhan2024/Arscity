@@ -26,7 +26,7 @@ export class IntersectionBuilder {
       this.embankmentMaterial = new THREE.MeshStandardMaterial({
         color: 0x64748b,
         roughness: 0.92,
-        metalness: 0.04,
+        metalness: 0.0,
         side: THREE.DoubleSide,
       });
       this.embankmentMaterial.userData.isSharedMaterial = true;
@@ -93,14 +93,20 @@ export class IntersectionBuilder {
   public static getCulDeSacMetrics(
     edgeType: RoadType,
     roadWidth: number,
-    sidewalkWidth: number
+    sidewalkWidth: number,
+    targetOuterRadius?: number
   ): CulDeSacMetrics {
-    const asphaltRadius = edgeType === 'alley'
+    const effectiveSw = sidewalkWidth > 0 ? sidewalkWidth : 0.35;
+    let asphaltRadius = edgeType === 'alley'
       ? Math.max(roadWidth * 1.15, 5.2)
       : Math.max(roadWidth * 0.85, 7.5);
-    const effectiveSw = sidewalkWidth > 0 ? sidewalkWidth : 0.35;
-    const outerRadius = asphaltRadius + effectiveSw;
-    const islandRadius = edgeType === 'alley' ? 1.5 : 2.5;
+    let outerRadius = asphaltRadius + effectiveSw;
+    let islandRadius = edgeType === 'alley' ? 1.5 : 2.5;
+    if (typeof targetOuterRadius === 'number' && Number.isFinite(targetOuterRadius) && targetOuterRadius > 3.5) {
+      outerRadius = targetOuterRadius;
+      asphaltRadius = Math.max(roadWidth * 0.5 + 0.8, outerRadius - effectiveSw);
+      islandRadius = Math.max(1.2, Math.min(2.1, asphaltRadius * 0.32));
+    }
     const halfW = roadWidth * 0.5;
     const neckTrimDistance = Math.sqrt(Math.max(0, asphaltRadius * asphaltRadius - halfW * halfW));
     return {
@@ -119,12 +125,15 @@ export class IntersectionBuilder {
     isAreaClear?: (center: THREE.Vector3, radius: number) => boolean
   ): boolean {
     if (!node || node.connectedEdgeIds.length !== 1) return false;
+    if (node.disableCulDeSac) return false;
     const edge = graph.edges.get(node.connectedEdgeIds[0]);
     if (!edge || (edge.type !== 'local' && edge.type !== 'alley')) return false;
+    if (edge.disableCulDeSac && typeof node.culDeSacOuterRadius !== 'number') return false;
     if (edge.length < 6.0) return false;
 
     const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
-    const metrics = this.getCulDeSacMetrics(edge.type, profile.width, profile.sidewalkWidth);
+    const targetOuter = node.culDeSacOuterRadius ?? edge.culDeSacOuterRadius;
+    const metrics = this.getCulDeSacMetrics(edge.type, profile.width, profile.sidewalkWidth, targetOuter);
 
     if (terrain) {
       const sampleSurface = (wx: number, wz: number): number =>
@@ -244,7 +253,8 @@ export class IntersectionBuilder {
 
     const edge = graph.edges.get(node.connectedEdgeIds[0])!;
     const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
-    const metrics = this.getCulDeSacMetrics(edge.type, profile.width, profile.sidewalkWidth);
+    const targetOuter = node.culDeSacOuterRadius ?? edge.culDeSacOuterRadius;
+    const metrics = this.getCulDeSacMetrics(edge.type, profile.width, profile.sidewalkWidth, targetOuter);
     const sampleMaxGround = (x: number, z: number): number => {
       if (!terrain) return node.position.y;
       const phys = terrain.getHeightAt(x, z);
@@ -329,11 +339,25 @@ export class IntersectionBuilder {
 
     // 2. Outer Sidewalk & Curb Wrap (leaving throat clear along incoming road tangent)
     const dir = graph.getEdgeIncidentTangent(edge, node.id);
-    const incomingAngle = Math.atan2(dir.z, dir.x);
-    const halfOpenAngle = Math.asin(Math.min(0.95, (profile.width * 0.5) / metrics.asphaltRadius));
+    const dirLen = Math.hypot(dir.x, dir.z) || 1;
+    const dx = dir.x / dirLen;
+    const dz = dir.z / dirLen;
+    const rx = -dz;
+    const rz = dx;
+    const incomingAngle = Math.atan2(dz, dx);
+    const halfW = profile.width * 0.5;
+    const halfOpenAngle = Math.asin(Math.min(0.95, halfW / metrics.asphaltRadius));
     const startAngle = incomingAngle + halfOpenAngle;
     const endAngle = incomingAngle + Math.PI * 2 - halfOpenAngle;
     const arcSpan = endAngle - startAngle;
+    const outerHalfW = halfW + (profile.sidewalkWidth > 0 ? profile.sidewalkWidth : metrics.sidewalkWidth);
+    const canSeparateOuterArc = outerHalfW < metrics.outerRadius - 0.01;
+    const outerHalfAngle = canSeparateOuterArc
+      ? Math.asin(Math.min(0.95, outerHalfW / metrics.outerRadius))
+      : halfOpenAngle;
+    const outStartAngle = incomingAngle + outerHalfAngle;
+    const outEndAngle = incomingAngle + Math.PI * 2 - outerHalfAngle;
+    const outArcSpan = outEndAngle - outStartAngle;
     const arcSegs = 28;
     const swHeight = edge.type === 'local' ? Math.max(0.16, profile.curbHeight || 0.16) : 0.14;
     const swStep = Math.max(0.10, swHeight - 0.06);
@@ -347,30 +371,55 @@ export class IntersectionBuilder {
       const skirtIndices: number[] = [];
 
       for (let s = 0; s <= arcSegs; s++) {
-        const a = startAngle + (s / arcSegs) * arcSpan;
-        const cosA = Math.cos(a);
-        const sinA = Math.sin(a);
-        swPts.push(new THREE.Vector3(cx + cosA * metrics.asphaltRadius, 0, cz + sinA * metrics.asphaltRadius));
-        swPts.push(new THREE.Vector3(cx + cosA * metrics.outerRadius, 0, cz + sinA * metrics.outerRadius));
+        const frac = s / arcSegs;
+        const aIn = startAngle + frac * arcSpan;
+        const aOut = outStartAngle + frac * outArcSpan;
+        swPts.push(new THREE.Vector3(cx + Math.cos(aIn) * metrics.asphaltRadius, 0, cz + Math.sin(aIn) * metrics.asphaltRadius));
+        swPts.push(new THREE.Vector3(cx + Math.cos(aOut) * metrics.outerRadius, 0, cz + Math.sin(aOut) * metrics.outerRadius));
       }
+      const neckDist = metrics.neckTrimDistance;
+      const roadOutPlusIdx = swPts.length;
+      const roadOutPlus = new THREE.Vector3(
+        cx + dx * neckDist + rx * outerHalfW,
+        0,
+        cz + dz * neckDist + rz * outerHalfW
+      );
+      swPts.push(roadOutPlus);
+      const roadOutMinusIdx = swPts.length;
+      const roadOutMinus = new THREE.Vector3(
+        cx + dx * neckDist - rx * outerHalfW,
+        0,
+        cz + dz * neckDist - rz * outerHalfW
+      );
+      swPts.push(roadOutMinus);
 
       for (let s = 0; s < arcSegs; s++) {
         const b = s * 2;
         swIndices.push(b, b + 1, b + 3);
         swIndices.push(b, b + 3, b + 2);
       }
+      // Seal triangular throat transitions between straight road sidewalk end and circular bulb outer arc
+      if (canSeparateOuterArc) {
+        swIndices.push(0, roadOutPlusIdx, 1);
+        const lastInIdx = arcSegs * 2;
+        swIndices.push(lastInIdx, lastInIdx + 1, roadOutMinusIdx);
+      }
       this.enforceUpwardWinding(swPts, swIndices);
 
       const swPosArr = new Float32Array(swPts.length * 3);
+      const swUvArr = new Float32Array(swPts.length * 2);
       for (let i = 0; i < swPts.length; i++) {
         const pt = swPts[i];
         swPosArr[i * 3] = pt.x;
         swPosArr[i * 3 + 1] = culAsphaltY + swStep;
         swPosArr[i * 3 + 2] = pt.z;
+        swUvArr[i * 2] = pt.x * 0.25;
+        swUvArr[i * 2 + 1] = pt.z * 0.25;
       }
 
       const swGeom = new THREE.BufferGeometry();
       swGeom.setAttribute('position', new THREE.BufferAttribute(swPosArr, 3));
+      swGeom.setAttribute('uv', new THREE.BufferAttribute(swUvArr, 2));
       swGeom.setIndex(swIndices);
       swGeom.computeVertexNormals();
       const swMesh = new THREE.Mesh(
@@ -383,7 +432,7 @@ export class IntersectionBuilder {
       freezeMesh(swMesh);
       mesh.add(swMesh);
 
-      // Inner curb lip facing turnaround asphalt + outer terrain retaining skirt
+      // Inner curb lip facing turnaround asphalt
       for (let s = 0; s < arcSegs; s++) {
         const in0 = swPts[s * 2];
         const in1 = swPts[(s + 1) * 2];
@@ -395,10 +444,20 @@ export class IntersectionBuilder {
         curbLipPositions.push(in1.x, culAsphaltY + swStep, in1.z);
         curbLipIndices.push(cBase, cBase + 1, cBase + 2);
         curbLipIndices.push(cBase + 1, cBase + 3, cBase + 2);
+      }
 
-        if (terrain) {
-          const out0 = swPts[s * 2 + 1];
-          const out1 = swPts[(s + 1) * 2 + 1];
+      // Outer terrain retaining skirt including throat flares
+      if (terrain) {
+        const outerLoop: THREE.Vector3[] = canSeparateOuterArc ? [roadOutPlus] : [];
+        for (let s = 0; s <= arcSegs; s++) {
+          outerLoop.push(swPts[s * 2 + 1]);
+        }
+        if (canSeparateOuterArc) {
+          outerLoop.push(roadOutMinus);
+        }
+        for (let s = 0; s < outerLoop.length - 1; s++) {
+          const out0 = outerLoop[s];
+          const out1 = outerLoop[s + 1];
           const yOut0 = Math.min(terrain.getHeightAt(out0.x, out0.z), culAsphaltY);
           const yOut1 = Math.min(terrain.getHeightAt(out1.x, out1.z), culAsphaltY);
           const kBase = skirtPositions.length / 3;
@@ -412,8 +471,15 @@ export class IntersectionBuilder {
       }
 
       if (curbLipPositions.length > 0) {
+        const curbUvs = new Float32Array((curbLipPositions.length / 3) * 2);
+        for (let i = 0; i < curbLipPositions.length; i += 3) {
+          const vi = i / 3;
+          curbUvs[vi * 2] = (curbLipPositions[i] + curbLipPositions[i + 2]) * 0.25;
+          curbUvs[vi * 2 + 1] = curbLipPositions[i + 1];
+        }
         const curbGeom = new THREE.BufferGeometry();
         curbGeom.setAttribute('position', new THREE.Float32BufferAttribute(curbLipPositions, 3));
+        curbGeom.setAttribute('uv', new THREE.BufferAttribute(curbUvs, 2));
         curbGeom.setIndex(curbLipIndices);
         curbGeom.computeVertexNormals();
         const curbMesh = new THREE.Mesh(curbGeom, mats.curb);
@@ -424,8 +490,15 @@ export class IntersectionBuilder {
       }
 
       if (skirtPositions.length > 0) {
+        const skirtUvs = new Float32Array((skirtPositions.length / 3) * 2);
+        for (let i = 0; i < skirtPositions.length; i += 3) {
+          const vi = i / 3;
+          skirtUvs[vi * 2] = (skirtPositions[i] + skirtPositions[i + 2]) * 0.25;
+          skirtUvs[vi * 2 + 1] = skirtPositions[i + 1];
+        }
         const skirtGeom = new THREE.BufferGeometry();
         skirtGeom.setAttribute('position', new THREE.Float32BufferAttribute(skirtPositions, 3));
+        skirtGeom.setAttribute('uv', new THREE.BufferAttribute(skirtUvs, 2));
         skirtGeom.setIndex(skirtIndices);
         skirtGeom.computeVertexNormals();
         const skirtMesh = new THREE.Mesh(skirtGeom, this.getEmbankmentMaterial());
@@ -777,8 +850,15 @@ export class IntersectionBuilder {
       }
 
       if (skirtPositions.length > 0) {
+        const skirtUvs = new Float32Array((skirtPositions.length / 3) * 2);
+        for (let i = 0; i < skirtPositions.length; i += 3) {
+          const vi = i / 3;
+          skirtUvs[vi * 2] = (skirtPositions[i] + skirtPositions[i + 2]) * 0.25;
+          skirtUvs[vi * 2 + 1] = skirtPositions[i + 1];
+        }
         const skirtGeom = new THREE.BufferGeometry();
         skirtGeom.setAttribute('position', new THREE.Float32BufferAttribute(skirtPositions, 3));
+        skirtGeom.setAttribute('uv', new THREE.BufferAttribute(skirtUvs, 2));
         skirtGeom.setIndex(skirtIndices);
         skirtGeom.computeVertexNormals();
         const skirtMesh = new THREE.Mesh(skirtGeom, this.getEmbankmentMaterial());

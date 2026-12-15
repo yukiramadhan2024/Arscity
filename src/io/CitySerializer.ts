@@ -6,6 +6,7 @@ import { CustomBuilding, FloorDefinition, RoofDefinition, WallSegment } from '..
 import { CustomBuildingMeshBuilder } from '../buildings/CustomBuildingMeshBuilder';
 import { LotParcel, ZoneType } from '../zones/ZoneTypes';
 import { WeatherType } from '../world/WeatherSystem';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface SerializedRoadNode {
   id: string;
@@ -66,6 +67,10 @@ export interface SerializedBuilding {
   hasSkylight?: boolean;
   placedFurniture?: any[];
   floorMaterial?: string;
+  apronDepth?: number;
+  foundationSkirtDepth?: number;
+  parkingPolicy?: string;
+  userData?: Record<string, any>;
 }
 
 export interface SerializedCustomBuilding {
@@ -120,7 +125,10 @@ export interface SerializedLot {
   length: number;
   areaM2: number;
   gsbDistanceM?: number;
+  rotationY?: number;
+  frontEdgeIndex?: number;
   polygon?: [number, number][];
+  userData?: Record<string, any>;
 }
 
 export interface SerializedLandscapeItem {
@@ -134,9 +142,18 @@ export interface SerializedLandscapeItem {
   rotationY?: number;
 }
 
+export interface SerializedLakeBasin {
+  x: number;
+  z: number;
+  radius: number;
+  waterLevelY: number;
+}
+
 export interface SerializedTerrainData {
   size: number;
   segments: number;
+  geographicPreset?: string;
+  lakeBasins?: SerializedLakeBasin[];
   indices?: number[];
   heights: number[];
 }
@@ -174,6 +191,7 @@ export interface CitySaveData {
   customBuildings?: SerializedCustomBuilding[];
   lots: SerializedLot[];
   landscape?: SerializedLandscapeItem[];
+  mapSize?: number;
   terrain?: SerializedTerrainData;
   rivers?: SerializedRiverSegment[];
   displaySettings?: SerializedDisplaySettings;
@@ -220,6 +238,7 @@ export class CitySerializer {
       customBuildings: Array.isArray(data.customBuildings) ? data.customBuildings : [],
       lots: Array.isArray(data.lots) ? data.lots : [],
       landscape: Array.isArray(data.landscape) ? data.landscape : [],
+      mapSize: typeof data.mapSize === 'number' ? data.mapSize : data.terrain?.size,
       terrain: data.terrain,
       rivers: Array.isArray(data.rivers) ? data.rivers : undefined,
       displaySettings: data.displaySettings || {},
@@ -416,6 +435,10 @@ export class CitySerializer {
         hasSkylight: building.hasSkylight,
         placedFurniture: building.userData?.placedFurniture || [],
         floorMaterial: building.userData?.floorMaterial,
+        apronDepth: building.apronDepth,
+        foundationSkirtDepth: building.foundationSkirtDepth,
+        parkingPolicy: building.userData?.parkingPolicy,
+        userData: building.userData ? { ...building.userData } : undefined,
       });
     });
 
@@ -450,6 +473,10 @@ export class CitySerializer {
         length: lot.length,
         areaM2: lot.areaM2,
         gsbDistanceM: lot.metrics?.gsbDistanceM ?? 3.5,
+        rotationY: lot.rotationY,
+        frontEdgeIndex: lot.frontEdgeIndex,
+        polygon: lot.polygon ? lot.polygon.map((p) => [p.x, p.y]) : undefined,
+        userData: lot.userData ? { ...lot.userData } : undefined,
       });
     });
 
@@ -467,6 +494,7 @@ export class CitySerializer {
       customBuildings,
       lots,
       landscape,
+      mapSize: engine.terrain?.size || 400,
       terrain: CitySerializer.serializeTerrain(engine.terrain),
       rivers: CitySerializer.serializeRivers(engine.riverManager),
       displaySettings: {},
@@ -482,7 +510,11 @@ export class CitySerializer {
     const allHeights: number[] = new Array(pos.count);
 
     for (let i = 0; i < pos.count; i++) {
-      const rounded = Math.round(pos.getY(i) * 1000) / 1000;
+      const rawY =
+        typeof (terrain as any).getDesignVertexHeight === 'function'
+          ? (terrain as any).getDesignVertexHeight(i)
+          : pos.getY(i);
+      const rounded = Math.round(rawY * 1000) / 1000;
       allHeights[i] = rounded;
       if (Math.abs(rounded) > 0.001) {
         indices.push(i);
@@ -490,11 +522,35 @@ export class CitySerializer {
       }
     }
 
-    if (indices.length === 0) return undefined;
+    const serializedLakes: SerializedLakeBasin[] | undefined =
+      Array.isArray(terrain.lakeBasins) && terrain.lakeBasins.length > 0
+        ? terrain.lakeBasins.map((l) => ({
+            x: Math.round(l.x * 1000) / 1000,
+            z: Math.round(l.z * 1000) / 1000,
+            radius: Math.round(l.radius * 1000) / 1000,
+            waterLevelY: Math.round(l.waterLevelY * 1000) / 1000,
+          }))
+        : undefined;
+
+    if (indices.length === 0) {
+      if (terrain.size !== 400 || serializedLakes) {
+        return {
+          size: terrain.size,
+          segments: terrain.segments,
+          geographicPreset: terrain.activeGeographicPreset,
+          ...(serializedLakes ? { lakeBasins: serializedLakes } : {}),
+          indices: [],
+          heights: [],
+        };
+      }
+      return undefined;
+    }
     if (indices.length <= pos.count * 0.35) {
       return {
         size: terrain.size,
         segments: terrain.segments,
+        geographicPreset: terrain.activeGeographicPreset,
+        ...(serializedLakes ? { lakeBasins: serializedLakes } : {}),
         indices,
         heights: nonZeroHeights,
       };
@@ -503,6 +559,8 @@ export class CitySerializer {
     return {
       size: terrain.size,
       segments: terrain.segments,
+      geographicPreset: terrain.activeGeographicPreset,
+      ...(serializedLakes ? { lakeBasins: serializedLakes } : {}),
       heights: allHeights,
     };
   }
@@ -528,6 +586,252 @@ export class CitySerializer {
 
   public static serializeCity(engine: Engine, cityTitle: string = 'Kota Tropis Mandiri'): CitySaveData {
     return this.serialize(engine, cityTitle);
+  }
+
+  /**
+   * Auto-heals legacy corrupted terrain saves where -0.36m roadbed grading trenches
+   * were baked into terrain.heights on dry land, causing false river-bridge detection and flooded road gaps.
+   * Real river channels (near saved rivers, inside lakeBasins, or deep valleys < -0.45m) are preserved untouched.
+   */
+  private static healLegacyRecessedRoadbeds(
+    terrain: Engine['terrain'],
+    roadEdges: SerializedRoadEdge[],
+    rivers?: SerializedRiverSegment[],
+    lakeBasins?: SerializedLakeBasin[]
+  ): number {
+    const pos = terrain?.mesh?.geometry?.attributes?.position;
+    if (!terrain || !pos || roadEdges.length === 0) return 0;
+
+    const riverSegs: Array<{ ax: number; az: number; bx: number; bz: number }> = [];
+    if (Array.isArray(rivers)) {
+      for (const r of rivers) {
+        const cps = r.controlPoints;
+        if (!Array.isArray(cps) || cps.length < 2) continue;
+        for (let i = 0; i < cps.length - 1; i++) {
+          riverSegs.push({ ax: cps[i][0], az: cps[i][2], bx: cps[i + 1][0], bz: cps[i + 1][2] });
+        }
+      }
+    }
+
+    const lakes = Array.isArray(lakeBasins) ? lakeBasins : [];
+    const distPtSegSq = (px: number, pz: number, ax: number, az: number, bx: number, bz: number): number => {
+      const dx = bx - ax;
+      const dz = bz - az;
+      const l2 = dx * dx + dz * dz;
+      const t = l2 > 1e-6 ? THREE.MathUtils.clamp(((px - ax) * dx + (pz - az) * dz) / l2, 0, 1) : 0;
+      const cx = ax + dx * t;
+      const cz = az + dz * t;
+      const rx = px - cx;
+      const rz = pz - cz;
+      return rx * rx + rz * rz;
+    };
+
+    const roadSegs: Array<{
+      ax: number;
+      az: number;
+      bx: number;
+      bz: number;
+      corridorR: number;
+      nx: number;
+      nz: number;
+    }> = [];
+    for (const e of roadEdges) {
+      const cps = e.controlPoints;
+      if (!Array.isArray(cps) || cps.length < 2) continue;
+      const baseHalf =
+        e.type === 'arterial'
+          ? 18.5
+          : e.type === 'collector'
+            ? 10.5
+            : e.type === 'alley'
+              ? 2.75
+              : 6.0;
+      const corridorR = baseHalf + 6.5;
+      for (let i = 0; i < cps.length - 1; i++) {
+        const ax = cps[i][0];
+        const az = cps[i][2];
+        const bx = cps[i + 1][0];
+        const bz = cps[i + 1][2];
+        const len = Math.hypot(bx - ax, bz - az) || 1;
+        roadSegs.push({ ax, az, bx, bz, corridorR, nx: -(bz - az) / len, nz: (bx - ax) / len });
+      }
+    }
+
+    const core = terrain.wasmCore ?? WasmCoreBridge.getShared();
+    const expectedVerts = (terrain.segments + 1) * (terrain.segments + 1);
+    if (
+      core &&
+      typeof core.exports.terrain_heal_legacy_roadbeds === 'function' &&
+      terrain.segments <= core.maxTerrainSegments &&
+      pos.count === expectedVerts &&
+      roadSegs.length > 0 &&
+      roadSegs.length <= 4096 &&
+      riverSegs.length <= 2048 &&
+      lakes.length <= 64
+    ) {
+      const ex = core.exports;
+      ex.terrain_configure(terrain.size, terrain.segments);
+      const heightsView = core.f32View(ex.terrain_heights_ptr(), pos.count);
+      const posArr = pos.array;
+      if (posArr instanceof Float32Array && pos.itemSize === 3 && !(pos as any).isInterleavedBufferAttribute) {
+        for (let i = 0; i < pos.count; i++) {
+          heightsView[i] = posArr[i * 3 + 1];
+        }
+      } else {
+        for (let i = 0; i < pos.count; i++) {
+          heightsView[i] = pos.getY(i);
+        }
+      }
+
+      ex.terrain_heal_reset();
+      let uploadOk = true;
+      for (let i = 0; i < roadSegs.length; i++) {
+        const seg = roadSegs[i];
+        if (ex.terrain_heal_add_road_seg(seg.ax, seg.az, seg.bx, seg.bz, seg.corridorR) < 0) {
+          uploadOk = false;
+          break;
+        }
+      }
+      if (uploadOk) {
+        for (let i = 0; i < riverSegs.length; i++) {
+          const rs = riverSegs[i];
+          if (ex.terrain_heal_add_river_seg(rs.ax, rs.az, rs.bx, rs.bz) < 0) {
+            uploadOk = false;
+            break;
+          }
+        }
+      }
+      if (uploadOk) {
+        for (let i = 0; i < lakes.length; i++) {
+          const lk = lakes[i];
+          if (ex.terrain_heal_add_lake(lk.x, lk.z, lk.radius) < 0) {
+            uploadOk = false;
+            break;
+          }
+        }
+      }
+
+      if (uploadOk) {
+        const healedCount = ex.terrain_heal_legacy_roadbeds();
+        if (healedCount > 0) {
+          const healedHeights = core.f32View(ex.terrain_heights_ptr(), pos.count);
+          if (posArr instanceof Float32Array && pos.itemSize === 3 && !(pos as any).isInterleavedBufferAttribute) {
+            for (let i = 0; i < pos.count; i++) {
+              posArr[i * 3 + 1] = healedHeights[i];
+            }
+          } else {
+            for (let i = 0; i < pos.count; i++) {
+              pos.setY(i, healedHeights[i]);
+            }
+          }
+          pos.needsUpdate = true;
+
+          const geom = terrain.mesh.geometry;
+          const normalsOut = core.f32View(ex.terrain_normals_ptr(), pos.count * 3);
+          let normalAttr = geom.attributes.normal as THREE.BufferAttribute | undefined;
+          if (!normalAttr || normalAttr.count !== pos.count || !(normalAttr.array instanceof Float32Array)) {
+            normalAttr = new THREE.BufferAttribute(new Float32Array(pos.count * 3), 3);
+            geom.setAttribute('normal', normalAttr);
+          }
+          (normalAttr.array as Float32Array).set(normalsOut);
+          normalAttr.needsUpdate = true;
+          terrain.updateTerrainBiomeColors?.();
+        }
+        return healedCount;
+      }
+    }
+
+    const isInsideAnyRoadCorridor = (sx: number, sz: number): boolean => {
+      for (const seg of roadSegs) {
+        const r = seg.corridorR + 2.0;
+        if (distPtSegSq(sx, sz, seg.ax, seg.az, seg.bx, seg.bz) <= r * r) {
+          return true;
+        }
+      }
+      return false;
+    };
+
+    const dirs: Array<[number, number]> = [
+      [1, 0],
+      [-1, 0],
+      [0, 1],
+      [0, -1],
+      [0.707, 0.707],
+      [-0.707, 0.707],
+      [0.707, -0.707],
+      [-0.707, -0.707],
+    ];
+
+    const healedUpdates: Array<[number, number]> = [];
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      if (y < -0.44 || y > -0.18) continue;
+
+      const vx = pos.getX(i);
+      const vz = pos.getZ(i);
+
+      let nearRiverOrLake = false;
+      for (const lk of lakes) {
+        if (Math.hypot(vx - lk.x, vz - lk.z) <= lk.radius + 6.0) {
+          nearRiverOrLake = true;
+          break;
+        }
+      }
+      if (!nearRiverOrLake) {
+        for (const rs of riverSegs) {
+          if (distPtSegSq(vx, vz, rs.ax, rs.az, rs.bx, rs.bz) <= 15.0 * 15.0) {
+            nearRiverOrLake = true;
+            break;
+          }
+        }
+      }
+      if (nearRiverOrLake) continue;
+
+      let matchedSeg: (typeof roadSegs)[number] | null = null;
+      for (const seg of roadSegs) {
+        if (distPtSegSq(vx, vz, seg.ax, seg.az, seg.bx, seg.bz) <= seg.corridorR * seg.corridorR) {
+          matchedSeg = seg;
+          break;
+        }
+      }
+      if (!matchedSeg) continue;
+
+      // Verify nearby off-corridor ground around vertex is dry land (>= -0.05m)
+      let drySum = 0;
+      let dryCount = 0;
+      let hasWetBank = false;
+      const probeRadii = [matchedSeg.corridorR + 4.0, matchedSeg.corridorR + 14.0];
+      for (const probeR of probeRadii) {
+        for (const [dx, dz] of dirs) {
+          const sx = vx + dx * probeR;
+          const sz = vz + dz * probeR;
+          if (isInsideAnyRoadCorridor(sx, sz)) continue;
+          const sy = terrain.getHeightAt(sx, sz);
+          if (sy < -0.50) {
+            hasWetBank = true;
+            break;
+          }
+          if (sy >= -0.05) {
+            drySum += sy;
+            dryCount++;
+          }
+        }
+        if (hasWetBank || dryCount >= 2) break;
+      }
+      if (!hasWetBank && dryCount >= 2) {
+        healedUpdates.push([i, Math.max(0, drySum / dryCount)]);
+      }
+    }
+
+    if (healedUpdates.length > 0) {
+      for (const [idx, newY] of healedUpdates) {
+        pos.setY(idx, newY);
+      }
+      pos.needsUpdate = true;
+      terrain.mesh.geometry.computeVertexNormals();
+      terrain.updateTerrainBiomeColors?.();
+    }
+    return healedUpdates.length;
   }
 
   public static deserializeCity(engine: Engine, rawData: unknown): DeserializationResult {
@@ -574,7 +878,20 @@ export class CitySerializer {
         landIds.forEach((id) => engine.landscapeManager.removeItem(id));
       }
 
-      // 2.5 Restore saved terrain contours and rivers before roads/buildings
+      // 2.5 Restore saved mapSize, terrain contours and rivers before roads/buildings
+      const targetMapSize = data.mapSize ?? data.terrain?.size;
+      if (engine.terrain && typeof targetMapSize === 'number' && targetMapSize >= 200 && targetMapSize !== engine.terrain.size) {
+        if (typeof data.terrain?.segments === 'number' && data.terrain.segments > 0) {
+          engine.terrain.segments = data.terrain.segments;
+        }
+        engine.terrain.resize(targetMapSize);
+        engine.gridSystem?.resize?.(targetMapSize);
+        engine.cameraController?.setWorldBounds?.(targetMapSize);
+      }
+      if (engine.terrain && data.terrain?.geographicPreset) {
+        engine.terrain.activeGeographicPreset = data.terrain.geographicPreset as any;
+      }
+
       let hasRestoredTerrain = false;
       if (engine.terrain && data.terrain && Array.isArray(data.terrain.heights) && data.terrain.heights.length > 0) {
         const posCount = engine.terrain.mesh?.geometry?.attributes?.position?.count || 0;
@@ -591,6 +908,21 @@ export class CitySerializer {
           engine.terrain.restoreElevations(allIndices, data.terrain.heights);
           hasRestoredTerrain = true;
         }
+      }
+
+      if (engine.terrain && Array.isArray(data.terrain?.lakeBasins) && data.terrain.lakeBasins.length > 0) {
+        engine.terrain.clearLakeBasins?.();
+        for (const lake of data.terrain.lakeBasins) {
+          if (
+            typeof lake.x === 'number' &&
+            typeof lake.z === 'number' &&
+            typeof lake.radius === 'number' &&
+            typeof lake.waterLevelY === 'number'
+          ) {
+            engine.terrain.addOrUpdateLakeWaterMesh?.(lake.x, lake.z, lake.radius, lake.waterLevelY);
+          }
+        }
+        engine.terrain.updateTerrainBiomeColors?.();
       }
 
       if (engine.riverManager) {
@@ -635,8 +967,19 @@ export class CitySerializer {
         engine.roadManager.graph.edges.set(e.id, edge);
       });
 
+      let healedLegacyRoadbeds = false;
+      if (hasRestoredTerrain && engine.terrain?.mesh?.geometry?.attributes?.position && data.roads.edges.length > 0) {
+        const healedCount = CitySerializer.healLegacyRecessedRoadbeds(
+          engine.terrain,
+          data.roads.edges,
+          data.rivers,
+          data.terrain?.lakeBasins
+        );
+        healedLegacyRoadbeds = healedCount > 0;
+      }
+
       if (typeof engine.roadManager.gradeTerrainForAllRoads === 'function') {
-        if (!hasRestoredTerrain) engine.roadManager.gradeTerrainForAllRoads();
+        if (!hasRestoredTerrain || healedLegacyRoadbeds) engine.roadManager.gradeTerrainForAllRoads();
       }
 
       data.roads.edges.forEach((e) => {
@@ -654,9 +997,12 @@ export class CitySerializer {
           name: l.name,
           zone: l.zone,
           position: new THREE.Vector3(l.position[0], l.position[1], l.position[2]),
+          rotationY: l.rotationY,
+          frontEdgeIndex: l.frontEdgeIndex,
           width: l.width,
           length: l.length,
           areaM2: l.areaM2,
+          polygon: l.polygon ? l.polygon.map((pt) => ({ x: pt[0], y: pt[1] })) : undefined,
           containedBuildingIds: [],
           metrics: {
             groundFootprintM2: 0,
@@ -673,6 +1019,7 @@ export class CitySerializer {
             maxFloors: 0,
           },
           violations: [],
+          userData: l.userData ? { ...l.userData } : undefined,
         };
         engine.lotManager.lots.set(l.id, parcel);
         engine.lotManager.rebuildLotMesh(parcel);
@@ -720,14 +1067,18 @@ export class CitySerializer {
           baseMaterial: b.baseMaterial,
           mullionColor: b.mullionColor,
           hasSkylight: b.hasSkylight,
+          apronDepth: b.apronDepth,
+          foundationSkirtDepth: b.foundationSkirtDepth,
           userData: {
+            ...(b.userData || {}),
+            ...(b.parkingPolicy ? { parkingPolicy: b.parkingPolicy } : {}),
             placedFurniture: (b.placedFurniture || []).map((fur: any) => ({
-            ...fur,
-            slot: fur.slot || 'floor',
-            parentId: fur.parentId || undefined
-          })),
-            floorMaterial: b.floorMaterial
-          }
+              ...fur,
+              slot: fur.slot || 'floor',
+              parentId: fur.parentId || undefined,
+            })),
+            floorMaterial: b.floorMaterial,
+          },
         };
         engine.buildingManager.addBuilding(instance, { skipAnimation: true });
       });
@@ -793,6 +1144,15 @@ export class CitySerializer {
             skipAnimation: true,
           });
         });
+      }
+
+      // Post-grading elevation & sidewalk sync for all restored landscape props/trees
+      if (
+        engine.landscapeManager &&
+        typeof engine.landscapeManager.resnapAllPropsToTerrain === 'function' &&
+        engine.terrain
+      ) {
+        engine.landscapeManager.resnapAllPropsToTerrain(engine.terrain, engine.roadManager);
       }
 
       // Restore Environment

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { BuildingCatalogRegistry } from '../buildings/BuildingCatalogRegistry';
 
 export interface BuildingThumbnailProvider {
@@ -256,73 +257,90 @@ export class ProceduralTextureGen {
     const aoData = aoImg.data;
     const hData = heightImg.data;
 
-    const isPow2 = (size & (size - 1)) === 0;
-    const mask = size - 1;
-    const smoothedH = this.smoothHeightField(hBytes, size, size, 2);
-    const nz = (255.0 * 3.0) / Math.max(0.25, strength);
+    const wasmCore = WasmCoreBridge.getShared();
+    const totalPixels = size * size;
+    if (wasmCore && totalPixels <= wasmCore.maxPbrDim * wasmCore.maxPbrDim) {
+      const ex = wasmCore.exports;
+      const hInView = wasmCore.f32View(ex.pbr_height_in_ptr(), totalPixels);
+      hInView.set(hBytes);
+      ex.pbr_synthesize_maps(size, size, strength, 2, 1);
 
-    for (let y = 0; y < size; y++) {
-      const ym1 = (isPow2 ? ((y - 1) & mask) : ((y - 1 + size) % size)) * size;
-      const y0 = y * size;
-      const yp1 = (isPow2 ? ((y + 1) & mask) : ((y + 1) % size)) * size;
+      const byteLen = totalPixels * 4;
+      nData.set(wasmCore.u8View(ex.pbr_normal_rgba_ptr(), byteLen));
+      const hView = wasmCore.u8View(ex.pbr_height_rgba_ptr(), byteLen);
+      hData.set(hView);
+      rData.set(wasmCore.u8View(ex.pbr_rough_rgba_ptr(), byteLen));
+      aoData.set(wasmCore.u8View(ex.pbr_ao_rgba_ptr(), byteLen));
+      aData.set(hView);
+    } else {
+      const isPow2 = (size & (size - 1)) === 0;
+      const mask = size - 1;
+      const smoothedH = this.smoothHeightField(hBytes, size, size, 2);
+      const nz = (255.0 * 3.0) / Math.max(0.25, strength);
 
-      for (let x = 0; x < size; x++) {
-        const xm1 = isPow2 ? ((x - 1) & mask) : ((x - 1 + size) % size);
-        const xp1 = isPow2 ? ((x + 1) & mask) : ((x + 1) % size);
+      for (let y = 0; y < size; y++) {
+        const ym1 = (isPow2 ? ((y - 1) & mask) : ((y - 1 + size) % size)) * size;
+        const y0 = y * size;
+        const yp1 = (isPow2 ? ((y + 1) & mask) : ((y + 1) % size)) * size;
 
-        const tl = smoothedH[ym1 + xm1];
-        const t = smoothedH[ym1 + x];
-        const tr = smoothedH[ym1 + xp1];
+        for (let x = 0; x < size; x++) {
+          const xm1 = isPow2 ? ((x - 1) & mask) : ((x - 1 + size) % size);
+          const xp1 = isPow2 ? ((x + 1) & mask) : ((x + 1) % size);
 
-        const l = smoothedH[y0 + xm1];
-        const c = smoothedH[y0 + x];
-        const r = smoothedH[y0 + xp1];
+          const tl = smoothedH[ym1 + xm1];
+          const t = smoothedH[ym1 + x];
+          const tr = smoothedH[ym1 + xp1];
 
-        const bl = smoothedH[yp1 + xm1];
-        const b = smoothedH[yp1 + x];
-        const br = smoothedH[yp1 + xp1];
+          const l = smoothedH[y0 + xm1];
+          const c = smoothedH[y0 + x];
+          const r = smoothedH[y0 + xp1];
 
-        // Sobel 3x3 gradient operator
-        const dX = (tr + 2 * r + br) - (tl + 2 * l + bl);
-        const dY = (bl + 2 * b + br) - (tl + 2 * t + tr);
+          const bl = smoothedH[yp1 + xm1];
+          const b = smoothedH[yp1 + x];
+          const br = smoothedH[yp1 + xp1];
 
-        let nx = -dX;
-        let ny = -dY;
-        let nZ = nz;
-        const invLen = 1.0 / (Math.sqrt(nx * nx + ny * ny + nZ * nZ) || 1.0);
-        nx *= invLen;
-        ny *= invLen;
-        nZ *= invLen;
+          // Sobel 3x3 gradient operator
+          const dX = (tr + 2 * r + br) - (tl + 2 * l + bl);
+          const dY = (bl + 2 * b + br) - (tl + 2 * t + tr);
 
-        const pIdx = (y0 + x) * 4;
-        nData[pIdx] = Math.round((nx * 0.5 + 0.5) * 255);
-        nData[pIdx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-        nData[pIdx + 2] = Math.round((nZ * 0.5 + 0.5) * 255);
-        nData[pIdx + 3] = 255;
+          let nx = -dX;
+          let ny = -dY;
+          let nZ = nz;
+          const invLen = 1.0 / (Math.sqrt(nx * nx + ny * ny + nZ * nZ) || 1.0);
+          nx *= invLen;
+          ny *= invLen;
+          nZ *= invLen;
 
-        const hByte = Math.round(c);
-        hData[pIdx] = hByte;
-        hData[pIdx + 1] = hByte;
-        hData[pIdx + 2] = hByte;
-        hData[pIdx + 3] = 255;
+          const pIdx = (y0 + x) * 4;
+          nData[pIdx] = Math.round((nx * 0.5 + 0.5) * 255);
+          nData[pIdx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+          nData[pIdx + 2] = Math.round((nZ * 0.5 + 0.5) * 255);
+          nData[pIdx + 3] = 255;
 
-        const normH = c / 255.0;
-        const roughByte = Math.round(THREE.MathUtils.lerp(0.90, 0.40, normH) * 255);
-        rData[pIdx] = roughByte;
-        rData[pIdx + 1] = roughByte;
-        rData[pIdx + 2] = roughByte;
-        rData[pIdx + 3] = 255;
+          const hByte = Math.round(c);
+          hData[pIdx] = hByte;
+          hData[pIdx + 1] = hByte;
+          hData[pIdx + 2] = hByte;
+          hData[pIdx + 3] = 255;
 
-        const aoByte = Math.round(THREE.MathUtils.clamp(0.35 + normH * 0.65, 0.2, 1.0) * 255);
-        aoData[pIdx] = aoByte;
-        aoData[pIdx + 1] = aoByte;
-        aoData[pIdx + 2] = aoByte;
-        aoData[pIdx + 3] = 255;
+          const normH = c / 255.0;
+          const roughByte = Math.round(THREE.MathUtils.lerp(0.90, 0.40, normH) * 255);
+          rData[pIdx] = roughByte;
+          rData[pIdx + 1] = roughByte;
+          rData[pIdx + 2] = roughByte;
+          rData[pIdx + 3] = 255;
 
-        aData[pIdx] = hByte;
-        aData[pIdx + 1] = hByte;
-        aData[pIdx + 2] = hByte;
-        aData[pIdx + 3] = 255;
+          const aoByte = Math.round(THREE.MathUtils.clamp(0.35 + normH * 0.65, 0.2, 1.0) * 255);
+          aoData[pIdx] = aoByte;
+          aoData[pIdx + 1] = aoByte;
+          aoData[pIdx + 2] = aoByte;
+          aoData[pIdx + 3] = 255;
+
+          aData[pIdx] = hByte;
+          aData[pIdx + 1] = hByte;
+          aData[pIdx + 2] = hByte;
+          aData[pIdx + 3] = 255;
+        }
       }
     }
 
@@ -387,9 +405,6 @@ export class ProceduralTextureGen {
       }
     }
 
-    // Step 1b: Two-pass 3x3 Gaussian blur eliminates high-frequency step glitter before Sobel
-    const smoothedHeight = this.smoothHeightField(heightField, width, height, 2);
-
     // Prepare HTML5 Canvases for 5 PBR texture channels
     const { canvas: albedoCanvas, ctx: albedoCtx } = this.createCanvas(width, height);
     const { canvas: normalCanvas, ctx: normalCtx } = this.createCanvas(width, height);
@@ -409,97 +424,143 @@ export class ProceduralTextureGen {
     const aoData = aoImg.data;
     const hData = heightImg.data;
 
-    // Step 2: Sobel 3x3 Gradient Filter for Tangent-Space Normal Vector
-    // Step 3: Cavity Darkening & Micro-Roughness Mapping
-    const isPow2W = (width & (width - 1)) === 0;
-    const isPow2H = (height & (height - 1)) === 0;
-    const maskW = width - 1;
-    const maskH = height - 1;
-    const nzBase = (255.0 * 3.0) / Math.max(0.25, normalStrength);
+    // Accelerated C++20/WASM SIMD128 path for Gaussian blur + Sobel Normal + Cavity AO + Roughness + Height
+    const wasmCore = WasmCoreBridge.getShared();
+    if (wasmCore && totalPixels <= wasmCore.maxPbrDim * wasmCore.maxPbrDim) {
+      const ex = wasmCore.exports;
+      wasmCore.f32View(ex.pbr_height_in_ptr(), totalPixels).set(heightField);
+      ex.pbr_synthesize_maps(width, height, normalStrength, 2, 0);
 
-    for (let y = 0; y < height; y++) {
-      const v = y / height;
-      const yPrev = (isPow2H ? ((y - 1) & maskH) : ((y - 1 + height) % height)) * width;
-      const yCurr = y * width;
-      const yNext = (isPow2H ? ((y + 1) & maskH) : ((y + 1) % height)) * width;
+      const byteLen = totalPixels * 4;
+      nData.set(wasmCore.u8View(ex.pbr_normal_rgba_ptr(), byteLen));
+      hData.set(wasmCore.u8View(ex.pbr_height_rgba_ptr(), byteLen));
+      aoData.set(wasmCore.u8View(ex.pbr_ao_rgba_ptr(), byteLen));
+      if (!roughnessFn) {
+        rData.set(wasmCore.u8View(ex.pbr_rough_rgba_ptr(), byteLen));
+      }
 
-      for (let x = 0; x < width; x++) {
-        const u = x / width;
-        const xPrev = isPow2W ? ((x - 1) & maskW) : ((x - 1 + width) % width);
-        const xNext = isPow2W ? ((x + 1) & maskW) : ((x + 1) % width);
+      const inv255 = 1.0 / 255.0;
+      for (let y = 0; y < height; y++) {
+        const v = y / height;
+        const yCurr = y * width;
+        for (let x = 0; x < width; x++) {
+          const u = x / width;
+          const rawH = heightField[yCurr + x];
+          const pIdx = (yCurr + x) * 4;
 
-        // 3x3 Neighborhood on smoothed heightfield for calm, artifact-free tangent normals
-        const tl = smoothedHeight[yPrev + xPrev] * 255.0;
-        const t = smoothedHeight[yPrev + x] * 255.0;
-        const tr = smoothedHeight[yPrev + xNext] * 255.0;
+          if (roughnessFn) {
+            const rByte = Math.round(THREE.MathUtils.clamp(roughnessFn(u, v, rawH, x, y), 0.05, 1.0) * 255);
+            rData[pIdx] = rByte;
+            rData[pIdx + 1] = rByte;
+            rData[pIdx + 2] = rByte;
+            rData[pIdx + 3] = 255;
+          }
 
-        const l = smoothedHeight[yCurr + xPrev] * 255.0;
-        const mc = smoothedHeight[yCurr + x];
-        const rawH = heightField[yCurr + x];
-        const r = smoothedHeight[yCurr + xNext] * 255.0;
+          const aoFactor = aoData[pIdx] * inv255;
+          const [baseR, baseG, baseB] = colorFn(u, v, rawH, x, y);
+          const cavityMod = 0.30 + 0.70 * aoFactor;
+          aData[pIdx] = Math.round(THREE.MathUtils.clamp(baseR * cavityMod, 0, 255));
+          aData[pIdx + 1] = Math.round(THREE.MathUtils.clamp(baseG * cavityMod, 0, 255));
+          aData[pIdx + 2] = Math.round(THREE.MathUtils.clamp(baseB * cavityMod, 0, 255));
+          aData[pIdx + 3] = 255;
+        }
+      }
+    } else {
+      // Step 1b: Two-pass 3x3 Gaussian blur eliminates high-frequency step glitter before Sobel
+      const smoothedHeight = this.smoothHeightField(heightField, width, height, 2);
 
-        const bl = smoothedHeight[yNext + xPrev] * 255.0;
-        const b = smoothedHeight[yNext + x] * 255.0;
-        const br = smoothedHeight[yNext + xNext] * 255.0;
+      // Step 2: Sobel 3x3 Gradient Filter for Tangent-Space Normal Vector
+      // Step 3: Cavity Darkening & Micro-Roughness Mapping
+      const isPow2W = (width & (width - 1)) === 0;
+      const isPow2H = (height & (height - 1)) === 0;
+      const maskW = width - 1;
+      const maskH = height - 1;
+      const nzBase = (255.0 * 3.0) / Math.max(0.25, normalStrength);
 
-        // Sobel 3x3 horizontal & vertical gradients
-        const dX = (tr + 2.0 * r + br) - (tl + 2.0 * l + bl);
-        const dY = (bl + 2.0 * b + br) - (tl + 2.0 * t + tr);
+      for (let y = 0; y < height; y++) {
+        const v = y / height;
+        const yPrev = (isPow2H ? ((y - 1) & maskH) : ((y - 1 + height) % height)) * width;
+        const yCurr = y * width;
+        const yNext = (isPow2H ? ((y + 1) & maskH) : ((y + 1) % height)) * width;
 
-        let nx = -dX;
-        let ny = -dY;
-        let nz = nzBase;
-        const invLen = 1.0 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1.0);
-        nx *= invLen;
-        ny *= invLen;
-        nz *= invLen;
+        for (let x = 0; x < width; x++) {
+          const u = x / width;
+          const xPrev = isPow2W ? ((x - 1) & maskW) : ((x - 1 + width) % width);
+          const xNext = isPow2W ? ((x + 1) & maskW) : ((x + 1) % width);
 
-        const pIdx = (yCurr + x) * 4;
+          // 3x3 Neighborhood on smoothed heightfield for calm, artifact-free tangent normals
+          const tl = smoothedHeight[yPrev + xPrev] * 255.0;
+          const t = smoothedHeight[yPrev + x] * 255.0;
+          const tr = smoothedHeight[yPrev + xNext] * 255.0;
 
-        // Normal map in Tangent Space RGB [0..255]
-        nData[pIdx] = Math.round((nx * 0.5 + 0.5) * 255);
-        nData[pIdx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
-        nData[pIdx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
-        nData[pIdx + 3] = 255;
+          const l = smoothedHeight[yCurr + xPrev] * 255.0;
+          const mc = smoothedHeight[yCurr + x];
+          const rawH = heightField[yCurr + x];
+          const r = smoothedHeight[yCurr + xNext] * 255.0;
 
-        // Height Map (Grayscale)
-        const hByte = Math.round(mc * 255);
-        hData[pIdx] = hByte;
-        hData[pIdx + 1] = hByte;
-        hData[pIdx + 2] = hByte;
-        hData[pIdx + 3] = 255;
+          const bl = smoothedHeight[yNext + xPrev] * 255.0;
+          const b = smoothedHeight[yNext + x] * 255.0;
+          const br = smoothedHeight[yNext + xNext] * 255.0;
 
-        // Cavity & Ambient Occlusion (AO):
-        const dxNorm = dX / (255.0 * 8.0);
-        const dyNorm = dY / (255.0 * 8.0);
-        const slopeMag = dxNorm * dxNorm + dyNorm * dyNorm;
-        const depthOcclusion = THREE.MathUtils.clamp(mc / 0.40, 0.20, 1.0);
-        const creviceOcclusion = THREE.MathUtils.clamp(1.0 - slopeMag * 2.0, 0.35, 1.0);
-        const aoFactor = depthOcclusion * creviceOcclusion;
+          // Sobel 3x3 horizontal & vertical gradients
+          const dX = (tr + 2.0 * r + br) - (tl + 2.0 * l + bl);
+          const dY = (bl + 2.0 * b + br) - (tl + 2.0 * t + tr);
 
-        const aoByte = Math.round(aoFactor * 255);
-        aoData[pIdx] = aoByte;
-        aoData[pIdx + 1] = aoByte;
-        aoData[pIdx + 2] = aoByte;
-        aoData[pIdx + 3] = 255;
+          let nx = -dX;
+          let ny = -dY;
+          let nz = nzBase;
+          const invLen = 1.0 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1.0);
+          nx *= invLen;
+          ny *= invLen;
+          nz *= invLen;
 
-        // Micro-Roughness:
-        const roughFactor = roughnessFn
-          ? THREE.MathUtils.clamp(roughnessFn(u, v, rawH, x, y), 0.05, 1.0)
-          : THREE.MathUtils.lerp(0.95, 0.42, THREE.MathUtils.smoothstep(mc, 0.2, 0.82));
-        const rByte = Math.round(roughFactor * 255);
-        rData[pIdx] = rByte;
-        rData[pIdx + 1] = rByte;
-        rData[pIdx + 2] = rByte;
-        rData[pIdx + 3] = 255;
+          const pIdx = (yCurr + x) * 4;
 
-        // Albedo: Base color modulated with Cavity Darkening
-        const [baseR, baseG, baseB] = colorFn(u, v, rawH, x, y);
-        const cavityMod = 0.30 + 0.70 * aoFactor;
-        aData[pIdx] = Math.round(THREE.MathUtils.clamp(baseR * cavityMod, 0, 255));
-        aData[pIdx + 1] = Math.round(THREE.MathUtils.clamp(baseG * cavityMod, 0, 255));
-        aData[pIdx + 2] = Math.round(THREE.MathUtils.clamp(baseB * cavityMod, 0, 255));
-        aData[pIdx + 3] = 255;
+          // Normal map in Tangent Space RGB [0..255]
+          nData[pIdx] = Math.round((nx * 0.5 + 0.5) * 255);
+          nData[pIdx + 1] = Math.round((ny * 0.5 + 0.5) * 255);
+          nData[pIdx + 2] = Math.round((nz * 0.5 + 0.5) * 255);
+          nData[pIdx + 3] = 255;
+
+          // Height Map (Grayscale)
+          const hByte = Math.round(mc * 255);
+          hData[pIdx] = hByte;
+          hData[pIdx + 1] = hByte;
+          hData[pIdx + 2] = hByte;
+          hData[pIdx + 3] = 255;
+
+          // Cavity & Ambient Occlusion (AO):
+          const dxNorm = dX / (255.0 * 8.0);
+          const dyNorm = dY / (255.0 * 8.0);
+          const slopeMag = dxNorm * dxNorm + dyNorm * dyNorm;
+          const depthOcclusion = THREE.MathUtils.clamp(mc / 0.40, 0.20, 1.0);
+          const creviceOcclusion = THREE.MathUtils.clamp(1.0 - slopeMag * 2.0, 0.35, 1.0);
+          const aoFactor = depthOcclusion * creviceOcclusion;
+
+          const aoByte = Math.round(aoFactor * 255);
+          aoData[pIdx] = aoByte;
+          aoData[pIdx + 1] = aoByte;
+          aoData[pIdx + 2] = aoByte;
+          aoData[pIdx + 3] = 255;
+
+          // Micro-Roughness:
+          const roughFactor = roughnessFn
+            ? THREE.MathUtils.clamp(roughnessFn(u, v, rawH, x, y), 0.05, 1.0)
+            : THREE.MathUtils.lerp(0.95, 0.42, THREE.MathUtils.smoothstep(mc, 0.2, 0.82));
+          const rByte = Math.round(roughFactor * 255);
+          rData[pIdx] = rByte;
+          rData[pIdx + 1] = rByte;
+          rData[pIdx + 2] = rByte;
+          rData[pIdx + 3] = 255;
+
+          // Albedo: Base color modulated with Cavity Darkening
+          const [baseR, baseG, baseB] = colorFn(u, v, rawH, x, y);
+          const cavityMod = 0.30 + 0.70 * aoFactor;
+          aData[pIdx] = Math.round(THREE.MathUtils.clamp(baseR * cavityMod, 0, 255));
+          aData[pIdx + 1] = Math.round(THREE.MathUtils.clamp(baseG * cavityMod, 0, 255));
+          aData[pIdx + 2] = Math.round(THREE.MathUtils.clamp(baseB * cavityMod, 0, 255));
+          aData[pIdx + 3] = 255;
+        }
       }
     }
 
@@ -1986,21 +2047,95 @@ export class ProceduralTextureGen {
     const { canvas, ctx } = this.createCanvas(size, size);
     const half = size * 0.5;
 
-    const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
-    grad.addColorStop(0.0, 'rgba(253, 230, 138, 1.0)');
-    grad.addColorStop(0.25, 'rgba(253, 230, 138, 0.72)');
-    grad.addColorStop(0.55, 'rgba(253, 230, 138, 0.28)');
-    grad.addColorStop(0.85, 'rgba(253, 230, 138, 0.06)');
-    grad.addColorStop(1.0, 'rgba(253, 230, 138, 0.0)');
-
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, size, size);
+    if (typeof ctx.createImageData === 'function' && typeof ctx.putImageData === 'function') {
+      const imgData = ctx.createImageData(size, size);
+      const data = imgData.data;
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const dx = (x + 0.5 - half) / half;
+          const dy = (y + 0.5 - half) / half;
+          const r = Math.sqrt(dx * dx + dy * dy);
+          let alpha = 0;
+          if (r < 0.96) {
+            // Smooth Gaussian falloff with zero square boundary clipping
+            const gaussian = Math.exp(-4.2 * r * r);
+            const t = THREE.MathUtils.clamp((0.96 - r) / 0.36, 0, 1);
+            const smoothFade = t * t * (3 - 2 * t);
+            alpha = gaussian * smoothFade;
+          }
+          const idx = (y * size + x) * 4;
+          data[idx] = 255;
+          data[idx + 1] = 230;
+          data[idx + 2] = 160;
+          data[idx + 3] = Math.round(alpha * 255);
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } else {
+      const grad = ctx.createRadialGradient(half, half, 0, half, half, half * 0.94);
+      grad.addColorStop(0.0, 'rgba(255, 230, 160, 1.0)');
+      grad.addColorStop(0.3, 'rgba(255, 230, 160, 0.55)');
+      grad.addColorStop(0.65, 'rgba(255, 230, 160, 0.14)');
+      grad.addColorStop(0.92, 'rgba(255, 230, 160, 0.01)');
+      grad.addColorStop(1.0, 'rgba(255, 230, 160, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
     this.streetlightPoolCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  private static opticalHaloCache: Map<string, THREE.CanvasTexture> = new Map();
+
+  public static getStreetlightHaloTexture(size: number = 128): THREE.CanvasTexture {
+    const cacheKey = `streetlight_halo_${size}`;
+    if (this.opticalHaloCache.has(cacheKey)) {
+      return this.opticalHaloCache.get(cacheKey)!;
+    }
+
+    const { canvas, ctx } = this.createCanvas(size, size);
+    const half = size * 0.5;
+    if (typeof ctx.createImageData === 'function' && typeof ctx.putImageData === 'function') {
+      const imgData = ctx.createImageData(size, size);
+      const data = imgData.data;
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const dx = (x + 0.5 - half) / half;
+          const dy = (y + 0.5 - half) / half;
+          const r = Math.sqrt(dx * dx + dy * dy);
+          let alpha = 0;
+          if (r < 0.95) {
+            const gaussian = Math.exp(-5.5 * r * r);
+            const t = THREE.MathUtils.clamp((0.95 - r) / 0.35, 0, 1);
+            alpha = gaussian * t * t * (3 - 2 * t);
+          }
+          const idx = (y * size + x) * 4;
+          data[idx] = 255;
+          data[idx + 1] = 228;
+          data[idx + 2] = 165;
+          data[idx + 3] = Math.round(alpha * 255);
+        }
+      }
+      ctx.putImageData(imgData, 0, 0);
+    } else {
+      const grad = ctx.createRadialGradient(half, half, 0, half, half, half * 0.94);
+      grad.addColorStop(0.0, 'rgba(255, 228, 165, 1.0)');
+      grad.addColorStop(0.45, 'rgba(255, 228, 165, 0.30)');
+      grad.addColorStop(1.0, 'rgba(255, 228, 165, 0.0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    this.opticalHaloCache.set(cacheKey, tex);
     return tex;
   }
 

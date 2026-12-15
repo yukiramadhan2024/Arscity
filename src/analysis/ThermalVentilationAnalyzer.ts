@@ -6,6 +6,7 @@ import type { LotManager } from '../zones/LotManager';
 import { BuildingCatalogRegistry } from '../buildings/BuildingCatalogRegistry';
 import { advancedBuildingCodeRegistry } from '../zones/AdvancedBuildingCode';
 import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
+import { WasmPhase2Batch } from '../wasm/WasmPhase2Batch';
 
 export interface ThermalComfortReport {
   buildingId: string;
@@ -202,8 +203,10 @@ export class ThermalVentilationAnalyzer {
 
     // 4. Indoor Temperature Estimation (Yogyakarta tropical afternoon baseline = 32.5°C)
     const outdoorTempC = 32.5;
-    const doorOpenRatio = InteriorInteractiveSystem.getInstance().getBuildingDoorOpenFactor(bld.id);
-    const doorVentBonus = doorOpenRatio * 0.8; // Up to -0.8°C cooling breeze from physical door aperture
+    const interactiveSys = InteriorInteractiveSystem.getInstance();
+    const doorOpenRatio = interactiveSys.getBuildingDoorOpenFactor(bld.id);
+    const windowOpenRatio = interactiveSys.getBuildingWindowOpenFactor(bld.id);
+    const doorVentBonus = doorOpenRatio * 0.8 + windowOpenRatio * 0.6; // Physical door & window cross-breeze cooling
     const ventBenefit = (hasCrossVentilation ? 2.4 : 0.0) + doorVentBonus;
     const overhangBenefit = overhangMeters >= 1.2 ? 1.6 : overhangMeters < 0.8 ? -1.0 : 0.5;
     const treeBenefit = Math.max(hasShadeTreesNearby ? 1.8 : 0.0, specificAestheticCoolingC);
@@ -338,16 +341,40 @@ export class ThermalVentilationAnalyzer {
     let baselineTotalAcCost = 0;
     let actualTotalAcCost = 0;
 
-    for (const bld of buildings) {
-      const data = this.analyzeBuilding(bld.id);
-      if (!data) continue;
-      if (data.hasCrossVentilation) crossCount++;
-      sumIndoorTemp += data.indoorEstimatedTempC;
+    const wasmBatch =
+      buildings.length >= 4
+        ? WasmPhase2Batch.evaluateCityThermal(
+            this.buildingManager,
+            this.landscapeManager,
+            this.lotManager ?? undefined,
+            32.5
+          )
+        : null;
 
-      const totalFloorArea = BuildingManager.getBuildingTotalFloorArea(bld);
-      const baselineKw = Math.max(0.4, totalFloorArea * 0.075 * ((32.5 - 24.0) / 3.0));
-      baselineTotalAcCost += Math.round(baselineKw * 10 * 30 * 1500);
-      actualTotalAcCost += data.monthlyAcCostIdr;
+    if (wasmBatch && wasmBatch.size === buildings.length) {
+      for (const bld of buildings) {
+        const data = wasmBatch.get(bld.id);
+        if (!data) continue;
+        if (data.hasCrossVentilation) crossCount++;
+        sumIndoorTemp += data.indoorEstimatedTempC;
+
+        const totalFloorArea = BuildingManager.getBuildingTotalFloorArea(bld);
+        const baselineKw = Math.max(0.4, totalFloorArea * 0.075 * ((32.5 - 24.0) / 3.0));
+        baselineTotalAcCost += Math.round(baselineKw * 10 * 30 * 1500);
+        actualTotalAcCost += data.monthlyAcCostIdr;
+      }
+    } else {
+      for (const bld of buildings) {
+        const data = this.analyzeBuilding(bld.id);
+        if (!data) continue;
+        if (data.hasCrossVentilation) crossCount++;
+        sumIndoorTemp += data.indoorEstimatedTempC;
+
+        const totalFloorArea = BuildingManager.getBuildingTotalFloorArea(bld);
+        const baselineKw = Math.max(0.4, totalFloorArea * 0.075 * ((32.5 - 24.0) / 3.0));
+        baselineTotalAcCost += Math.round(baselineKw * 10 * 30 * 1500);
+        actualTotalAcCost += data.monthlyAcCostIdr;
+      }
     }
 
     const savings = Math.max(0, baselineTotalAcCost - actualTotalAcCost);

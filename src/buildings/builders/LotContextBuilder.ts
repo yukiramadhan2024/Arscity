@@ -325,11 +325,14 @@ export class LotContextBuilder {
       bldL * 0.5 + forecourtL
     );
 
-    // B. Flush Concrete Curbs (Kerb Beton Tepi) within building footprint
+    // B. Flush Concrete Curbs (Kerb Beton Tepi) within building footprint (bottom inset below y=0 to avoid coplanar podium base Z-fighting)
     const curbH = 0.14;
+    const curbEmbed = 0.012;
+    const curbTotalH = curbH + curbEmbed;
+    const curbCenterY = curbH * 0.5 - curbEmbed * 0.5;
     this.addMergedGeometries(group, [
-      this.createBoxGeometry(curbThick, curbH, forecourtL, -forecourtW * 0.5 - curbThick * 0.5, curbH * 0.5, forecourtZ),
-      this.createBoxGeometry(curbThick, curbH, forecourtL, forecourtW * 0.5 + curbThick * 0.5, curbH * 0.5, forecourtZ),
+      this.createBoxGeometry(curbThick, curbTotalH, forecourtL, -forecourtW * 0.5 - curbThick * 0.5, curbCenterY, forecourtZ),
+      this.createBoxGeometry(curbThick, curbTotalH, forecourtL, forecourtW * 0.5 + curbThick * 0.5, curbCenterY, forecourtZ),
     ], curbMat, true, true);
 
     // C. Street-edge Drainage Gutter Grate (Saluran U-Ditch Tertutup Kisi Besi)
@@ -423,11 +426,14 @@ export class LotContextBuilder {
     const plinthMat = this.getMaterial('stone_plinth', '#475569');
     const gateMat = this.getMaterial('dark_metal', '#1e293b');
     const stoneMat = this.getMaterial('stone_plinth', '#64748b');
+    const isNoParkingPolicy = bld.userData?.parkingPolicy === 'none';
 
-    // A. Carport / Driveway Interlock Paving (Right Side) - items[0] in LotGroundBase
-    const carportW = Math.min(totalW * 0.65, Math.max(2.2, totalW * 0.45));
+    // A. Carport / Driveway Interlock Paving (skipped when Parking Policy === 'none')
+    const carportW = isNoParkingPolicy ? 0 : Math.min(totalW * 0.65, Math.max(2.2, totalW * 0.45));
     const carportX = totalW * 0.5 - carportW * 0.5;
-    this.addBox(group, carportW, 0.03, lotFrontL, carportX, 0.015, lotZ, pavingMat, 0, 0, 0, false);
+    if (carportW > 0.2) {
+      this.addBox(group, carportW, 0.03, lotFrontL, carportX, 0.015, lotZ, pavingMat, 0, 0, 0, false);
+    }
 
     // A2. Retaining Masonry Plinth strictly within bldW
     const plinthWidth = Math.min(bldW, totalW + (wallThick + copingPad) * 2);
@@ -441,9 +447,9 @@ export class LotContextBuilder {
       frontEdgeZ
     );
 
-    // B. Front Garden Green Lawn (Left Side) - max 0.02m thick, inset away from walls/porch & roads
-    const gardenW = Math.max(0.4, totalW - carportW - 0.20);
-    const gardenX = -totalW * 0.5 + gardenW * 0.5;
+    // B. Front Garden Green Lawn - max 0.02m thick, inset away from walls/porch & roads
+    const gardenW = isNoParkingPolicy ? totalW : Math.max(0.4, totalW - carportW - 0.20);
+    const gardenX = isNoParkingPolicy ? 0 : -totalW * 0.5 + gardenW * 0.5;
     const insetLawnW = Math.max(0.3, gardenW - 0.24);
     const insetLawnL = Math.max(0.4, lotFrontL - 0.42);
     const insetLawnZ = bldL * 0.5 + 0.22 + insetLawnL * 0.5;
@@ -488,40 +494,72 @@ export class LotContextBuilder {
     const rightX = totalW * 0.5 + wallThick * 0.5;
     const postW = 0.28;
     const frontWallZ = frontEdgeZ - postW * 0.5;
+    const sideWallL = Math.max(0.2, lotFrontL - postW);
+    const sideWallZ = bldL * 0.5 + sideWallL * 0.5;
 
     const plinthGeoms: THREE.BufferGeometry[] = [
-      this.createBoxGeometry(wallThick, curbBaseH, lotFrontL, leftX, curbBaseH * 0.5, lotZ),
-      this.createBoxGeometry(wallThick + copingPad, 0.05, lotFrontL, leftX, wallH + 0.025, lotZ),
-      this.createBoxGeometry(wallThick, curbBaseH, lotFrontL, rightX, curbBaseH * 0.5, lotZ),
-      this.createBoxGeometry(wallThick + copingPad, 0.05, lotFrontL, rightX, wallH + 0.025, lotZ),
-      this.createBoxGeometry(gardenW, 0.05, wallThick + copingPad, gardenX, wallH + 0.025, frontWallZ),
+      this.createBoxGeometry(wallThick, curbBaseH, sideWallL, leftX, curbBaseH * 0.5, sideWallZ),
+      this.createBoxGeometry(wallThick + copingPad, 0.05, sideWallL, leftX, wallH + 0.025, sideWallZ),
+      this.createBoxGeometry(wallThick, curbBaseH, sideWallL, rightX, curbBaseH * 0.5, sideWallZ),
+      this.createBoxGeometry(wallThick + copingPad, 0.05, sideWallL, rightX, wallH + 0.025, sideWallZ),
     ];
-    this.addMergedGeometries(group, plinthGeoms, plinthMat, true, true);
 
     const wallGeoms: THREE.BufferGeometry[] = [
-      this.createBoxGeometry(wallThick - 0.02, wallH - curbBaseH, lotFrontL, leftX, curbBaseH + (wallH - curbBaseH) * 0.5, lotZ),
-      this.createBoxGeometry(wallThick - 0.02, wallH - curbBaseH, lotFrontL, rightX, curbBaseH + (wallH - curbBaseH) * 0.5, lotZ),
-      this.createBoxGeometry(gardenW, wallH, wallThick, gardenX, wallH * 0.5, frontWallZ),
+      this.createBoxGeometry(wallThick - 0.02, wallH - curbBaseH, sideWallL, leftX, curbBaseH + (wallH - curbBaseH) * 0.5, sideWallZ),
+      this.createBoxGeometry(wallThick - 0.02, wallH - curbBaseH, sideWallL, rightX, curbBaseH + (wallH - curbBaseH) * 0.5, sideWallZ),
     ];
-    this.addMergedGeometries(group, wallGeoms, wallMat, true, true);
+    if (isNoParkingPolicy) {
+      // Open centered pedestrian walkway (1.4m) with lush garden low wall flanks on both sides
+      const pedOpen = Math.min(1.4, totalW * 0.35);
+      const pedPostW = postW * 0.75;
+      const wingOuterX = totalW * 0.5 + wallThick;
+      const wingInnerX = pedOpen * 0.5 + pedPostW * 0.5;
+      const wingW = Math.max(0.2, wingOuterX - wingInnerX);
+      const wingCenterAbsX = (wingInnerX + wingOuterX) * 0.5;
+      plinthGeoms.push(
+        this.createBoxGeometry(wingW, 0.05, wallThick + copingPad, -wingCenterAbsX, wallH + 0.025, frontWallZ),
+        this.createBoxGeometry(wingW, 0.05, wallThick + copingPad, wingCenterAbsX, wallH + 0.025, frontWallZ)
+      );
+      this.addMergedGeometries(group, plinthGeoms, plinthMat, true, true);
+      wallGeoms.push(
+        this.createBoxGeometry(wingW, wallH, wallThick, -wingCenterAbsX, wallH * 0.5, frontWallZ),
+        this.createBoxGeometry(wingW, wallH, wallThick, wingCenterAbsX, wallH * 0.5, frontWallZ)
+      );
+      this.addMergedGeometries(group, wallGeoms, wallMat, true, true);
+      const pedLeftX = -pedOpen * 0.5;
+      const pedRightX = pedOpen * 0.5;
+      this.addBox(group, pedPostW, wallH + 0.2, pedPostW, pedLeftX, (wallH + 0.2) * 0.5, frontWallZ, plinthMat);
+      this.addBox(group, pedPostW, wallH + 0.2, pedPostW, pedRightX, (wallH + 0.2) * 0.5, frontWallZ, plinthMat);
+    } else {
+      // Gate Posts (Pilar Pagar) clamped inside bldW and <= frontEdgeZ
+      const leftPostX = Math.max(-bldW * 0.5 + postW * 0.5, carportX - carportW * 0.5);
+      const rightPostX = Math.min(bldW * 0.5 - postW * 0.5, carportX + carportW * 0.5);
+      const frontLeftEdge = -totalW * 0.5 - wallThick;
+      const frontRightEdge = Math.max(frontLeftEdge + 0.2, leftPostX - postW * 0.5);
+      const frontSpanW = frontRightEdge - frontLeftEdge;
+      const frontSpanCenterX = (frontLeftEdge + frontRightEdge) * 0.5;
 
-    // Gate Posts (Pilar Pagar) clamped inside bldW and <= frontEdgeZ
-    const leftPostX = Math.max(-bldW * 0.5 + postW * 0.5, carportX - carportW * 0.5);
-    const rightPostX = Math.min(bldW * 0.5 - postW * 0.5, carportX + carportW * 0.5);
-    this.addBox(group, postW, wallH + 0.3, postW, leftPostX, (wallH + 0.3) * 0.5, frontWallZ, plinthMat);
-    this.addBox(group, postW, wallH + 0.3, postW, rightPostX, (wallH + 0.3) * 0.5, frontWallZ, plinthMat);
+      plinthGeoms.push(this.createBoxGeometry(frontSpanW, 0.05, wallThick + copingPad, frontSpanCenterX, wallH + 0.025, frontWallZ));
+      this.addMergedGeometries(group, plinthGeoms, plinthMat, true, true);
 
-    // Sliding Iron Vehicle Gate + vertical iron pickets (consolidated into 1 mesh)
-    const gateW = Math.max(0.8, rightPostX - leftPostX - 0.15);
-    const gateCenterX = (leftPostX + rightPostX) * 0.5;
-    const gateH = 1.1;
-    const gateGeoms: THREE.BufferGeometry[] = [
-      this.createBoxGeometry(gateW, 0.04, 0.04, gateCenterX, gateH * 0.5, frontWallZ + 0.04),
-    ];
-    for (let gx = -gateW * 0.45; gx <= gateW * 0.45; gx += 0.22) {
-      gateGeoms.push(this.createBoxGeometry(0.02, gateH, 0.02, gateCenterX + gx, gateH * 0.5, frontWallZ + 0.04));
+      wallGeoms.push(this.createBoxGeometry(frontSpanW, wallH, wallThick, frontSpanCenterX, wallH * 0.5, frontWallZ));
+      this.addMergedGeometries(group, wallGeoms, wallMat, true, true);
+
+      this.addBox(group, postW, wallH + 0.3, postW, leftPostX, (wallH + 0.3) * 0.5, frontWallZ, plinthMat);
+      this.addBox(group, postW, wallH + 0.3, postW, rightPostX, (wallH + 0.3) * 0.5, frontWallZ, plinthMat);
+
+      // Sliding Iron Vehicle Gate + vertical iron pickets (consolidated into 1 mesh)
+      const gateW = Math.max(0.8, rightPostX - leftPostX - 0.15);
+      const gateCenterX = (leftPostX + rightPostX) * 0.5;
+      const gateH = 1.1;
+      const gateGeoms: THREE.BufferGeometry[] = [
+        this.createBoxGeometry(gateW, 0.04, 0.04, gateCenterX, gateH * 0.5, frontWallZ + 0.04),
+      ];
+      for (let gx = -gateW * 0.45; gx <= gateW * 0.45; gx += 0.22) {
+        gateGeoms.push(this.createBoxGeometry(0.02, gateH, 0.02, gateCenterX + gx, gateH * 0.5, frontWallZ + 0.04));
+      }
+      this.addMergedGeometries(group, gateGeoms, gateMat, false, true);
     }
-    this.addMergedGeometries(group, gateGeoms, gateMat, false, true);
   }
 
   // =========================================================================
@@ -701,12 +739,14 @@ export class LotContextBuilder {
     const taludMatName = bld.wallMaterial === 'brick' ? 'brick' : 'concrete';
     const taludMat = this.getMaterial(taludMatName);
 
-    const skirtGeo = new THREE.BoxGeometry(totalWidth, skirtDepth, totalDepth);
+    const skirtW = Math.max(0.4, totalWidth - 0.06);
+    const skirtD = Math.max(0.4, totalDepth - 0.06);
+    const skirtGeo = new THREE.BoxGeometry(skirtW, skirtDepth, skirtD);
     MaterialLibrary.applyWorldScaleUVs(skirtGeo, 3.0);
     MaterialLibrary.applyBakedVertexAO(skirtGeo, { minY: -skirtDepth * 0.5, fadeHeight: skirtDepth * 0.85, baseOcclusion: 0.45 });
     const skirtMesh = new THREE.Mesh(skirtGeo, taludMat);
     skirtMesh.name = 'LotRetainingSkirt';
-    skirtMesh.position.set(0, -skirtDepth * 0.5 + 0.015, centerZ);
+    skirtMesh.position.set(0, -skirtDepth * 0.5 - 0.005, centerZ);
     skirtMesh.castShadow = true;
     skirtMesh.receiveShadow = true;
     group.add(skirtMesh);

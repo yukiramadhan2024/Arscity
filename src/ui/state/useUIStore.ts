@@ -1,15 +1,27 @@
 import { create } from 'zustand';
 import { Engine } from '../../core/engine/Engine';
 import { WeatherType } from '../../world/WeatherSystem';
+import type { GeographicPresetMode, TerrainSculptMode } from '../../world/Terrain';
+import type { GeographicAtmospherePreset } from '../../core/engine/LightingSystem';
+import type { PresentationMaquetteMode } from '../../core/engine/MaquetteModeController';
 import { SolarSeason, getSolarSeasonDayOfYear } from '../../core/math/SolarPosition';
 import type { SavedMapMeta } from '../../io/IndexedDBStorage';
 import type { DslrLensType } from '../../core/engine/CinematicDroneController';
+import type {
+  BlockSizeMode,
+  DistrictTopology,
+  LotDensityMode,
+  ParkingPolicyMode,
+  ZoneDrawMode,
+} from '../../zones/ZoneTypes';
 
 export type MainToolType = 'select' | 'road' | 'zone' | 'build' | 'nature' | 'analyze' | 'view' | 'terraform' | 'demolish';
 export type ThemeMode = 'auto' | 'light' | 'dark';
 export type GlassStyle = 'clear' | 'tinted';
 export type { GraphicsQuality } from '../../core/engine/GraphicsPresets';
 import type { GraphicsQuality } from '../../core/engine/GraphicsPresets';
+import type { UrbanLifeDensity } from '../../simulation/AmbientTrafficSystem';
+export type { UrbanLifeDensity };
 export type ViewMode = 'perspective' | 'topdown' | 'inspect';
 export type AppScreen = 'auth' | 'login' | 'hub' | 'game';
 export type CameraMode = 'orbit' | 'first_person' | 'cinematic_drone' | 'drone' | '2d' | 'fps';
@@ -20,6 +32,7 @@ export type ModalId =
   | 'settings'
   | 'customBuildingStudio'
   | 'realWorldExport'
+  | 'studioHub'
   | 'help';
 
 interface UIState {
@@ -28,6 +41,18 @@ interface UIState {
 
   activeTool: MainToolType;
   setActiveTool: (tool: MainToolType) => void;
+
+  // Parametric District & Subdivision Zoning Planner (Dept. of Planning)
+  districtTopology: DistrictTopology;
+  setDistrictTopology: (topology: DistrictTopology) => void;
+  lotDensity: LotDensityMode;
+  setLotDensity: (density: LotDensityMode) => void;
+  parkingPolicy: ParkingPolicyMode;
+  setParkingPolicy: (policy: ParkingPolicyMode) => void;
+  zoneDrawingMode: ZoneDrawMode;
+  setZoneDrawingMode: (mode: ZoneDrawMode) => void;
+  blockSize: BlockSizeMode;
+  setBlockSize: (size: BlockSizeMode) => void;
 
   timeOfDay: number; // 0.0 to 24.0
   setTimeOfDay: (hour: number) => void;
@@ -144,6 +169,10 @@ interface UIState {
   isSideDockExpanded: boolean;
   setIsSideDockExpanded: (val: boolean) => void;
 
+  // Canvas Drag Ghosting (auto-transparent HUD when dragging ZoneTool / RoadTool)
+  isCanvasDragging: boolean;
+  setIsCanvasDragging: (dragging: boolean) => void;
+
   // Centralized Modal Management (Single Modal Rule)
   activeModal: ModalId | null;
   openModal: (id: ModalId) => void;
@@ -166,6 +195,10 @@ interface UIState {
   setIsPhotoMode: (val: boolean) => void;
   graphicsQuality: GraphicsQuality;
   setGraphicsQuality: (val: GraphicsQuality) => void;
+  urbanLifeEnabled: boolean;
+  setUrbanLifeEnabled: (enabled: boolean) => void;
+  urbanLifeDensity: UrbanLifeDensity;
+  setUrbanLifeDensity: (density: UrbanLifeDensity) => void;
   soundEnabled: boolean;
   toggleSound: () => void;
 
@@ -179,13 +212,28 @@ interface UIState {
   showCustomBuildingStudio: boolean;
   setShowCustomBuildingStudio: (val: boolean) => void;
 
-  // Active Terrain Mode
-  activeTerrainMode: 'raise' | 'lower' | 'flatten' | 'river';
-  setActiveTerrainMode: (mode: 'raise' | 'lower' | 'flatten' | 'river') => void;
+  // Active Terrain Mode, Geography Presets, Atmosphere Presets, & Live Map Expansion
+  activeTerrainMode: TerrainSculptMode;
+  setActiveTerrainMode: (mode: TerrainSculptMode) => void;
+  autoBiomeFlora: boolean;
+  setAutoBiomeFlora: (enabled: boolean) => void;
+  activeGeographicPreset: GeographicPresetMode;
+  applyGeographicPreset: (preset: GeographicPresetMode) => void;
+  activeAtmospherePreset: GeographicAtmospherePreset;
+  setAtmospherePreset: (preset: GeographicAtmospherePreset) => void;
+  mapSize: number;
+  setMapSize: (size: number) => void;
+  expandMapBounds: (newSize: number) => void;
 
   // Milestone T6: Real-World CAD/3D Exporter & Underlay modal
   showRealWorldExport: boolean;
   setShowRealWorldExport: (val: boolean) => void;
+
+  // Arscity v6.0 Studio Hub & Maquette Presentation
+  showStudioHub: boolean;
+  setShowStudioHub: (val: boolean) => void;
+  presentationMaquetteMode: PresentationMaquetteMode;
+  setPresentationMaquetteMode: (mode: PresentationMaquetteMode) => void;
 
   // Milestone T6: Walk Mode (1.6m eye level)
   isWalkMode: boolean;
@@ -272,6 +320,13 @@ const initialCameraBobbing: boolean = savedSettings.cameraBobbing !== false;
 const initialHighContrast: boolean = !!savedSettings.highContrast;
 const initialMousepadSensitivity: number = typeof savedSettings.mousepadSensitivity === 'number' ? savedSettings.mousepadSensitivity : 1.0;
 const initialGraphicsQuality: GraphicsQuality = savedSettings.graphicsQuality || 'ultra';
+const initialUrbanLifeEnabled: boolean = savedSettings.urbanLifeEnabled !== false;
+const initialUrbanLifeDensity: UrbanLifeDensity =
+  savedSettings.urbanLifeDensity === 'low' ||
+  savedSettings.urbanLifeDensity === 'normal' ||
+  savedSettings.urbanLifeDensity === 'high'
+    ? savedSettings.urbanLifeDensity
+    : 'normal';
 
 const applyThemeTokensToDOM = (
   theme: 'light' | 'dark',
@@ -355,7 +410,9 @@ export const useUIStore = create<UIState>((set, get) => {
           cameraBobbing: state.cameraBobbing,
           highContrast: state.highContrast,
           graphicsQuality: state.graphicsQuality,
-          mousepadSensitivity: state.mousepadSensitivity
+          mousepadSensitivity: state.mousepadSensitivity,
+          urbanLifeEnabled: state.urbanLifeEnabled,
+          urbanLifeDensity: state.urbanLifeDensity
         })
       );
     } catch (e) {
@@ -365,10 +422,17 @@ export const useUIStore = create<UIState>((set, get) => {
 
   return {
     engine: null,
+    isCanvasDragging: false,
+    setIsCanvasDragging: (isCanvasDragging: boolean) => {
+      if (get().isCanvasDragging !== isCanvasDragging) {
+        set({ isCanvasDragging });
+      }
+    },
     setEngine: (engine) => {
       set({ engine });
       if (engine) {
         engine.setGraphicsQuality(get().graphicsQuality);
+        engine.setUrbanLifeConfig?.(get().urbanLifeEnabled, get().urbanLifeDensity);
         engine.onCameraModeChanged = (mode) => {
           set({
             cameraMode: mode,
@@ -384,6 +448,13 @@ export const useUIStore = create<UIState>((set, get) => {
             set({ lodZoneCounts: counts });
           }
         };
+        engine.zoneTool?.setDistrictOptions({
+          topology: get().districtTopology,
+          lotDensity: get().lotDensity,
+          parkingPolicy: get().parkingPolicy,
+          drawMode: get().zoneDrawingMode,
+          blockSize: get().blockSize,
+        });
       }
     },
 
@@ -399,6 +470,32 @@ export const useUIStore = create<UIState>((set, get) => {
           if (engine.terrainTool) engine.terrainTool.setMode(mode);
         }
       }
+    },
+
+    districtTopology: 'grid',
+    setDistrictTopology: (districtTopology) => {
+      set({ districtTopology });
+      get().engine?.zoneTool?.setTopology(districtTopology);
+    },
+    lotDensity: 'roomy',
+    setLotDensity: (lotDensity) => {
+      set({ lotDensity });
+      get().engine?.zoneTool?.setLotDensity(lotDensity);
+    },
+    parkingPolicy: 'standard',
+    setParkingPolicy: (parkingPolicy) => {
+      set({ parkingPolicy });
+      get().engine?.zoneTool?.setParkingPolicy(parkingPolicy);
+    },
+    zoneDrawingMode: 'rectangle',
+    setZoneDrawingMode: (zoneDrawingMode) => {
+      set({ zoneDrawingMode });
+      get().engine?.zoneTool?.setDrawMode(zoneDrawingMode);
+    },
+    blockSize: 'auto',
+    setBlockSize: (blockSize) => {
+      set({ blockSize });
+      get().engine?.zoneTool?.setBlockSize(blockSize);
     },
 
     timeOfDay: initialHour,
@@ -795,6 +892,7 @@ export const useUIStore = create<UIState>((set, get) => {
         showCustomBuildingStudio: id === 'customBuildingStudio',
         isCustomBuildingModalOpen: id === 'customBuildingStudio',
         showRealWorldExport: id === 'realWorldExport',
+        showStudioHub: id === 'studioHub',
         showHelp: id === 'help',
       });
     },
@@ -808,8 +906,22 @@ export const useUIStore = create<UIState>((set, get) => {
         showCustomBuildingStudio: false,
         isCustomBuildingModalOpen: false,
         showRealWorldExport: false,
+        showStudioHub: false,
         showHelp: false,
       });
+    },
+
+    showStudioHub: false,
+    setShowStudioHub: (val) => {
+      if (val) get().openModal('studioHub');
+      else if (get().activeModal === 'studioHub') get().closeModal();
+      else set({ showStudioHub: false });
+    },
+
+    presentationMaquetteMode: 'normal',
+    setPresentationMaquetteMode: (mode) => {
+      set({ presentationMaquetteMode: mode });
+      get().engine?.setPresentationMaquetteMode?.(mode);
     },
 
     showHelp: false,
@@ -869,6 +981,51 @@ export const useUIStore = create<UIState>((set, get) => {
       }
     },
 
+    autoBiomeFlora: true,
+    setAutoBiomeFlora: (autoBiomeFlora) => {
+      set({ autoBiomeFlora });
+      const engine = get().engine;
+      if (engine?.terraformTool) {
+        engine.terraformTool.setAutoBiomeFlora(autoBiomeFlora);
+      }
+    },
+
+    activeGeographicPreset: 'mainland',
+    applyGeographicPreset: (preset) => {
+      set({ activeGeographicPreset: preset });
+      const engine = get().engine;
+      if (engine && typeof engine.applyGeographicPresetInGame === 'function') {
+        engine.applyGeographicPresetInGame(preset, true);
+      }
+    },
+
+    activeAtmospherePreset: 'tropical_sunny',
+    setAtmospherePreset: (preset) => {
+      set({ activeAtmospherePreset: preset });
+      const engine = get().engine;
+      if (engine && typeof engine.applyAtmospherePreset === 'function') {
+        engine.applyAtmospherePreset(preset);
+        set({
+          timeOfDay: engine.lightingSystem.currentHour,
+          weather: engine.weatherSystem.currentWeather,
+        });
+      }
+    },
+
+    mapSize: 400,
+    setMapSize: (mapSize) => {
+      set({ mapSize });
+    },
+    expandMapBounds: (newSize) => {
+      const safeSize = Math.max(400, Math.round(newSize));
+      set({ mapSize: safeSize });
+      const engine = get().engine;
+      if (engine && typeof engine.expandMapBounds === 'function') {
+        const res = engine.expandMapBounds(safeSize);
+        set({ mapSize: res.newSize });
+      }
+    },
+
     showRealWorldExport: false,
     setShowRealWorldExport: (val) => {
       if (val) get().openModal('realWorldExport');
@@ -890,6 +1047,20 @@ export const useUIStore = create<UIState>((set, get) => {
         get().reduceMotion,
         get().highContrast
       );
+    },
+
+    urbanLifeEnabled: initialUrbanLifeEnabled,
+    setUrbanLifeEnabled: (urbanLifeEnabled) => {
+      set({ urbanLifeEnabled });
+      get().engine?.setUrbanLifeConfig?.(urbanLifeEnabled, get().urbanLifeDensity);
+      saveSettings();
+    },
+
+    urbanLifeDensity: initialUrbanLifeDensity,
+    setUrbanLifeDensity: (urbanLifeDensity) => {
+      set({ urbanLifeDensity });
+      get().engine?.setUrbanLifeConfig?.(get().urbanLifeEnabled, urbanLifeDensity);
+      saveSettings();
     },
 
     soundEnabled: true,

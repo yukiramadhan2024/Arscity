@@ -6,6 +6,7 @@ import type { RoadEdge, RoadProfile } from './RoadTypes';
 import type { RoadGraph } from './RoadGraph';
 import type { RoadManager } from './RoadManager';
 import type { Terrain } from '../world/Terrain';
+import type { InstancedWorldBatcher } from '../world/InstancedWorldBatcher';
 
 export interface RoadPropPlacementContext {
   edge: RoadEdge;
@@ -26,15 +27,19 @@ export interface RoadPropPlacementContext {
 }
 
 export class RoadPropPlacer {
+  public static readonly STREETLIGHT_POLE_TOP_Y = 5.24;
+  public static readonly BULB_LOCAL_OFFSET = new THREE.Vector3(0, 5.04, 1.0); // poleTopY - 0.2m
+
   private static lightPoleGeom: THREE.BufferGeometry | null = null;
   private static lightPoleMat: THREE.MeshStandardMaterial | null = null;
-  private static lampGlowMat: THREE.MeshStandardMaterial | THREE.MeshBasicMaterial | null = null;
+  private static lampGlowMat: THREE.MeshStandardMaterial | null = null;
   private static bulbGeom: THREE.BufferGeometry | null = null;
-  private static lightConeGeom: THREE.BufferGeometry | null = null;
-  private static lightConeMat: THREE.MeshBasicMaterial | null = null;
+  private static opticalHaloGeom: THREE.BufferGeometry | null = null;
+  private static opticalHaloMat: THREE.MeshBasicMaterial | null = null;
   private static groundPoolGeom: THREE.BufferGeometry | null = null;
   private static groundPoolMat: THREE.MeshBasicMaterial | null = null;
   private static currentNightGlowFactor: number = 0;
+  private static currentWetnessFactor: number = 0;
   private static registeredGlowMeshes: Set<THREE.Object3D> = new Set();
 
   private static treeTrunkGeom: THREE.BufferGeometry | null = null;
@@ -258,6 +263,19 @@ export class RoadPropPlacer {
       }
     }
 
+    const batcher = roadManager?.propBatcher;
+    if (batcher) {
+      RoadPropPlacer.syncEdgeToBatcher(batcher, edge.id, {
+        lightTransforms,
+        lightPoolTransforms,
+        bollardTransforms,
+        benchTransforms,
+        treeTransforms,
+        planterTransforms,
+      });
+      return;
+    }
+
     if (lightTransforms.length > 0) {
       RoadPropPlacer.addInstancedLights(group, lightTransforms, lightPoolTransforms);
     }
@@ -272,6 +290,149 @@ export class RoadPropPlacer {
     }
     if (planterTransforms.length > 0) {
       RoadPropPlacer.addInstancedPlanterPits(group, planterTransforms);
+    }
+  }
+
+  /**
+   * Registers & upserts all road props for an edge into a centralized InstancedWorldBatcher
+   * so all streetlights, road trees, bollards, benches, and planter pits across every road
+   * share a tiny constant number of GPU draw calls.
+   */
+  public static syncEdgeToBatcher(
+    batcher: InstancedWorldBatcher,
+    edgeId: string,
+    payload: {
+      lightTransforms: THREE.Matrix4[];
+      lightPoolTransforms: THREE.Matrix4[];
+      bollardTransforms: THREE.Matrix4[];
+      benchTransforms: THREE.Matrix4[];
+      treeTransforms: THREE.Matrix4[];
+      planterTransforms: THREE.Matrix4[];
+    }
+  ): void {
+    this.initMaterials();
+    batcher.removeByPrefix(`${edgeId}:`);
+    const isNightActive = this.currentNightGlowFactor > 0.01;
+
+    if (!batcher.hasSpecies('street_lights')) {
+      batcher.registerSpecies(
+        'street_lights',
+        [
+          {
+            name: 'StreetLightPoles',
+            geometry: this.lightPoleGeom!,
+            material: this.lightPoleMat!,
+            castShadow: true,
+            receiveShadow: true,
+          },
+          {
+            name: 'StreetLightBulbs',
+            geometry: this.bulbGeom!,
+            material: this.lampGlowMat!,
+            castShadow: false,
+            receiveShadow: false,
+            visible: isNightActive,
+          },
+          {
+            name: 'StreetLightHalos',
+            geometry: this.opticalHaloGeom!,
+            material: this.opticalHaloMat!,
+            castShadow: false,
+            receiveShadow: false,
+            visible: isNightActive,
+          },
+          {
+            name: 'StreetLightGroundPools',
+            geometry: this.groundPoolGeom!,
+            material: this.groundPoolMat!,
+            castShadow: false,
+            receiveShadow: false,
+            renderOrder: 2,
+            visible: isNightActive,
+          },
+        ],
+        128
+      );
+    }
+
+    const bulbsMesh = batcher.getPartMesh('street_lights', 'StreetLightBulbs');
+    const halosMesh = batcher.getPartMesh('street_lights', 'StreetLightHalos');
+    const poolsMesh = batcher.getPartMesh('street_lights', 'StreetLightGroundPools');
+    if (bulbsMesh) this.registeredGlowMeshes.add(bulbsMesh);
+    if (halosMesh) this.registeredGlowMeshes.add(halosMesh);
+    if (poolsMesh) this.registeredGlowMeshes.add(poolsMesh);
+
+    for (let i = 0; i < payload.lightTransforms.length; i++) {
+      const m = payload.lightTransforms[i];
+      const pm = payload.lightPoolTransforms[i] ?? m;
+      batcher.upsertInstance(`${edgeId}:light:${i}`, 'street_lights', m, {
+        partMatrices: { StreetLightGroundPools: pm },
+        userData: { edgeId, propType: 'street_light' },
+      });
+    }
+
+    if (payload.bollardTransforms.length > 0) {
+      if (!batcher.hasSpecies('road_bollards')) {
+        batcher.registerSpecies(
+          'road_bollards',
+          [
+            { name: 'RoadBollardPosts', geometry: this.bollardPostGeom!, material: this.bollardPostMat!, castShadow: false },
+            { name: 'RoadBollardGlows', geometry: this.bollardGlowGeom!, material: this.bollardGlowMat!, castShadow: false },
+          ],
+          64
+        );
+      }
+      for (let i = 0; i < payload.bollardTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:bollard:${i}`, 'road_bollards', payload.bollardTransforms[i]);
+      }
+    }
+
+    if (payload.benchTransforms.length > 0) {
+      if (!batcher.hasSpecies('road_benches')) {
+        batcher.registerSpecies(
+          'road_benches',
+          [
+            { name: 'RoadBenchWood', geometry: this.benchWoodGeom!, material: this.benchWoodMat!, castShadow: true },
+            { name: 'RoadBenchIron', geometry: this.benchIronGeom!, material: this.benchIronMat!, castShadow: false },
+          ],
+          64
+        );
+      }
+      for (let i = 0; i < payload.benchTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:bench:${i}`, 'road_benches', payload.benchTransforms[i]);
+      }
+    }
+
+    if (payload.treeTransforms.length > 0) {
+      if (!batcher.hasSpecies('road_trees')) {
+        batcher.registerSpecies(
+          'road_trees',
+          [
+            { name: 'RoadTreeTrunks', geometry: this.treeTrunkGeom!, material: this.treeTrunkMat!, castShadow: true, receiveShadow: true },
+            { name: 'RoadTreeFoliage', geometry: this.treeFoliageGeom!, material: this.treeFoliageMat!, castShadow: true, receiveShadow: true },
+          ],
+          128
+        );
+      }
+      for (let i = 0; i < payload.treeTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:tree:${i}`, 'road_trees', payload.treeTransforms[i]);
+      }
+    }
+
+    if (payload.planterTransforms.length > 0) {
+      if (!batcher.hasSpecies('road_planters')) {
+        batcher.registerSpecies(
+          'road_planters',
+          [
+            { name: 'RoadPlanterSoils', geometry: this.planterSoilGeom!, material: this.planterSoilMat!, castShadow: false, receiveShadow: true },
+            { name: 'RoadPlanterCurbs', geometry: this.planterCurbGeom!, material: this.planterCurbMat!, castShadow: false, receiveShadow: true },
+          ],
+          128
+        );
+      }
+      for (let i = 0; i < payload.planterTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:planter:${i}`, 'road_planters', payload.planterTransforms[i]);
+      }
     }
   }
 
@@ -292,14 +453,15 @@ export class RoadPropPlacer {
     const capitalCollar = new THREE.CylinderGeometry(0.18, 0.10, 0.2, 8);
     capitalCollar.translate(0, 5.05, 0);
 
-    const archedArm = new THREE.BoxGeometry(0.08, 0.08, 1.1);
-    archedArm.translate(0, 5.2, 0.5);
+    const archedArm = new THREE.BoxGeometry(0.08, 0.08, 1.05);
+    archedArm.translate(0, 5.20, 0.50);
 
-    const lanternCap = new THREE.ConeGeometry(0.32, 0.3, 6);
-    lanternCap.translate(0, 5.35, 1.0);
+    // Architectural stepped flat luminaire housing & hood (replaces paper-cone cap)
+    const luminaireCap = new THREE.CylinderGeometry(0.16, 0.28, 0.08, 8);
+    luminaireCap.translate(0, 5.24, 1.0);
 
-    const lanternCage = new THREE.CylinderGeometry(0.24, 0.18, 0.45, 6);
-    lanternCage.translate(0, 4.95, 1.0);
+    const luminaireHousing = new THREE.BoxGeometry(0.46, 0.14, 0.62);
+    luminaireHousing.translate(0, 5.13, 1.0);
 
     const mergedPole = mergeGeometries([
       basePedestal,
@@ -307,22 +469,31 @@ export class RoadPropPlacer {
       flutedShaft,
       capitalCollar,
       archedArm,
-      lanternCap,
-      lanternCage
+      luminaireCap,
+      luminaireHousing
     ], false);
 
     this.lightPoleGeom = mergedPole || flutedShaft;
 
-    // Vintage warm amber bulb core
-    const bulb = new THREE.SphereGeometry(0.18, 8, 8);
-    bulb.translate(0, 4.95, 1.0);
+    // Flat bottom architectural LED lens panel (flush beneath luminaire housing at y = poleTopY - 0.2m)
+    const bulb = new THREE.BoxGeometry(0.38, 0.04, 0.52);
+    bulb.translate(0, 5.04, 1.0);
     this.bulbGeom = bulb;
 
-    // Soft downward volumetric hood glow cone under lantern head
-    const cone = new THREE.ConeGeometry(1.5, 3.8, 16, 1, true);
-    cone.translate(0, 3.05, 1.0);
-    cone.userData.isSharedGeometry = true;
-    this.lightConeGeom = cone;
+    // Small soft optical halo wrapping only the LED lens (radius 0.55m -> 1.10m diameter)
+    const haloP1 = new THREE.PlaneGeometry(1.10, 1.10);
+    const haloP2 = new THREE.PlaneGeometry(1.10, 1.10);
+    haloP2.rotateY(Math.PI / 2);
+    const haloP3 = new THREE.PlaneGeometry(1.10, 1.10);
+    haloP3.rotateX(Math.PI / 2);
+    const mergedHalo = mergeGeometries([haloP1, haloP2, haloP3], false);
+    haloP1.dispose();
+    haloP2.dispose();
+    haloP3.dispose();
+    const haloGeom = mergedHalo || new THREE.PlaneGeometry(1.10, 1.10);
+    haloGeom.translate(0, 5.02, 1.0);
+    haloGeom.userData.isSharedGeometry = true;
+    this.opticalHaloGeom = haloGeom;
 
     // Radial Ground Light Pool Decal (radius 7.5m, diameter 15m, +0.03m over sidewalk/asphalt)
     const pool = new THREE.PlaneGeometry(15.0, 15.0);
@@ -339,24 +510,24 @@ export class RoadPropPlacer {
     });
 
     this.lampGlowMat = new THREE.MeshStandardMaterial({
-      color: 0x334155,
-      emissive: new THREE.Color(0xffb84d),
+      color: 0xfff3d1,
+      emissive: new THREE.Color(0xffcc66),
       emissiveIntensity: 0.0,
-      roughness: 0.25,
-      metalness: 0.1
+      roughness: 0.20,
+      metalness: 0.05
     });
 
-    const coneTex = ProceduralTextureGen.getStreetlightConeTexture(128, 256);
-    this.lightConeMat = new THREE.MeshBasicMaterial({
-      map: coneTex,
-      color: 0xffe099,
+    const haloTex = ProceduralTextureGen.getStreetlightHaloTexture(128);
+    this.opticalHaloMat = new THREE.MeshBasicMaterial({
+      map: haloTex,
+      color: 0xffe4a3,
       transparent: true,
       opacity: 0.0,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
-    this.lightConeMat.userData.isSharedMaterial = true;
+    this.opticalHaloMat.userData.isSharedMaterial = true;
 
     const poolTex = ProceduralTextureGen.getStreetlightPoolTexture(256);
     this.groundPoolMat = new THREE.MeshBasicMaterial({
@@ -463,6 +634,16 @@ export class RoadPropPlacer {
     const mergedFoliage = mergeGeometries(foliageParts, false);
     this.treeFoliageGeom = mergedFoliage || foliageParts[0];
 
+    // Anchor road tree root base strictly at local Y = 0.0 (never geometry.center())
+    this.treeTrunkGeom.computeBoundingBox();
+    const trunkMinY = this.treeTrunkGeom.boundingBox ? this.treeTrunkGeom.boundingBox.min.y : 0;
+    if (Math.abs(trunkMinY) > 1e-4) {
+      this.treeTrunkGeom.translate(0, -trunkMinY, 0);
+      this.treeTrunkGeom.computeBoundingBox();
+      this.treeFoliageGeom.translate(0, -trunkMinY, 0);
+      this.treeFoliageGeom.computeBoundingBox();
+    }
+
     this.treeFoliageMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
@@ -561,22 +742,19 @@ export class RoadPropPlacer {
     const isNightActive = clamped > 0.01;
 
     if (this.lampGlowMat) {
-      if ('emissiveIntensity' in this.lampGlowMat) {
-        const mat = this.lampGlowMat as THREE.MeshStandardMaterial;
-        mat.emissive.setHex(isNightActive ? 0xffb84d : 0x000000);
-        mat.emissiveIntensity = isNightActive ? clamped * 2.0 : 0.0;
-        mat.color.lerpColors(new THREE.Color(0x334155), new THREE.Color(0xffe099), clamped);
-      } else {
-        (this.lampGlowMat as any).color.setHex(isNightActive ? 0xffe099 : 0x334155);
-      }
+      this.lampGlowMat.emissive.setHex(isNightActive ? 0xffcc66 : 0x000000);
+      this.lampGlowMat.emissiveIntensity = isNightActive ? clamped * 3.2 : 0.0;
+      this.lampGlowMat.color.lerpColors(new THREE.Color(0x475569), new THREE.Color(0xfff3d1), clamped);
     }
 
-    if (this.lightConeMat) {
-      this.lightConeMat.opacity = isNightActive ? clamped * 0.22 : 0.0;
+    if (this.opticalHaloMat) {
+      this.opticalHaloMat.opacity = isNightActive ? clamped * 0.24 : 0.0;
     }
 
     if (this.groundPoolMat) {
-      this.groundPoolMat.opacity = isNightActive ? clamped * 0.28 : 0.0;
+      // Boost warm streetlight reflections over wet nighttime asphalt during rain
+      const wetReflectBoost = 0.14 + 0.18 * this.currentWetnessFactor;
+      this.groundPoolMat.opacity = isNightActive ? clamped * wetReflectBoost : 0.0;
     }
 
     if (this.bollardGlowMat) {
@@ -591,6 +769,19 @@ export class RoadPropPlacer {
       } else {
         this.registeredGlowMeshes.delete(obj);
       }
+    }
+  }
+
+  /**
+   * Synchronizes wet-asphalt nighttime streetlight pool reflectance with WeatherSystem.wetnessFactor.
+   */
+  public static setWetness(factor: number): void {
+    const clamped = THREE.MathUtils.clamp(factor, 0, 1);
+    this.currentWetnessFactor = clamped;
+    if (this.groundPoolMat) {
+      const isNightActive = this.currentNightGlowFactor > 0.01;
+      const wetReflectBoost = 0.14 + 0.18 * clamped;
+      this.groundPoolMat.opacity = isNightActive ? this.currentNightGlowFactor * wetReflectBoost : 0.0;
     }
   }
 
@@ -616,11 +807,11 @@ export class RoadPropPlacer {
     instancedBulbs.name = 'StreetLightBulbs';
     instancedBulbs.visible = isNightActive;
 
-    const instancedCones = new THREE.InstancedMesh(this.lightConeGeom!, this.lightConeMat!, count);
-    instancedCones.name = 'StreetLightGlowCones';
-    instancedCones.castShadow = false;
-    instancedCones.receiveShadow = false;
-    instancedCones.visible = isNightActive;
+    const instancedHalos = new THREE.InstancedMesh(this.opticalHaloGeom!, this.opticalHaloMat!, count);
+    instancedHalos.name = 'StreetLightHalos';
+    instancedHalos.castShadow = false;
+    instancedHalos.receiveShadow = false;
+    instancedHalos.visible = isNightActive;
 
     const instancedPools = new THREE.InstancedMesh(this.groundPoolGeom!, this.groundPoolMat!, count);
     instancedPools.name = 'StreetLightGroundPools';
@@ -632,22 +823,22 @@ export class RoadPropPlacer {
     for (let i = 0; i < count; i++) {
       instancedPoles.setMatrixAt(i, transforms[i]);
       instancedBulbs.setMatrixAt(i, transforms[i]);
-      instancedCones.setMatrixAt(i, transforms[i]);
+      instancedHalos.setMatrixAt(i, transforms[i]);
       instancedPools.setMatrixAt(i, poolTransforms && poolTransforms[i] ? poolTransforms[i] : transforms[i]);
     }
 
     instancedPoles.instanceMatrix.needsUpdate = true;
     instancedBulbs.instanceMatrix.needsUpdate = true;
-    instancedCones.instanceMatrix.needsUpdate = true;
+    instancedHalos.instanceMatrix.needsUpdate = true;
     instancedPools.instanceMatrix.needsUpdate = true;
 
     group.add(instancedPoles);
     group.add(instancedBulbs);
-    group.add(instancedCones);
+    group.add(instancedHalos);
     group.add(instancedPools);
 
     this.registeredGlowMeshes.add(instancedBulbs);
-    this.registeredGlowMeshes.add(instancedCones);
+    this.registeredGlowMeshes.add(instancedHalos);
     this.registeredGlowMeshes.add(instancedPools);
   }
 
@@ -696,10 +887,10 @@ export class RoadPropPlacer {
     bulb.visible = isNightActive;
     group.add(bulb);
 
-    const cone = new THREE.Mesh(this.lightConeGeom!, this.lightConeMat!);
-    cone.name = 'StreetLightGlowCones';
-    cone.visible = isNightActive;
-    group.add(cone);
+    const halo = new THREE.Mesh(this.opticalHaloGeom!, this.opticalHaloMat!);
+    halo.name = 'StreetLightHalos';
+    halo.visible = isNightActive;
+    group.add(halo);
 
     const pool = new THREE.Mesh(this.groundPoolGeom!, this.groundPoolMat!);
     pool.name = 'StreetLightGroundPools';
@@ -708,7 +899,7 @@ export class RoadPropPlacer {
     group.add(pool);
 
     this.registeredGlowMeshes.add(bulb);
-    this.registeredGlowMeshes.add(cone);
+    this.registeredGlowMeshes.add(halo);
     this.registeredGlowMeshes.add(pool);
 
     return group;

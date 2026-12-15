@@ -4,7 +4,9 @@ import { RoadNode, RoadEdge, RoadType, RoadProfile, ROAD_PROFILES } from './Road
 import { RoadGeometryBuilder } from './RoadGeometryBuilder';
 import { IntersectionBuilder } from './IntersectionBuilder';
 import { Terrain } from '../world/Terrain';
+import { InstancedWorldBatcher } from '../world/InstancedWorldBatcher';
 import { constructionAnimator } from '../core/ConstructionAnimator';
+import { WasmCoreBridge, WasmCoreInstance } from '../wasm/WasmCoreBridge';
 import type { LandscapeManager } from '../world/LandscapeManager';
 import type { LotManager } from '../zones/LotManager';
 import type { BuildingManager } from '../buildings/BuildingManager';
@@ -19,9 +21,23 @@ export interface RoadSample {
   t: number;
 }
 
+export interface RoadSurfaceInfo {
+  sample: RoadSample;
+  asphaltY: number;
+  sidewalkY: number;
+  curbStep: number;
+  sidewalkWidth: number;
+  inJunction: boolean;
+  inCulDeSacAsphalt: boolean;
+  inCulDeSacIsland: boolean;
+  nodePushCenter?: THREE.Vector2;
+  nodePushRadius?: number;
+}
+
 export class RoadManager {
   public graph: RoadGraph;
   public masterGroup: THREE.Group;
+  public readonly propBatcher: InstancedWorldBatcher;
   public terrain?: Terrain;
   private scene: THREE.Scene;
 
@@ -34,6 +50,110 @@ export class RoadManager {
 
   public selectedEdgeId: string | null = null;
   public onGraphChanged?: (totalKm: number) => void;
+  private batchDepth: number = 0;
+  private pendingGraphChanged: boolean = false;
+  private pendingResnap: boolean = false;
+  private wasmCore: WasmCoreInstance | null = null;
+  private wasmOptOut: boolean = false;
+  private _wasmSpatialEdgeCount: number = -1;
+  private _wasmSpatialHashA: number = 0;
+  private _wasmSpatialHashB: number = 0;
+  private _wasmEdgeBySlot: RoadEdge[] = [];
+  private _wasmSlotByEdgeId: Map<string, number> = new Map();
+
+  public attachWasmCore(core: WasmCoreInstance | null): void {
+    this.wasmCore = core;
+    this.wasmOptOut = core === null;
+    this._wasmSpatialEdgeCount = -1;
+  }
+
+  public isUsingWasm(): boolean {
+    return (this.wasmCore ?? (!this.wasmOptOut ? WasmCoreBridge.getShared() : null)) !== null;
+  }
+
+  private resolveWasmCore(): WasmCoreInstance | null {
+    return this.wasmCore ?? (!this.wasmOptOut ? WasmCoreBridge.getShared() : null);
+  }
+
+  private syncRoadSpatialToWasm(core: WasmCoreInstance): boolean {
+    const edges = this.graph.edges;
+    const count = edges.size;
+    if (count > 2048) return false;
+
+    let hA = 2166136261;
+    let hB = 0;
+    let ordinal = 1;
+    for (const edge of edges.values()) {
+      const cps = edge.controlPoints;
+      const cpLen = cps ? cps.length : 0;
+      const w = edge.customProfile?.width ?? ROAD_PROFILES[edge.type]?.width ?? 8.0;
+      const sw = edge.customProfile?.sidewalkWidth ?? ROAD_PROFILES[edge.type]?.sidewalkWidth ?? 0;
+      const idLen = edge.id.length;
+      const idLast = idLen > 0 ? edge.id.charCodeAt(idLen - 1) : 0;
+      hA = ((hA * 33) + cpLen * 17 + idLen * 29 + idLast) | 0;
+      if (cpLen >= 2) {
+        const p0 = cps[0];
+        const p1 = cps[1];
+        const pLast = cps[cpLen - 1];
+        hB += (p0.x * 3.1 + p0.z * 7.3 + p1.x * 11.7 + pLast.x * 5.7 + pLast.z * 13.1 + (edge.length || 0) * 2.3 + w * 1.9 + sw * 4.1) * ordinal;
+      }
+      ordinal++;
+    }
+
+    if (
+      count === this._wasmSpatialEdgeCount &&
+      hA === this._wasmSpatialHashA &&
+      hB === this._wasmSpatialHashB
+    ) {
+      return true;
+    }
+
+    const ex = core.exports;
+    ex.road_spatial_reset();
+    this._wasmEdgeBySlot.length = 0;
+    this._wasmSlotByEdgeId.clear();
+
+    for (const edge of edges.values()) {
+      const cps = edge.controlPoints;
+      if (!cps || cps.length < 2) continue;
+      const profile = ROAD_PROFILES[edge.type];
+      const width = edge.customProfile?.width ?? profile?.width ?? 8.0;
+      const sidewalkWidth = edge.customProfile?.sidewalkWidth ?? profile?.sidewalkWidth ?? 0;
+      const asphaltHalfW = width * 0.5;
+      const corridorHalfW = asphaltHalfW + sidewalkWidth;
+
+      let slot = -1;
+      if (cps.length >= 4) {
+        slot = ex.road_spatial_add_cubic_edge(
+          cps[0].x, cps[0].z,
+          cps[1].x, cps[1].z,
+          cps[2].x, cps[2].z,
+          cps[3].x, cps[3].z,
+          edge.length || Math.hypot(cps[3].x - cps[0].x, cps[3].z - cps[0].z),
+          asphaltHalfW,
+          corridorHalfW
+        );
+      } else {
+        const pA = cps[0];
+        const pB = cps[cps.length - 1];
+        slot = ex.road_spatial_add_linear_edge(
+          pA.x, pA.z,
+          pB.x, pB.z,
+          asphaltHalfW,
+          corridorHalfW
+        );
+      }
+      if (slot >= 0) {
+        this._wasmEdgeBySlot[slot] = edge;
+        this._wasmSlotByEdgeId.set(edge.id, slot);
+      }
+    }
+
+    this._wasmSpatialEdgeCount = count;
+    this._wasmSpatialHashA = hA;
+    this._wasmSpatialHashB = hB;
+    return true;
+  }
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
@@ -41,6 +161,59 @@ export class RoadManager {
     this.masterGroup = new THREE.Group();
     this.masterGroup.name = 'RoadsMasterGroup';
     scene.add(this.masterGroup);
+    this.propBatcher = new InstancedWorldBatcher(this.masterGroup, 'RoadInstancedProps');
+  }
+
+  public beginBatch(): void {
+    this.batchDepth++;
+  }
+
+  public endBatch(notify: boolean = true): void {
+    if (this.batchDepth > 0) this.batchDepth--;
+    if (this.batchDepth === 0) {
+      const needResnap = this.pendingResnap;
+      const needGraphChanged = this.pendingGraphChanged;
+      this.pendingResnap = false;
+      this.pendingGraphChanged = false;
+      if (
+        needResnap &&
+        this.terrain &&
+        this.landscapeManager &&
+        this.landscapeManager.items.size > 0 &&
+        typeof this.landscapeManager.resnapAllPropsToTerrain === 'function'
+      ) {
+        this.landscapeManager.resnapAllPropsToTerrain(this.terrain, this);
+      }
+      if (needGraphChanged && notify && this.onGraphChanged) {
+        this.onGraphChanged(this.graph.getTotalLengthKm());
+      }
+    }
+  }
+
+  private notifyGraphChangedOrDefer(): void {
+    if (this.batchDepth > 0) {
+      this.pendingGraphChanged = true;
+      return;
+    }
+    if (this.onGraphChanged) {
+      this.onGraphChanged(this.graph.getTotalLengthKm());
+    }
+  }
+
+  private resnapPropsOrDefer(): void {
+    if (
+      !this.terrain ||
+      !this.landscapeManager ||
+      this.landscapeManager.items.size === 0 ||
+      typeof this.landscapeManager.resnapAllPropsToTerrain !== 'function'
+    ) {
+      return;
+    }
+    if (this.batchDepth > 0) {
+      this.pendingResnap = true;
+      return;
+    }
+    this.landscapeManager.resnapAllPropsToTerrain(this.terrain, this);
   }
 
   public setDependencies(
@@ -103,7 +276,13 @@ export class RoadManager {
     endPos: THREE.Vector3,
     type: RoadType,
     controlPoints?: THREE.Vector3[],
-    options?: { skipAnimation?: boolean; duration?: number }
+    options?: {
+      skipAnimation?: boolean;
+      duration?: number;
+      disableCulDeSac?: boolean;
+      endAllowCulDeSac?: boolean;
+      culDeSacOuterRadius?: number;
+    }
   ): RoadEdge | null {
     // 1. Resolve start node: snap to existing node or snap-to-edge (T-junction / pertigaan)
     let effectiveStart = startPos.clone();
@@ -141,6 +320,19 @@ export class RoadManager {
 
     if (startNode.id === endNode.id) return null;
 
+    if (options?.disableCulDeSac) {
+      if (startNode.connectedEdgeIds.length === 0) {
+        startNode.disableCulDeSac = true;
+      }
+      if (endNode.connectedEdgeIds.length === 0 && !options.endAllowCulDeSac) {
+        endNode.disableCulDeSac = true;
+      }
+    }
+    if (options?.endAllowCulDeSac) {
+      endNode.disableCulDeSac = false;
+      endNode.culDeSacOuterRadius = options.culDeSacOuterRadius ?? 7.5;
+    }
+
     // 3. Detect any intermediate road crossings (perempatan / 4-way intersections)
     const crossings = this.graph.findCrossings(startNode.position, endNode.position, controlPoints);
 
@@ -148,6 +340,10 @@ export class RoadManager {
       // Direct edge with no collisions
       const edge = this.graph.addEdge(startNode.id, endNode.id, type, controlPoints);
       if (!edge) return null;
+      if (options?.disableCulDeSac) edge.disableCulDeSac = true;
+      if (typeof options?.culDeSacOuterRadius === 'number') {
+        edge.culDeSacOuterRadius = options.culDeSacOuterRadius;
+      }
 
       this.gradeTerrainForRoad(edge);
       const impactedNodes = this.collectImpactedNodesForEdge(edge);
@@ -166,9 +362,7 @@ export class RoadManager {
         }
       }
 
-      if (this.onGraphChanged) {
-        this.onGraphChanged(this.graph.getTotalLengthKm());
-      }
+      this.notifyGraphChangedOrDefer();
 
       this.enforceRoadClearance();
 
@@ -216,6 +410,10 @@ export class RoadManager {
 
       const subEdge = this.graph.addEdge(nA.id, nB.id, type, subCps);
       if (subEdge) {
+        if (options?.disableCulDeSac) subEdge.disableCulDeSac = true;
+        if (typeof options?.culDeSacOuterRadius === 'number') {
+          subEdge.culDeSacOuterRadius = options.culDeSacOuterRadius;
+        }
         createdSubEdges.push(subEdge);
         if (!primaryEdge) primaryEdge = subEdge;
       }
@@ -244,9 +442,7 @@ export class RoadManager {
       }
     }
 
-    if (this.onGraphChanged) {
-      this.onGraphChanged(this.graph.getTotalLengthKm());
-    }
+    this.notifyGraphChangedOrDefer();
 
     this.enforceRoadClearance();
 
@@ -264,7 +460,8 @@ export class RoadManager {
     const startNodeId = edge.startNodeId;
     const endNodeId = edge.endNodeId;
 
-    // Remove 3D group
+    // Remove 3D group & centralized instanced props for this edge
+    this.propBatcher.removeByPrefix(`${edgeId}:`);
     const group = this.edgeGroups.get(edgeId);
     if (group) {
       constructionAnimator.cancelAnimation(group);
@@ -284,9 +481,9 @@ export class RoadManager {
     this.rebuildNodeAndConnectedEdges(startNodeId);
     this.rebuildNodeAndConnectedEdges(endNodeId);
 
-    if (this.onGraphChanged) {
-      this.onGraphChanged(this.graph.getTotalLengthKm());
-    }
+    this.resnapPropsOrDefer();
+
+    this.notifyGraphChangedOrDefer();
 
     return true;
   }
@@ -310,7 +507,8 @@ export class RoadManager {
     const edge = this.graph.edges.get(edgeId);
     if (!edge) return;
 
-    // Remove existing if any
+    // Remove existing if any & purge old instanced props for this edge
+    this.propBatcher.removeByPrefix(`${edgeId}:`);
     const existingGroup = this.edgeGroups.get(edgeId);
     if (existingGroup) {
       constructionAnimator.cancelAnimation(existingGroup);
@@ -327,9 +525,19 @@ export class RoadManager {
   public isAreaClearForCulDeSac(center: THREE.Vector3, radius: number): boolean {
     if (this.buildingManager) {
       for (const bld of this.buildingManager.buildings.values()) {
-        const bRadius = Math.hypot(bld.width || 6, bld.length || 10) * 0.5;
-        const dist = Math.hypot(center.x - bld.position.x, center.z - bld.position.z);
-        if (dist < radius + bRadius + 1.0) {
+        const bw = (bld.width || 6) * 0.5;
+        const bl = (bld.length || 10) * 0.5;
+        const dx = center.x - bld.position.x;
+        const dz = center.z - bld.position.z;
+        const rot = bld.rotationY || 0;
+        const cos = Math.cos(-rot);
+        const sin = Math.sin(-rot);
+        const lx = dx * cos - dz * sin;
+        const lz = dx * sin + dz * cos;
+        const cx = Math.max(-bw, Math.min(bw, lx));
+        const cz = Math.max(-bl, Math.min(bl, lz));
+        const distToFootprint = Math.hypot(lx - cx, lz - cz);
+        if (distToFootprint < radius + 0.45) {
           return false;
         }
       }
@@ -337,8 +545,15 @@ export class RoadManager {
     if (this.landscapeManager?.isPositionInWater(center.x, center.z, radius * 0.65)) {
       return false;
     }
-    if (this.terrain && this.terrain.getHeightAt(center.x, center.z) < -0.20) {
-      return false;
+    if (this.terrain) {
+      const tAny = this.terrain as any;
+      const groundY =
+        typeof tAny.getDesignSurfaceHeightAt === 'function'
+          ? tAny.getDesignSurfaceHeightAt(center.x, center.z)
+          : this.terrain.getHeightAt(center.x, center.z);
+      if (groundY < -0.20) {
+        return false;
+      }
     }
     return true;
   }
@@ -380,6 +595,28 @@ export class RoadManager {
     point: THREE.Vector3,
     maxRadius = 25
   ): { edge: RoadEdge; nearestPoint: THREE.Vector3; tangent: THREE.Vector3; distance: number; angle: number } | null {
+    const core = this.resolveWasmCore();
+    if (
+      core &&
+      typeof core.exports.road_spatial_query_nearest === 'function' &&
+      this.syncRoadSpatialToWasm(core)
+    ) {
+      const ex = core.exports;
+      const slot = ex.road_spatial_query_nearest(point.x, point.z, -1, maxRadius);
+      if (slot < 0) return null;
+      const edge = this._wasmEdgeBySlot[slot];
+      if (!edge) return null;
+      const tanX = ex.road_spatial_out_tan_x();
+      const tanZ = ex.road_spatial_out_tan_z();
+      return {
+        edge,
+        nearestPoint: new THREE.Vector3(ex.road_spatial_out_proj_x(), 0, ex.road_spatial_out_proj_z()),
+        tangent: new THREE.Vector3(tanX, 0, tanZ),
+        distance: ex.road_spatial_out_dist(),
+        angle: ex.road_spatial_out_angle(),
+      };
+    }
+
     let bestMatch: {
       edge: RoadEdge;
       nearestPoint: THREE.Vector3;
@@ -469,9 +706,7 @@ export class RoadManager {
     this.rebuildNodeIntersections(edge.startNodeId);
     this.rebuildNodeIntersections(edge.endNodeId);
 
-    if (this.onGraphChanged) {
-      this.onGraphChanged(this.graph.getTotalLengthKm());
-    }
+    this.notifyGraphChangedOrDefer();
 
     this.enforceRoadClearance();
 
@@ -484,6 +719,29 @@ export class RoadManager {
    * asphalt half-width, and corridor half-width (asphalt + sidewalk).
    */
   public getNearestRoadSample(point: THREE.Vector2, excludeEdgeId?: string): RoadSample | null {
+    const core = this.resolveWasmCore();
+    if (
+      core &&
+      typeof core.exports.road_spatial_query_nearest === 'function' &&
+      this.syncRoadSpatialToWasm(core)
+    ) {
+      const ex = core.exports;
+      const excludeSlot = excludeEdgeId ? (this._wasmSlotByEdgeId.get(excludeEdgeId) ?? -1) : -1;
+      const slot = ex.road_spatial_query_nearest(point.x, point.y, excludeSlot, 0.0);
+      if (slot < 0) return null;
+      const edge = this._wasmEdgeBySlot[slot];
+      if (!edge) return null;
+      return {
+        distance: ex.road_spatial_out_dist(),
+        closestPoint: new THREE.Vector2(ex.road_spatial_out_proj_x(), ex.road_spatial_out_proj_z()),
+        normal: new THREE.Vector2(ex.road_spatial_out_norm_x(), ex.road_spatial_out_norm_z()),
+        asphaltHalfWidth: ex.road_spatial_out_asphalt_hw(),
+        corridorHalfWidth: ex.road_spatial_out_corridor_hw(),
+        edge,
+        t: ex.road_spatial_out_t(),
+      };
+    }
+
     let bestSample: RoadSample | null = null;
     let minDistance = Infinity;
 
@@ -545,6 +803,122 @@ export class RoadManager {
     }
 
     return bestSample;
+  }
+
+  /**
+   * Resolves the built 3D road carriageway & sidewalk top elevation near (x, z),
+   * accounting for built roadBaseY profiles (even over -0.36m recessed subgrade trenches),
+   * junction circles, and cul-de-sac turnaround bulbs.
+   */
+  public getRoadSurfaceInfoAt(x: number, z: number, excludeEdgeId?: string): RoadSurfaceInfo | null {
+    const sample = this.getNearestRoadSample(new THREE.Vector2(x, z), excludeEdgeId);
+    if (!sample) return null;
+
+    const profile = { ...ROAD_PROFILES[sample.edge.type], ...sample.edge.customProfile };
+    const sidewalkWidth = profile.sidewalkWidth ?? 0;
+    const defaultCurbStep = Math.max(0.10, (profile.curbHeight || 0.16) - 0.06);
+
+    let curbStep = defaultCurbStep;
+    let asphaltY: number | null = null;
+
+    const edgeGroup = this.edgeGroups.get(sample.edge.id);
+    const elevProfile = edgeGroup?.userData?.roadElevationProfile as
+      | { distances: number[]; roadBaseY: number[]; totalArcLen: number; curbStep: number }
+      | undefined;
+
+    if (elevProfile && elevProfile.distances.length >= 2 && elevProfile.roadBaseY.length === elevProfile.distances.length) {
+      curbStep = elevProfile.curbStep ?? defaultCurbStep;
+      const targetDist = THREE.MathUtils.clamp(sample.t, 0, 1) * elevProfile.totalArcLen;
+      const dists = elevProfile.distances;
+      const ys = elevProfile.roadBaseY;
+      let lo = 0;
+      let hi = dists.length - 2;
+      while (lo < hi) {
+        const mid = (lo + hi + 1) >> 1;
+        if (dists[mid] <= targetDist) lo = mid;
+        else hi = mid - 1;
+      }
+      const d0 = dists[lo];
+      const d1 = dists[lo + 1];
+      const frac = d1 > d0 + 1e-6 ? THREE.MathUtils.clamp((targetDist - d0) / (d1 - d0), 0, 1) : 0;
+      asphaltY = THREE.MathUtils.lerp(ys[lo], ys[lo + 1], frac);
+    }
+
+    if (asphaltY === null) {
+      const designY = this.terrain
+        ? (typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
+            ? (this.terrain as any).getDesignSurfaceHeightAt(sample.closestPoint.x, sample.closestPoint.y)
+            : this.terrain.getHeightAt(sample.closestPoint.x, sample.closestPoint.y))
+        : 0;
+      const physY = this.terrain
+        ? this.terrain.getHeightAt(sample.closestPoint.x, sample.closestPoint.y)
+        : 0;
+      asphaltY = Math.max(designY, physY) + 0.10;
+    }
+
+    let inJunction = false;
+    let inCulDeSacAsphalt = false;
+    let inCulDeSacIsland = false;
+    let nodePushCenter: THREE.Vector2 | undefined;
+    let nodePushRadius: number | undefined;
+
+    for (const node of this.graph.nodes.values()) {
+      const distNode = Math.hypot(x - node.position.x, z - node.position.z);
+      if (this.graph.isJunctionNode(node.id)) {
+        let maxAsphaltHalfW = 4.0;
+        let maxSidewalkW = 0;
+        for (const eid of node.connectedEdgeIds) {
+          const e = this.graph.edges.get(eid);
+          if (!e) continue;
+          const p = { ...ROAD_PROFILES[e.type], ...e.customProfile };
+          maxAsphaltHalfW = Math.max(maxAsphaltHalfW, (p.width || 8.0) * 0.5);
+          maxSidewalkW = Math.max(maxSidewalkW, p.sidewalkWidth ?? 0);
+        }
+        const jRadius = maxAsphaltHalfW * 1.25;
+        if (distNode <= jRadius + maxSidewalkW + 0.35) {
+          const jY = IntersectionBuilder.getJunctionAsphaltY(node, this.graph, this.terrain);
+          asphaltY = Math.max(asphaltY, jY);
+          if (distNode < jRadius - 0.1) {
+            inJunction = true;
+            nodePushCenter = new THREE.Vector2(node.position.x, node.position.z);
+            nodePushRadius = Math.max(jRadius + 1.2, maxAsphaltHalfW * Math.SQRT2 + 1.8);
+          }
+        }
+      } else if (
+        node.connectedEdgeIds.length === 1 &&
+        IntersectionBuilder.canBuildCulDeSac(node, this.graph, this.terrain)
+      ) {
+        const edge = this.graph.edges.get(node.connectedEdgeIds[0]);
+        if (edge) {
+          const p = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+          const metrics = IntersectionBuilder.getCulDeSacMetrics(edge.type, p.width, p.sidewalkWidth);
+          if (distNode <= metrics.outerRadius + 0.35) {
+            if (distNode < metrics.islandRadius - 0.05) {
+              inCulDeSacIsland = true;
+              nodePushCenter = new THREE.Vector2(node.position.x, node.position.z);
+              nodePushRadius = metrics.asphaltRadius + 1.2;
+            } else if (distNode < metrics.asphaltRadius - 0.25) {
+              inCulDeSacAsphalt = true;
+              nodePushCenter = new THREE.Vector2(node.position.x, node.position.z);
+              nodePushRadius = metrics.asphaltRadius + 1.2;
+            }
+          }
+        }
+      }
+    }
+
+    return {
+      sample,
+      asphaltY,
+      sidewalkY: asphaltY + curbStep,
+      curbStep,
+      sidewalkWidth,
+      inJunction,
+      inCulDeSacAsphalt,
+      inCulDeSacIsland,
+      nodePushCenter,
+      nodePushRadius,
+    };
   }
 
   /**
@@ -766,11 +1140,14 @@ export class RoadManager {
             const safeDist = sample.asphaltHalfWidth + Math.max(0.8, sidewalkWidth * 0.7);
             const newX = sample.closestPoint.x + sample.normal.x * safeDist;
             const newZ = sample.closestPoint.y + sample.normal.y * safeDist;
-            lm.updateItemPosition(item.id, new THREE.Vector3(newX, item.position.y, newZ));
+            const snappedY = this.terrain ? this.terrain.getHeightAt(newX, newZ) : item.position.y;
+            lm.updateItemPosition(item.id, new THREE.Vector3(newX, snappedY, newZ));
             relocatedLandscapeCount++;
           }
         }
       }
+
+      this.resnapPropsOrDefer();
     }
 
     // 2. Lots
@@ -1098,7 +1475,8 @@ export class RoadManager {
           const culMetrics = IntersectionBuilder.getCulDeSacMetrics(
             edge.type,
             profile.width || 8.0,
-            profile.sidewalkWidth || 0
+            profile.sidewalkWidth || 0,
+            node.culDeSacOuterRadius ?? edge.culDeSacOuterRadius
           );
           terrainAny.gradeCircularPad(
             node.position.x,
@@ -1171,7 +1549,8 @@ export class RoadManager {
             const culMetrics = IntersectionBuilder.getCulDeSacMetrics(
               edge.type,
               cp.width || 8.0,
-              cp.sidewalkWidth || 0
+              cp.sidewalkWidth || 0,
+              node.culDeSacOuterRadius ?? edge.culDeSacOuterRadius
             );
             terrainAny.gradeCircularPad(
               node.position.x,
@@ -1201,10 +1580,12 @@ export class RoadManager {
     for (const nodeId of this.graph.nodes.keys()) {
       this.rebuildNodeIntersections(nodeId);
     }
+    this.resnapPropsOrDefer();
   }
 
   public clearAll(): void {
     this.selectEdge(null);
+    this.propBatcher.clearAll();
     for (const group of this.edgeGroups.values()) {
       constructionAnimator.cancelAnimation(group);
       this.masterGroup.remove(group);
@@ -1225,6 +1606,7 @@ export class RoadManager {
   }
 
   public dispose(): void {
+    this.propBatcher.dispose();
     for (const group of this.edgeGroups.values()) {
       constructionAnimator.cancelAnimation(group);
       this.disposeGroup(group);

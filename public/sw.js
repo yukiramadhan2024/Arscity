@@ -1,12 +1,11 @@
 // Arscity Offline Service Worker (MIT License)
-const CACHE_NAME = 'arscity-v3.0.0';
+const CACHE_NAME = 'arscity-v6.0.0';
 
 const PRECACHE_ASSETS = [
   './',
   './index.html',
-  './manifest.json',
-  './assets/fonts/Inter-VariableFont_opsz,wght.woff2',
-  './assets/fonts/Inter-Italic-VariableFont_opsz,wght.woff2',
+  './manifest.webmanifest',
+  './wasm/arscity_core.wasm',
   './assets/textures/manifest.json'
 ];
 

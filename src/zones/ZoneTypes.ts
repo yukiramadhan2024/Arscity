@@ -201,11 +201,77 @@ export interface BuildingCodeViolation {
   advice: string;
 }
 
+export type DistrictTopology = 'grid' | 'curvy' | 'cul_de_sac' | 'superblock';
+export type LotDensityMode = 'compact' | 'roomy' | 'spacious';
+export type ParkingPolicyMode = 'none' | 'standard' | 'generous';
+export type ZoneDrawMode = 'rectangle' | 'corners' | 'freehand';
+export type BlockSizeMode = 'auto' | 'small' | 'large';
+
+export interface DistrictZoningOptions {
+  topology: DistrictTopology;
+  lotDensity: LotDensityMode;
+  parkingPolicy: ParkingPolicyMode;
+  drawMode: ZoneDrawMode;
+  blockSize: BlockSizeMode;
+}
+
+export const LOT_DENSITY_SPECS: Record<
+  LotDensityMode,
+  {
+    label: string;
+    description: string;
+    minWidth: number;
+    maxWidth: number;
+    defaultWidth: number;
+    defaultDepth: number;
+    targetKDB: number;
+    minKDH: number;
+  }
+> = {
+  compact: {
+    label: 'Padat',
+    description: 'Lebar kavling 7–9m, bangunan rapat / ruko / townhouse',
+    minWidth: 7,
+    maxWidth: 9,
+    defaultWidth: 8,
+    defaultDepth: 16,
+    targetKDB: 72,
+    minKDH: 15,
+  },
+  roomy: {
+    label: 'Lega',
+    description: 'Lebar kavling 12–15m, rumah tinggal dengan halaman depan & taman belakang',
+    minWidth: 12,
+    maxWidth: 15,
+    defaultWidth: 13,
+    defaultDepth: 20,
+    targetKDB: 55,
+    minKDH: 28,
+  },
+  spacious: {
+    label: 'Luas',
+    description: 'Lebar kavling 18–24m, villa tropis dengan KDH tinggi & banyak pohon',
+    minWidth: 18,
+    maxWidth: 24,
+    defaultWidth: 19,
+    defaultDepth: 24,
+    targetKDB: 38,
+    minKDH: 45,
+  },
+};
+
+export const BLOCK_SIZE_METERS: Record<BlockSizeMode, number> = {
+  small: 36,
+  auto: 50,
+  large: 72,
+};
+
 export interface LotParcel {
   id: string;
   name: string;
   zone: ZoneType;
   position: THREE.Vector3; // Center position of lot
+  rotationY?: number;      // Optional Y orientation facing nearest curved/angled road
   width: number;           // Width along road in meters
   length: number;          // Depth in meters
   areaM2: number;          // Total lot area in m2

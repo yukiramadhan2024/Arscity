@@ -14,6 +14,7 @@ export interface RoadAnimationOptions {
 
 export interface LandscapeAnimationOptions {
   duration?: number;
+  delay?: number;
   onComplete?: () => void;
 }
 
@@ -528,7 +529,7 @@ export class ConstructionAnimator {
       type: 'landscape',
       group: propGroup,
       duration,
-      elapsed: 0,
+      elapsed: -(options?.delay ?? 0),
       onComplete: options?.onComplete,
       basePosition,
       baseRotation,
@@ -795,6 +796,9 @@ export class ConstructionAnimator {
 
     group.updateMatrix();
     group.updateMatrixWorld(true);
+    if (typeof group.userData?.onTransformChanged === 'function') {
+      group.userData.onTransformChanged(group);
+    }
   }
 
   private stepRoadAnimation(anim: ActiveRoadAnimation): void {
@@ -843,10 +847,19 @@ export class ConstructionAnimator {
 
     group.updateMatrix();
     group.updateMatrixWorld(true);
+    if (typeof group.userData?.onTransformChanged === 'function') {
+      group.userData.onTransformChanged(group);
+    }
   }
 
   private stepLandscapeAnimation(anim: ActiveLandscapeAnimation): void {
     const { group } = anim;
+    if (anim.elapsed < 0) {
+      group.scale.set(0.001, 0.001, 0.001);
+      group.updateMatrix();
+      group.updateMatrixWorld(true);
+      return;
+    }
     const progress = clamp01(anim.elapsed / anim.duration);
 
     group.matrixAutoUpdate = true;
@@ -867,6 +880,9 @@ export class ConstructionAnimator {
 
     group.updateMatrix();
     group.updateMatrixWorld(true);
+    if (typeof group.userData?.onTransformChanged === 'function') {
+      group.userData.onTransformChanged(group);
+    }
   }
 
   private stepFurnitureAnimation(anim: ActiveFurnitureAnimation): void {
@@ -980,6 +996,9 @@ export class ConstructionAnimator {
       group.updateMatrixWorld(true);
       freezeStaticHierarchy(group);
       group.matrixAutoUpdate = false;
+      if (typeof group.userData?.onTransformChanged === 'function') {
+        group.userData.onTransformChanged(group);
+      }
     } else if (anim.type === 'furniture') {
       group.position.copy(anim.targetLocalPos);
       group.rotation.copy(anim.baseRotation);

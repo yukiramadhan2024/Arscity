@@ -171,6 +171,22 @@ export class RoadMaterialHelper {
   }
 
   /**
+   * Synchronizes dynamic wet-weather PBR state on road asphalt and road lane markings
+   * without introducing high-frequency noise or glitter when dry.
+   */
+  public static applyWetWeatherState(wetnessFactor: number): void {
+    const w = THREE.MathUtils.clamp(wetnessFactor, 0, 1);
+    MaterialLibrary.getInstance().setWetness(w);
+    for (const mat of this.markingMaterialsCache.values()) {
+      mat.roughness = THREE.MathUtils.lerp(0.88, 0.38, w);
+      mat.metalness = 0.0;
+      mat.envMap = w > 0.001 ? MaterialLibrary.getGlobalEnvMap() : null;
+      mat.envMapIntensity = w > 0.001 ? THREE.MathUtils.lerp(0.0, 0.35, w) : 0.0;
+      mat.needsUpdate = true;
+    }
+  }
+
+  /**
    * Mengambil material ghost preview transparan yang konsisten dengan tipe jalan
    */
   public static getPreviewMaterial(type: RoadType, isValid: boolean): THREE.Material {
@@ -218,8 +234,8 @@ export class RoadMaterialHelper {
       normalScale: new THREE.Vector2(0.35, 0.35),
       bumpMap: null,
       roughnessMap: null,
-      color,
-      roughness: 0.92,
+      color: type === 'arterial' || type === 'collector' || type === 'local' ? 0x38414d : color,
+      roughness: 0.90,
       metalness: 0.0,
       envMap: null,
       envMapIntensity: 0.0,

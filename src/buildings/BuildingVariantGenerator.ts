@@ -185,29 +185,42 @@ export class BuildingVariantGenerator {
     );
 
     // 2. Anti-Clone Neighbor Seed Shift:
-    // Check if an immediate neighbor within 25m has the same presetKey and identical palette index
+    // Avoid matching any nearby neighbor (< 28m) palette or wall color
+    const paletteCount = this.TROPICAL_NEUTRAL_PALETTES.length;
     if (neighborBuildings.length > 0) {
-      let isClone = false;
+      const usedPalettes = new Set<number>();
+      let samePresetMatch = false;
       const bPos = building.position;
 
       for (const nb of neighborBuildings) {
         if (nb.id === building.id) continue;
         const dist = Math.hypot(nb.position.x - bPos.x, nb.position.z - bPos.z);
-        if (dist < 28.0 && nb.presetKey === building.presetKey) {
-          const nbSeed = Math.abs(
-            nb.id.split('').reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) | 0, 0) ^
-              Math.floor(nb.position.x * 73 + nb.position.z * 37)
-          );
-          if (seed % this.TROPICAL_NEUTRAL_PALETTES.length === nbSeed % this.TROPICAL_NEUTRAL_PALETTES.length) {
-            isClone = true;
-            break;
+        if (dist < 28.0) {
+          const nbSeed =
+            typeof nb.userData?.variantSeed === 'number'
+              ? nb.userData.variantSeed
+              : Math.abs(
+                  nb.id.split('').reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) | 0, 0) ^
+                    Math.floor(nb.position.x * 73 + nb.position.z * 37)
+                );
+          usedPalettes.add(nbSeed % paletteCount);
+          if (nb.presetKey === building.presetKey && seed % paletteCount === nbSeed % paletteCount) {
+            samePresetMatch = true;
           }
         }
       }
 
-      if (isClone) {
-        // Shift seed deterministically
-        seed = (seed * 1337 + 49297) % 2147483647;
+      if (samePresetMatch || usedPalettes.has(seed % paletteCount)) {
+        for (let attempt = 1; attempt <= paletteCount; attempt++) {
+          const candSeed = (seed + attempt * 7) % 2147483647;
+          if (!usedPalettes.has(candSeed % paletteCount)) {
+            seed = candSeed;
+            break;
+          }
+        }
+        if (usedPalettes.has(seed % paletteCount)) {
+          seed = (seed * 1337 + 49297) % 2147483647;
+        }
       }
     }
 

@@ -140,6 +140,26 @@ export const LANDSCAPE_CATALOG: LandscapeItemOption[] = [
     badgeColor: '#10b981',
     desc: 'Pohon kanopi peneduh standar untuk pemenuhan Koefisien Dasar Hijau'
   },
+  {
+    type: 'tree_coconut_palm',
+    category: 'flora',
+    label: 'Kelapa Pesisir',
+    sublabel: 'Cocos Nucifera',
+    icon: Trees,
+    badge: '-2.2 C',
+    badgeColor: '#14b8a6',
+    desc: 'Pohon kelapa pantai condong alami dengan mahkota pelepah melengkung dan buah kelapa'
+  },
+  {
+    type: 'tree_highland_pine',
+    category: 'flora',
+    label: 'Pinus Pegunungan',
+    sublabel: 'Pinus Merkusii',
+    icon: Trees,
+    badge: '-2.6 C',
+    badgeColor: '#2d5a40',
+    desc: 'Pohon cemara dan pinus lereng tinggi berkanopi kerucut berlapis anti-melayang'
+  },
 
   // --- Category 2: Patung & Monumen ---
   {

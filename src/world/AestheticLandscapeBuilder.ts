@@ -64,6 +64,26 @@ export class AestheticLandscapeBuilder {
   }
 
   /**
+   * Aligns tree trunk/stem base strictly to local Y = 0.0 without ever calling geometry.center().
+   * Computes trunk boundingBox.min.y and translates the trunk plus all canopy/flower geometries by -minY.
+   */
+  private static alignTreeGeometriesToGroundY0(
+    trunkGeom: THREE.BufferGeometry,
+    attachedGeoms: THREE.BufferGeometry[] = []
+  ): void {
+    trunkGeom.computeBoundingBox();
+    const minY = trunkGeom.boundingBox ? trunkGeom.boundingBox.min.y : 0;
+    if (Math.abs(minY) > 1e-4) {
+      trunkGeom.translate(0, -minY, 0);
+      trunkGeom.computeBoundingBox();
+      for (const geom of attachedGeoms) {
+        geom.translate(0, -minY, 0);
+        geom.computeBoundingBox();
+      }
+    }
+  }
+
+  /**
    * Builds an aesthetic landscape item group based on its type
    */
   public static buildMesh(item: LandscapeItem, matLib: MaterialLibrary): THREE.Group {
@@ -74,6 +94,8 @@ export class AestheticLandscapeBuilder {
     group.userData = { landscapeId: item.id, type: item.type };
 
     switch (item.type) {
+      case 'tree_tabebuya':
+      case 'tree_tabebuia':
       case 'tree_tabebuya_pink':
         this.buildTabebuya(group, item, matLib, true);
         break;
@@ -86,8 +108,27 @@ export class AestheticLandscapeBuilder {
       case 'tree_frangipani':
         this.buildFrangipani(group, item, matLib);
         break;
+      case 'tree_banyan':
       case 'tree_banyan_kurung':
         this.buildBanyanKurung(group, item, matLib);
+        break;
+      case 'tree_rain':
+        this.buildRainTree(group, item, matLib);
+        break;
+      case 'tree_palm':
+        this.buildPalmTree(group, item, matLib);
+        break;
+      case 'tree_coconut_palm':
+        this.buildCoconutPalmTree(group, item, matLib);
+        break;
+      case 'tree_highland_pine':
+        this.buildHighlandPineTree(group, item, matLib, true);
+        break;
+      case 'tree_pine':
+        this.buildHighlandPineTree(group, item, matLib, false);
+        break;
+      case 'bush_tropical':
+        this.buildTropicalBush(group, item, matLib);
         break;
       case 'flora_bougainvillea_arch':
         this.buildBougainvilleaArch(group, item, matLib);
@@ -183,10 +224,6 @@ export class AestheticLandscapeBuilder {
 
     const trunkGeom = this.safeMerge([t0, b1, b2, b3]);
     const trunkMat = matLib.getMaterial('bark', { color: 0x4a3424, roughness: 0.92 });
-    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
-    trunkMesh.castShadow = true;
-    trunkMesh.receiveShadow = true;
-    group.add(trunkMesh);
 
     // Multi-dome canopy clusters
     const c0 = new THREE.DodecahedronGeometry(rad * 0.85, 1);
@@ -208,6 +245,12 @@ export class AestheticLandscapeBuilder {
     c5.translate(rad * 0.45, 4.4 * s, rad * 0.2);
 
     const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4, c5]);
+    this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
+
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
     const canopyKey = isPink ? 'aesthetic_tabebuya_canopy_pink' : 'aesthetic_tabebuya_canopy_gold';
     const canopyMat = matLib.getPooledStandardMaterial(canopyKey, () => {
       const mat = new THREE.MeshStandardMaterial({
@@ -267,10 +310,6 @@ export class AestheticLandscapeBuilder {
 
     const trunkGeom = this.safeMerge([t0, b1, b2, b3]);
     const trunkMat = matLib.getMaterial('bark', { color: 0x443022, roughness: 0.94 });
-    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
-    trunkMesh.castShadow = true;
-    trunkMesh.receiveShadow = true;
-    group.add(trunkMesh);
 
     // Wide horizontal umbrella canopy clusters
     const c0 = new THREE.DodecahedronGeometry(rad * 0.95, 1);
@@ -294,6 +333,12 @@ export class AestheticLandscapeBuilder {
     c4.translate(-rad * 0.25, 3.7 * s, -rad * 0.7);
 
     const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4]);
+    this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
+
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_flamboyan_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
         color: 0xef4444, // Sunset red-orange
@@ -351,10 +396,6 @@ export class AestheticLandscapeBuilder {
 
     const trunkGeom = this.safeMerge([t0, b1, b2, b3]);
     const trunkMat = matLib.getMaterial('wood', { color: 0x856d56, roughness: 0.88 });
-    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
-    trunkMesh.castShadow = true;
-    trunkMesh.receiveShadow = true;
-    group.add(trunkMesh);
 
     // Terminal leaf rosettes
     const l1 = new THREE.DodecahedronGeometry(0.85 * s, 1);
@@ -374,11 +415,6 @@ export class AestheticLandscapeBuilder {
       applyWindShader(mat);
       return mat;
     });
-
-    const leafMesh = new THREE.Mesh(leafGeom, leafMat);
-    leafMesh.castShadow = true;
-    leafMesh.receiveShadow = true;
-    group.add(leafMesh);
 
     // Blossoms: 12 white-yellow flower dots
     const flowerGeoms: THREE.BufferGeometry[] = [];
@@ -401,6 +437,18 @@ export class AestheticLandscapeBuilder {
     }
 
     const flowerGeom = this.safeMerge(flowerGeoms);
+    this.alignTreeGeometriesToGroundY0(trunkGeom, [leafGeom, flowerGeom]);
+
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
+
+    const leafMesh = new THREE.Mesh(leafGeom, leafMat);
+    leafMesh.castShadow = true;
+    leafMesh.receiveShadow = true;
+    group.add(leafMesh);
+
     const flowerMat = matLib.getPooledStandardMaterial('aesthetic_frangipani_flower', () => new THREE.MeshStandardMaterial({
       color: 0xfffbeb,
       emissive: 0xfef08a,
@@ -434,10 +482,6 @@ export class AestheticLandscapeBuilder {
 
     const trunkGeom = this.safeMerge(rootGeoms);
     const trunkMat = matLib.getMaterial('bark', { color: 0x3d2b1f, roughness: 0.95 });
-    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
-    trunkMesh.castShadow = true;
-    trunkMesh.receiveShadow = true;
-    group.add(trunkMesh);
 
     // Giant sprawling multi-dome canopy
     const c0 = new THREE.DodecahedronGeometry(rad * 0.9, 1);
@@ -461,6 +505,24 @@ export class AestheticLandscapeBuilder {
     c4.translate(-rad * 0.25, 5.2 * s, -rad * 0.6);
 
     const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4]);
+
+    // Pagar Kurung: Circular / 16-sided white brick perimeter enclosure wall
+    const fenceRadius = 3.8 * s;
+    const fenceHeight = 0.85 * s;
+    const wallGeom = new THREE.CylinderGeometry(fenceRadius, fenceRadius, fenceHeight, 16, 1, true);
+    wallGeom.translate(0, fenceHeight / 2, 0);
+    const copingGeom = new THREE.TorusGeometry(fenceRadius, 0.12 * s, 8, 16);
+    copingGeom.rotateX(Math.PI / 2);
+    copingGeom.translate(0, fenceHeight, 0);
+
+    const fenceGeom = this.safeMerge([wallGeom, copingGeom]);
+    this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom, fenceGeom]);
+
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
+
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_banyan_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
         color: 0x1b4332, // Deep ancient forest green
@@ -476,16 +538,6 @@ export class AestheticLandscapeBuilder {
     canopyMesh.receiveShadow = true;
     group.add(canopyMesh);
 
-    // Pagar Kurung: Circular / 16-sided white brick perimeter enclosure wall
-    const fenceRadius = 3.8 * s;
-    const fenceHeight = 0.85 * s;
-    const wallGeom = new THREE.CylinderGeometry(fenceRadius, fenceRadius, fenceHeight, 16, 1, true);
-    wallGeom.translate(0, fenceHeight / 2, 0);
-    const copingGeom = new THREE.TorusGeometry(fenceRadius, 0.12 * s, 8, 16);
-    copingGeom.rotateX(Math.PI / 2);
-    copingGeom.translate(0, fenceHeight, 0);
-
-    const fenceGeom = this.safeMerge([wallGeom, copingGeom]);
     const fenceMat = matLib.getMaterial('plaster', { color: 0xf8fafc, roughness: 0.85 });
     const fenceMesh = new THREE.Mesh(fenceGeom, fenceMat);
     fenceMesh.castShadow = true;
@@ -524,33 +576,33 @@ export class AestheticLandscapeBuilder {
     }
 
     const archFrameGeom = this.safeMerge(rafterGeoms);
-    const frameMat = matLib.getMaterial('wood', { color: 0x3d271d, roughness: 0.85 });
+    const frameMat = matLib.getMaterial('wood', { color: 0x5c3d28, roughness: 0.88 });
     const frameMesh = new THREE.Mesh(archFrameGeom, frameMat);
     frameMesh.castShadow = true;
     frameMesh.receiveShadow = true;
     group.add(frameMesh);
 
-    // Dense green climbing foliage massing along posts and overhead pergola rafters
+    // Dense green climbing foliage massing along upper pergola rafters & top post corners (zero floating mid-air clumps)
     const foliageGeoms: THREE.BufferGeometry[] = [];
-    const canopyPad1 = new THREE.DodecahedronGeometry(0.65, 1);
-    canopyPad1.scale(1.9, 0.42, 1.35);
-    canopyPad1.translate(-0.15, h + 0.28, -0.1);
+    const canopyPad1 = new THREE.DodecahedronGeometry(0.62, 1);
+    canopyPad1.scale(1.85, 0.36, 1.30);
+    canopyPad1.translate(-0.12, h + 0.24, -0.08);
     foliageGeoms.push(canopyPad1);
 
-    const canopyPad2 = new THREE.DodecahedronGeometry(0.55, 1);
-    canopyPad2.scale(1.6, 0.38, 1.25);
-    canopyPad2.translate(0.28, h + 0.30, 0.25);
+    const canopyPad2 = new THREE.DodecahedronGeometry(0.52, 1);
+    canopyPad2.scale(1.55, 0.34, 1.20);
+    canopyPad2.translate(0.24, h + 0.26, 0.22);
     foliageGeoms.push(canopyPad2);
 
-    // Climbing leafy sleeves hugging posts
+    // Compact climbing foliage tufts hugging upper post joints & pergola corners directly
     for (const [px, py, pz, r] of [
-      [-w / 2 + 0.12, h * 0.62, -l / 2 + 0.14, 0.26],
-      [-w / 2 + 0.14, h * 0.85, 0.05, 0.28],
-      [w / 2 - 0.12, h * 0.58, l / 2 - 0.14, 0.25],
-      [w / 2 - 0.14, h * 0.84, -0.1, 0.27],
+      [-w / 2 + 0.08, h * 0.84, -l / 2 + 0.08, 0.17],
+      [-w / 2 + 0.08, h * 0.94, l / 2 - 0.08, 0.18],
+      [w / 2 - 0.08, h * 0.84, l / 2 - 0.08, 0.17],
+      [w / 2 - 0.08, h * 0.94, -l / 2 + 0.08, 0.18],
     ] as const) {
       const sleeve = new THREE.DodecahedronGeometry(r, 1);
-      sleeve.scale(0.95, 1.8, 0.95);
+      sleeve.scale(0.90, 1.45, 0.90);
       sleeve.translate(px, py, pz);
       foliageGeoms.push(sleeve);
     }
@@ -603,10 +655,12 @@ export class AestheticLandscapeBuilder {
     }
 
     const vineGeom = this.safeMerge(blossomGeoms);
+    this.alignTreeGeometriesToGroundY0(archFrameGeom, [foliageGeom, vineGeom]);
+
     const vineMat = matLib.getPooledStandardMaterial('aesthetic_bougainvillea_vine', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0xd946ef, // Vivid bougainvillea magenta bracts
-        roughness: 0.72,
+        color: 0xc0396b, // Matte natural bougainvillea rose-crimson bracts (non-neon)
+        roughness: 0.82,
         metalness: 0.02,
       });
       applyWindShader(mat);
@@ -687,6 +741,10 @@ export class AestheticLandscapeBuilder {
     group.add(culmMesh);
 
     const mergedLeaves = this.safeMerge(leafGeoms);
+    const uplightGeom = new THREE.CylinderGeometry(0.08, 0.08, 0.05, 8);
+    uplightGeom.translate(0, boxH + 0.02, 0);
+    this.alignTreeGeometriesToGroundY0(boxGeom, [soilGeom, mergedCulms, mergedLeaves, uplightGeom]);
+
     const leafMat = matLib.getPooledStandardMaterial('aesthetic_yellow_bamboo_leaf', () => {
       const mat = new THREE.MeshStandardMaterial({
         color: 0x84cc16,
@@ -701,8 +759,6 @@ export class AestheticLandscapeBuilder {
     group.add(leafMesh);
 
     // Integrated bottom uplight in planter box (glows at night)
-    const uplightGeom = new THREE.CylinderGeometry(0.08, 0.08, 0.05, 8);
-    uplightGeom.translate(0, boxH + 0.02, 0);
     const uplightMat = matLib.getPooledStandardMaterial('aesthetic_nightglow_uplight_ffb347', () => {
       const mat = new THREE.MeshStandardMaterial({
         color: 0xffedd5,
@@ -811,10 +867,6 @@ export class AestheticLandscapeBuilder {
 
     const trunkGeom = this.safeMerge([t0, b1, b2]);
     const trunkMat = matLib.getMaterial('bark', { color: 0x3f2c1d, roughness: 0.94 });
-    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
-    trunkMesh.castShadow = true;
-    trunkMesh.receiveShadow = true;
-    group.add(trunkMesh);
 
     // Fine weeping umbrella canopy
     const c0 = new THREE.DodecahedronGeometry(rad * 0.9, 1);
@@ -830,6 +882,13 @@ export class AestheticLandscapeBuilder {
     c2.translate(rad * 0.55, 4.4 * s, -rad * 0.3);
 
     const canopyGeom = this.safeMerge([c0, c1, c2]);
+    this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
+
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
+
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_asam_jawa_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
         color: 0x4d7c0f, // Tamarind olive green
@@ -1750,5 +1809,361 @@ export class AestheticLandscapeBuilder {
     const roofMesh = new THREE.Mesh(roof1, roofMat);
     roofMesh.castShadow = true;
     group.add(roofMesh);
+  }
+
+  private static buildRainTree(group: THREE.Group, item: LandscapeItem, matLib: MaterialLibrary): void {
+    const rad = item.radius || 4.0;
+    const s = rad / 4.0;
+    const t0 = new THREE.CylinderGeometry(0.32 * s, 0.52 * s, 3.4 * s, 8);
+    t0.translate(0, 1.7 * s, 0);
+    const b1 = new THREE.CylinderGeometry(0.18 * s, 0.25 * s, 2.5 * s, 6);
+    b1.rotateZ(0.65);
+    b1.translate(0.95 * s, 3.3 * s, 0.1 * s);
+    const b2 = new THREE.CylinderGeometry(0.18 * s, 0.24 * s, 2.4 * s, 6);
+    b2.rotateZ(-0.62);
+    b2.rotateY(2.1);
+    b2.translate(-0.85 * s, 3.2 * s, 0.45 * s);
+    const b3 = new THREE.CylinderGeometry(0.17 * s, 0.23 * s, 2.4 * s, 6);
+    b3.rotateX(-0.62);
+    b3.rotateY(-1.8);
+    b3.translate(0.1 * s, 3.3 * s, -0.85 * s);
+    const trunkGeom = this.safeMerge([t0, b1, b2, b3]);
+
+    const c0 = new THREE.DodecahedronGeometry(rad * 0.95, 1);
+    c0.scale(1.35, 0.52, 1.35);
+    c0.translate(0, 5.2 * s, 0);
+    const c1 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
+    c1.scale(1.25, 0.5, 1.25);
+    c1.translate(-rad * 0.65, 4.9 * s, rad * 0.3);
+    const c2 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
+    c2.scale(1.25, 0.5, 1.25);
+    c2.translate(rad * 0.65, 5.0 * s, -rad * 0.25);
+    const canopyGeom = this.safeMerge([c0, c1, c2]);
+
+    this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
+
+    const trunkMat = matLib.getMaterial('bark', { color: 0x3b2a1c, roughness: 0.93 });
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
+
+    const canopyMat = matLib.getPooledStandardMaterial('aesthetic_rain_tree_canopy', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x2f6b24,
+        roughness: 0.76,
+        metalness: 0.02,
+      });
+      applyFoliageSubsurfaceShader(mat);
+      return mat;
+    });
+    const canopyMesh = new THREE.Mesh(canopyGeom, canopyMat);
+    canopyMesh.castShadow = true;
+    canopyMesh.receiveShadow = true;
+    group.add(canopyMesh);
+  }
+
+  private static buildPalmTree(group: THREE.Group, item: LandscapeItem, matLib: MaterialLibrary): void {
+    const rad = item.radius || 2.5;
+    const s = rad / 2.5;
+    const trunkSegs: THREE.BufferGeometry[] = [];
+    const segCount = 6;
+    const totalH = 5.4 * s;
+    const segH = totalH / segCount;
+    for (let i = 0; i < segCount; i++) {
+      const rBot = (0.24 - i * 0.02) * s;
+      const rTop = (0.22 - i * 0.02) * s;
+      const seg = new THREE.CylinderGeometry(rTop, rBot, segH + 0.06 * s, 7);
+      const swayX = Math.sin(i * 0.35) * 0.14 * s;
+      seg.rotateZ(-0.04 * i);
+      seg.translate(swayX, (i + 0.5) * segH, 0);
+      trunkSegs.push(seg);
+    }
+    const trunkGeom = this.safeMerge(trunkSegs);
+
+    const frondGeoms: THREE.BufferGeometry[] = [];
+    const crownX = Math.sin((segCount - 1) * 0.35) * 0.14 * s;
+    const crownY = totalH;
+    const frondCount = 8;
+    for (let i = 0; i < frondCount; i++) {
+      const angle = (i / frondCount) * Math.PI * 2;
+      const frond = new THREE.BoxGeometry(0.45 * s, 0.07 * s, 2.3 * s);
+      frond.rotateX(0.32 + (i % 2) * 0.12);
+      frond.translate(0, 0, 1.05 * s);
+      frond.rotateY(angle);
+      frond.translate(crownX, crownY, 0);
+      frondGeoms.push(frond);
+    }
+    const crownCore = new THREE.DodecahedronGeometry(0.42 * s, 0);
+    crownCore.translate(crownX, crownY, 0);
+    frondGeoms.push(crownCore);
+    const canopyGeom = this.safeMerge(frondGeoms);
+
+    this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
+
+    const trunkMat = matLib.getMaterial('bark', { color: 0x6b5344, roughness: 0.90 });
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
+
+    const canopyMat = matLib.getPooledStandardMaterial('aesthetic_palm_canopy', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x3f8f29,
+        roughness: 0.72,
+        metalness: 0.03,
+      });
+      applyWindShader(mat);
+      return mat;
+    });
+    const canopyMesh = new THREE.Mesh(canopyGeom, canopyMat);
+    canopyMesh.castShadow = true;
+    canopyMesh.receiveShadow = true;
+    group.add(canopyMesh);
+  }
+
+  private static buildCoconutPalmTree(group: THREE.Group, item: LandscapeItem, matLib: MaterialLibrary): void {
+    const rad = item.radius || 2.8;
+    const s = rad / 2.8;
+
+    // 1. Slender organically curved trunk (leaning ~12 deg toward +Z local) with bark ring segments
+    // Root base extends to Y = -0.25m below pivot Y = 0.0m so it never floats on sandy beach slopes
+    const trunkGeoms: THREE.BufferGeometry[] = [];
+    const segCount = 8;
+    const baseRootY = -0.25;
+    const crownTopY = 5.85 * s;
+    const totalSpanY = crownTopY - baseRootY;
+    const segH = totalSpanY / segCount;
+    const maxCurveZ = 1.18 * s; // ~11.5 deg organic lean toward +Z local
+
+    for (let i = 0; i < segCount; i++) {
+      const t0 = i / segCount;
+      const t1 = (i + 1) / segCount;
+      const tMid = (t0 + t1) * 0.5;
+
+      const rBot = (0.22 - t0 * 0.09) * s;
+      const rTop = (0.22 - t1 * 0.09) * s;
+      const yMid = baseRootY + tMid * totalSpanY;
+      const zMid = Math.pow(tMid, 1.35) * maxCurveZ;
+      const tiltX = (0.14 + 0.11 * tMid); // 8 deg at bottom to ~14.5 deg at crown toward +Z
+
+      const seg = new THREE.CylinderGeometry(rTop, rBot, segH + 0.05 * s, 8);
+      seg.rotateX(tiltX);
+      seg.translate(0, yMid, zMid);
+      trunkGeoms.push(seg);
+
+      // Bark ring ridge at each segment node
+      if (i > 0) {
+        const yRing = baseRootY + t0 * totalSpanY;
+        const zRing = Math.pow(t0, 1.35) * maxCurveZ;
+        const ring = new THREE.TorusGeometry(rBot * 1.03, 0.018 * s, 5, 8);
+        ring.rotateX(Math.PI / 2 + tiltX);
+        ring.translate(0, yRing, zRing);
+        trunkGeoms.push(ring);
+      }
+    }
+
+    // Coconut cluster nestled right below the crown top (merged into trunk mesh to keep 2 draw calls)
+    const crownZ = maxCurveZ;
+    const coconutOffsets: Array<[number, number, number]> = [
+      [0.14 * s, crownTopY - 0.16 * s, crownZ + 0.10 * s],
+      [-0.14 * s, crownTopY - 0.16 * s, crownZ + 0.08 * s],
+      [0.0, crownTopY - 0.18 * s, crownZ - 0.14 * s],
+      [0.12 * s, crownTopY - 0.22 * s, crownZ - 0.08 * s],
+      [-0.12 * s, crownTopY - 0.22 * s, crownZ - 0.06 * s],
+    ];
+    for (const [cx, cy, cz] of coconutOffsets) {
+      const nut = new THREE.SphereGeometry(0.11 * s, 6, 6);
+      nut.scale(0.92, 1.15, 0.92);
+      nut.translate(cx, cy, cz);
+      trunkGeoms.push(nut);
+    }
+
+    const trunkGeom = this.safeMerge(trunkGeoms);
+    trunkGeom.computeBoundingBox();
+    const currentMinY = trunkGeom.boundingBox ? trunkGeom.boundingBox.min.y : baseRootY;
+    const deltaY = baseRootY - currentMinY;
+    if (Math.abs(deltaY) > 1e-4) {
+      trunkGeom.translate(0, deltaY, 0);
+      trunkGeom.computeBoundingBox();
+    }
+
+    // 2. Crown of 8 arching palm fronds (merged into 1 single canopy Mesh)
+    const frondGeoms: THREE.BufferGeometry[] = [];
+    const frondCount = 8;
+    const effectiveCrownY = crownTopY + deltaY;
+
+    for (let f = 0; f < frondCount; f++) {
+      const yaw = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.08;
+      const tierLift = (f % 2) * 0.10;
+
+      // 3-segment arching frond blade
+      const seg1 = new THREE.BoxGeometry(0.36 * s, 0.05 * s, 0.95 * s);
+      seg1.rotateX(-0.24 - tierLift);
+      seg1.translate(0, 0.12 * s, 0.46 * s);
+      seg1.rotateY(yaw);
+      seg1.translate(0, effectiveCrownY, crownZ);
+      frondGeoms.push(seg1);
+
+      const seg2 = new THREE.BoxGeometry(0.48 * s, 0.045 * s, 1.05 * s);
+      seg2.rotateX(0.16 - tierLift * 0.5);
+      seg2.translate(0, 0.16 * s, 1.38 * s);
+      seg2.rotateY(yaw);
+      seg2.translate(0, effectiveCrownY, crownZ);
+      frondGeoms.push(seg2);
+
+      const seg3 = new THREE.BoxGeometry(0.30 * s, 0.04 * s, 0.92 * s);
+      seg3.rotateX(0.56);
+      seg3.translate(0, -0.18 * s, 2.22 * s);
+      seg3.rotateY(yaw);
+      seg3.translate(0, effectiveCrownY, crownZ);
+      frondGeoms.push(seg3);
+    }
+
+    const crownHeart = new THREE.DodecahedronGeometry(0.28 * s, 0);
+    crownHeart.translate(0, effectiveCrownY + 0.06 * s, crownZ);
+    frondGeoms.push(crownHeart);
+
+    const canopyGeom = this.safeMerge(frondGeoms);
+    canopyGeom.computeBoundingBox();
+
+    const trunkMat = matLib.getPooledStandardMaterial('aesthetic_coconut_palm_trunk', () =>
+      new THREE.MeshStandardMaterial({
+        color: 0x6e5540,
+        roughness: 0.88,
+        metalness: 0.0,
+      })
+    );
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.name = 'CoconutPalmTrunk';
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
+
+    const canopyMat = matLib.getPooledStandardMaterial('aesthetic_coconut_palm_canopy', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x3b852e,
+        roughness: 0.88,
+        metalness: 0.0,
+      });
+      applyWindShader(mat);
+      return mat;
+    });
+    const canopyMesh = new THREE.Mesh(canopyGeom, canopyMat);
+    canopyMesh.name = 'CoconutPalmCanopy';
+    canopyMesh.castShadow = true;
+    canopyMesh.receiveShadow = true;
+    group.add(canopyMesh);
+  }
+
+  private static buildHighlandPineTree(
+    group: THREE.Group,
+    item: LandscapeItem,
+    matLib: MaterialLibrary,
+    extendSlopeRoot: boolean = true
+  ): void {
+    const rad = item.radius || 2.4;
+    const s = rad / 2.4;
+
+    // Straight dark reddish-brown trunk with bottom anchored to Y = -0.35m on mountain slopes
+    const rootMinY = extendSlopeRoot ? -0.35 : 0.0;
+    const trunkTopY = 6.6 * s;
+    const trunkH = trunkTopY - rootMinY;
+    const trunkGeom = new THREE.CylinderGeometry(0.14 * s, 0.28 * s, trunkH, 8);
+    trunkGeom.translate(0, rootMinY + trunkH * 0.5, 0);
+    trunkGeom.computeBoundingBox();
+
+    // 5 layered conical pine needle canopy tiers (#2D5A40 and #3A6B4E) from Y = 1.8m to Y = 8.5m
+    const tierSpecs: Array<{ r: number; h: number; baseY: number; hex: number }> = [
+      { r: rad * 1.00, h: 2.2 * s, baseY: 1.8 * s, hex: 0x2d5a40 },
+      { r: rad * 0.84, h: 2.0 * s, baseY: 3.0 * s, hex: 0x3a6b4e },
+      { r: rad * 0.68, h: 1.9 * s, baseY: 4.2 * s, hex: 0x2d5a40 },
+      { r: rad * 0.52, h: 1.7 * s, baseY: 5.5 * s, hex: 0x3a6b4e },
+      { r: rad * 0.35, h: 1.7 * s, baseY: 6.8 * s, hex: 0x3a6b4e }, // tip reaches 6.8 + 1.7 = 8.5m
+    ];
+
+    const tierGeoms: THREE.BufferGeometry[] = [];
+    const col = new THREE.Color();
+    for (let i = 0; i < tierSpecs.length; i++) {
+      const spec = tierSpecs[i];
+      const cone = new THREE.ConeGeometry(spec.r, spec.h, 8);
+      cone.rotateY(i * 0.4);
+      cone.translate(0, spec.baseY + spec.h * 0.5, 0);
+
+      col.setHex(spec.hex);
+      const count = cone.attributes.position.count;
+      const colors = new Float32Array(count * 3);
+      for (let v = 0; v < count; v++) {
+        colors[v * 3] = col.r;
+        colors[v * 3 + 1] = col.g;
+        colors[v * 3 + 2] = col.b;
+      }
+      cone.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      tierGeoms.push(cone);
+    }
+
+    const canopyGeom = this.safeMerge(tierGeoms);
+    canopyGeom.computeBoundingBox();
+
+    const trunkMat = matLib.getPooledStandardMaterial('aesthetic_highland_pine_trunk', () =>
+      new THREE.MeshStandardMaterial({
+        color: 0x4a281e,
+        roughness: 0.88,
+        metalness: 0.0,
+      })
+    );
+    const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
+    trunkMesh.name = 'HighlandPineTrunk';
+    trunkMesh.castShadow = true;
+    trunkMesh.receiveShadow = true;
+    group.add(trunkMesh);
+
+    const canopyMat = matLib.getPooledStandardMaterial('aesthetic_highland_pine_canopy', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.88,
+        metalness: 0.0,
+      });
+      applyFoliageSubsurfaceShader(mat);
+      return mat;
+    });
+    const canopyMesh = new THREE.Mesh(canopyGeom, canopyMat);
+    canopyMesh.name = 'HighlandPineCanopy';
+    canopyMesh.castShadow = true;
+    canopyMesh.receiveShadow = true;
+    group.add(canopyMesh);
+  }
+
+  private static buildPineTree(group: THREE.Group, item: LandscapeItem, matLib: MaterialLibrary): void {
+    this.buildHighlandPineTree(group, item, matLib, false);
+  }
+
+  private static buildTropicalBush(group: THREE.Group, item: LandscapeItem, matLib: MaterialLibrary): void {
+    const rad = item.radius || 1.1;
+    const s = rad / 1.1;
+    const b1 = new THREE.DodecahedronGeometry(0.75 * s, 1);
+    b1.scale(1.15, 0.85, 1.15);
+    b1.translate(0, 0.64 * s, 0);
+    const b2 = new THREE.DodecahedronGeometry(0.58 * s, 1);
+    b2.translate(0.45 * s, 0.50 * s, 0.25 * s);
+    const b3 = new THREE.DodecahedronGeometry(0.55 * s, 1);
+    b3.translate(-0.42 * s, 0.48 * s, -0.22 * s);
+    const bushGeom = this.safeMerge([b1, b2, b3]);
+    this.alignTreeGeometriesToGroundY0(bushGeom, []);
+
+    const bushMat = matLib.getPooledStandardMaterial('aesthetic_tropical_bush', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x2e7d32,
+        roughness: 0.78,
+        metalness: 0.02,
+      });
+      applyFoliageSubsurfaceShader(mat);
+      return mat;
+    });
+    const bushMesh = new THREE.Mesh(bushGeom, bushMat);
+    bushMesh.castShadow = true;
+    bushMesh.receiveShadow = true;
+    group.add(bushMesh);
   }
 }

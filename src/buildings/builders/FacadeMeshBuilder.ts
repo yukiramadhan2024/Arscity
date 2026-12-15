@@ -37,7 +37,8 @@ export class FacadeMeshBuilder {
     depth: number = 1.5,
     materialName: string = 'stone_wall'
   ): THREE.Mesh {
-    const skirtGeo = TectonicComponents.build3DStoneReliefGeometry(width + 0.12, depth, length + 0.12, 0.05);
+    // Keep horizontal bounds strictly inside ground-floor plinths (>= 0.08m clearance even for w-flush plinths)
+    const skirtGeo = TectonicComponents.build3DStoneReliefGeometry(Math.max(1.0, width - 0.24), depth, Math.max(1.0, length - 0.24), 0.04);
     MaterialLibrary.applyWorldScaleUVs(skirtGeo, 3.0);
     MaterialLibrary.applyBakedVertexAO(skirtGeo, { minY: -depth * 0.5, fadeHeight: depth * 0.8, baseOcclusion: 0.50 });
     const skirtMat = this.getMaterial(materialName);
@@ -70,6 +71,15 @@ export class FacadeMeshBuilder {
     const frameMat = this.getMaterial('frame');
     const slabMat = this.getMaterial('concrete_board');
     const warmLightMat = this.getMaterial('warm_light');
+
+    // Enforce zero emissive on structural wall, frame, and slab materials
+    for (const m of [wallMat, frameMat, slabMat]) {
+      const std = m as THREE.MeshStandardMaterial;
+      if (std && 'emissive' in std && std.emissive) {
+        std.emissive.setHex(0x000000);
+        std.emissiveIntensity = 0.0;
+      }
+    }
 
     // 1. Back wall (-Z)
     RoofMeshBuilder.addBox(group, w, totalH, t, 0, baseY + totalH * 0.5, -l * 0.5 + t * 0.5, wallMat).userData.xrayRole = 'wall';
@@ -112,16 +122,17 @@ export class FacadeMeshBuilder {
       const leafThick = 0.04;
       RoofMeshBuilder.addBox(group, leafThick, leafH, leafW, -pw * 0.5 + leafThick * 0.5, baseY + leafH * 0.5, l * 0.5 - leafW * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
       RoofMeshBuilder.addBox(group, leafThick, leafH, leafW, pw * 0.5 - leafThick * 0.5, baseY + leafH * 0.5, l * 0.5 - leafW * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
-      RoofMeshBuilder.addBox(group, pw + 0.1, 0.08, t + 0.06, 0, baseY + ph - 0.04, l * 0.5 - t * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
+      RoofMeshBuilder.addBox(group, pw + 0.1, 0.08, t + 0.08, 0, baseY + ph - 0.04, l * 0.5 - t * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
     } else {
       RoofMeshBuilder.addBox(group, w, totalH, t, 0, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
     }
 
-    // Intermediate floor slabs
+    // Intermediate floor slabs (inset >= 0.18m per side / >= 0.36m total from exterior outer planes)
     const slabThick = 0.28;
-    const innerW = Math.max(0.1, w - t * 2);
-    const innerL = Math.max(0.1, l - t * 2);
-    const atriumW = Math.min(innerW * 0.5, 4.5);
+    const minInsetTotal = Math.max(t * 2, 0.36);
+    const innerW = Math.max(0.1, w - minInsetTotal);
+    const innerL = Math.max(0.1, l - minInsetTotal);
+    const atriumW = Math.min(innerW * 0.5, 4.32);
     const atriumL = Math.min(innerL * 0.45, 4.0);
 
     for (let f = 1; f < floors; f++) {
@@ -169,6 +180,15 @@ export class FacadeMeshBuilder {
     const sillDepth = frameDepth + sillProtrusion;
     const sillH = 0.075;
     const sillMat = this.getMaterial('stone_candi', '#64748b');
+
+    // Window frames/mullions & stone sills stay strictly non-emissive at night
+    for (const nonGlowMat of [frameMat, sillMat]) {
+      const std = nonGlowMat as THREE.MeshStandardMaterial;
+      if (std && 'emissive' in std && std.emissive) {
+        std.emissive.setHex(0x000000);
+        std.emissiveIntensity = 0.0;
+      }
+    }
 
     // Realistic seeded night window illumination (50% 2700K warm, 25% 3200K soft white, 25% dim/sleeping)
     let actualGlassMat = glassMat;
@@ -329,7 +349,7 @@ export class FacadeMeshBuilder {
     dirZ: number = 1,
     style: 'concrete' | 'metal' = 'concrete'
   ): void {
-    const soffitGlowMat = this.getMaterial('warm_light', '#ffcc80');
+    const soffitGlowMat = this.getMaterial('warm_light', '#ffd28e');
     const lightW = Math.max(0.8, w * 0.66);
 
     if (style === 'concrete') {
@@ -384,12 +404,12 @@ export class FacadeMeshBuilder {
     const frameMat = this.getMaterial('concrete');
     const t = 0.15;
 
-    // Outer concrete perimeter framing
+    // Outer concrete perimeter framing (protrudes >= +0.04m beyond roster block surface)
     const border = 0.08;
-    RoofMeshBuilder.addBox(group, w, border, t + 0.04, posX, posY + h * 0.5 - border * 0.5, posZ, frameMat);
-    RoofMeshBuilder.addBox(group, w, border, t + 0.04, posX, posY - h * 0.5 + border * 0.5, posZ, frameMat);
-    RoofMeshBuilder.addBox(group, border, h - border * 2, t + 0.04, posX - w * 0.5 + border * 0.5, posY, posZ, frameMat);
-    RoofMeshBuilder.addBox(group, border, h - border * 2, t + 0.04, posX + w * 0.5 - border * 0.5, posY, posZ, frameMat);
+    RoofMeshBuilder.addBox(group, w, border, t + 0.08, posX, posY + h * 0.5 - border * 0.5, posZ, frameMat);
+    RoofMeshBuilder.addBox(group, w, border, t + 0.08, posX, posY - h * 0.5 + border * 0.5, posZ, frameMat);
+    RoofMeshBuilder.addBox(group, border, h - border * 2, t + 0.08, posX - w * 0.5 + border * 0.5, posY, posZ, frameMat);
+    RoofMeshBuilder.addBox(group, border, h - border * 2, t + 0.08, posX + w * 0.5 - border * 0.5, posY, posZ, frameMat);
 
     // Inner patterned roster screen
     RoofMeshBuilder.addBox(group, w - border * 2, h - border * 2, t, posX, posY, posZ, rosterMat, 0, 0, 0, false);
@@ -438,17 +458,17 @@ export class FacadeMeshBuilder {
     // Front circular fan intake grille
     this.addDetailBox(group, acH * 0.75, acH * 0.75, 0.02, x - acW * 0.12, y, acZ + dirZ * (acD * 0.5 + 0.01), fanMat);
 
-    // Cantilever L-angle mounting brackets
+    // Cantilever L-angle mounting brackets (stand clear >= +0.04m from outer wall plane)
     const bW = 0.04;
-    const bL = acD + 0.10;
-    this.addDetailBox(group, bW, 0.04, bL, x - acW * 0.38, y - acH * 0.5 - 0.02, z + dirZ * (bL * 0.5), bracketMat);
-    this.addDetailBox(group, bW, 0.04, bL, x + acW * 0.38, y - acH * 0.5 - 0.02, z + dirZ * (bL * 0.5), bracketMat);
-    this.addDetailBox(group, bW, 0.25, 0.04, x - acW * 0.38, y - acH * 0.5 - 0.12, z + dirZ * 0.02, bracketMat);
-    this.addDetailBox(group, bW, 0.25, 0.04, x + acW * 0.38, y - acH * 0.5 - 0.12, z + dirZ * 0.02, bracketMat);
+    const bL = acD + 0.12;
+    this.addDetailBox(group, bW, 0.04, bL, x - acW * 0.38, y - acH * 0.5 - 0.02, z + dirZ * (bL * 0.5 + 0.04), bracketMat);
+    this.addDetailBox(group, bW, 0.04, bL, x + acW * 0.38, y - acH * 0.5 - 0.02, z + dirZ * (bL * 0.5 + 0.04), bracketMat);
+    this.addDetailBox(group, bW, 0.25, 0.04, x - acW * 0.38, y - acH * 0.5 - 0.12, z + dirZ * 0.06, bracketMat);
+    this.addDetailBox(group, bW, 0.25, 0.04, x + acW * 0.38, y - acH * 0.5 - 0.12, z + dirZ * 0.06, bracketMat);
 
     // Insulated copper refrigerant pipe conduit
     const pipeMat = this.getMaterial('plaster', '#cbd5e1');
-    this.addDetailBox(group, 0.04, 0.80, 0.04, x + acW * 0.35, y - 0.40, z + dirZ * 0.04, pipeMat);
+    this.addDetailBox(group, 0.04, 0.80, 0.04, x + acW * 0.35, y - 0.40, z + dirZ * 0.06, pipeMat);
   }
 
   /**
@@ -476,12 +496,12 @@ export class FacadeMeshBuilder {
     // Top hopper head collector
     this.addDetailBox(group, 0.22, 0.24, 0.18, x, maxY - 0.12, pipeZ, pipeMat);
 
-    // Wall mounting strap brackets every 2 meters
+    // Wall mounting strap brackets every 2 meters (clear >= +0.04m from wall plane)
     const straps = Math.max(2, Math.floor(pipeH / 2.0));
     const step = pipeH / straps;
     for (let i = 0; i <= straps; i++) {
       const sy = minY + i * step;
-      this.addDetailBox(group, pipeD + 0.04, 0.03, pipeD + 0.06, x, sy, z + dirZ * (pipeD * 0.5 + 0.02), bracketMat);
+      this.addDetailBox(group, pipeD + 0.04, 0.03, pipeD + 0.08, x, sy, z + dirZ * (pipeD * 0.5 + 0.04), bracketMat);
     }
   }
 
@@ -502,16 +522,16 @@ export class FacadeMeshBuilder {
     const mW = 0.22;
     const mH = 0.32;
     const mD = 0.14;
-    const mZ = z + dirZ * (mD * 0.5 + 0.02);
+    const mZ = z + dirZ * (mD * 0.5 + 0.04);
 
     // Weatherproof meter box
     this.addDetailBox(group, mW, mH, mD, x, y, mZ, boxMat);
 
     // Clear digital display window
-    this.addDetailBox(group, mW * 0.65, mH * 0.35, 0.02, x, y + mH * 0.15, mZ + dirZ * (mD * 0.5 + 0.01), glassMat);
+    this.addDetailBox(group, mW * 0.65, mH * 0.35, 0.02, x, y + mH * 0.15, mZ + dirZ * (mD * 0.5 + 0.04), glassMat);
 
     // Conduit cable entry
-    this.addDetailBox(group, 0.03, 0.40, 0.03, x, y - mH * 0.5 - 0.20, z + dirZ * 0.03, frameMat);
+    this.addDetailBox(group, 0.03, 0.40, 0.03, x, y - mH * 0.5 - 0.20, z + dirZ * 0.055, frameMat);
   }
 
   /**
@@ -530,7 +550,7 @@ export class FacadeMeshBuilder {
 
     const pD = 0.30;
     const pH = 0.32;
-    const pZ = z + dirZ * (pD * 0.5);
+    const pZ = z + dirZ * (pD * 0.5 + 0.04);
 
     // Concrete trough planter
     this.addDetailBox(group, w, pH, pD, x, y, pZ, planterMat);
@@ -555,11 +575,11 @@ export class FacadeMeshBuilder {
     const sW = 0.08;
     const sH = 0.24;
     const sD = 0.08;
-    const sZ = z + dirZ * (sD * 0.5 + 0.02);
+    const sZ = z + dirZ * (sD * 0.5 + 0.04);
 
     this.addDetailBox(group, sW, sH, sD, x, y, sZ, sconceMat);
-    // Top & bottom light emission apertures
-    this.addDetailBox(group, sW * 0.8, 0.02, sD * 0.8, x, y + sH * 0.5, sZ, lightMat);
-    this.addDetailBox(group, sW * 0.8, 0.02, sD * 0.8, x, y - sH * 0.5, sZ, lightMat);
+    // Top & bottom light emission apertures (protruding clearly past sconce cap)
+    this.addDetailBox(group, sW * 0.8, 0.02, sD * 0.8, x, y + sH * 0.5 + 0.015, sZ, lightMat);
+    this.addDetailBox(group, sW * 0.8, 0.02, sD * 0.8, x, y - sH * 0.5 - 0.015, sZ, lightMat);
   }
 }

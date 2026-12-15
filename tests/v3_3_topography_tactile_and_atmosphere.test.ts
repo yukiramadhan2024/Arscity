@@ -159,27 +159,30 @@ describe('Arscity v3.3.0: Topography-Aware Roads, Tactile Placement, District Bl
     expect(buildingManager.buildings.has(dupId)).toBe(true);
   });
 
-  it('4. Perubahan cuaca ke Hujan menurunkan roughness material jalan aspal menjadi mode basah (0.22) dan mengembalikannya ke 0.92 saat kembali ke cuaca Cerah', () => {
+  it('4. Perubahan cuaca ke Hujan menurunkan roughness material jalan aspal menjadi mode basah (0.28) secara halus dalam 4 detik dan mengembalikannya ke 0.92 saat kembali ke cuaca Cerah', () => {
     const weatherSystem = new WeatherSystem(scene);
     const matLib = MaterialLibrary.getInstance();
+    const camPos = new THREE.Vector3(0, 10, 0);
 
-    // Clear weather: asphalt roughness should be 0.92 (porous matte), sidewalk paving 0.90
-    weatherSystem.setWeather('clear');
+    // Clear weather: asphalt roughness should be 0.90 (natural daytime matte), sidewalk paving 0.90
+    weatherSystem.setWeather('clear', { immediate: true });
     const asphaltClear = matLib.getMaterial('road_asphalt');
-    expect(asphaltClear.roughness).toBeCloseTo(0.92, 2);
+    expect(asphaltClear.roughness).toBeCloseTo(0.90, 2);
 
-    // Switch to Rain: asphalt roughness drops to 0.22, sidewalk paving to 0.30
+    // Switch to Rain & simulate 4s transition: asphalt & sidewalk paving roughness drop smoothly to 0.28
     weatherSystem.setWeather('rain');
+    weatherSystem.update(4.0, camPos);
     const asphaltRain = matLib.getMaterial('road_asphalt');
-    expect(asphaltRain.roughness).toBeCloseTo(0.22, 2);
+    expect(asphaltRain.roughness).toBeCloseTo(0.28, 2);
 
     const sidewalkRain = matLib.getMaterial('sidewalk_paving');
-    expect(sidewalkRain.roughness).toBeCloseTo(0.30, 2);
+    expect(sidewalkRain.roughness).toBeCloseTo(0.28, 2);
 
-    // Switch back to Clear: asphalt roughness restored to 0.92
+    // Switch back to Clear & dry over 4s: asphalt roughness restored cleanly to 0.90
     weatherSystem.setWeather('clear');
+    weatherSystem.update(4.0, camPos);
     const asphaltRestored = matLib.getMaterial('road_asphalt');
-    expect(asphaltRestored.roughness).toBeCloseTo(0.92, 2);
+    expect(asphaltRestored.roughness).toBeCloseTo(0.90, 2);
   });
 
   it('5. Siklus suasana langit Yogyakarta di LightingSystem mentransisikan warna langit dan kabut pada 4 fase harian', () => {

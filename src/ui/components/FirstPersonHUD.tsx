@@ -123,40 +123,14 @@ export const FirstPersonHUD: React.FC = () => {
     };
   }, [engine, cameraMode, setIsPhotoMode, triggerRefresh]);
 
-  // Synchronize DSLR Photo Mode lens FOV & Pointer Lock with FirstPersonController
+  // Synchronize Pointer Lock with FirstPersonController when Studio PhotoModeOverlay toggles
   React.useEffect(() => {
     if (!engine || !isFirstPerson) return;
     const fp = engine.firstPersonController;
-    const cam = engine.cameraController?.camera;
-
     if (fp) {
       fp.setPhotoModeActive(isPhotoMode);
     }
-
-    if (cam) {
-      if (isPhotoMode) {
-        savedFovRef.current = cam.fov || 50;
-        const lensSpec = DSLR_LENS_MAP[dslrLens];
-        if (lensSpec) {
-          cam.fov = lensSpec.fov;
-          cam.updateProjectionMatrix();
-        }
-      } else if (savedFovRef.current) {
-        cam.fov = savedFovRef.current;
-        cam.updateProjectionMatrix();
-      }
-    }
   }, [engine, isFirstPerson, isPhotoMode]);
-
-  React.useEffect(() => {
-    if (!engine || !isFirstPerson || !isPhotoMode) return;
-    const cam = engine.cameraController?.camera;
-    const lensSpec = DSLR_LENS_MAP[dslrLens];
-    if (cam && lensSpec) {
-      cam.fov = lensSpec.fov;
-      cam.updateProjectionMatrix();
-    }
-  }, [engine, isFirstPerson, isPhotoMode, dslrLens]);
 
   if (!isFirstPerson && !isDrone && !isRecordingVideo) {
     return null;
@@ -1101,7 +1075,7 @@ export const FirstPersonHUD: React.FC = () => {
                         borderRadius: '9999px',
                         background: furnitureCategory === chip.id ? 'var(--accent)' : 'var(--surface-raised)',
                         border: 'none',
-                        color: furnitureCategory === chip.id ? '#FFFFFF' : 'var(--label-secondary)',
+                        color: furnitureCategory === chip.id ? 'var(--on-accent, #072D59)' : 'var(--label-secondary)',
                         fontWeight: furnitureCategory === chip.id ? 700 : 500,
                         cursor: 'pointer',
                         whiteSpace: 'nowrap'
@@ -1222,7 +1196,7 @@ export const FirstPersonHUD: React.FC = () => {
                         borderRadius: '9999px',
                         background: exteriorCategory === chip.id ? 'var(--accent)' : 'var(--surface-raised)',
                         border: 'none',
-                        color: exteriorCategory === chip.id ? '#FFFFFF' : 'var(--label-secondary)',
+                        color: exteriorCategory === chip.id ? 'var(--on-accent, #072D59)' : 'var(--label-secondary)',
                         fontWeight: exteriorCategory === chip.id ? 700 : 500,
                         cursor: 'pointer',
                         whiteSpace: 'nowrap'
@@ -1784,7 +1758,7 @@ export const FirstPersonHUD: React.FC = () => {
                 height: '36px',
                 borderRadius: '10px',
                 background: activeTool === 'material_painter' ? 'var(--accent)' : 'var(--surface-raised)',
-                color: activeTool === 'material_painter' ? '#FFFFFF' : 'var(--label)',
+                color: activeTool === 'material_painter' ? 'var(--on-accent, #072D59)' : 'var(--label)',
                 border: 'none',
                 display: 'flex',
                 alignItems: 'center',
@@ -1812,7 +1786,7 @@ export const FirstPersonHUD: React.FC = () => {
                 height: '36px',
                 borderRadius: '10px',
                 background: activeTool === 'laser_measure' ? 'var(--accent)' : 'var(--surface-raised)',
-                color: activeTool === 'laser_measure' ? '#FFFFFF' : 'var(--label)',
+                color: activeTool === 'laser_measure' ? 'var(--on-accent, #072D59)' : 'var(--label)',
                 border: 'none',
                 display: 'flex',
                 alignItems: 'center',
@@ -1898,7 +1872,7 @@ export const FirstPersonHUD: React.FC = () => {
                       }}
                       style={{
                         background: fl === currentFloor ? 'var(--accent)' : 'transparent',
-                        color: fl === currentFloor ? '#FFFFFF' : 'var(--label)',
+                        color: fl === currentFloor ? 'var(--on-accent, #072D59)' : 'var(--label)',
                         border: 'none',
                         borderRadius: '6px',
                         padding: '2px 5px',
@@ -2047,178 +2021,7 @@ export const FirstPersonHUD: React.FC = () => {
         </div>
       )}
 
-      {/* 7. DSLR Photo Mode Viewfinder: 4 Minimalist Corner Focus Brackets (Zero 3x3 Grid Lines) */}
-      {isPhotoMode && (isFirstPerson || isDrone) && (
-        <>
-          <div
-            style={{
-              position: 'absolute',
-              inset: '44px',
-              pointerEvents: 'none'
-            }}
-          >
-            {/* Top-Left Corner Bracket */}
-            <div
-              style={{
-                position: 'absolute',
-                top: 0,
-                left: 0,
-                width: '28px',
-                height: '28px',
-                borderTop: '2px solid rgba(248, 250, 252, 0.85)',
-                borderLeft: '2px solid rgba(248, 250, 252, 0.85)',
-                borderTopLeftRadius: '6px'
-              }}
-            />
-            {/* Top-Right Corner Bracket */}
-            <div
-              style={{
-                position: 'absolute',
-                top: 0,
-                right: 0,
-                width: '28px',
-                height: '28px',
-                borderTop: '2px solid rgba(248, 250, 252, 0.85)',
-                borderRight: '2px solid rgba(248, 250, 252, 0.85)',
-                borderTopRightRadius: '6px'
-              }}
-            />
-            {/* Bottom-Left Corner Bracket */}
-            <div
-              style={{
-                position: 'absolute',
-                bottom: 0,
-                left: 0,
-                width: '28px',
-                height: '28px',
-                borderBottom: '2px solid rgba(248, 250, 252, 0.85)',
-                borderLeft: '2px solid rgba(248, 250, 252, 0.85)',
-                borderBottomLeftRadius: '6px'
-              }}
-            />
-            {/* Bottom-Right Corner Bracket */}
-            <div
-              style={{
-                position: 'absolute',
-                bottom: 0,
-                right: 0,
-                width: '28px',
-                height: '28px',
-                borderBottom: '2px solid rgba(248, 250, 252, 0.85)',
-                borderRight: '2px solid rgba(248, 250, 252, 0.85)',
-                borderBottomRightRadius: '6px'
-              }}
-            />
-
-            {/* Minimal Center Focus Ring */}
-            <div
-              style={{
-                position: 'absolute',
-                top: '50%',
-                left: '50%',
-                transform: 'translate(-50%, -50%)',
-                width: '14px',
-                height: '14px',
-                borderRadius: '50%',
-                border: '1.5px solid rgba(248, 250, 252, 0.65)'
-              }}
-            />
-          </div>
-
-          {/* DSLR Bottom Control Capsule */}
-          <div
-            className="glass-surface glass-capsule interactive"
-            style={{
-              position: 'absolute',
-              bottom: '28px',
-              left: '50%',
-              transform: 'translateX(-50%)',
-              padding: '8px 16px',
-              display: 'flex',
-              alignItems: 'center',
-              gap: '12px',
-              pointerEvents: 'auto',
-              background: 'var(--surface)',
-              backdropFilter: 'blur(26px) saturate(185%)',
-              border: '1px solid var(--border)',
-              boxShadow: 'var(--shadow-glass)',
-              borderRadius: '9999px',
-              fontFamily: FONT_SANS
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span style={{ fontSize: '11px', color: 'var(--label-secondary)', fontWeight: 600 }}>
-                Lensa
-              </span>
-              {(['24mm', '35mm', '50mm', '85mm'] as DslrLensType[]).map((lens) => (
-                <button
-                  type="button"
-                  key={lens}
-                  onClick={() => setDslrLens(lens)}
-                  style={{
-                    fontFamily: FONT_MONO,
-                    fontSize: '11px',
-                    fontWeight: 700,
-                    padding: '4px 9px',
-                    borderRadius: '9999px',
-                    background: dslrLens === lens ? 'var(--accent)' : 'var(--surface-raised)',
-                    border: 'none',
-                    color: dslrLens === lens ? 'var(--on-accent)' : 'var(--label)',
-                    boxShadow: dslrLens === lens ? 'var(--shadow-accent)' : 'none',
-                    cursor: 'pointer'
-                  }}
-                  title={DSLR_LENS_MAP[lens].desc}
-                >
-                  {lens}
-                </button>
-              ))}
-            </div>
-
-            <button
-              type="button"
-              onClick={captureDslrPhoto}
-              style={{
-                padding: '6px 16px',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                background: 'var(--accent)',
-                color: 'var(--on-accent)',
-                boxShadow: 'var(--shadow-accent)',
-                border: 'none',
-                borderRadius: '9999px',
-                fontSize: '12px',
-                fontWeight: 700,
-                fontFamily: FONT_SANS,
-                cursor: 'pointer'
-              }}
-            >
-              <Camera size={14} strokeWidth={2} />
-              <span>Ambil Foto PNG</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={closePhotoModeAndRelock}
-              style={{
-                width: '28px',
-                height: '28px',
-                borderRadius: '50%',
-                background: 'var(--surface-raised)',
-                border: 'none',
-                color: 'var(--label)',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer'
-              }}
-              title="Tutup Mode Foto [P / ESC]"
-            >
-              <X size={15} strokeWidth={2} />
-            </button>
-          </div>
-        </>
-      )}
+      {/* 7. Unified Architectural Photo Mode is rendered exclusively by PhotoModeOverlay across Orbit, Drone, & First-Person */}
 
       {/* 8. Pointer Lock Released Overlay */}
       {isFirstPerson && !isLocked && !isPhotoMode && !isDrawerOpen && !showGuide && !activeMetricExplanation && (
@@ -2462,7 +2265,7 @@ export const FirstPersonHUD: React.FC = () => {
                 padding: '10px',
                 borderRadius: '12px',
                 background: 'var(--accent)',
-                color: '#FFFFFF',
+                color: 'var(--on-accent, #072D59)',
                 border: 'none',
                 fontSize: '13px',
                 fontWeight: 700,
@@ -2541,7 +2344,7 @@ export const FirstPersonHUD: React.FC = () => {
                   padding: '6px 14px',
                   borderRadius: '9999px',
                   background: 'var(--accent)',
-                  color: '#FFFFFF',
+                  color: 'var(--on-accent, #072D59)',
                   border: 'none',
                   fontSize: '11px',
                   fontWeight: 700,

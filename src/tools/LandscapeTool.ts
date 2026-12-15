@@ -56,14 +56,27 @@ export class LandscapeTool {
     } else if (type === 'bioswale_channel') {
       this.itemWidth = 3;
       this.itemLength = 12;
-    } else if (type === 'tree_tabebuya_pink' || type === 'tree_tabebuya_gold') {
+    } else if (
+      type === 'tree_tabebuya' ||
+      type === 'tree_tabebuia' ||
+      type === 'tree_tabebuya_pink' ||
+      type === 'tree_tabebuya_gold'
+    ) {
       this.itemRadius = 3.0;
+    } else if (type === 'tree_rain') {
+      this.itemRadius = 4.0;
+    } else if (type === 'tree_banyan' || type === 'tree_banyan_kurung') {
+      this.itemRadius = type === 'tree_banyan' ? 5.5 : 6.5;
+    } else if (type === 'tree_palm') {
+      this.itemRadius = 2.6;
+    } else if (type === 'tree_pine') {
+      this.itemRadius = 2.4;
+    } else if (type === 'bush_tropical' || type === 'shrub') {
+      this.itemRadius = 1.4;
     } else if (type === 'tree_flamboyan') {
       this.itemRadius = 3.8;
     } else if (type === 'tree_frangipani') {
       this.itemRadius = 2.0;
-    } else if (type === 'tree_banyan_kurung') {
-      this.itemRadius = 6.5;
     } else if (type === 'tree_asam_jawa') {
       this.itemRadius = 3.4;
     } else if (type === 'flora_bougainvillea_arch') {
@@ -167,6 +180,15 @@ export class LandscapeTool {
       const canopyMesh = new THREE.Mesh(canopyGeom, ghostMat);
       canopyMesh.position.y = 3.6;
       group.add(canopyMesh);
+    } else if (
+      this.activeType === 'bush_tropical' ||
+      this.activeType === 'shrub'
+    ) {
+      const r = this.itemRadius || 1.4;
+      const bushGeom = new THREE.DodecahedronGeometry(r * 0.75, 1);
+      const bushMesh = new THREE.Mesh(bushGeom, ghostMat);
+      bushMesh.position.y = r * 0.45;
+      group.add(bushMesh);
     } else if (
       this.activeType === 'fountain_reflecting_pool' ||
       this.activeType === 'flora_lotus_water' ||
@@ -280,7 +302,13 @@ export class LandscapeTool {
         isOnRoad = this.engine.roadManager.isPointOnRoadAsphalt(snapX, snapZ, 0.6);
       }
 
-      this.ghostGroup.position.set(snapX, 0, snapZ);
+      const terrain = this.engine?.terrain;
+      const groundY = terrain
+        ? (typeof (terrain as any).getDesignSurfaceHeightAt === 'function'
+            ? (terrain as any).getDesignSurfaceHeightAt(snapX, snapZ)
+            : terrain.getHeightAt(snapX, snapZ))
+        : 0;
+      this.ghostGroup.position.set(snapX, groundY, snapZ);
       this.ghostGroup.visible = true;
 
       const targetColor = isOnRoad ? 0xff3b30 : 0x34c759;

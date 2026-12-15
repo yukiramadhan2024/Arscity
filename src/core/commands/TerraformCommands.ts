@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ICommand } from './CommandManager';
 import { Engine } from '../engine/Engine';
 import { RiverSegment, RiverType } from '../../world/RiverTypes';
+import { TerrainSculptMode, GeographicPresetMode } from '../../world/Terrain';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 import { showSnackbar } from '../../ui/state/useSnackbarStore';
 
@@ -41,6 +42,13 @@ export class CarveRiverCommand implements ICommand {
       this.riverType,
       this.controlPoints
     );
+    if (
+      this.engine.landscapeManager &&
+      typeof this.engine.landscapeManager.resnapAllPropsToTerrain === 'function' &&
+      this.engine.terrain
+    ) {
+      this.engine.landscapeManager.resnapAllPropsToTerrain(this.engine.terrain, this.engine.roadManager);
+    }
     proceduralAudio.playTaptic('selection');
     return true;
   }
@@ -48,6 +56,13 @@ export class CarveRiverCommand implements ICommand {
   public undo(): boolean {
     if (!this.engine.riverManager || !this.createdSegment) return false;
     this.engine.riverManager.removeRiverSegment(this.createdSegment.id);
+    if (
+      this.engine.landscapeManager &&
+      typeof this.engine.landscapeManager.resnapAllPropsToTerrain === 'function' &&
+      this.engine.terrain
+    ) {
+      this.engine.landscapeManager.resnapAllPropsToTerrain(this.engine.terrain, this.engine.roadManager);
+    }
     return true;
   }
 }
@@ -63,8 +78,10 @@ export class SculptTerrainCommand implements ICommand {
   private centerZ: number;
   private radius: number;
   private deltaY: number;
-  private mode: 'raise' | 'lower' | 'flatten' | 'river';
+  private mode: TerrainSculptMode;
   private targetHeight?: number;
+  private savedIndices: number[] = [];
+  private savedHeights: number[] = [];
 
   constructor(
     engine: Engine,
@@ -72,7 +89,7 @@ export class SculptTerrainCommand implements ICommand {
     centerZ: number,
     radius: number,
     deltaY: number,
-    mode: 'raise' | 'lower' | 'flatten' | 'river' = 'raise',
+    mode: TerrainSculptMode = 'raise',
     targetHeight?: number
   ) {
     this.engine = engine;
@@ -87,6 +104,25 @@ export class SculptTerrainCommand implements ICommand {
 
   public execute(): boolean {
     if (!this.engine.terrain) return false;
+    const pos = this.engine.terrain.mesh?.geometry?.attributes?.position;
+    if (pos && this.savedIndices.length === 0) {
+      const half = this.engine.terrain.size / 2;
+      const step = this.engine.terrain.size / this.engine.terrain.segments;
+      const minCol = Math.max(0, Math.floor(((this.centerX - this.radius) + half) / step));
+      const maxCol = Math.min(this.engine.terrain.segments, Math.ceil(((this.centerX + this.radius) + half) / step));
+      const minRow = Math.max(0, Math.floor(((this.centerZ - this.radius) + half) / step));
+      const maxRow = Math.min(this.engine.terrain.segments, Math.ceil(((this.centerZ + this.radius) + half) / step));
+      const stride = this.engine.terrain.segments + 1;
+      for (let r = minRow; r <= maxRow; r++) {
+        for (let c = minCol; c <= maxCol; c++) {
+          const idx = r * stride + c;
+          if (idx < pos.count) {
+            this.savedIndices.push(idx);
+            this.savedHeights.push(pos.getY(idx));
+          }
+        }
+      }
+    }
     this.engine.terrain.modifyElevation(
       this.centerX,
       this.centerZ,
@@ -95,17 +131,30 @@ export class SculptTerrainCommand implements ICommand {
       this.mode,
       this.targetHeight
     );
+    if (
+      this.engine.landscapeManager &&
+      typeof this.engine.landscapeManager.resnapAllPropsToTerrain === 'function'
+    ) {
+      this.engine.landscapeManager.resnapAllPropsToTerrain(this.engine.terrain, this.engine.roadManager);
+    }
     proceduralAudio.playTaptic('medium');
     return true;
   }
 
   public undo(): boolean {
     if (!this.engine.terrain) return false;
-    // Invert the operation
-    if (this.mode === 'raise') {
+    if (this.savedIndices.length > 0 && typeof this.engine.terrain.restoreElevations === 'function') {
+      this.engine.terrain.restoreElevations(this.savedIndices, this.savedHeights);
+    } else if (this.mode === 'raise' || this.mode === 'mountain_ridge' || this.mode === 'island_raise') {
       this.engine.terrain.modifyElevation(this.centerX, this.centerZ, this.radius, this.deltaY, 'lower');
-    } else if (this.mode === 'lower' || this.mode === 'river') {
+    } else if (this.mode === 'lower' || this.mode === 'river' || this.mode === 'lake_basin') {
       this.engine.terrain.modifyElevation(this.centerX, this.centerZ, this.radius, this.deltaY, 'raise');
+    }
+    if (
+      this.engine.landscapeManager &&
+      typeof this.engine.landscapeManager.resnapAllPropsToTerrain === 'function'
+    ) {
+      this.engine.landscapeManager.resnapAllPropsToTerrain(this.engine.terrain, this.engine.roadManager);
     }
     return true;
   }
@@ -222,6 +271,78 @@ export class DemolishCommand implements ICommand {
       );
     }
 
+    return true;
+  }
+}
+
+/**
+ * Undoable Command for applying a live Geographic Biome Preset (Mainland, Beach, Island, Archipelago, Mountain, Caldera).
+ */
+export class ApplyGeographicPresetCommand implements ICommand {
+  public id: string = `geo_preset_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+  public description: string;
+  private engine: Engine;
+  private nextPreset: GeographicPresetMode;
+  private prevPreset: GeographicPresetMode;
+  private prevHeights: number[] = [];
+  private nextHeights: number[] = [];
+
+  constructor(engine: Engine, nextPreset: GeographicPresetMode) {
+    this.engine = engine;
+    this.nextPreset = nextPreset;
+    this.prevPreset = engine.terrain?.activeGeographicPreset || 'mainland';
+    this.description = `Bentuk Geografi: ${nextPreset}`;
+  }
+
+  private captureHeights(): number[] {
+    const pos = this.engine.terrain?.mesh?.geometry?.attributes?.position;
+    if (!pos) return [];
+    const out: number[] = new Array(pos.count);
+    for (let i = 0; i < pos.count; i++) out[i] = pos.getY(i);
+    return out;
+  }
+
+  private applyHeightSnapshot(heights: number[]): void {
+    const terrain = this.engine.terrain;
+    const pos = terrain?.mesh?.geometry?.attributes?.position;
+    if (!terrain || !pos || heights.length !== pos.count) return;
+    for (let i = 0; i < pos.count; i++) {
+      pos.setY(i, heights[i]);
+    }
+    pos.needsUpdate = true;
+    terrain.computeNormalsFast?.();
+    terrain.updateTerrainBiomeColors?.();
+    terrain.roadManager?.gradeTerrainForAllRoads?.();
+    terrain.landscapeManager?.resnapAllPropsToTerrain?.(terrain, terrain.roadManager);
+    this.engine.floodSimulationSystem?.syncEnvironment?.(
+      terrain,
+      this.engine.lotManager,
+      this.engine.landscapeManager,
+      this.engine.riverManager,
+      this.engine.subsurfaceUtilityManager,
+      this.engine.buildingManager
+    );
+  }
+
+  public execute(): boolean {
+    if (!this.engine.terrain) return false;
+    if (this.prevHeights.length === 0) {
+      this.prevHeights = this.captureHeights();
+    }
+    if (this.nextHeights.length > 0) {
+      this.engine.terrain.activeGeographicPreset = this.nextPreset;
+      this.applyHeightSnapshot(this.nextHeights);
+    } else {
+      this.engine.applyGeographicPresetInGame(this.nextPreset);
+      this.nextHeights = this.captureHeights();
+    }
+    return true;
+  }
+
+  public undo(): boolean {
+    if (!this.engine.terrain || this.prevHeights.length === 0) return false;
+    this.engine.terrain.activeGeographicPreset = this.prevPreset;
+    this.applyHeightSnapshot(this.prevHeights);
     return true;
   }
 }

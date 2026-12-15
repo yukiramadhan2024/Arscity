@@ -5,6 +5,7 @@ import { BuildingManager } from '../buildings/BuildingManager';
 import { LandscapeManager } from '../world/LandscapeManager';
 import { LotManager } from '../zones/LotManager';
 import { LotParcel } from '../zones/ZoneTypes';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface RunoffCoefficients {
   roof: number;        // Roof surfaces (SNI 03-2453-2002)
@@ -51,6 +52,17 @@ export interface LotFloodingReport {
   netNeighborRunoffImpactM3Hr: number;
   retentionPondsNearby: number;
   bioswalesNearby: number;
+}
+
+export interface LowKdhRainPuddleSpec {
+  lotId: string;
+  position: THREE.Vector3;
+  width: number;
+  length: number;
+  rotationY: number;
+  kdhPercent: number;
+  puddleIntensity: number; // 0.0 .. 1.0 visual strength driven by KDH deficit & wetnessFactor
+  floodDepthCm: number;
 }
 
 export class RunoffSimulator {
@@ -208,6 +220,35 @@ export class RunoffSimulator {
     const step = 20;
     const halfSize = 120;
 
+    // Accelerated C++20/WASM topographic depression scan over shared TerrainKernel heightfield
+    const wasmCore = terrain.wasmCore ?? WasmCoreBridge.getShared();
+    if (wasmCore && typeof terrain.syncHeightsToWasm === 'function') {
+      const prevCore = terrain.wasmCore;
+      if (!prevCore) terrain.wasmCore = wasmCore;
+      const synced = terrain.syncHeightsToWasm();
+      if (!prevCore) terrain.wasmCore = null;
+      if (synced) {
+        const ex = wasmCore.exports;
+        const count = ex.analysis_detect_inundations(halfSize, step, Number(weightedC));
+        if (count > 0) {
+          const xs = wasmCore.f32View(ex.analysis_inun_x_ptr(), count);
+          const ys = wasmCore.f32View(ex.analysis_inun_y_ptr(), count);
+          const zs = wasmCore.f32View(ex.analysis_inun_z_ptr(), count);
+          const depths = wasmCore.f32View(ex.analysis_inun_depth_ptr(), count);
+          const risks = wasmCore.i32View(ex.analysis_inun_risk_ptr(), count);
+          for (let i = 0; i < count; i++) {
+            points.push({
+              position: new THREE.Vector3(xs[i], ys[i], zs[i]),
+              depthM: Math.round(depths[i] * 100) / 100,
+              riskLevel: risks[i] === 2 ? 'high' : risks[i] === 1 ? 'medium' : 'low',
+              catchmentAreaM2: step * step,
+            });
+          }
+        }
+        return points;
+      }
+    }
+
     for (let x = -halfSize; x <= halfSize; x += step) {
       for (let z = -halfSize; z <= halfSize; z += step) {
         const hCenter = terrain.getHeightAt(x, z);
@@ -348,6 +389,44 @@ export class RunoffSimulator {
       retentionPondsNearby,
       bioswalesNearby
     };
+  }
+
+  /**
+   * Identifies lots with critically low KDH (< 15%) that form pronounced visual rain puddles
+   * during rain events as real-time urban planning feedback (Arscity v5.0).
+   */
+  public evaluateLowKdhRainPuddles(
+    lotManager: LotManager,
+    landscapeManager: LandscapeManager | undefined,
+    wetnessFactor: number
+  ): LowKdhRainPuddleSpec[] {
+    const w = THREE.MathUtils.clamp(wetnessFactor, 0, 1);
+    if (w <= 0.02 || !lotManager) return [];
+
+    const specs: LowKdhRainPuddleSpec[] = [];
+    for (const lot of lotManager.lots.values()) {
+      const kdhPercent = lot.metrics?.kdhPercent ?? 0;
+      if (kdhPercent >= 15) continue;
+
+      const kdhDeficit = THREE.MathUtils.clamp((15 - kdhPercent) / 15, 0.15, 1.0);
+      const report = landscapeManager
+        ? this.evaluateLotFlooding(lot, landscapeManager, undefined, lotManager)
+        : null;
+      const depthBoost = report ? THREE.MathUtils.clamp(report.floodDepthCm / 12, 0.25, 1.0) : 0.65;
+      const puddleIntensity = THREE.MathUtils.clamp(w * (0.45 + 0.55 * kdhDeficit) * (0.65 + 0.35 * depthBoost), 0, 1);
+
+      specs.push({
+        lotId: lot.id,
+        position: lot.position.clone(),
+        width: Math.max(2.0, (lot.width || 10) * 0.78),
+        length: Math.max(2.0, (lot.length || 10) * 0.78),
+        rotationY: lot.rotationY || 0,
+        kdhPercent,
+        puddleIntensity,
+        floodDepthCm: report?.floodDepthCm ?? Math.round(kdhDeficit * 14 * 10) / 10,
+      });
+    }
+    return specs;
   }
 }
 

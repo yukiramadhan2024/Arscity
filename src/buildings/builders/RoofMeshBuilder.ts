@@ -44,6 +44,64 @@ export class RoofMeshBuilder {
   }
 
   /**
+   * Adds a subtle procedural Contact AO overhang shadow band (15% - 22% darkening)
+   * tucked cleanly beneath roof eaves so overhangs ground upper facades visually
+   * without creating coplanar z-fighting faces.
+   */
+  public static addOverhangContactAO(
+    group: THREE.Group,
+    rw: number,
+    rl: number,
+    baseY: number,
+    darkening: number = 0.19
+  ): THREE.Mesh {
+    const safeDarkening = THREE.MathUtils.clamp(darkening, 0.15, 0.22);
+    const hwOuter = Math.max(0.8, rw * 0.5 - 0.06);
+    const hlOuter = Math.max(0.8, rl * 0.5 - 0.06);
+    const bandInset = Math.min(0.45, Math.min(hwOuter, hlOuter) * 0.22);
+    const hwInner = Math.max(0.2, hwOuter - bandInset);
+    const hlInner = Math.max(0.2, hlOuter - bandInset);
+    const yOuter = baseY - 0.055;
+    const yInner = baseY - 0.145; // Gentle underside bevel avoids coplanar soffits/walls
+
+    const verts = new Float32Array([
+      // +Z eave underside band
+      -hwOuter, yOuter, hlOuter,   hwOuter, yOuter, hlOuter,   hwInner, yInner, hlInner,
+      -hwOuter, yOuter, hlOuter,   hwInner, yInner, hlInner,  -hwInner, yInner, hlInner,
+      // -Z eave underside band
+       hwOuter, yOuter, -hlOuter, -hwOuter, yOuter, -hlOuter, -hwInner, yInner, -hlInner,
+       hwOuter, yOuter, -hlOuter, -hwInner, yInner, -hlInner,  hwInner, yInner, -hlInner,
+      // +X eave underside band
+       hwOuter, yOuter, hlOuter,   hwOuter, yOuter, -hlOuter,  hwInner, yInner, -hlInner,
+       hwOuter, yOuter, hlOuter,   hwInner, yInner, -hlInner,  hwInner, yInner, hlInner,
+      // -X eave underside band
+      -hwOuter, yOuter, -hlOuter, -hwOuter, yOuter, hlOuter,  -hwInner, yInner, hlInner,
+      -hwOuter, yOuter, -hlOuter, -hwInner, yInner, hlInner,  -hwInner, yInner, -hlInner,
+    ]);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+    geom.computeVertexNormals();
+    MaterialLibrary.applyContactAOVertexColors(geom, {
+      minY: yInner,
+      fadeHeight: 0.35,
+      darkening: safeDarkening,
+    });
+    const aoMat = MaterialLibrary.getInstance().getContactAOSkirtMaterial(safeDarkening);
+    const mesh = new THREE.Mesh(geom, aoMat);
+    mesh.name = 'OverhangContactAO';
+    mesh.castShadow = false;
+    mesh.receiveShadow = false;
+    mesh.renderOrder = 1;
+    mesh.userData = {
+      isContactAOSkirt: true,
+      contactAOZone: 'roof_overhang',
+      aoDarkening: safeDarkening,
+    };
+    group.add(mesh);
+    return mesh;
+  }
+
+  /**
    * True Tiered Joglo Roof: Rectangular Lower Emper (exact rw x rl footprint) +
    * Steep Center Brunjung Frustum + Recessed Carved Wood Lisplang + Terracotta Ridge & Bronze Mustaka Finial
    */
@@ -183,6 +241,7 @@ export class RoofMeshBuilder {
       geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
       geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
       geom.computeVertexNormals();
+      MaterialLibrary.applyContactAOVertexColors(geom, { minY: y0, fadeHeight: 0.35, darkening: 0.18 });
       const mesh = new THREE.Mesh(geom, roofTileMat);
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -278,6 +337,8 @@ export class RoofMeshBuilder {
     const finialMesh = new THREE.Mesh(finialGeo, crownMat);
     finialMesh.castShadow = true;
     group.add(finialMesh);
+
+    this.addOverhangContactAO(group, rw, rl, roofBaseY, 0.20);
   }
 
   /**
@@ -354,6 +415,7 @@ export class RoofMeshBuilder {
     geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
     geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geom.computeVertexNormals();
+    MaterialLibrary.applyContactAOVertexColors(geom, { minY: baseY, fadeHeight: 0.35, darkening: 0.18 });
 
     const mesh = new THREE.Mesh(geom, roofMat);
     mesh.castShadow = true;
@@ -386,6 +448,7 @@ export class RoofMeshBuilder {
     this.addBox(group, rw + 0.16, 0.06, 0.10, 0, baseY + 0.04, -halfL - 0.02, fasciaMat, 0, 0, 0, false);
     this.addBox(group, 0.10, 0.06, rl + 0.16, halfW + 0.02, baseY + 0.04, 0, fasciaMat, 0, 0, 0, false);
     this.addBox(group, 0.10, 0.06, rl + 0.16, -halfW - 0.02, baseY + 0.04, 0, fasciaMat, 0, 0, 0, false);
+    this.addOverhangContactAO(group, rw, rl, baseY, 0.19);
   }
 
   /**
@@ -452,6 +515,7 @@ export class RoofMeshBuilder {
     geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
     geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geom.computeVertexNormals();
+    MaterialLibrary.applyContactAOVertexColors(geom, { minY: baseY, fadeHeight: 0.35, darkening: 0.18 });
 
     const mesh = new THREE.Mesh(geom, roofMat);
     mesh.castShadow = true;
@@ -483,6 +547,7 @@ export class RoofMeshBuilder {
     this.addBox(group, slopeLen + 0.12, 0.18, 0.08, halfW * 0.5, baseY + roofH * 0.5, halfL + 0.02, fasciaMat, 0, 0, -slopeAngle, false);
     this.addBox(group, slopeLen + 0.12, 0.18, 0.08, -halfW * 0.5, baseY + roofH * 0.5, -halfL - 0.02, fasciaMat, 0, 0, slopeAngle, false);
     this.addBox(group, slopeLen + 0.12, 0.18, 0.08, halfW * 0.5, baseY + roofH * 0.5, -halfL - 0.02, fasciaMat, 0, 0, -slopeAngle, false);
+    this.addOverhangContactAO(group, rw, rl, baseY, 0.19);
   }
 
   /**
@@ -531,6 +596,7 @@ export class RoofMeshBuilder {
     // Papan Lisplang
     const fasciaMat = lisplangMat || this.getMaterial('wood_slat', '#451a03');
     this.addBox(group, rw + 0.1, 0.18, 0.08, 0, baseY + 0.09, rl * 0.5, fasciaMat, 0, 0, 0, false);
+    this.addOverhangContactAO(group, rw, rl, baseY, 0.18);
   }
 
   /**
@@ -602,6 +668,7 @@ export class RoofMeshBuilder {
       copingMat: fasciaMat,
       hasScuppers: true,
     });
+    this.addOverhangContactAO(group, rw, rl, baseY, 0.18);
   }
 
   /**

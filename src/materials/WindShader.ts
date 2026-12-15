@@ -12,10 +12,12 @@ export const WindShaderUniforms = {
 
 export function updateWindTime(deltaTime: number, strength: number = 1.0): void {
   WindShaderUniforms.uTime.value += deltaTime;
-  WindShaderUniforms.uWindStrength.value = strength;
+  WindShaderUniforms.uWindStrength.value = THREE.MathUtils.clamp(strength, 0.1, 4.0);
 }
 
 export function applyWindShader(material: THREE.Material): void {
+  material.userData = { ...(material.userData || {}), hasWindShader: true };
+  material.customProgramCacheKey = () => 'arscity_wind_sway_v5';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = WindShaderUniforms.uTime;
     shader.uniforms.uWindStrength = WindShaderUniforms.uWindStrength;
@@ -54,6 +56,8 @@ export function applyWindShader(material: THREE.Material): void {
  * afternoon/sunlit leaf translucency.
  */
 export function applyFoliageSubsurfaceShader(material: THREE.MeshStandardMaterial): void {
+  material.userData = { ...(material.userData || {}), hasWindShader: true };
+  material.customProgramCacheKey = () => 'arscity_foliage_sss_wind_v5';
   material.onBeforeCompile = (shader) => {
     shader.uniforms.uTime = WindShaderUniforms.uTime;
     shader.uniforms.uWindStrength = WindShaderUniforms.uWindStrength;

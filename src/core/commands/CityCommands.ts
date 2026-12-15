@@ -72,6 +72,53 @@ function getLandscapeDetail(type: string): string {
  * CompositeCommand: Groups multiple atomic commands into a single undo/redo step.
  * Used for long drags, batch operations, or composite workflows.
  */
+const commandBatchState = new WeakMap<object, { depth: number; lotsDirty: boolean; resnapDirty: boolean }>();
+
+function getBatchState(engine: Engine) {
+  let state = commandBatchState.get(engine);
+  if (!state) {
+    state = { depth: 0, lotsDirty: false, resnapDirty: false };
+    commandBatchState.set(engine, state);
+  }
+  return state;
+}
+
+function collectBatchEngines(commands: ICommand[]): Engine[] {
+  const seen = new Set<Engine>();
+  const visit = (cmds: ICommand[]) => {
+    for (const c of cmds) {
+      if (!c) continue;
+      if (c instanceof CompositeCommand) {
+        visit(c.getCommands());
+      } else {
+        const eng = (c as any).engine as Engine | undefined;
+        if (eng && eng.lotManager) seen.add(eng);
+      }
+    }
+  };
+  visit(commands);
+  return Array.from(seen);
+}
+
+export function evaluateLotsOrDefer(engine: Engine): void {
+  const st = commandBatchState.get(engine);
+  if (st && st.depth > 0) {
+    st.lotsDirty = true;
+    return;
+  }
+  engine.lotManager.evaluateAllLots();
+}
+
+export function resnapPropsOrDefer(engine: Engine): void {
+  if (!engine.landscapeManager || !engine.terrain) return;
+  const st = commandBatchState.get(engine);
+  if (st && st.depth > 0) {
+    st.resnapDirty = true;
+    return;
+  }
+  engine.landscapeManager.resnapAllPropsToTerrain(engine.terrain, engine.roadManager);
+}
+
 export class CompositeCommand implements ICommand {
   public description: string;
   private commands: ICommand[] = [];
@@ -85,23 +132,70 @@ export class CompositeCommand implements ICommand {
     this.commands.push(cmd);
   }
 
-  public execute(): void {
-    for (const c of this.commands) {
-      c.execute();
+  public getCommands(): ICommand[] {
+    return this.commands;
+  }
+
+  private runWithBatch(fn: () => void): void {
+    if (this.commands.length <= 1) {
+      fn();
+      return;
     }
+    const engines = collectBatchEngines(this.commands);
+    for (const eng of engines) {
+      getBatchState(eng).depth++;
+      (eng.buildingManager as any)?.beginBatch?.();
+      (eng.roadManager as any)?.beginBatch?.();
+      (eng.lotManager as any)?.beginBatch?.();
+    }
+    try {
+      fn();
+    } finally {
+      for (const eng of engines) {
+        const st = getBatchState(eng);
+        (eng.lotManager as any)?.endBatch?.(true);
+        (eng.roadManager as any)?.endBatch?.(true);
+        (eng.buildingManager as any)?.endBatch?.(true);
+        st.depth = Math.max(0, st.depth - 1);
+        if (st.depth === 0) {
+          const needResnap = st.resnapDirty;
+          const needLots = st.lotsDirty;
+          st.resnapDirty = false;
+          st.lotsDirty = false;
+          if (needResnap && eng.landscapeManager && eng.terrain) {
+            eng.landscapeManager.resnapAllPropsToTerrain(eng.terrain, eng.roadManager);
+          }
+          if (needLots) {
+            eng.lotManager.evaluateAllLots();
+          }
+        }
+      }
+    }
+  }
+
+  public execute(): void {
+    this.runWithBatch(() => {
+      for (const c of this.commands) {
+        c.execute();
+      }
+    });
   }
 
   public undo(): void {
-    for (let i = this.commands.length - 1; i >= 0; i--) {
-      this.commands[i].undo();
-    }
+    this.runWithBatch(() => {
+      for (let i = this.commands.length - 1; i >= 0; i--) {
+        this.commands[i].undo();
+      }
+    });
   }
 
   public redo(): void {
-    for (const c of this.commands) {
-      if (c.redo) c.redo();
-      else c.execute();
-    }
+    this.runWithBatch(() => {
+      for (const c of this.commands) {
+        if (c.redo) c.redo();
+        else c.execute();
+      }
+    });
   }
 }
 
@@ -140,7 +234,7 @@ export class AddRoadCommand implements ICommand {
     if (edge) {
       this.createdEdgeId = edge.id;
     }
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -168,7 +262,7 @@ export class AddRoadCommand implements ICommand {
   public undo(): void {
     if (this.createdEdgeId) {
       this.engine.roadManager.removeRoad(this.createdEdgeId);
-      this.engine.lotManager.evaluateAllLots();
+      evaluateLotsOrDefer(this.engine);
     }
   }
 
@@ -209,7 +303,7 @@ export class RemoveRoadCommand implements ICommand {
 
   public execute(): void {
     this.engine.roadManager.removeRoad(this.edgeId);
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -239,7 +333,7 @@ export class RemoveRoadCommand implements ICommand {
           this.engine.roadManager.rebuildEdgeMesh(restored.id);
         }
       }
-      this.engine.lotManager.evaluateAllLots();
+      evaluateLotsOrDefer(this.engine);
     }
   }
 
@@ -283,7 +377,8 @@ export class AddBuildingCommand implements ICommand {
       this.building.foundationSkirtDepth = undefined;
     }
     this.engine.buildingManager.addBuilding(this.building, this.options);
-    this.engine.lotManager.evaluateAllLots();
+    resnapPropsOrDefer(this.engine);
+    evaluateLotsOrDefer(this.engine);
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -309,8 +404,9 @@ export class AddBuildingCommand implements ICommand {
         this.terrainUndoData.previousHeights
       );
       this.terrainUndoData = null;
+      resnapPropsOrDefer(this.engine);
     }
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
   }
 
   public redo(): void {
@@ -332,7 +428,7 @@ export class RemoveBuildingCommand implements ICommand {
 
   public execute(): void {
     this.engine.buildingManager.removeBuilding(this.building.id);
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -349,7 +445,8 @@ export class RemoveBuildingCommand implements ICommand {
 
   public undo(): void {
     this.engine.buildingManager.addBuilding(this.building);
-    this.engine.lotManager.evaluateAllLots();
+    resnapPropsOrDefer(this.engine);
+    evaluateLotsOrDefer(this.engine);
   }
 
   public redo(): void {
@@ -386,7 +483,7 @@ export class UpdateBuildingParamCommand implements ICommand {
 
     Object.assign(bld, this.nextParams);
     this.engine.buildingManager.updateBuilding(bld);
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -399,7 +496,7 @@ export class UpdateBuildingParamCommand implements ICommand {
 
     Object.assign(bld, this.prevParams);
     this.engine.buildingManager.updateBuilding(bld);
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
   }
 
   public redo(): void {
@@ -525,17 +622,23 @@ export class AddLandscapeCommand implements ICommand {
   public description: string;
   private engine: Engine;
   private item: LandscapeItem;
+  private options?: { delay?: number; skipAnimation?: boolean; duration?: number };
   private hasExecuted: boolean = false;
 
-  constructor(engine: Engine, item: LandscapeItem) {
+  constructor(
+    engine: Engine,
+    item: LandscapeItem,
+    options?: { delay?: number; skipAnimation?: boolean; duration?: number }
+  ) {
     this.engine = engine;
     this.item = { ...item, position: item.position.clone() };
+    this.options = options;
     this.description = `Tambah Lansekap ${item.type}`;
   }
 
   public execute(): void {
-    this.engine.landscapeManager.addItem(this.item);
-    this.engine.lotManager.evaluateAllLots();
+    this.engine.landscapeManager.addItem(this.item, this.options);
+    evaluateLotsOrDefer(this.engine);
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -555,7 +658,7 @@ export class AddLandscapeCommand implements ICommand {
 
   public undo(): void {
     this.engine.landscapeManager.removeItem(this.item.id);
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
   }
 
   public redo(): void {
@@ -577,7 +680,7 @@ export class RemoveLandscapeCommand implements ICommand {
 
   public execute(): void {
     this.engine.landscapeManager.removeItem(this.item.id);
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -594,7 +697,7 @@ export class RemoveLandscapeCommand implements ICommand {
 
   public undo(): void {
     this.engine.landscapeManager.addItem(this.item);
-    this.engine.lotManager.evaluateAllLots();
+    evaluateLotsOrDefer(this.engine);
   }
 
   public redo(): void {

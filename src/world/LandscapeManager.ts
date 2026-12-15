@@ -4,8 +4,14 @@ import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { freezeStaticHierarchy } from '../core/engine/MatrixOptimizer';
 import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
 import { LotParcel } from '../zones/ZoneTypes';
-import { applyFoliageSubsurfaceShader } from '../materials/WindShader';
+import { applyFoliageSubsurfaceShader, applyWindShader } from '../materials/WindShader';
 import { AestheticLandscapeBuilder } from './AestheticLandscapeBuilder';
+import { InstancedWorldBatcher, InstancedPartSpec } from './InstancedWorldBatcher';
+import { ROAD_PROFILES } from '../roads/RoadTypes';
+import type { WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import type { Terrain } from './Terrain';
+import type { RoadManager } from '../roads/RoadManager';
+import type { BuildingManager } from '../buildings/BuildingManager';
 
 export type LandscapeType =
   // Standard Ecological & Hydrological Elements
@@ -16,6 +22,15 @@ export type LandscapeType =
   | 'shade_tree'
   | 'tree'
   | 'shrub'
+  | 'bush_tropical'
+  | 'tree_rain'
+  | 'tree_banyan'
+  | 'tree_palm'
+  | 'tree_coconut_palm'
+  | 'tree_tabebuya'
+  | 'tree_tabebuia'
+  | 'tree_pine'
+  | 'tree_highland_pine'
   | 'stepping_stones'
   | 'well'
   | 'biopore'
@@ -56,10 +71,12 @@ export interface LandscapeItem {
   type: LandscapeType;
   position: THREE.Vector3;
   rotationY?: number;
+  scale?: number;
   width?: number; // for rectangular patches (garden/paving/river/swale/deck/bridge)
   length?: number;
   radius?: number; // for circular items (trees: 3m canopy, wells, biopore, pond, fountain)
   lotId?: string;
+  userData?: Record<string, any>;
 }
 
 import { springAnimator } from '../core/engine/SpringAnimator';
@@ -76,13 +93,41 @@ export class LandscapeManager {
 
   public items: Map<string, LandscapeItem> = new Map();
   public masterGroup: THREE.Group;
+  public readonly instancedBatcher: InstancedWorldBatcher;
   private scene: THREE.Scene;
   private itemGroups: Map<string, THREE.Group> = new Map();
+  private speciesPrototypes: Map<string, { group: THREE.Group; defaultRadius: number }> = new Map();
   private nextId: number = 1;
+
+  private static readonly BATCHABLE_TREE_DEFAULTS: Partial<Record<LandscapeType, number>> = {
+    shade_tree: 2.5,
+    tree: 2.5,
+    shrub: 1.0,
+    bush_tropical: 1.1,
+    tree_rain: 4.0,
+    tree_banyan: 6.5,
+    tree_banyan_kurung: 6.5,
+    tree_palm: 2.5,
+    tree_coconut_palm: 2.8,
+    tree_tabebuya: 3.0,
+    tree_tabebuia: 3.0,
+    tree_tabebuya_pink: 3.0,
+    tree_tabebuya_gold: 3.0,
+    tree_flamboyan: 3.8,
+    tree_frangipani: 2.0,
+    tree_asam_jawa: 3.4,
+    tree_pine: 2.4,
+    tree_highland_pine: 2.4,
+  };
 
   public is2DSymbolMode: boolean = false;
   public onLandscapeUpdated?: () => void;
   private orbitFullDetailApplied: boolean = false;
+  private wasmCore: WasmCoreInstance | null = null;
+
+  public attachWasmCore(core: WasmCoreInstance | null): void {
+    this.wasmCore = core;
+  }
 
   public set2DSymbolMode(enabled: boolean): void {
     this.is2DSymbolMode = enabled;
@@ -94,17 +139,177 @@ export class LandscapeManager {
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+    if (scene && scene.userData) {
+      scene.userData._activeLandscapeManager = this;
+    }
     this.masterGroup = new THREE.Group();
     this.masterGroup.name = 'LandscapeMasterGroup';
     scene.add(this.masterGroup);
+    this.instancedBatcher = new InstancedWorldBatcher(this.masterGroup, 'LandscapeInstancedTrees');
     LandscapeManager.activeManagers.add(this);
+  }
+
+  private getCanonicalSpeciesKey(type: LandscapeType): string | null {
+    if (!(type in LandscapeManager.BATCHABLE_TREE_DEFAULTS)) return null;
+    if (type === 'tree') return 'shade_tree';
+    if (type === 'tree_tabebuya' || type === 'tree_tabebuia') return 'tree_tabebuya_pink';
+    if (type === 'tree_banyan') return 'tree_banyan_kurung';
+    return type;
+  }
+
+  private ensureSpeciesPrototype(type: LandscapeType): { speciesKey: string; group: THREE.Group; defaultRadius: number } | null {
+    const speciesKey = this.getCanonicalSpeciesKey(type);
+    if (!speciesKey) return null;
+
+    const existing = this.speciesPrototypes.get(speciesKey);
+    if (existing) {
+      return { speciesKey, ...existing };
+    }
+
+    const defaultRadius = LandscapeManager.BATCHABLE_TREE_DEFAULTS[speciesKey as LandscapeType] ?? 3.0;
+    const protoItem: LandscapeItem = {
+      id: `__proto_${speciesKey}`,
+      type: speciesKey as LandscapeType,
+      position: new THREE.Vector3(0, 0, 0),
+      rotationY: 0,
+      radius: defaultRadius,
+    };
+    const protoGroup = this.buildMeshForItem(protoItem);
+    protoGroup.position.set(0, 0, 0);
+    protoGroup.rotation.set(0, 0, 0);
+    protoGroup.scale.set(1, 1, 1);
+    protoGroup.updateMatrixWorld(true);
+
+    // Extract <= 2 draw-call parts per species (trunk + canopy) for InstancedWorldBatcher
+    const meshList: THREE.Mesh[] = [];
+    protoGroup.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        meshList.push(child as THREE.Mesh);
+      }
+    });
+
+    const parts: InstancedPartSpec[] = [];
+    if (meshList.length > 0) {
+      const primary = meshList[0];
+      const primaryGeom = primary.geometry.clone();
+      primary.updateMatrix();
+      if (!primary.matrix.equals(new THREE.Matrix4())) {
+        primaryGeom.applyMatrix4(primary.matrix);
+      }
+      primaryGeom.computeBoundingBox();
+      parts.push({
+        name: `${speciesKey}_part0_trunk`,
+        geometry: primaryGeom,
+        material: Array.isArray(primary.material) ? primary.material[0] : primary.material,
+        castShadow: primary.castShadow,
+        receiveShadow: primary.receiveShadow,
+        frustumCulled: false,
+      });
+
+      if (meshList.length >= 2) {
+        const canopyMesh = meshList[1];
+        const canopyGeom = canopyMesh.geometry.clone();
+        canopyMesh.updateMatrix();
+        if (!canopyMesh.matrix.equals(new THREE.Matrix4())) {
+          canopyGeom.applyMatrix4(canopyMesh.matrix);
+        }
+        canopyGeom.computeBoundingBox();
+        const canopyMat = Array.isArray(canopyMesh.material) ? canopyMesh.material[0] : canopyMesh.material;
+        if (canopyMat && !canopyMat.userData?.hasWindShader) {
+          applyWindShader(canopyMat);
+        }
+        parts.push({
+          name: `${speciesKey}_part1_canopy`,
+          geometry: canopyGeom,
+          material: canopyMat,
+          castShadow: canopyMesh.castShadow,
+          receiveShadow: canopyMesh.receiveShadow,
+          frustumCulled: false,
+        });
+      } else {
+        const soloMat = parts[0]?.material;
+        if (soloMat && !soloMat.userData?.hasWindShader) {
+          applyWindShader(soloMat);
+        }
+      }
+    }
+
+    if (parts.length > 0) {
+      this.instancedBatcher.registerSpecies(speciesKey, parts, 64);
+    }
+
+    this.speciesPrototypes.set(speciesKey, { group: protoGroup, defaultRadius });
+    return { speciesKey, group: protoGroup, defaultRadius };
+  }
+
+  private createInstancedProxyGroup(item: LandscapeItem, protoGroup: THREE.Group, scaleFactor: number, speciesKey: string): THREE.Group {
+    // Detached zero-draw-call inspection proxy sharing prototype geometries (never added to scene/masterGroup)
+    const proxy = protoGroup.clone(true);
+    proxy.name = `Landscape_${item.id}`;
+    proxy.position.copy(item.position);
+    proxy.rotation.set(0, item.rotationY || 0, 0);
+    proxy.scale.setScalar(scaleFactor);
+    proxy.userData = {
+      landscapeId: item.id,
+      type: item.type,
+      isInstancedProxy: true,
+      speciesKey,
+      baseScaleFactor: scaleFactor,
+      onTransformChanged: (g: THREE.Group) => {
+        g.updateMatrix();
+        this.instancedBatcher.updateInstanceMatrix(item.id, g.matrix);
+      },
+    };
+    freezeStaticHierarchy(proxy);
+    proxy.updateMatrix();
+    proxy.updateMatrixWorld(true);
+    return proxy;
+  }
+
+  public resolveHitToItemId(hit: THREE.Intersection): string | null {
+    return this.instancedBatcher.resolveHitToItemId(hit);
+  }
+
+  public getItemBoundingBox(id: string): THREE.Box3 | null {
+    const instBox = this.instancedBatcher.getInstanceBoundingBox(id);
+    if (instBox) return instBox;
+    const grp = this.itemGroups.get(id);
+    if (!grp) return null;
+    return new THREE.Box3().setFromObject(grp);
   }
 
   public addItem(
     item: LandscapeItem,
-    options?: { skipAnimation?: boolean; duration?: number }
+    options?: { skipAnimation?: boolean; duration?: number; delay?: number }
   ): LandscapeItem {
     this.items.set(item.id, item);
+
+    const protoInfo = this.ensureSpeciesPrototype(item.type);
+    if (protoInfo) {
+      const scaleFactor = item.radius
+        ? Math.max(0.25, item.radius / protoInfo.defaultRadius)
+        : Math.max(0.25, item.scale ?? 1.0);
+      const proxyGroup = this.createInstancedProxyGroup(item, protoInfo.group, scaleFactor, protoInfo.speciesKey);
+      this.itemGroups.set(item.id, proxyGroup);
+
+      this.instancedBatcher.upsertInstance(item.id, protoInfo.speciesKey, proxyGroup.matrix, {
+        userData: { landscapeId: item.id, type: item.type },
+      });
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
+      this.orbitFullDetailApplied = false;
+
+      if (!options?.skipAnimation) {
+        constructionAnimator.animateLandscapePlacement(proxyGroup, {
+          duration: options?.duration,
+          delay: options?.delay,
+        });
+      } else {
+        proxyGroup.matrixAutoUpdate = false;
+      }
+
+      if (this.onLandscapeUpdated) this.onLandscapeUpdated();
+      return item;
+    }
 
     const group = this.buildMeshForItem(item);
 
@@ -119,6 +324,7 @@ export class LandscapeManager {
     if (!options?.skipAnimation) {
       constructionAnimator.animateLandscapePlacement(group, {
         duration: options?.duration,
+        delay: options?.delay,
       });
     } else {
       group.matrixAutoUpdate = false;
@@ -176,6 +382,11 @@ export class LandscapeManager {
       this.masterGroup.userData._cachedBoundingSphere = undefined;
       group.updateMatrix();
       group.updateMatrixWorld(true);
+      if (group.userData?.isInstancedProxy) {
+        this.instancedBatcher.updateInstanceMatrix(id, group.matrix);
+      }
+    } else if (this.instancedBatcher.hasInstance(id)) {
+      this.instancedBatcher.updateInstancePosition(id, newPos);
     }
     if (this.onLandscapeUpdated) {
       this.onLandscapeUpdated();
@@ -211,14 +422,24 @@ export class LandscapeManager {
       defaultRadius = 0.8;
     } else if (type === 'biopore') {
       defaultRadius = 0.25;
-    } else if (type === 'tree_tabebuya_pink' || type === 'tree_tabebuya_gold') {
+    } else if (type === 'tree_tabebuya' || type === 'tree_tabebuia' || type === 'tree_tabebuya_pink' || type === 'tree_tabebuya_gold') {
       defaultRadius = 3.0;
     } else if (type === 'tree_flamboyan') {
       defaultRadius = 3.8;
     } else if (type === 'tree_frangipani') {
       defaultRadius = 2.0;
-    } else if (type === 'tree_banyan_kurung') {
+    } else if (type === 'tree_banyan' || type === 'tree_banyan_kurung') {
       defaultRadius = 6.5;
+    } else if (type === 'tree_rain') {
+      defaultRadius = 4.0;
+    } else if (type === 'tree_palm') {
+      defaultRadius = 2.5;
+    } else if (type === 'tree_coconut_palm') {
+      defaultRadius = 2.8;
+    } else if (type === 'tree_pine' || type === 'tree_highland_pine') {
+      defaultRadius = 2.4;
+    } else if (type === 'bush_tropical') {
+      defaultRadius = 1.1;
     } else if (type === 'flora_bougainvillea_arch') {
       defaultWidth = 3.0;
       defaultLength = 1.8;
@@ -288,11 +509,15 @@ export class LandscapeManager {
   public removeItem(id: string): boolean {
     if (!this.items.has(id)) return false;
 
+    this.instancedBatcher.removeInstance(id);
+
     const group = this.itemGroups.get(id);
     if (group) {
       constructionAnimator.cancelAnimation(group);
-      this.masterGroup.remove(group);
-      this.disposeGroup(group);
+      if (!group.userData?.isInstancedProxy) {
+        this.masterGroup.remove(group);
+        this.disposeGroup(group);
+      }
       this.itemGroups.delete(id);
     }
     this.masterGroup.userData._cachedBoundingSphere = undefined;
@@ -306,11 +531,8 @@ export class LandscapeManager {
     const matLib = MaterialLibrary.getInstance();
 
     const isAesthetic =
-      item.type.startsWith('tree_tabebuya') ||
-      item.type === 'tree_flamboyan' ||
-      item.type === 'tree_frangipani' ||
-      item.type === 'tree_banyan_kurung' ||
-      item.type === 'tree_asam_jawa' ||
+      item.type.startsWith('tree_') ||
+      item.type === 'bush_tropical' ||
       item.type.startsWith('flora_') ||
       item.type.startsWith('monument_') ||
       item.type.startsWith('sculpture_') ||
@@ -366,59 +588,73 @@ export class LandscapeManager {
         const scaleFactor = rad / 2.5;
 
         // Organic branched trunk
-        const baseTrunk = new THREE.CylinderGeometry(0.22 * scaleFactor, 0.38 * scaleFactor, 2.6 * scaleFactor, 8);
-        baseTrunk.translate(0, 1.3 * scaleFactor, 0);
+        const baseTrunk = new THREE.CylinderGeometry(0.22 * scaleFactor, 0.38 * scaleFactor, 2.9 * scaleFactor, 8);
+        baseTrunk.translate(0, 1.45 * scaleFactor, 0);
 
-        const b1 = new THREE.CylinderGeometry(0.12 * scaleFactor, 0.18 * scaleFactor, 1.6 * scaleFactor, 6);
+        const b1 = new THREE.CylinderGeometry(0.12 * scaleFactor, 0.18 * scaleFactor, 1.7 * scaleFactor, 6);
         b1.rotateZ(0.38);
         b1.rotateY(0.2);
-        b1.translate(0.4 * scaleFactor, 2.4 * scaleFactor, 0.1 * scaleFactor);
+        b1.translate(0.4 * scaleFactor, 2.75 * scaleFactor, 0.1 * scaleFactor);
 
-        const b2 = new THREE.CylinderGeometry(0.11 * scaleFactor, 0.17 * scaleFactor, 1.5 * scaleFactor, 6);
+        const b2 = new THREE.CylinderGeometry(0.11 * scaleFactor, 0.17 * scaleFactor, 1.6 * scaleFactor, 6);
         b2.rotateZ(-0.35);
         b2.rotateY(2.1);
-        b2.translate(-0.35 * scaleFactor, 2.5 * scaleFactor, 0.3 * scaleFactor);
+        b2.translate(-0.35 * scaleFactor, 2.85 * scaleFactor, 0.3 * scaleFactor);
 
-        const b3 = new THREE.CylinderGeometry(0.12 * scaleFactor, 0.18 * scaleFactor, 1.6 * scaleFactor, 6);
+        const b3 = new THREE.CylinderGeometry(0.12 * scaleFactor, 0.18 * scaleFactor, 1.7 * scaleFactor, 6);
         b3.rotateZ(-0.32);
         b3.rotateY(-2.0);
-        b3.translate(-0.25 * scaleFactor, 2.3 * scaleFactor, -0.35 * scaleFactor);
+        b3.translate(-0.25 * scaleFactor, 2.65 * scaleFactor, -0.35 * scaleFactor);
 
         const trunkParts = [baseTrunk, b1, b2, b3];
         const mergedTrunk = mergeGeometries(trunkParts, false);
         if (mergedTrunk) {
           trunkParts.forEach((g) => g.dispose());
         }
+        const finalTrunkGeom = mergedTrunk || baseTrunk;
         const trunkMat = matLib.getMaterial('wood', { color: 0x452e1e, roughness: 0.92 });
-        const trunkMesh = new THREE.Mesh(mergedTrunk || baseTrunk, trunkMat);
-        trunkMesh.castShadow = true;
-        trunkMesh.receiveShadow = true;
-        group.add(trunkMesh);
 
-        // Multi-cluster umbrella canopy
+        // Multi-cluster umbrella canopy (high clear stem height >= 2.4m at standard scale)
         const domeCenter = new THREE.DodecahedronGeometry(rad * 0.95, 1);
-        domeCenter.translate(0, 4.0 * scaleFactor, 0);
+        domeCenter.translate(0, 4.9 * scaleFactor, 0);
 
         const dome1 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
-        dome1.translate(-rad * 0.55, 3.6 * scaleFactor, rad * 0.28);
+        dome1.translate(-rad * 0.55, 4.5 * scaleFactor, rad * 0.28);
 
         const dome2 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
-        dome2.translate(rad * 0.58, 3.7 * scaleFactor, -rad * 0.24);
+        dome2.translate(rad * 0.58, 4.6 * scaleFactor, -rad * 0.24);
 
         const dome3 = new THREE.DodecahedronGeometry(rad * 0.65, 1);
-        dome3.translate(rad * 0.15, 3.5 * scaleFactor, rad * 0.55);
+        dome3.translate(rad * 0.15, 4.4 * scaleFactor, rad * 0.55);
 
         const dome4 = new THREE.DodecahedronGeometry(rad * 0.62, 1);
-        dome4.translate(-rad * 0.2, 3.8 * scaleFactor, -rad * 0.52);
+        dome4.translate(-rad * 0.2, 4.65 * scaleFactor, -rad * 0.52);
 
         const dome5 = new THREE.DodecahedronGeometry(rad * 0.55, 1);
-        dome5.translate(rad * 0.4, 3.2 * scaleFactor, rad * 0.4);
+        dome5.translate(rad * 0.4, 4.05 * scaleFactor, rad * 0.4);
 
         const canopyParts = [domeCenter, dome1, dome2, dome3, dome4, dome5];
         const mergedCanopy = mergeGeometries(canopyParts, false);
         if (mergedCanopy) {
           canopyParts.forEach((g) => g.dispose());
         }
+        const finalCanopyGeom = mergedCanopy || domeCenter;
+
+        // Enforce trunk root base strictly at local Y = 0.0 (never center())
+        finalTrunkGeom.computeBoundingBox();
+        const trunkMinY = finalTrunkGeom.boundingBox ? finalTrunkGeom.boundingBox.min.y : 0;
+        if (Math.abs(trunkMinY) > 1e-4) {
+          finalTrunkGeom.translate(0, -trunkMinY, 0);
+          finalTrunkGeom.computeBoundingBox();
+          finalCanopyGeom.translate(0, -trunkMinY, 0);
+          finalCanopyGeom.computeBoundingBox();
+        }
+
+        const trunkMesh = new THREE.Mesh(finalTrunkGeom, trunkMat);
+        trunkMesh.castShadow = true;
+        trunkMesh.receiveShadow = true;
+        group.add(trunkMesh);
+
         const canopyMat = matLib.getPooledStandardMaterial('landscape_shade_tree_canopy', () => {
           const mat = new THREE.MeshStandardMaterial({
             color: 0x2e4f1e,
@@ -429,7 +665,7 @@ export class LandscapeManager {
           return mat;
         });
 
-        const canopyMesh = new THREE.Mesh(mergedCanopy || domeCenter, canopyMat);
+        const canopyMesh = new THREE.Mesh(finalCanopyGeom, canopyMat);
         canopyMesh.castShadow = true;
         canopyMesh.receiveShadow = true;
         group.add(canopyMesh);
@@ -437,19 +673,30 @@ export class LandscapeManager {
       }
 
       case 'shrub': {
-        // Multi-tier tropical shrubs & ferns
+        // Multi-tier tropical shrubs & ferns anchored cleanly on local Y = 0.0
         const s1 = new THREE.DodecahedronGeometry(0.85, 1);
-        s1.translate(0, 0.45, 0);
+        s1.scale(1, 0.75, 1);
+        s1.translate(0, 0.64, 0);
         const s2 = new THREE.DodecahedronGeometry(0.65, 1);
-        s2.translate(0.5, 0.35, 0.2);
+        s2.scale(1, 0.75, 1);
+        s2.translate(0.5, 0.49, 0.2);
         const s3 = new THREE.DodecahedronGeometry(0.6, 1);
-        s3.translate(-0.45, 0.32, -0.2);
+        s3.scale(1, 0.75, 1);
+        s3.translate(-0.45, 0.45, -0.2);
 
         const shrubParts = [s1, s2, s3];
         const mergedShrub = mergeGeometries(shrubParts, false);
         if (mergedShrub) {
           shrubParts.forEach((g) => g.dispose());
         }
+        const finalShrubGeom = mergedShrub || s1;
+        finalShrubGeom.computeBoundingBox();
+        const shrubMinY = finalShrubGeom.boundingBox ? finalShrubGeom.boundingBox.min.y : 0;
+        if (Math.abs(shrubMinY) > 1e-4) {
+          finalShrubGeom.translate(0, -shrubMinY, 0);
+          finalShrubGeom.computeBoundingBox();
+        }
+
         const shrubMat = matLib.getPooledStandardMaterial('landscape_shrub_mat', () => {
           const mat = new THREE.MeshStandardMaterial({
             color: 0x3d7025,
@@ -460,7 +707,7 @@ export class LandscapeManager {
           return mat;
         });
 
-        const shrubMesh = new THREE.Mesh(mergedShrub || s1, shrubMat);
+        const shrubMesh = new THREE.Mesh(finalShrubGeom, shrubMat);
         shrubMesh.castShadow = false;
         shrubMesh.receiveShadow = true;
         group.add(shrubMesh);
@@ -763,28 +1010,46 @@ export class LandscapeManager {
   }
 
   public rebuildAll(): void {
+    this.instancedBatcher.clearAll();
     for (const grp of this.itemGroups.values()) {
       constructionAnimator.cancelAnimation(grp);
-      this.masterGroup.remove(grp);
-      this.disposeGroup(grp);
+      if (!grp.userData?.isInstancedProxy) {
+        this.masterGroup.remove(grp);
+        this.disposeGroup(grp);
+      }
     }
     this.itemGroups.clear();
 
     for (const item of this.items.values()) {
-      const group = this.buildMeshForItem(item);
-      freezeStaticHierarchy(group);
-      this.masterGroup.add(group);
-      this.itemGroups.set(item.id, group);
+      const protoInfo = this.ensureSpeciesPrototype(item.type);
+      if (protoInfo) {
+        const scaleFactor = item.radius
+          ? Math.max(0.25, item.radius / protoInfo.defaultRadius)
+          : Math.max(0.25, item.scale ?? 1.0);
+        const proxyGroup = this.createInstancedProxyGroup(item, protoInfo.group, scaleFactor, protoInfo.speciesKey);
+        this.itemGroups.set(item.id, proxyGroup);
+        this.instancedBatcher.upsertInstance(item.id, protoInfo.speciesKey, proxyGroup.matrix, {
+          userData: { landscapeId: item.id, type: item.type },
+        });
+      } else {
+        const group = this.buildMeshForItem(item);
+        freezeStaticHierarchy(group);
+        this.masterGroup.add(group);
+        this.itemGroups.set(item.id, group);
+      }
     }
     this.orbitFullDetailApplied = false;
     if (this.onLandscapeUpdated) this.onLandscapeUpdated();
   }
 
   public clearAll(): void {
+    this.instancedBatcher.clearAll();
     for (const grp of this.itemGroups.values()) {
       constructionAnimator.cancelAnimation(grp);
-      this.masterGroup.remove(grp);
-      this.disposeGroup(grp);
+      if (!grp.userData?.isInstancedProxy) {
+        this.masterGroup.remove(grp);
+        this.disposeGroup(grp);
+      }
     }
     this.items.clear();
     this.itemGroups.clear();
@@ -872,12 +1137,691 @@ export class LandscapeManager {
     }
   }
 
+  /**
+   * Post-Grading Elevation Sync & Road Asphalt Collision Eviction:
+   * Re-snaps all landscape items/trees to current terrain surface elevation (`terrain.getHeightAt`),
+   * and shifts any prop/tree intruding into road asphalt (`dist < halfRoadWidth - 0.3m`)
+   * outward onto the sidewalk verge (`halfRoadWidth + 1.2m`) at sidewalk height (`roadY + curbHeight`).
+   */
+  public resnapAllPropsToTerrain(
+    terrain?: Terrain | null,
+    roadManager?: RoadManager | null
+  ): { resnappedCount: number; relocatedCount: number } {
+    if (!terrain || typeof terrain.getHeightAt !== 'function' || this.items.size === 0) {
+      return { resnappedCount: 0, relocatedCount: 0 };
+    }
+
+    let resnappedCount = 0;
+    let relocatedCount = 0;
+    const itemsSnapshot = Array.from(this.items.values());
+    const pt2D = new THREE.Vector2();
+
+    const isBeyondRoadDeadEnd = (
+      rm: RoadManager,
+      edge: any,
+      t: number,
+      px: number,
+      pz: number
+    ): boolean => {
+      if (!edge?.controlPoints || edge.controlPoints.length < 2) return false;
+      if (t <= 0.01) {
+        const sNode = rm.graph.nodes.get(edge.startNodeId);
+        if (sNode && sNode.connectedEdgeIds.length <= 1) {
+          const p1 = rm.graph.sampleBezier(edge.controlPoints, 0);
+          const p2 = rm.graph.sampleBezier(edge.controlPoints, 0.05);
+          if ((px - p1.x) * (p2.x - p1.x) + (pz - p1.z) * (p2.z - p1.z) < 0) {
+            return true;
+          }
+        }
+      } else if (t >= 0.99) {
+        const eNode = rm.graph.nodes.get(edge.endNodeId);
+        if (eNode && eNode.connectedEdgeIds.length <= 1) {
+          const p1 = rm.graph.sampleBezier(edge.controlPoints, 0.95);
+          const p2 = rm.graph.sampleBezier(edge.controlPoints, 1.0);
+          if ((px - p2.x) * (p2.x - p1.x) + (pz - p2.z) * (p2.z - p1.z) > 0) {
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+
+    const resolveDesignTerrainY = (px: number, pz: number): number => {
+      if (typeof (terrain as any).getDesignSurfaceHeightAt === 'function') {
+        return Math.max((terrain as any).getDesignSurfaceHeightAt(px, pz), terrain.getHeightAt(px, pz));
+      }
+      return terrain.getHeightAt(px, pz);
+    };
+
+    for (const item of itemsSnapshot) {
+      if (item.type === 'river_segment' || item.type === 'retention_pond') {
+        continue;
+      }
+
+      let nx = item.position.x;
+      let nz = item.position.z;
+      let ny = resolveDesignTerrainY(nx, nz);
+
+      if (item.type === 'bridge_green_pedestrian') {
+        ny = Math.max(0.4, terrain.getHeightAt(nx, nz));
+      } else if (item.type === 'waterfront_wood_deck') {
+        ny = Math.max(0.2, terrain.getHeightAt(nx, nz));
+      } else if (
+        roadManager &&
+        typeof roadManager.getNearestRoadSample === 'function' &&
+        item.type !== 'flora_lotus_water' &&
+        item.type !== 'bioswale_channel'
+      ) {
+        // Check road edges, junctions & cul-de-sacs (up to 3 passes handle corners & perpendicular crossings)
+        for (let pass = 0; pass < 3; pass++) {
+          const surfaceInfo =
+            typeof roadManager.getRoadSurfaceInfoAt === 'function'
+              ? roadManager.getRoadSurfaceInfoAt(nx, nz)
+              : null;
+
+          if (
+            surfaceInfo &&
+            (surfaceInfo.inJunction || surfaceInfo.inCulDeSacAsphalt || surfaceInfo.inCulDeSacIsland) &&
+            surfaceInfo.nodePushCenter &&
+            surfaceInfo.nodePushRadius
+          ) {
+            let rx = nx - surfaceInfo.nodePushCenter.x;
+            let rz = nz - surfaceInfo.nodePushCenter.y;
+            const rLen = Math.hypot(rx, rz);
+            if (rLen < 1e-4) {
+              rx = 1;
+              rz = 0;
+            } else {
+              rx /= rLen;
+              rz /= rLen;
+            }
+            nx = surfaceInfo.nodePushCenter.x + rx * surfaceInfo.nodePushRadius;
+            nz = surfaceInfo.nodePushCenter.y + rz * surfaceInfo.nodePushRadius;
+            ny = Math.max(resolveDesignTerrainY(nx, nz), surfaceInfo.sidewalkY);
+            relocatedCount++;
+            continue;
+          }
+
+          pt2D.set(nx, nz);
+          const sample = surfaceInfo?.sample ?? roadManager.getNearestRoadSample(pt2D);
+          if (!sample) break;
+
+          const profile = { ...ROAD_PROFILES[sample.edge.type], ...sample.edge.customProfile };
+          const halfRoadWidth = sample.asphaltHalfWidth ?? ((profile.width || 8.0) * 0.5);
+          const swWidth = profile.sidewalkWidth ?? 0;
+          const curbHeight = profile.curbHeight ?? 0.16;
+          const curbStep = surfaceInfo?.curbStep ?? Math.max(0.10, curbHeight - 0.06);
+          const designClosestY = resolveDesignTerrainY(sample.closestPoint.x, sample.closestPoint.y);
+          const roadBaseSurfaceY = surfaceInfo?.asphaltY ?? (designClosestY + 0.10);
+          const sidewalkSurfaceY = surfaceInfo?.sidewalkY ?? (roadBaseSurfaceY + curbStep);
+          const beyondDeadEnd = isBeyondRoadDeadEnd(roadManager, sample.edge, sample.t, nx, nz);
+
+          if (!beyondDeadEnd && sample.distance < halfRoadWidth - 0.3) {
+            let dirX = sample.normal.x;
+            let dirZ = sample.normal.y;
+            const len = Math.hypot(dirX, dirZ);
+            if (len < 1e-4) {
+              dirX = 1;
+              dirZ = 0;
+            } else {
+              dirX /= len;
+              dirZ /= len;
+            }
+            const targetOffset = halfRoadWidth + 1.2;
+            nx = sample.closestPoint.x + dirX * targetOffset;
+            nz = sample.closestPoint.y + dirZ * targetOffset;
+            const pushedTerrainY = resolveDesignTerrainY(nx, nz);
+            const landedOnSidewalk = swWidth > 0 && targetOffset <= sample.corridorHalfWidth + 0.2;
+            ny = landedOnSidewalk ? Math.max(pushedTerrainY, sidewalkSurfaceY) : pushedTerrainY;
+            relocatedCount++;
+          } else {
+            if (!beyondDeadEnd && swWidth > 0 && sample.distance <= sample.corridorHalfWidth + 0.15) {
+              ny = Math.max(resolveDesignTerrainY(nx, nz), sidewalkSurfaceY);
+            } else {
+              ny = terrain.getHeightAt(nx, nz);
+            }
+            break;
+          }
+        }
+      }
+
+      const dx = Math.abs(nx - item.position.x);
+      const dy = Math.abs(ny - item.position.y);
+      const dz = Math.abs(nz - item.position.z);
+      if (dx > 1e-4 || dy > 1e-4 || dz > 1e-4) {
+        item.position.set(nx, ny, nz);
+        const group = this.itemGroups.get(item.id);
+        if (group) {
+          group.position.copy(item.position);
+          group.userData._cachedBoundingSphere = undefined;
+          group.updateMatrix();
+          group.updateMatrixWorld(true);
+          if (group.userData?.isInstancedProxy) {
+            this.instancedBatcher.updateInstanceMatrix(item.id, group.matrix);
+          }
+        } else if (this.instancedBatcher.hasInstance(item.id)) {
+          this.instancedBatcher.updateInstancePosition(item.id, item.position);
+        }
+        resnappedCount++;
+      }
+    }
+
+    if (resnappedCount > 0) {
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
+      if (this.onLandscapeUpdated) {
+        this.onLandscapeUpdated();
+      }
+    }
+
+    return { resnappedCount, relocatedCount };
+  }
+
+  /**
+   * Auto-Biome Flora Spawner (Tahap 2):
+   * Automatically populates coastal sandy beaches with leaning Coconut Palms (`tree_coconut_palm`),
+   * lowland plains with sparse tropical shade trees (`tree_rain`, `tree_tabebuia`),
+   * and mountain slopes with Highland Pines (`tree_highland_pine`), while strictly excluding
+   * water (`y < 0.25m`), steep cliffs (`slope > 34 deg`), road corridors (`dist < halfRoadWidth + 2.2m`),
+   * and developed building/lot footprints.
+   */
+  public populateBiomeFloraInRegion(
+    terrain: Terrain,
+    roadManager?: RoadManager | null,
+    buildingManager?: BuildingManager | null,
+    bounds?: {
+      minX?: number;
+      maxX?: number;
+      minZ?: number;
+      maxZ?: number;
+      clearExistingUnprotected?: boolean;
+      animateGrowth?: boolean;
+    }
+  ): {
+    coconutPalmsPlanted: number;
+    lowlandTreesPlanted: number;
+    highlandPinesPlanted: number;
+    totalPlanted: number;
+  } {
+    if (!terrain || typeof terrain.getHeightAt !== 'function') {
+      return { coconutPalmsPlanted: 0, lowlandTreesPlanted: 0, highlandPinesPlanted: 0, totalPlanted: 0 };
+    }
+
+    const activeRoadMgr: RoadManager | null =
+      roadManager ?? (this.scene?.userData?._activeRoadManager as RoadManager) ?? null;
+    const activeBldMgr: BuildingManager | null =
+      buildingManager ?? (this.scene?.userData?._activeBuildingManager as BuildingManager) ?? null;
+
+    const half = (terrain.size || 400) * 0.5;
+    const minX = Math.max(-half + 3, bounds?.minX ?? -half + 5);
+    const maxX = Math.min(half - 3, bounds?.maxX ?? half - 5);
+    const minZ = Math.max(-half + 3, bounds?.minZ ?? -half + 5);
+    const maxZ = Math.min(half - 3, bounds?.maxZ ?? half - 5);
+
+    if (minX >= maxX || minZ >= maxZ) {
+      return { coconutPalmsPlanted: 0, lowlandTreesPlanted: 0, highlandPinesPlanted: 0, totalPlanted: 0 };
+    }
+
+    const getSlopeAndGrad = (x: number, z: number): { gradX: number; gradZ: number; slopeDeg: number } => {
+      if (typeof (terrain as any).getSlopeAndGradientAt === 'function') {
+        return (terrain as any).getSlopeAndGradientAt(x, z);
+      }
+      const eps = 1.5;
+      const hx1 = terrain.getHeightAt(Math.min(half, x + eps), z);
+      const hx0 = terrain.getHeightAt(Math.max(-half, x - eps), z);
+      const hz1 = terrain.getHeightAt(x, Math.min(half, z + eps));
+      const hz0 = terrain.getHeightAt(x, Math.max(-half, z - eps));
+      const gradX = (hx1 - hx0) / (2 * eps);
+      const gradZ = (hz1 - hz0) / (2 * eps);
+      const slopeDeg = THREE.MathUtils.radToDeg(Math.atan(Math.hypot(gradX, gradZ)));
+      return { gradX, gradZ, slopeDeg };
+    };
+
+    const isForbiddenRoadOrBuilding = (x: number, z: number): boolean => {
+      if (activeRoadMgr) {
+        if (typeof activeRoadMgr.getRoadSurfaceInfoAt === 'function') {
+          const info = activeRoadMgr.getRoadSurfaceInfoAt(x, z);
+          if (info && (info.inJunction || info.inCulDeSacAsphalt || info.inCulDeSacIsland)) {
+            return true;
+          }
+        }
+        if (typeof activeRoadMgr.getNearestRoadSample === 'function') {
+          const sample = activeRoadMgr.getNearestRoadSample(new THREE.Vector2(x, z));
+          if (sample) {
+            const halfW = sample.asphaltHalfWidth ?? 4.0;
+            if (sample.distance < halfW + 2.2) {
+              return true;
+            }
+          }
+        }
+        if (activeRoadMgr.graph?.edges) {
+          for (const edge of activeRoadMgr.graph.edges.values()) {
+            const prof = ROAD_PROFILES[edge.type] || { width: 8.0 };
+            const halfW = (edge.customProfile?.width ?? prof.width ?? 8.0) * 0.5;
+            const pts = edge.controlPoints;
+            if (!pts || pts.length < 2) continue;
+            for (let i = 0; i < pts.length - 1; i++) {
+              const ax = pts[i].x, az = pts[i].z;
+              const bx = pts[i + 1].x, bz = pts[i + 1].z;
+              const dx = bx - ax, dz = bz - az;
+              const l2 = dx * dx + dz * dz;
+              const t = l2 > 1e-6 ? THREE.MathUtils.clamp(((x - ax) * dx + (z - az) * dz) / l2, 0, 1) : 0;
+              const dist = Math.hypot(x - (ax + t * dx), z - (az + t * dz));
+              if (dist < halfW + 2.2) return true;
+            }
+          }
+        }
+      }
+
+      if (activeBldMgr) {
+        if (typeof activeBldMgr.getBuildingAtPosition === 'function' && activeBldMgr.getBuildingAtPosition(x, z)) {
+          return true;
+        }
+        if (activeBldMgr.buildings) {
+          for (const bld of activeBldMgr.buildings.values()) {
+            const hw = (bld.width || 10) * 0.5 + 2.5;
+            const hl = (bld.length || 10) * 0.5 + 2.5;
+            if (Math.abs(x - bld.position.x) <= hw && Math.abs(z - bld.position.z) <= hl) {
+              return true;
+            }
+          }
+        }
+      }
+
+      const activeLotMgr = (terrain as any).lotManager ?? (this.scene?.userData?._activeLotManager as any) ?? null;
+      if (activeLotMgr?.lots) {
+        for (const lot of activeLotMgr.lots.values()) {
+          if (!lot?.position) continue;
+          const dx = x - lot.position.x;
+          const dz = z - lot.position.z;
+          const rot = -(lot.rotationY || 0);
+          const cosR = Math.cos(rot);
+          const sinR = Math.sin(rot);
+          const lx = dx * cosR - dz * sinR;
+          const lz = dx * sinR + dz * cosR;
+          const hw = (lot.width || 12) * 0.5 + 1.0;
+          const hl = (lot.length || 12) * 0.5 + 1.0;
+          if (Math.abs(lx) <= hw && Math.abs(lz) <= hl) {
+            return true;
+          }
+        }
+      }
+
+      return false;
+    };
+
+    // 1. Clean up existing unprotected auto-biome flora in region (or invalid submerged/cliff flora)
+    const shouldClearUnprotected = bounds?.clearExistingUnprotected ?? false;
+    for (const [id, item] of Array.from(this.items.entries())) {
+      const ix = item.position.x;
+      const iz = item.position.z;
+      if (ix < minX || ix > maxX || iz < minZ || iz > maxZ) continue;
+      if (item.lotId) continue;
+
+      const isAuto =
+        item.userData?.isAutoBiomeFlora === true ||
+        item.id.startsWith('biome_flora_') ||
+        item.type === 'tree_coconut_palm' ||
+        item.type === 'tree_highland_pine';
+
+      if (!isAuto) continue;
+
+      const iy = terrain.getHeightAt(ix, iz);
+      const { slopeDeg } = getSlopeAndGrad(ix, iz);
+      const inLake = typeof (terrain as any).isPointInLakeWater === 'function' && (terrain as any).isPointInLakeWater(ix, iz, 1.0);
+      if (shouldClearUnprotected || iy < 0.25 || slopeDeg > 34.0 || inLake || isForbiddenRoadOrBuilding(ix, iz)) {
+        this.removeItem(id);
+      }
+    }
+
+    // 1b. Fast C++20/WASM SIMD128 BiomeFloraKernel path (zero heap churn + SpatialHash spacing)
+    const core: WasmCoreInstance | null = this.wasmCore ?? ((terrain as any).wasmCore as WasmCoreInstance | null) ?? null;
+    const terrainPos = (terrain as any).mesh?.geometry?.attributes?.position as THREE.BufferAttribute | undefined;
+    if (
+      core &&
+      terrainPos &&
+      typeof core.exports.flora_populate_region === 'function' &&
+      (terrain.segments || 64) <= core.maxTerrainSegments
+    ) {
+      const ex = core.exports;
+      // Ensure terrain heightfield + lake basins are synced into this core arena
+      const stride = (terrain.segments || 64) + 1;
+      if (terrainPos.count === stride * stride) {
+        ex.terrain_configure(terrain.size || 400, terrain.segments || 64);
+        const hView = core.f32View(ex.terrain_heights_ptr(), terrainPos.count);
+        for (let i = 0; i < terrainPos.count; i++) {
+          hView[i] = terrainPos.getY(i);
+        }
+        ex.terrain_clear_lakes();
+        const lakes = (terrain as any).lakeBasins as Array<{ x: number; z: number; radius: number; waterLevelY: number }> | undefined;
+        if (Array.isArray(lakes)) {
+          for (let l = 0; l < lakes.length; l++) {
+            const lk = lakes[l];
+            ex.terrain_add_lake(lk.x, lk.z, lk.radius, lk.waterLevelY);
+          }
+        }
+      }
+
+      ex.flora_reset();
+
+      if (activeRoadMgr?.graph) {
+        if (activeRoadMgr.graph.edges) {
+          for (const edge of activeRoadMgr.graph.edges.values()) {
+            const prof = ROAD_PROFILES[edge.type] || { width: 8.0 };
+            const halfW = (edge.customProfile?.width ?? prof.width ?? 8.0) * 0.5;
+            const pts = edge.controlPoints;
+            if (!pts || pts.length < 2) continue;
+            for (let i = 0; i < pts.length - 1; i++) {
+              ex.flora_add_road_seg(pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z, halfW + 2.2);
+            }
+          }
+        }
+        if (activeRoadMgr.graph.nodes) {
+          for (const node of activeRoadMgr.graph.nodes.values()) {
+            let maxHalfW = 4.0;
+            for (const eid of node.connectedEdgeIds || []) {
+              const edge = activeRoadMgr.graph.edges.get(eid);
+              if (!edge) continue;
+              const prof = ROAD_PROFILES[edge.type] || { width: 8.0 };
+              const hw = (edge.customProfile?.width ?? prof.width ?? 8.0) * 0.5;
+              if (hw > maxHalfW) maxHalfW = hw;
+            }
+            const isCul = (node.connectedEdgeIds?.length || 0) === 1;
+            ex.flora_add_road_circle(node.position.x, node.position.z, isCul ? maxHalfW * 1.45 + 2.2 : maxHalfW + 2.2);
+          }
+        }
+      }
+
+      if (activeBldMgr?.buildings) {
+        for (const bld of activeBldMgr.buildings.values()) {
+          ex.flora_add_building(bld.position.x, bld.position.z, bld.width || 10, bld.length || 10, bld.rotationY || 0);
+        }
+      }
+
+      const activeLotMgr = (terrain as any).lotManager ?? (this.scene?.userData?._activeLotManager as any) ?? null;
+      if (activeLotMgr?.lots) {
+        for (const lot of activeLotMgr.lots.values()) {
+          if (!lot?.position) continue;
+          ex.flora_add_lot(lot.position.x, lot.position.z, lot.width || 12, lot.length || 12, lot.rotationY || 0);
+        }
+      }
+
+      const rivMgr = (terrain as any).riverManager ?? (this.scene?.userData?._activeRiverManager as any) ?? null;
+      if (rivMgr?.segments) {
+        for (const seg of rivMgr.segments.values()) {
+          const pts = seg.controlPoints;
+          if (!pts || pts.length < 2) continue;
+          const halfW = (seg.width || 14) * 0.5;
+          for (let i = 0; i < pts.length - 1; i++) {
+            ex.flora_add_river_seg(pts[i].x, pts[i].z, pts[i + 1].x, pts[i + 1].z, halfW);
+          }
+        }
+      }
+
+      for (const item of this.items.values()) {
+        ex.flora_add_existing_tree(item.position.x, item.position.z);
+        if (item.type === 'retention_pond') {
+          ex.flora_add_lot(item.position.x, item.position.z, (item.width || 16) + 1.0, (item.length || 16) + 1.0, 0);
+        } else if (item.type === 'fountain_reflecting_pool') {
+          ex.flora_add_road_circle(item.position.x, item.position.z, (item.radius || 4.2) + 1.5);
+        } else if (item.type === 'river_segment') {
+          ex.flora_add_lot(item.position.x, item.position.z, (item.width || 12) + 1.0, (item.length || 20) + 1.0, 0);
+        }
+      }
+
+      const totalPlanted = ex.flora_populate_region(minX, maxX, minZ, maxZ);
+      const coconutPalmsPlanted = ex.flora_out_palms_count();
+      const lowlandTreesPlanted = ex.flora_out_lowland_count();
+      const highlandPinesPlanted = ex.flora_out_pines_count();
+
+      if (totalPlanted > 0) {
+        const skipAnim = !bounds?.animateGrowth;
+        const ox = core.f32View(ex.flora_out_x_ptr(), totalPlanted);
+        const oy = core.f32View(ex.flora_out_y_ptr(), totalPlanted);
+        const oz = core.f32View(ex.flora_out_z_ptr(), totalPlanted);
+        const oRot = core.f32View(ex.flora_out_rot_y_ptr(), totalPlanted);
+        const oScale = core.f32View(ex.flora_out_scale_ptr(), totalPlanted);
+        const oSpec = core.u8View(ex.flora_out_species_ptr(), totalPlanted);
+
+        for (let i = 0; i < totalPlanted; i++) {
+          const spCode = oSpec[i];
+          const sc = oScale[i];
+          const posVec = new THREE.Vector3(ox[i], oy[i], oz[i]);
+          if (spCode === 0) {
+            this.addItem(
+              {
+                id: `biome_flora_palm_${this.nextId++}`,
+                type: 'tree_coconut_palm',
+                position: posVec,
+                rotationY: oRot[i],
+                scale: sc,
+                radius: 2.8 * sc,
+                userData: { isAutoBiomeFlora: true, biomeZone: 'beach_coast' },
+              },
+              { skipAnimation: skipAnim }
+            );
+          } else if (spCode === 1) {
+            this.addItem(
+              {
+                id: `biome_flora_pine_${this.nextId++}`,
+                type: 'tree_highland_pine',
+                position: posVec,
+                rotationY: oRot[i],
+                scale: sc,
+                radius: 2.4 * sc,
+                userData: { isAutoBiomeFlora: true, biomeZone: 'highland_slope' },
+              },
+              { skipAnimation: skipAnim }
+            );
+          } else {
+            const species: LandscapeType = spCode === 2 ? 'tree_rain' : 'tree_tabebuia';
+            const defaultRad = species === 'tree_rain' ? 4.0 : 3.0;
+            this.addItem(
+              {
+                id: `biome_flora_lowland_${this.nextId++}`,
+                type: species,
+                position: posVec,
+                rotationY: oRot[i],
+                scale: sc,
+                radius: defaultRad * sc,
+                userData: { isAutoBiomeFlora: true, biomeZone: 'lowland' },
+              },
+              { skipAnimation: skipAnim }
+            );
+          }
+        }
+      }
+
+      return { coconutPalmsPlanted, lowlandTreesPlanted, highlandPinesPlanted, totalPlanted };
+    }
+
+    // 2. Pre-scan region to check if water (y < 0.25m) or sloped highland (6..33 deg) exists in/near region
+    let hasWaterNearRegion = false;
+    let hasSlopedHighlandInBounds = false;
+    const scanStep = 6.0;
+    for (let sz = Math.max(-half, minZ - 18); sz <= Math.min(half, maxZ + 18); sz += scanStep) {
+      for (let sx = Math.max(-half, minX - 18); sx <= Math.min(half, maxX + 18); sx += scanStep) {
+        const sy = terrain.getHeightAt(sx, sz);
+        const inLake = typeof (terrain as any).isPointInLakeWater === 'function' && (terrain as any).isPointInLakeWater(sx, sz, 0);
+        if (sy < 0.25 || inLake) {
+          hasWaterNearRegion = true;
+        }
+        if (sx >= minX && sx <= maxX && sz >= minZ && sz <= maxZ && sy > 14.0 && sy <= 42.0) {
+          const { slopeDeg } = getSlopeAndGrad(sx, sz);
+          if (slopeDeg >= 6.0 && slopeDeg <= 33.0) {
+            hasSlopedHighlandInBounds = true;
+          }
+        }
+      }
+    }
+
+    const findWaterInfo = (x: number, z: number): { dist: number; dirX: number; dirZ: number } => {
+      let minDist = Infinity;
+      let bestDx = 0;
+      let bestDz = 1;
+      const checkRadii = [3, 6, 9, 12, 15, 17.5];
+      const angleSteps = 12;
+      for (const r of checkRadii) {
+        for (let a = 0; a < angleSteps; a++) {
+          const theta = (a / angleSteps) * Math.PI * 2;
+          const wx = x + Math.cos(theta) * r;
+          const wz = z + Math.sin(theta) * r;
+          if (wx < -half || wx > half || wz < -half || wz > half) continue;
+          const wy = terrain.getHeightAt(wx, wz);
+          const inLake = typeof (terrain as any).isPointInLakeWater === 'function' && (terrain as any).isPointInLakeWater(wx, wz, 0);
+          if (wy < 0.25 || inLake || this.isPositionInWater(wx, wz, 0)) {
+            if (r < minDist) {
+              minDist = r;
+              bestDx = Math.cos(theta);
+              bestDz = Math.sin(theta);
+            }
+          }
+        }
+        if (minDist < Infinity) break;
+      }
+      return { dist: minDist, dirX: bestDx, dirZ: bestDz };
+    };
+
+    const existingPositions: Array<{ x: number; z: number; type: LandscapeType }> = [];
+    for (const item of this.items.values()) {
+      existingPositions.push({ x: item.position.x, z: item.position.z, type: item.type });
+    }
+
+    const isTooClose = (x: number, z: number, minDist: number): boolean => {
+      const minDistSq = minDist * minDist;
+      for (let i = 0; i < existingPositions.length; i++) {
+        const p = existingPositions[i];
+        const dx = x - p.x;
+        const dz = z - p.z;
+        if (dx * dx + dz * dz < minDistSq) return true;
+      }
+      return false;
+    };
+
+    const hash2D = (x: number, z: number, salt: number = 0): number => {
+      const h = Math.sin(x * 12.9898 + z * 78.233 + salt * 37.719) * 43758.5453;
+      return h - Math.floor(h);
+    };
+
+    let coconutPalmsPlanted = 0;
+    let lowlandTreesPlanted = 0;
+    let highlandPinesPlanted = 0;
+    const step = 4.25;
+    const skipAnim = !bounds?.animateGrowth;
+
+    for (let gz = minZ; gz <= maxZ; gz += step) {
+      for (let gx = minX; gx <= maxX; gx += step) {
+        const jx = (hash2D(gx, gz, 1) - 0.5) * 2.4;
+        const jz = (hash2D(gx, gz, 2) - 0.5) * 2.4;
+        const x = THREE.MathUtils.clamp(gx + jx, minX, maxX);
+        const z = THREE.MathUtils.clamp(gz + jz, minZ, maxZ);
+
+        const y = terrain.getHeightAt(x, z);
+        // Strict Exclusion: never plant in water (y < 0.25m) or lakes/rivers
+        if (y < 0.25) continue;
+        if (typeof (terrain as any).isPointInLakeWater === 'function' && (terrain as any).isPointInLakeWater(x, z, 1.5)) {
+          continue;
+        }
+        if (this.isPositionInWater(x, z, 1.5)) continue;
+
+        const { gradX, gradZ, slopeDeg } = getSlopeAndGrad(x, z);
+        // Strict Exclusion: never plant on steep rock cliffs (slope > 34 deg)
+        if (slopeDeg > 34.0) continue;
+
+        // Strict Exclusion: never plant inside road corridors or building footprints
+        if (isForbiddenRoadOrBuilding(x, z)) continue;
+
+        // Zone A: Coastal Sandy Beach Belt (0.25m <= y <= 1.65m, slope < 20 deg, distToWater < 18m)
+        if (y >= 0.25 && y <= 1.65 && slopeDeg < 20.0) {
+          if (hasWaterNearRegion) {
+            const waterInfo = findWaterInfo(x, z);
+            if (waterInfo.dist < 18.0 && !isTooClose(x, z, 8.5)) {
+              const gradLen = Math.hypot(gradX, gradZ);
+              const rotY =
+                gradLen > 1e-4
+                  ? Math.atan2(-gradX, -gradZ)
+                  : Math.atan2(waterInfo.dirX, waterInfo.dirZ);
+              const scale = 0.90 + hash2D(gx, gz, 3) * 0.25;
+              const item: LandscapeItem = {
+                id: `biome_flora_palm_${this.nextId++}`,
+                type: 'tree_coconut_palm',
+                position: new THREE.Vector3(x, y, z),
+                rotationY: rotY,
+                scale,
+                radius: 2.8 * scale,
+                userData: { isAutoBiomeFlora: true, biomeZone: 'beach_coast' },
+              };
+              this.addItem(item, { skipAnimation: skipAnim });
+              existingPositions.push({ x, z, type: 'tree_coconut_palm' });
+              coconutPalmsPlanted++;
+            }
+          }
+          continue;
+        }
+
+        // Zone B: Highland Mountain Slope Belt (14.0m < y <= 42.0m, 6 deg <= slope <= 33 deg)
+        if (y > 14.0 && y <= 42.0) {
+          const validHighlandSlope = hasSlopedHighlandInBounds
+            ? slopeDeg >= 6.0 && slopeDeg <= 33.0
+            : slopeDeg <= 33.0;
+          if (validHighlandSlope && !isTooClose(x, z, 9.5)) {
+            const scale = 0.85 + hash2D(gx, gz, 4) * 0.40; // 0.85 to 1.25
+            const rotY = hash2D(gx, gz, 5) * Math.PI * 2;
+            const item: LandscapeItem = {
+              id: `biome_flora_pine_${this.nextId++}`,
+              type: 'tree_highland_pine',
+              position: new THREE.Vector3(x, y, z),
+              rotationY: rotY,
+              scale,
+              radius: 2.4 * scale,
+              userData: { isAutoBiomeFlora: true, biomeZone: 'highland_slope' },
+            };
+            this.addItem(item, { skipAnimation: skipAnim });
+            existingPositions.push({ x, z, type: 'tree_highland_pine' });
+            highlandPinesPlanted++;
+          }
+          continue;
+        }
+
+        // Zone C: Lowland Tropical Plain Belt (1.65m < y <= 14.0m, slope < 22 deg) - sparse planting
+        if (y > 1.65 && y <= 14.0 && slopeDeg < 22.0) {
+          if (hash2D(gx, gz, 6) < 0.18 && !isTooClose(x, z, 22.0)) {
+            const species: LandscapeType = hash2D(gx, gz, 7) < 0.5 ? 'tree_rain' : 'tree_tabebuia';
+            const scale = 0.90 + hash2D(gx, gz, 8) * 0.25;
+            const defaultRad = species === 'tree_rain' ? 4.0 : 3.0;
+            const item: LandscapeItem = {
+              id: `biome_flora_lowland_${this.nextId++}`,
+              type: species,
+              position: new THREE.Vector3(x, y, z),
+              rotationY: hash2D(gx, gz, 9) * Math.PI * 2,
+              scale,
+              radius: defaultRad * scale,
+              userData: { isAutoBiomeFlora: true, biomeZone: 'lowland' },
+            };
+            this.addItem(item, { skipAnimation: skipAnim });
+            existingPositions.push({ x, z, type: species });
+            lowlandTreesPlanted++;
+          }
+        }
+      }
+    }
+
+    const totalPlanted = coconutPalmsPlanted + lowlandTreesPlanted + highlandPinesPlanted;
+    return { coconutPalmsPlanted, lowlandTreesPlanted, highlandPinesPlanted, totalPlanted };
+  }
+
   public dispose(): void {
     LandscapeManager.activeManagers.delete(this);
+    this.instancedBatcher.dispose();
     for (const grp of this.itemGroups.values()) {
       constructionAnimator.cancelAnimation(grp);
-      this.disposeGroup(grp);
+      if (!grp.userData?.isInstancedProxy) {
+        this.disposeGroup(grp);
+      }
     }
+    for (const proto of this.speciesPrototypes.values()) {
+      this.disposeGroup(proto.group);
+    }
+    this.speciesPrototypes.clear();
     this.items.clear();
     this.itemGroups.clear();
     this.itemZones.clear();

@@ -77,6 +77,8 @@ export class InteriorInteractiveSystem {
 
   // Cached door open factor per building for physics analyzers (0.0 = all closed, 1.0 = all open)
   private buildingDoorFactors: Map<string, number> = new Map();
+  private buildingLightStates: Map<string, boolean> = new Map();
+  private buildingWindowOpenFactors: Map<string, number> = new Map();
 
   public static getInstance(): InteriorInteractiveSystem {
     if (!InteriorInteractiveSystem.instance) {
@@ -467,5 +469,57 @@ export class InteriorInteractiveSystem {
    */
   public getBuildingDoorOpenFactor(buildingId: string): number {
     return this.buildingDoorFactors.get(buildingId) || 0;
+  }
+
+  /**
+   * Toggles room luminaire emissive state inside a building without allocating dynamic PointLights.
+   */
+  public toggleBuildingLights(buildingId: string, forceState?: boolean): boolean {
+    const current = this.buildingLightStates.get(buildingId) ?? false;
+    const next = forceState !== undefined ? forceState : !current;
+    this.buildingLightStates.set(buildingId, next);
+
+    for (const fix of this.fixtures.values()) {
+      if (fix.buildingId !== buildingId || !fix.lightMesh) continue;
+      const mat = fix.lightMesh.material as THREE.MeshStandardMaterial | undefined;
+      if (mat && 'emissiveIntensity' in mat) {
+        mat.emissive.setHex(next ? 0xffe4b5 : 0x000000);
+        mat.emissiveIntensity = next ? 0.9 : 0.0;
+        mat.needsUpdate = true;
+      }
+    }
+    return next;
+  }
+
+  public isBuildingLightsOn(buildingId: string): boolean {
+    return this.buildingLightStates.get(buildingId) ?? false;
+  }
+
+  /**
+   * Toggles physical cross-ventilation window openness for a building (0.0 closed <-> 1.0 open).
+   */
+  public toggleBuildingWindows(buildingId: string, forceFactor?: number): number {
+    const current = this.buildingWindowOpenFactors.get(buildingId) ?? 0.0;
+    const next =
+      forceFactor !== undefined
+        ? THREE.MathUtils.clamp(forceFactor, 0.0, 1.0)
+        : current >= 0.5
+          ? 0.0
+          : 1.0;
+    this.buildingWindowOpenFactors.set(buildingId, next);
+    return next;
+  }
+
+  public getBuildingWindowOpenFactor(buildingId: string): number {
+    return this.buildingWindowOpenFactors.get(buildingId) ?? 0.0;
+  }
+
+  /**
+   * Combined physical aperture openness factor (doors + windows) in [0.0 .. 1.0].
+   */
+  public getBuildingVentilationFactor(buildingId: string): number {
+    const door = this.buildingDoorFactors.get(buildingId) || 0;
+    const win = this.buildingWindowOpenFactors.get(buildingId) || 0;
+    return Math.min(1.0, door * 0.6 + win * 0.6);
   }
 }

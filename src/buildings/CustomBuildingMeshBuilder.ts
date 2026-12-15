@@ -84,9 +84,9 @@ export class CustomBuildingMeshBuilder {
         const flH = floor.height;
         const poly = floor.footprint;
 
-        // Floor intermediate slab (offset +0.06m outward as crisp floor belt with polygonOffset so it never z-fights with walls)
+        // Floor intermediate slab (offset +0.06m outward as crisp floor belt overlapping floor/ceiling seams by 0.025m to eliminate coplanar z-fighting)
         if (floor.floorIndex > 0) {
-          const slab = this.createExtrudedFloorPolygon(poly, flBaseY, 0.22, slabMat, 0.06);
+          const slab = this.createExtrudedFloorPolygon(poly, flBaseY - 0.025, 0.25, slabMat, 0.06);
           slab.traverse((c) => {
             if ((c as THREE.Mesh).isMesh) c.userData.xrayRole = 'floor';
           });
@@ -1593,10 +1593,10 @@ export class CustomBuildingMeshBuilder {
     const balconyD = carportD * 0.88;
     const balconyCenterZ = frontWallZ + balconyD * 0.5;
     const deckSlab = new THREE.Mesh(
-      new THREE.BoxGeometry(bayW + 0.12, 0.22, balconyD),
+      new THREE.BoxGeometry(bayW + 0.12, 0.22, balconyD + 0.10),
       concreteDeckMat
     );
-    deckSlab.position.set(bayCenterX, canopyY + 0.11, balconyCenterZ);
+    deckSlab.position.set(bayCenterX, canopyY + 0.11, balconyCenterZ - 0.05);
     deckSlab.castShadow = true;
     deckSlab.receiveShadow = true;
     topBalconyGroup.add(deckSlab);
@@ -1629,14 +1629,14 @@ export class CustomBuildingMeshBuilder {
       }
     }
 
-    // Side return fascia panels
+    // Side return fascia panels (protrude +0.045m proud of deckSlab outer edge so never coplanar)
     for (const side of [-1, 1]) {
       const sideFascia = new THREE.Mesh(
         new THREE.BoxGeometry(0.08, fasciaH, balconyD),
         fasciaGreyMat
       );
       sideFascia.name = 'TopBalconyFasciaPanel';
-      sideFascia.position.set(bayCenterX + side * (bayW * 0.5 + 0.02), fasciaY, balconyCenterZ);
+      sideFascia.position.set(bayCenterX + side * (bayW * 0.5 + 0.065), fasciaY, balconyCenterZ);
       topBalconyGroup.add(sideFascia);
     }
 
@@ -1713,11 +1713,11 @@ export class CustomBuildingMeshBuilder {
       screenPanel.name = 'VerticalSecondarySkinScreen';
 
       // Outer steel frame
-      const topFrame = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.06, 0.10), frameSteelMat);
+      const topFrame = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.06, 0.12), frameSteelMat);
       topFrame.position.set(cx, screenTopY - 0.03, screenZ);
       screenPanel.add(topFrame);
 
-      const botFrame = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.06, 0.10), frameSteelMat);
+      const botFrame = new THREE.Mesh(new THREE.BoxGeometry(panelW, 0.06, 0.12), frameSteelMat);
       botFrame.position.set(cx, screenBottomY + 0.03, screenZ);
       screenPanel.add(botFrame);
 
@@ -1726,20 +1726,20 @@ export class CustomBuildingMeshBuilder {
       for (let i = 0; i <= slatCount; i++) {
         const sx = cx - panelW * 0.5 + (panelW / slatCount) * i;
         const slat = new THREE.Mesh(
-          new THREE.BoxGeometry(0.038, screenH, 0.09),
+          new THREE.BoxGeometry(0.038, screenH, 0.10),
           i === 0 || i === slatCount ? frameSteelMat : slatBronzeMat
         );
-        slat.position.set(sx, screenCenterY, screenZ);
+        slat.position.set(sx, screenCenterY, screenZ + 0.05);
         slat.castShadow = false;
         screenPanel.add(slat);
       }
 
-      // Horizontal cross-tie ladder bars (creating crisp vertical contractor lattice)
+      // Horizontal cross-tie ladder bars (offset -0.02m behind slats so >= 0.045m non-coplanar)
       const tieRows = Math.max(4, Math.floor(screenH / 0.46));
       for (let r = 1; r < tieRows; r++) {
         const ty = screenBottomY + (screenH / tieRows) * r;
-        const tieBar = new THREE.Mesh(new THREE.BoxGeometry(panelW - 0.04, 0.026, 0.05), frameSteelMat);
-        tieBar.position.set(cx, ty, screenZ - 0.01);
+        const tieBar = new THREE.Mesh(new THREE.BoxGeometry(panelW - 0.04, 0.026, 0.04), frameSteelMat);
+        tieBar.position.set(cx, ty, screenZ - 0.04);
         screenPanel.add(tieBar);
       }
 

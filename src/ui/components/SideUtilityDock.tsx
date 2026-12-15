@@ -14,7 +14,8 @@ import {
   Layers,
   ChevronRight,
   ChevronLeft,
-  Home
+  Home,
+  Award
 } from 'lucide-react';
 import { saveActiveCity } from '../../io/LocalStorageManager';
 import { useSnackbarStore } from '../state/useSnackbarStore';
@@ -33,8 +34,11 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
   const setShowSaveLoad = useUIStore((s) => s.setShowSaveLoad);
   const setShowSettings = useUIStore((s) => s.setShowSettings);
   const setCustomBuildingModalOpen = useUIStore((s) => s.setCustomBuildingModalOpen);
+  const isPhotoMode = useUIStore((s) => s.isPhotoMode);
   const setIsPhotoMode = useUIStore((s) => s.setIsPhotoMode);
   const setShowRealWorldExport = useUIStore((s) => s.setShowRealWorldExport);
+  const showStudioHub = useUIStore((s) => s.showStudioHub);
+  const setShowStudioHub = useUIStore((s) => s.setShowStudioHub);
   const showLotOverlays = useUIStore((s) => s.showLotOverlays);
   const toggleShowLotOverlays = useUIStore((s) => s.toggleShowLotOverlays);
   const activeTool = useUIStore((s) => s.activeTool);
@@ -353,10 +357,19 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
           )}
 
           {renderButton(
+            <Award size={18} strokeWidth={1.75} />,
+            'Studio & Simulasi',
+            'B',
+            () => setShowStudioHub(!showStudioHub),
+            showStudioHub
+          )}
+
+          {renderButton(
             <Camera size={18} strokeWidth={1.75} />,
-            'Mode Foto',
+            'Mode Foto [P]',
             'P',
-            () => setIsPhotoMode(true)
+            () => setIsPhotoMode(!isPhotoMode),
+            isPhotoMode
           )}
 
           {renderButton(

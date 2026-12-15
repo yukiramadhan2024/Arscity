@@ -18,10 +18,58 @@ export class RiverManager {
   constructor(scene: THREE.Scene, terrain?: Terrain) {
     this.scene = scene;
     this.terrain = terrain;
+    if (scene && scene.userData) {
+      scene.userData._activeRiverManager = this;
+    }
 
     this.masterGroup = new THREE.Group();
     this.masterGroup.name = 'RiverManager_Master';
     this.scene.add(this.masterGroup);
+  }
+
+  public registerLakeWaterMaterial(mat: THREE.MeshStandardMaterial): void {
+    if (!this.waterMaterials.includes(mat)) {
+      this.waterMaterials.push(mat);
+    }
+  }
+
+  public createLakeWaterMesh(
+    centerX: number,
+    centerZ: number,
+    radius: number,
+    waterLevelY: number
+  ): THREE.Mesh {
+    const geom = new THREE.CylinderGeometry(radius, radius, 0.08, 36);
+    const matLib = MaterialLibrary.getInstance();
+    const waterMat = matLib.getMaterial('water').clone();
+    if (waterMat.normalMap) {
+      waterMat.normalMap = waterMat.normalMap.clone();
+      waterMat.normalMap.wrapS = THREE.RepeatWrapping;
+      waterMat.normalMap.wrapT = THREE.RepeatWrapping;
+      const rep = Math.max(2, Math.round(radius / 6));
+      waterMat.normalMap.repeat.set(rep, rep);
+      waterMat.normalMap.needsUpdate = true;
+    }
+    waterMat.color.setHex(0x0ea5e9);
+    waterMat.normalScale = new THREE.Vector2(0.20, 0.20);
+    waterMat.roughness = 0.14;
+    waterMat.metalness = 0.08;
+    waterMat.envMap = matLib.getGlobalEnvMap();
+    waterMat.envMapIntensity = 0.40;
+    waterMat.transparent = true;
+    waterMat.opacity = 0.86;
+    waterMat.depthWrite = true;
+    waterMat.polygonOffset = true;
+    waterMat.polygonOffsetFactor = 1.5;
+    waterMat.polygonOffsetUnits = 1.5;
+
+    this.registerLakeWaterMaterial(waterMat);
+
+    const mesh = new THREE.Mesh(geom, waterMat);
+    mesh.name = 'LakeWaterMesh';
+    mesh.position.set(centerX, waterLevelY, centerZ);
+    mesh.receiveShadow = true;
+    return mesh;
   }
 
   public setTerrain(terrain: Terrain): void {

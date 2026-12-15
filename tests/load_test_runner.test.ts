@@ -3,6 +3,9 @@ import * as THREE from 'three';
 import { LoadTestRunner } from '../src/dev/LoadTestRunner';
 import { BuildingManager } from '../src/buildings/BuildingManager';
 import { PREFAB_CATALOG, BuildingInstance } from '../src/buildings/PrefabTypes';
+import { LandscapeManager } from '../src/world/LandscapeManager';
+import { Terrain } from '../src/world/Terrain';
+import { RoadManager } from '../src/roads/RoadManager';
 
 describe('LoadTestRunner Verification (300 Buildings + 3.0 km Roads)', () => {
   it('generates exactly 300 buildings and 3.0 km roads without leaks, and clears cleanly', () => {
@@ -146,10 +149,45 @@ describe('LoadTestRunner Verification (300 Buildings + 3.0 km Roads)', () => {
     bm.updateSpatialLOD(new THREE.Vector3(0, 2, 0), false, null, true);
     const lod0Stats = countVisibleTriangles();
 
-    // 4. First-Person Far Overview (Spatial LOD culling disabled in First-Person): 100% full detail
-    bm.updateLOD(new THREE.Vector3(0, 350, 350), 'first_person', false, false, 60, 'high');
-    const fpFullStats = countVisibleTriangles();
-    expect(fpFullStats.tris).toBeGreaterThanOrEqual(lod0Stats.tris);
+    // 4. First-Person Smart Hybrid Culling (v5.0):
+    //    - 100% Exterior remains visible up to far=4500m
+    //    - Interior & DynamicFurnitureGroup visible ONLY < 55m (or indoor host / X-Ray)
+    //    - frustumCulled = false ONLY < 20m; frustumCulled = true for >= 20m
+    bm.updateLOD(new THREE.Vector3(0, 1.65, 0), 'first_person', false, false, 60, 'high', null, 0, 55.0, false);
+    const fpHybridStats = countVisibleTriangles();
+
+    // Verify frustumCulled boundary (< 20m false vs >= 20m true) and interior < 55m boundary
+    let nearUnculledCount = 0;
+    let farCulledCount = 0;
+    let farExteriorVisibleCount = 0;
+    let farInteriorHiddenCount = 0;
+    for (const [id, bld] of bm.buildings.entries()) {
+      const grp = bm.getBuildingGroup(id)!;
+      const dist = BuildingManager.getDistanceToBuildingFootprint(bld, new THREE.Vector3(0, 1.65, 0));
+      const ext = grp.getObjectByName('ExteriorShell');
+      const interior = grp.getObjectByName('InteriorDetails');
+      if (dist < 20.0) {
+        expect(grp.frustumCulled).toBe(false);
+        nearUnculledCount++;
+      } else {
+        expect(grp.frustumCulled).toBe(true);
+        farCulledCount++;
+      }
+      if (dist >= 55.0) {
+        if (ext?.visible) farExteriorVisibleCount++;
+        if (interior && !interior.visible) farInteriorHiddenCount++;
+      }
+    }
+    expect(nearUnculledCount).toBeGreaterThan(0);
+    expect(farCulledCount).toBeGreaterThan(200);
+    expect(farExteriorVisibleCount).toBeGreaterThan(200);
+    expect(farInteriorHiddenCount).toBeGreaterThan(200);
+
+    // X-Ray active reveals interiors across the city cleanly
+    bm.updateLOD(new THREE.Vector3(0, 1.65, 0), 'first_person', false, false, 60, 'high', null, 0, 55.0, true);
+    const fpXRayStats = countVisibleTriangles();
+    expect(fpHybridStats.tris).toBeLessThan(fpXRayStats.tris);
+    expect(fpHybridStats.visibleMeshes).toBeLessThan(fpXRayStats.visibleMeshes);
 
     // 5. Orbit Mode Stability Check: 100% exterior detail rendered at distance
     bm.updateLOD(new THREE.Vector3(0, 200, 200), 'orbit', false, false, 60, 'high');
@@ -160,7 +198,8 @@ describe('LoadTestRunner Verification (300 Buildings + 3.0 km Roads)', () => {
       LOD2_Far_Overview: lod2Stats,
       LOD1_Mid_Distance: lod1Stats,
       LOD0_Close_Zoom: lod0Stats,
-      FirstPerson_Full_NoCull: fpFullStats,
+      FirstPerson_Hybrid_v5: fpHybridStats,
+      FirstPerson_Full_XRay: fpXRayStats,
       Orbit_Full_Detail: orbitStats,
     });
 
@@ -170,5 +209,50 @@ describe('LoadTestRunner Verification (300 Buildings + 3.0 km Roads)', () => {
 
     bm.clearAll();
     expect(bm.buildings.size).toBe(0);
+  });
+
+  it('batches hundreds of trees & streetlights via InstancedWorldBatcher (<= 2 draw calls per tree species) with full add/remove/resnap support', () => {
+    const scene = new THREE.Scene();
+    const terrain = new Terrain(scene, 400, 64);
+    const lm = new LandscapeManager(scene);
+    const rm = new RoadManager(scene);
+    rm.terrain = terrain;
+
+    // Add 180 trees across 3 species (60 each)
+    for (let i = 0; i < 60; i++) {
+      lm.addItem({ id: `palm_${i}`, type: 'tree_coconut_palm', position: new THREE.Vector3(-80 + i * 2.5, 0, 30), radius: 2.8 }, { skipAnimation: true });
+      lm.addItem({ id: `pine_${i}`, type: 'tree_highland_pine', position: new THREE.Vector3(-80 + i * 2.5, 0, -30), radius: 2.4 }, { skipAnimation: true });
+      lm.addItem({ id: `rain_${i}`, type: 'tree_rain', position: new THREE.Vector3(-80 + i * 2.5, 0, 50), radius: 4.0 }, { skipAnimation: true });
+    }
+
+    const stats = lm.instancedBatcher.getStats();
+    expect(stats.totalInstances).toBe(180);
+    // Strictly <= 2 draw calls per tree species -> <= 6 draw calls total for 180 trees!
+    expect(stats.drawCalls).toBeLessThanOrEqual(6);
+    expect(stats.buckets['tree_coconut_palm'].drawCalls).toBeLessThanOrEqual(2);
+    expect(stats.buckets['tree_highland_pine'].drawCalls).toBeLessThanOrEqual(2);
+    expect(stats.buckets['tree_rain'].drawCalls).toBeLessThanOrEqual(2);
+
+    // Elevation resnap updates instanced matrices seamlessly
+    terrain.modifyElevation(0, -30, 20, 6.0, 'raise');
+    const syncRes = lm.resnapAllPropsToTerrain(terrain, rm);
+    expect(syncRes.resnappedCount).toBeGreaterThan(0);
+    const elevatedMat = lm.instancedBatcher.getInstanceMatrix('pine_32')!;
+    const elevatedPos = new THREE.Vector3().setFromMatrixPosition(elevatedMat);
+    expect(elevatedPos.y).toBeCloseTo(terrain.getHeightAt(elevatedPos.x, elevatedPos.z), 2);
+
+    // Removal O(1) swap-and-pop shrinks count cleanly without corrupting other slots
+    expect(lm.removeItem('pine_32')).toBe(true);
+    expect(lm.instancedBatcher.hasInstance('pine_32')).toBe(false);
+    expect(lm.instancedBatcher.getStats().totalInstances).toBe(179);
+
+    // Streetlights across multiple road edges share centralized RoadManager.propBatcher
+    rm.addRoad(new THREE.Vector3(-90, 0, 0), new THREE.Vector3(0, 0, 0), 'collector');
+    rm.addRoad(new THREE.Vector3(0, 0, 0), new THREE.Vector3(90, 0, 0), 'collector');
+    const roadStats = rm.propBatcher.getStats();
+    expect(roadStats.buckets['street_lights']?.count).toBeGreaterThan(4);
+
+    lm.dispose();
+    rm.dispose();
   });
 });

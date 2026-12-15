@@ -9,6 +9,8 @@ import { RoadMaterialHelper } from './RoadMaterialHelper';
 import { IntersectionBuilder } from './IntersectionBuilder';
 import type { Terrain } from '../world/Terrain';
 import type { RoadManager } from './RoadManager';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmPhase3Batch } from '../wasm/WasmPhase3Batch';
 
 export class RoadGeometryBuilder {
   private static asphaltMaterial: THREE.MeshStandardMaterial | null = null;
@@ -116,12 +118,20 @@ export class RoadGeometryBuilder {
     this.sidewalkMaterial.polygonOffsetFactor = -1;
     this.sidewalkMaterial.polygonOffsetUnits = -1;
 
-    this.curbMaterial = MaterialLibrary.getInstance().getMaterial('concrete', {
+    const baseConcreteMat = MaterialLibrary.getInstance().getMaterial('concrete', {
       roughness: 0.90,
       metalness: 0.0,
-      color: 0x64748b
+      color: 0x94a3b8
     });
+    this.curbMaterial = baseConcreteMat.clone();
+    this.curbMaterial.color.setHex(0x94a3b8);
+    this.curbMaterial.roughness = 0.90;
+    this.curbMaterial.metalness = 0.0;
+    this.curbMaterial.aoMap = null;
+    this.curbMaterial.envMap = null;
+    this.curbMaterial.envMapIntensity = 0.0;
     this.curbMaterial.side = THREE.DoubleSide;
+    this.curbMaterial.userData.isSharedMaterial = true;
 
     // Separate retaining wall / talud material (never shared with curbMaterial or sidewalkMaterial)
     this.embankmentMaterial = new THREE.MeshStandardMaterial({
@@ -175,6 +185,15 @@ export class RoadGeometryBuilder {
     hasBridge: boolean;
   } {
     const count = rawGroundY.length;
+    if (count > 0 && count <= 1025 && WasmCoreBridge.isReady()) {
+      const wasmRes = WasmPhase3Batch.computeBridgeAndRampProfileWasm(
+        rawGroundY,
+        distances,
+        abutmentRampLengthM
+      );
+      if (wasmRes) return wasmRes;
+    }
+
     const effectiveGroundY = [...rawGroundY];
     const isBridgeSample = new Array<boolean>(count).fill(false);
     const isAbutmentSample = new Array<boolean>(count).fill(false);
@@ -276,10 +295,85 @@ export class RoadGeometryBuilder {
 
     // High-density road curve & hillside sampling (max 1.25m interval along full length)
     const segments = Math.max(12, Math.ceil(edge.length / 1.25));
+    const startNode = graph.nodes.get(edge.startNodeId);
+    const endNode = graph.nodes.get(edge.endNodeId);
+    const startIsJunction = startNode ? graph.isJunctionNode(startNode.id) : false;
+    const endIsJunction = endNode ? graph.isJunctionNode(endNode.id) : false;
+
     const points: THREE.Vector3[] = [];
     const tangents: THREE.Vector3[] = [];
     const normals: THREE.Vector3[] = []; // lateral normals (perpendicular to tangent and UP)
-    const rawGroundY: number[] = [];
+    const distances: number[] = new Array(segments + 1);
+    let totalArcLen = 0.001;
+    let rawGroundY: number[] = [];
+    let effectiveGroundY: number[] = [];
+    let isBridgeSample: boolean[] = [];
+    let isAbutmentSample: boolean[] = [];
+    let hasBridge = false;
+    let roadBaseY: number[] = [];
+    let wasmPositions: Float32Array | null = null;
+    let wasmUvs: Float32Array | null = null;
+
+    const terrainWasmCore = terrain
+      ? ((terrain as any).wasmCore ?? null)
+      : (WasmCoreBridge.isReady() ? WasmCoreBridge.getShared() : null);
+
+    let usedWasmRibbon = false;
+    if (
+      terrainWasmCore &&
+      edge.controlPoints.length === 4 &&
+      segments <= 1024 &&
+      (!terrain || (typeof terrain.syncHeightsToWasm === 'function' && terrain.syncHeightsToWasm()))
+    ) {
+      if (terrain && typeof (terrain as any).syncRoadMaskToWasm === 'function') {
+        (terrain as any).syncRoadMaskToWasm();
+      }
+      const startJunctionY =
+        startIsJunction && startNode ? IntersectionBuilder.getJunctionAsphaltY(startNode, graph, terrain) : 0;
+      const endJunctionY =
+        endIsJunction && endNode ? IntersectionBuilder.getJunctionAsphaltY(endNode, graph, terrain) : 0;
+      const wasmRes = WasmPhase3Batch.tessellateRoadRibbonWasm(
+        edge.controlPoints,
+        profile.width,
+        segments,
+        6.0,
+        !!terrain,
+        startIsJunction && startNode ? startJunctionY : undefined,
+        endIsJunction && endNode ? endJunctionY : undefined,
+        terrainWasmCore
+      );
+      if (
+        wasmRes &&
+        wasmRes.centerX &&
+        wasmRes.centerZ &&
+        wasmRes.tanX &&
+        wasmRes.tanZ &&
+        wasmRes.normX &&
+        wasmRes.normZ &&
+        wasmRes.distances &&
+        wasmRes.rawGroundY &&
+        wasmRes.effectiveGroundY &&
+        wasmRes.isAbutmentSample
+      ) {
+        usedWasmRibbon = true;
+        const count = segments + 1;
+        for (let i = 0; i < count; i++) {
+          points.push(new THREE.Vector3(wasmRes.centerX[i], 0, wasmRes.centerZ[i]));
+          tangents.push(new THREE.Vector3(wasmRes.tanX[i], 0, wasmRes.tanZ[i]));
+          normals.push(new THREE.Vector3(wasmRes.normX[i], 0, wasmRes.normZ[i]));
+          distances[i] = wasmRes.distances[i];
+          rawGroundY[i] = wasmRes.rawGroundY[i];
+          roadBaseY[i] = wasmRes.roadBaseY[i];
+          effectiveGroundY[i] = wasmRes.effectiveGroundY[i];
+        }
+        totalArcLen = Math.max(0.001, wasmRes.totalArcLen ?? distances[segments]);
+        isBridgeSample = wasmRes.isBridgeSample;
+        isAbutmentSample = wasmRes.isAbutmentSample;
+        hasBridge = wasmRes.hasBridge;
+        wasmPositions = wasmRes.positions;
+        wasmUvs = wasmRes.uvs;
+      }
+    }
 
     const getDesignGround = (wx: number, wz: number): number => {
       if (!terrain) return 0;
@@ -295,29 +389,81 @@ export class RoadGeometryBuilder {
       return Math.max(designY, physY);
     };
 
-    for (let i = 0; i <= segments; i++) {
-      const t = i / segments;
-      const pt = graph.sampleBezier(edge.controlPoints, t);
-      points.push(pt);
+    const halfWidth = profile.width * 0.5;
+    const curbStep = Math.max(0.10, (profile.curbHeight || 0.16) - 0.06);
 
-      // Approximate tangent
-      const deltaT = 0.005;
-      const tNext = Math.min(1, t + deltaT);
-      const tPrev = Math.max(0, t - deltaT);
-      const ptNext = graph.sampleBezier(edge.controlPoints, tNext);
-      const ptPrev = graph.sampleBezier(edge.controlPoints, tPrev);
-      const tan = new THREE.Vector3().subVectors(ptNext, ptPrev);
-      tan.y = 0;
-      if (tan.lengthSq() < 1e-6) tan.set(0, 0, 1);
-      else tan.normalize();
-      tangents.push(tan);
+    if (!usedWasmRibbon) {
+      for (let i = 0; i <= segments; i++) {
+        const t = i / segments;
+        const pt = graph.sampleBezier(edge.controlPoints, t);
+        points.push(pt);
 
-      // Lateral normal (perpendicular to road direction)
-      const lat = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-      normals.push(lat);
+        const deltaT = 0.005;
+        const tNext = Math.min(1, t + deltaT);
+        const tPrev = Math.max(0, t - deltaT);
+        const ptNext = graph.sampleBezier(edge.controlPoints, tNext);
+        const ptPrev = graph.sampleBezier(edge.controlPoints, tPrev);
+        const tan = new THREE.Vector3().subVectors(ptNext, ptPrev);
+        tan.y = 0;
+        if (tan.lengthSq() < 1e-6) tan.set(0, 0, 1);
+        else tan.normalize();
+        tangents.push(tan);
 
-      const gy = getDesignGround(pt.x, pt.z);
-      rawGroundY.push(gy);
+        const lat = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+        normals.push(lat);
+
+        rawGroundY.push(getDesignGround(pt.x, pt.z));
+      }
+
+      distances[0] = 0;
+      for (let i = 1; i <= segments; i++) {
+        distances[i] = distances[i - 1] + points[i].distanceTo(points[i - 1]);
+      }
+      totalArcLen = Math.max(0.001, distances[segments]);
+
+      const rampRes = RoadGeometryBuilder.computeBridgeAndRampProfile(rawGroundY, distances, 6.0);
+      effectiveGroundY = rampRes.effectiveGroundY;
+      isBridgeSample = rampRes.isBridgeSample;
+      isAbutmentSample = rampRes.isAbutmentSample;
+      hasBridge = rampRes.hasBridge;
+
+      // 5-point cross-sectional floor clamping (-halfW, -0.5*halfW, 0, +0.5*halfW, +halfW) + 0.10m safety margin
+      const crossOffsets = [-halfWidth, -0.5 * halfWidth, 0, 0.5 * halfWidth, halfWidth];
+      const rawMinRoadY: number[] = new Array(segments + 1);
+      for (let i = 0; i <= segments; i++) {
+        if (isBridgeSample[i] || !terrain) {
+          rawMinRoadY[i] = effectiveGroundY[i] + 0.10;
+        } else {
+          let maxCrossY = isAbutmentSample[i] ? effectiveGroundY[i] : getMaxGround(points[i].x, points[i].z);
+          for (const off of crossOffsets) {
+            const sx = points[i].x + normals[i].x * off;
+            const sz = points[i].z + normals[i].z * off;
+            const h = getMaxGround(sx, sz);
+            if (h > maxCrossY) maxCrossY = h;
+          }
+          rawMinRoadY[i] = maxCrossY + 0.10;
+        }
+      }
+
+      if (startIsJunction && startNode && !isBridgeSample[0]) {
+        const junctionY = IntersectionBuilder.getJunctionAsphaltY(startNode, graph, terrain);
+        rawMinRoadY[0] = Math.max(rawMinRoadY[0], junctionY);
+      }
+      if (endIsJunction && endNode && !isBridgeSample[segments]) {
+        const junctionY = IntersectionBuilder.getJunctionAsphaltY(endNode, graph, terrain);
+        rawMinRoadY[segments] = Math.max(rawMinRoadY[segments], junctionY);
+      }
+
+      // Upward-only 3-point longitudinal moving average so road crests never sink into hills
+      roadBaseY = [...rawMinRoadY];
+      for (let pass = 0; pass < 3; pass++) {
+        const prev = [...roadBaseY];
+        for (let i = 1; i < segments; i++) {
+          if (isBridgeSample[i]) continue;
+          const smoothedY = (prev[i - 1] + prev[i] + prev[i + 1]) / 3;
+          roadBaseY[i] = Math.max(smoothedY, rawMinRoadY[i]);
+        }
+      }
     }
 
     if (points.length >= 2) {
@@ -325,31 +471,9 @@ export class RoadGeometryBuilder {
       group.userData.endPoint = points[points.length - 1].clone();
     }
 
-    const distances: number[] = new Array(segments + 1);
-    distances[0] = 0;
-    for (let i = 1; i <= segments; i++) {
-      distances[i] = distances[i - 1] + points[i].distanceTo(points[i - 1]);
-    }
-    const totalArcLen = Math.max(0.001, distances[segments]);
-
-    // River / valley crossing (groundY < -0.20m): 6.0m smooth Hermite abutment ramp into bridge deck (>= 0.28m)
-    const {
-      effectiveGroundY,
-      isBridgeSample,
-      isAbutmentSample,
-      hasBridge
-    } = RoadGeometryBuilder.computeBridgeAndRampProfile(rawGroundY, distances, 6.0);
     edge.isBridge = hasBridge;
     group.userData.isBridge = hasBridge;
 
-    const halfWidth = profile.width * 0.5;
-    const curbStep = Math.max(0.10, (profile.curbHeight || 0.16) - 0.06);
-
-    // Junction & dead-end cul-de-sac trimming radii so sidewalks, curbs, markings, and props never invade junctions/bulbs
-    const startNode = graph.nodes.get(edge.startNodeId);
-    const endNode = graph.nodes.get(edge.endNodeId);
-    const startIsJunction = startNode ? graph.isJunctionNode(startNode.id) : false;
-    const endIsJunction = endNode ? graph.isJunctionNode(endNode.id) : false;
     const culClearanceCheck = roadManager
       ? (c: THREE.Vector3, r: number) => roadManager.isAreaClearForCulDeSac(c, r)
       : undefined;
@@ -357,8 +481,21 @@ export class RoadGeometryBuilder {
       IntersectionBuilder.canBuildCulDeSac(startNode, graph, terrain, culClearanceCheck);
     const endHasCulDeSac = !!endNode && !endIsJunction &&
       IntersectionBuilder.canBuildCulDeSac(endNode, graph, terrain, culClearanceCheck);
-    const culMetrics = (startHasCulDeSac || endHasCulDeSac)
-      ? IntersectionBuilder.getCulDeSacMetrics(edge.type, profile.width, profile.sidewalkWidth)
+    const startCulMetrics = startHasCulDeSac
+      ? IntersectionBuilder.getCulDeSacMetrics(
+          edge.type,
+          profile.width,
+          profile.sidewalkWidth,
+          startNode?.culDeSacOuterRadius ?? edge.culDeSacOuterRadius
+        )
+      : null;
+    const endCulMetrics = endHasCulDeSac
+      ? IntersectionBuilder.getCulDeSacMetrics(
+          edge.type,
+          profile.width,
+          profile.sidewalkWidth,
+          endNode?.culDeSacOuterRadius ?? edge.culDeSacOuterRadius
+        )
       : null;
 
     const startRadius = startIsJunction && startNode
@@ -377,54 +514,16 @@ export class RoadGeometryBuilder {
 
     const startSwRadius = startIsJunction
       ? startRadius
-      : (startHasCulDeSac && culMetrics ? Math.min(totalArcLen * 0.42, culMetrics.neckTrimDistance) : 0);
+      : (startCulMetrics ? Math.min(totalArcLen * 0.42, startCulMetrics.neckTrimDistance) : 0);
     const endSwRadius = endIsJunction
       ? endRadius
-      : (endHasCulDeSac && culMetrics ? Math.min(totalArcLen * 0.42, culMetrics.neckTrimDistance) : 0);
-
-    // 5-point cross-sectional floor clamping (-halfW, -0.5*halfW, 0, +0.5*halfW, +halfW) + 0.10m safety margin
-    const crossOffsets = [-halfWidth, -0.5 * halfWidth, 0, 0.5 * halfWidth, halfWidth];
-    const rawMinRoadY: number[] = new Array(segments + 1);
-    for (let i = 0; i <= segments; i++) {
-      if (isBridgeSample[i] || !terrain) {
-        rawMinRoadY[i] = effectiveGroundY[i] + 0.10;
-      } else {
-        let maxCrossY = isAbutmentSample[i] ? effectiveGroundY[i] : getMaxGround(points[i].x, points[i].z);
-        for (const off of crossOffsets) {
-          const sx = points[i].x + normals[i].x * off;
-          const sz = points[i].z + normals[i].z * off;
-          const h = getMaxGround(sx, sz);
-          if (h > maxCrossY) maxCrossY = h;
-        }
-        rawMinRoadY[i] = maxCrossY + 0.10;
-      }
-    }
-
-    if (startIsJunction && startNode && !isBridgeSample[0]) {
-      const junctionY = IntersectionBuilder.getJunctionAsphaltY(startNode, graph, terrain);
-      rawMinRoadY[0] = Math.max(rawMinRoadY[0], junctionY);
-    }
-    if (endIsJunction && endNode && !isBridgeSample[segments]) {
-      const junctionY = IntersectionBuilder.getJunctionAsphaltY(endNode, graph, terrain);
-      rawMinRoadY[segments] = Math.max(rawMinRoadY[segments], junctionY);
-    }
-
-    // Upward-only 3-point longitudinal moving average so road crests never sink into hills
-    const roadBaseY: number[] = [...rawMinRoadY];
-    for (let pass = 0; pass < 3; pass++) {
-      const prev = [...roadBaseY];
-      for (let i = 1; i < segments; i++) {
-        if (isBridgeSample[i]) continue;
-        const smoothedY = (prev[i - 1] + prev[i] + prev[i + 1]) / 3;
-        roadBaseY[i] = Math.max(smoothedY, rawMinRoadY[i]);
-      }
-    }
+      : (endCulMetrics ? Math.min(totalArcLen * 0.42, endCulMetrics.neckTrimDistance) : 0);
 
     // 1. Road Carriageway Ribbon (Badan Jalan Utama)
     const roadGeom = new THREE.BufferGeometry();
     const posCount = (segments + 1) * 2;
-    const positions = new Float32Array(posCount * 3);
-    const uvs = new Float32Array(posCount * 2);
+    const positions = wasmPositions ?? new Float32Array(posCount * 3);
+    const uvs = wasmUvs ?? new Float32Array(posCount * 2);
     const indices: number[] = [];
 
     const sampleAtDistance = (targetDist: number): {
@@ -468,38 +567,46 @@ export class RoadGeometryBuilder {
       return lerpedAsphaltY;
     };
 
-    for (let i = 0; i <= segments; i++) {
-      const pt = points[i];
-      const norm = normals[i];
-      const dist = distances[i];
-      const sectionAsphaltY = roadBaseY[i];
+    if (usedWasmRibbon) {
+      for (let i = 0; i < segments; i++) {
+        const baseIdx = i * 2;
+        indices.push(baseIdx, baseIdx + 1, baseIdx + 2);
+        indices.push(baseIdx + 1, baseIdx + 3, baseIdx + 2);
+      }
+    } else {
+      for (let i = 0; i <= segments; i++) {
+        const pt = points[i];
+        const norm = normals[i];
+        const dist = distances[i];
+        const sectionAsphaltY = roadBaseY[i];
 
-      const leftPt = pt.clone().addScaledVector(norm, -halfWidth);
-      const rightPt = pt.clone().addScaledVector(norm, halfWidth);
+        const leftPt = pt.clone().addScaledVector(norm, -halfWidth);
+        const rightPt = pt.clone().addScaledVector(norm, halfWidth);
 
-      const baseIdx = i * 2;
-      // Left & right asphalt vertices share the clamped, smoothed cross-sectional base Y
-      positions[baseIdx * 3] = leftPt.x;
-      positions[baseIdx * 3 + 1] = sectionAsphaltY;
-      positions[baseIdx * 3 + 2] = leftPt.z;
-      uvs[baseIdx * 2] = 0.0;
-      uvs[baseIdx * 2 + 1] = dist / 4.0;
+        const baseIdx = i * 2;
+        // Left & right asphalt vertices share the clamped, smoothed cross-sectional base Y
+        positions[baseIdx * 3] = leftPt.x;
+        positions[baseIdx * 3 + 1] = sectionAsphaltY;
+        positions[baseIdx * 3 + 2] = leftPt.z;
+        uvs[baseIdx * 2] = 0.0;
+        uvs[baseIdx * 2 + 1] = dist / 4.0;
 
-      positions[(baseIdx + 1) * 3] = rightPt.x;
-      positions[(baseIdx + 1) * 3 + 1] = sectionAsphaltY;
-      positions[(baseIdx + 1) * 3 + 2] = rightPt.z;
-      uvs[(baseIdx + 1) * 2] = 1.0;
-      uvs[(baseIdx + 1) * 2 + 1] = dist / 4.0;
+        positions[(baseIdx + 1) * 3] = rightPt.x;
+        positions[(baseIdx + 1) * 3 + 1] = sectionAsphaltY;
+        positions[(baseIdx + 1) * 3 + 2] = rightPt.z;
+        uvs[(baseIdx + 1) * 2] = 1.0;
+        uvs[(baseIdx + 1) * 2 + 1] = dist / 4.0;
 
-      if (i < segments) {
-        const v0 = baseIdx;
-        const v1 = baseIdx + 1;
-        const v2 = baseIdx + 2;
-        const v3 = baseIdx + 3;
+        if (i < segments) {
+          const v0 = baseIdx;
+          const v1 = baseIdx + 1;
+          const v2 = baseIdx + 2;
+          const v3 = baseIdx + 3;
 
-        // Segitiga menghadap ke atas (+Y normal)
-        indices.push(v0, v1, v2);
-        indices.push(v1, v3, v2);
+          // Segitiga menghadap ke atas (+Y normal)
+          indices.push(v0, v1, v2);
+          indices.push(v1, v3, v2);
+        }
       }
     }
 
@@ -812,6 +919,7 @@ export class RoadGeometryBuilder {
       // Concrete Curb Bevel (Batu Pembatas Trotoar 3D)
       const createCurbBevelMesh = (sideMultiplier: number): THREE.Mesh | null => {
         const curbPositions: number[] = [];
+        const curbUvs: number[] = [];
         const curbIndices: number[] = [];
         let vertIdx = 0;
 
@@ -834,6 +942,7 @@ export class RoadGeometryBuilder {
           curbPositions.push(p0.x, pY0 + curbStep, p0.z);
           curbPositions.push(p1.x, pY1, p1.z);
           curbPositions.push(p1.x, pY1 + curbStep, p1.z);
+          curbUvs.push(ca * 0.5, 0, ca * 0.5, curbStep, cb * 0.5, 0, cb * 0.5, curbStep);
 
           curbIndices.push(baseV, baseV + 1, baseV + 2);
           curbIndices.push(baseV + 1, baseV + 3, baseV + 2);
@@ -844,6 +953,7 @@ export class RoadGeometryBuilder {
 
         const curbGeom = new THREE.BufferGeometry();
         curbGeom.setAttribute('position', new THREE.Float32BufferAttribute(curbPositions, 3));
+        curbGeom.setAttribute('uv', new THREE.Float32BufferAttribute(curbUvs, 2));
         curbGeom.setIndex(curbIndices);
         curbGeom.computeVertexNormals();
 
@@ -921,6 +1031,7 @@ export class RoadGeometryBuilder {
       const curbH = 0.16; // Standar elevasi 0.16m
       [-1, 1].forEach((side) => {
         const curbPositions: number[] = [];
+        const curbUvs: number[] = [];
         const curbIndices: number[] = [];
         let vertIdx = 0;
 
@@ -947,6 +1058,7 @@ export class RoadGeometryBuilder {
           curbPositions.push(out0.x, gyOut0 + curbStep, out0.z);
           curbPositions.push(in1.x, gyIn1 + curbStep, in1.z);
           curbPositions.push(out1.x, gyOut1 + curbStep, out1.z);
+          curbUvs.push(0, ca * 0.5, curbW, ca * 0.5, 0, cb * 0.5, curbW, cb * 0.5);
 
           curbIndices.push(baseV, baseV + 1, baseV + 2);
           curbIndices.push(baseV + 1, baseV + 3, baseV + 2);
@@ -956,6 +1068,7 @@ export class RoadGeometryBuilder {
         if (curbPositions.length > 0) {
           const curbGeom = new THREE.BufferGeometry();
           curbGeom.setAttribute('position', new THREE.Float32BufferAttribute(curbPositions, 3));
+          curbGeom.setAttribute('uv', new THREE.Float32BufferAttribute(curbUvs, 2));
           curbGeom.setIndex(curbIndices);
           curbGeom.computeVertexNormals();
 
@@ -973,6 +1086,7 @@ export class RoadGeometryBuilder {
       const topLipH = Math.max(0.15, profile.curbHeight || 0.16) - 0.01;
       [-1, 1].forEach((side) => {
         const embPositions: number[] = [];
+        const embUvs: number[] = [];
         const embIndices: number[] = [];
         let vertIdx = 0;
 
@@ -991,12 +1105,15 @@ export class RoadGeometryBuilder {
           const gy1 = terrain.getHeightAt(out1.x, out1.z);
           const topY0 = s0.gy + curbStep - 0.01;
           const topY1 = s1.gy + curbStep - 0.01;
+          const botY0 = Math.min(gy0, s0.gy) - 0.85;
+          const botY1 = Math.min(gy1, s1.gy) - 0.85;
 
           const baseV = vertIdx;
           embPositions.push(out0.x, topY0, out0.z);
-          embPositions.push(out0.x, Math.min(gy0, s0.gy) - 1.8, out0.z);
+          embPositions.push(out0.x, botY0, out0.z);
           embPositions.push(out1.x, topY1, out1.z);
-          embPositions.push(out1.x, Math.min(gy1, s1.gy) - 1.8, out1.z);
+          embPositions.push(out1.x, botY1, out1.z);
+          embUvs.push(ca * 0.25, 0, ca * 0.25, Math.max(0.2, topY0 - botY0), cb * 0.25, 0, cb * 0.25, Math.max(0.2, topY1 - botY1));
 
           embIndices.push(baseV, baseV + 1, baseV + 2);
           embIndices.push(baseV + 1, baseV + 3, baseV + 2);
@@ -1006,6 +1123,7 @@ export class RoadGeometryBuilder {
         if (embPositions.length > 0) {
           const embGeom = new THREE.BufferGeometry();
           embGeom.setAttribute('position', new THREE.Float32BufferAttribute(embPositions, 3));
+          embGeom.setAttribute('uv', new THREE.Float32BufferAttribute(embUvs, 2));
           embGeom.setIndex(embIndices);
           embGeom.computeVertexNormals();
 
@@ -1023,8 +1141,10 @@ export class RoadGeometryBuilder {
       const halfMedian = Math.min(profile.medianWidth, halfWidth * 0.45) * 0.5;
       const medianHeight = Math.max(0.16, profile.curbHeight || 0.16);
       const medTopPositions: number[] = [];
+      const medTopUvs: number[] = [];
       const medTopIndices: number[] = [];
       const medCurbPositions: number[] = [];
+      const medCurbUvs: number[] = [];
       const medCurbIndices: number[] = [];
       let mTopV = 0;
       let mCurbV = 0;
@@ -1046,6 +1166,7 @@ export class RoadGeometryBuilder {
         medCurbPositions.push(capStartL.x, capStartLy + curbStep, capStartL.z);
         medCurbPositions.push(capStartR.x, capStartRy, capStartR.z);
         medCurbPositions.push(capStartR.x, capStartRy + curbStep, capStartR.z);
+        medCurbUvs.push(0, 0, 0, curbStep, halfMedian * 2, 0, halfMedian * 2, curbStep);
         medCurbIndices.push(mCurbV, mCurbV + 2, mCurbV + 1);
         medCurbIndices.push(mCurbV + 1, mCurbV + 2, mCurbV + 3);
         mCurbV += 4;
@@ -1055,6 +1176,7 @@ export class RoadGeometryBuilder {
         medCurbPositions.push(capEndL.x, capEndLy + curbStep, capEndL.z);
         medCurbPositions.push(capEndR.x, capEndRy, capEndR.z);
         medCurbPositions.push(capEndR.x, capEndRy + curbStep, capEndR.z);
+        medCurbUvs.push(0, 0, 0, curbStep, halfMedian * 2, 0, halfMedian * 2, curbStep);
         medCurbIndices.push(mCurbV, mCurbV + 1, mCurbV + 2);
         medCurbIndices.push(mCurbV + 1, mCurbV + 3, mCurbV + 2);
         mCurbV += 4;
@@ -1100,6 +1222,7 @@ export class RoadGeometryBuilder {
         medTopPositions.push(r0.x, ry0 + curbStep + 0.005, r0.z);
         medTopPositions.push(l1.x, ly1 + curbStep + 0.005, l1.z);
         medTopPositions.push(r1.x, ry1 + curbStep + 0.005, r1.z);
+        medTopUvs.push(0, ca * 0.5, 1, ca * 0.5, 0, cb * 0.5, 1, cb * 0.5);
         medTopIndices.push(mTopV, mTopV + 1, mTopV + 2);
         medTopIndices.push(mTopV + 1, mTopV + 3, mTopV + 2);
         mTopV += 4;
@@ -1109,6 +1232,7 @@ export class RoadGeometryBuilder {
         medCurbPositions.push(l0.x, ly0 + curbStep, l0.z);
         medCurbPositions.push(l1.x, ly1, l1.z);
         medCurbPositions.push(l1.x, ly1 + curbStep, l1.z);
+        medCurbUvs.push(ca * 0.5, 0, ca * 0.5, curbStep, cb * 0.5, 0, cb * 0.5, curbStep);
         medCurbIndices.push(mCurbV, mCurbV + 1, mCurbV + 2);
         medCurbIndices.push(mCurbV + 1, mCurbV + 3, mCurbV + 2);
         mCurbV += 4;
@@ -1117,6 +1241,7 @@ export class RoadGeometryBuilder {
         medCurbPositions.push(r0.x, ry0 + curbStep, r0.z);
         medCurbPositions.push(r1.x, ry1, r1.z);
         medCurbPositions.push(r1.x, ry1 + curbStep, r1.z);
+        medCurbUvs.push(ca * 0.5, 0, ca * 0.5, curbStep, cb * 0.5, 0, cb * 0.5, curbStep);
         medCurbIndices.push(mCurbV, mCurbV + 2, mCurbV + 1);
         medCurbIndices.push(mCurbV + 1, mCurbV + 2, mCurbV + 3);
         mCurbV += 4;
@@ -1126,6 +1251,7 @@ export class RoadGeometryBuilder {
       if (medCurbPositions.length > 0) {
         const medCurbGeom = new THREE.BufferGeometry();
         medCurbGeom.setAttribute('position', new THREE.Float32BufferAttribute(medCurbPositions, 3));
+        medCurbGeom.setAttribute('uv', new THREE.Float32BufferAttribute(medCurbUvs, 2));
         medCurbGeom.setIndex(medCurbIndices);
         medCurbGeom.computeVertexNormals();
         const medCurbMesh = new THREE.Mesh(medCurbGeom, RoadGeometryBuilder.curbMaterial!);
@@ -1144,6 +1270,7 @@ export class RoadGeometryBuilder {
         medGrassMat.side = THREE.DoubleSide;
         const medTopGeom = new THREE.BufferGeometry();
         medTopGeom.setAttribute('position', new THREE.Float32BufferAttribute(medTopPositions, 3));
+        medTopGeom.setAttribute('uv', new THREE.Float32BufferAttribute(medTopUvs, 2));
         medTopGeom.setIndex(medTopIndices);
         medTopGeom.computeVertexNormals();
         const medTopMesh = new THREE.Mesh(medTopGeom, medGrassMat);
@@ -1172,27 +1299,27 @@ export class RoadGeometryBuilder {
       sidewalkStepAboveAsphalt: curbStep
     });
 
-    // 5. Automatic Bridge Deck, Parapets & Riverbed Piers when crossing rivers/valleys (groundY < -0.20m)
+    // 5. Automatic Bridge Deck, Open Architectural Railings & Riverbed Piers when crossing rivers/valleys (groundY < -0.20m)
     if (hasBridge) {
       const bridgeDeckGeom = new THREE.BufferGeometry();
       const bridgePositions: number[] = [];
+      const bridgeUvs: number[] = [];
       const bridgeIndices: number[] = [];
       let bVertCount = 0;
 
       const totalBridgeHalfW = halfWidth + (profile.sidewalkWidth > 0 ? profile.sidewalkWidth : 0.22);
-      const concreteMat = this.curbMaterial || MaterialLibrary.getInstance().getMaterial('concrete', {
-        roughness: 0.85,
-        metalness: 0.05,
-        color: 0x94a3b8
-      });
+      const concreteMat = this.curbMaterial!;
 
-      // 5a. 3D Box-Girder Concrete Bridge Deck Slab (top flange underside + side fascia walls + bottom soffit)
+      // 5a. 3D Box-Girder Concrete Bridge Deck Slab (cleanly segmented per bridge span, full UVs)
+      let deckSpanOpen = false;
       for (let i = 0; i <= segments; i++) {
         if (!isBridgeSample[i] && !(i > 0 && isBridgeSample[i - 1]) && !(i < segments && isBridgeSample[i + 1])) {
+          deckSpanOpen = false;
           continue;
         }
         const pt = points[i];
         const norm = normals[i];
+        const dist = distances[i];
         const deckTopY = roadBaseY[i];
         const deckBottomY = roadBaseY[i] - 0.48;
 
@@ -1204,8 +1331,9 @@ export class RoadGeometryBuilder {
         bridgePositions.push(rightOuter.x, deckTopY, rightOuter.z);
         bridgePositions.push(leftOuter.x, deckBottomY, leftOuter.z);
         bridgePositions.push(rightOuter.x, deckBottomY, rightOuter.z);
+        bridgeUvs.push(0, dist * 0.25, 1, dist * 0.25, 0, dist * 0.25 + 0.2, 1, dist * 0.25 + 0.2);
 
-        if (bVertCount >= 4) {
+        if (deckSpanOpen && bVertCount >= 4) {
           const pLT = bVertCount - 4;
           const pRT = bVertCount - 3;
           const pLB = bVertCount - 2;
@@ -1225,11 +1353,13 @@ export class RoadGeometryBuilder {
           bridgeIndices.push(pRT, cRT, pRB);
           bridgeIndices.push(pRB, cRT, cRB);
         }
+        deckSpanOpen = true;
         bVertCount += 4;
       }
 
       if (bridgePositions.length > 0) {
         bridgeDeckGeom.setAttribute('position', new THREE.Float32BufferAttribute(bridgePositions, 3));
+        bridgeDeckGeom.setAttribute('uv', new THREE.Float32BufferAttribute(bridgeUvs, 2));
         bridgeDeckGeom.setIndex(bridgeIndices);
         bridgeDeckGeom.computeVertexNormals();
         const bridgeDeckMesh = new THREE.Mesh(bridgeDeckGeom, concreteMat);
@@ -1239,63 +1369,220 @@ export class RoadGeometryBuilder {
         group.add(bridgeDeckMesh);
       }
 
-      // 5b. Bridge Parapet Railings on both sides of sidewalk
-      const railH = 1.02;
-      const railThick = 0.16;
+      // 5b. Open Modern Architectural Bridge Railings (0.30m concrete kerb + slender posts & top/mid rails to 1.00m)
+      // Strictly trimmed to [swTrimStart, swTrimEnd] so railings NEVER invade intersections or zebra crosswalks.
+      const curbLowH = 0.30;
+      const curbLowThick = 0.22;
+      const railMetalH = 1.00;
+      const railMetalMat = new THREE.MeshStandardMaterial({
+        color: 0x243b55, // Matte architectural Navy steel
+        roughness: 0.45,
+        metalness: 0.35,
+        side: THREE.DoubleSide,
+      });
+      railMetalMat.userData.isSharedMaterial = true;
+
+      const appendBoxSegment = (
+        posArr: number[],
+        uvArr: number[],
+        idxArr: number[],
+        vOffset: number,
+        ax: number, ay: number, az: number,
+        bx: number, by: number, bz: number,
+        nx: number, nz: number,
+        halfThick: number,
+        halfHeight: number
+      ): number => {
+        // Build 4-face extruded rectangular bar from A to B
+        const hX = nx * halfThick;
+        const hZ = nz * halfThick;
+        const pts = [
+          [ax - hX, ay + halfHeight, az - hZ],
+          [ax + hX, ay + halfHeight, az + hZ],
+          [ax - hX, ay - halfHeight, az - hZ],
+          [ax + hX, ay - halfHeight, az + hZ],
+          [bx - hX, by + halfHeight, bz - hZ],
+          [bx + hX, by + halfHeight, bz + hZ],
+          [bx - hX, by - halfHeight, bz - hZ],
+          [bx + hX, by - halfHeight, bz + hZ],
+        ];
+        const segLen = Math.hypot(bx - ax, bz - az) || 1;
+        for (let k = 0; k < 8; k++) {
+          posArr.push(pts[k][0], pts[k][1], pts[k][2]);
+          uvArr.push(k >= 4 ? segLen : 0, (k % 2) * 0.2);
+        }
+        const b = vOffset;
+        // Top, Outer, Inner, Bottom
+        idxArr.push(b + 0, b + 1, b + 4, b + 1, b + 5, b + 4);
+        idxArr.push(b + 1, b + 3, b + 5, b + 3, b + 7, b + 5);
+        idxArr.push(b + 2, b + 0, b + 6, b + 0, b + 4, b + 6);
+        idxArr.push(b + 3, b + 2, b + 7, b + 2, b + 6, b + 7);
+        return vOffset + 8;
+      };
+
+      const appendVerticalPost = (
+        posArr: number[],
+        uvArr: number[],
+        idxArr: number[],
+        vOffset: number,
+        px: number, yBot: number, yTop: number, pz: number,
+        halfS: number
+      ): number => {
+        const pts = [
+          [px - halfS, yBot, pz - halfS],
+          [px + halfS, yBot, pz - halfS],
+          [px + halfS, yBot, pz + halfS],
+          [px - halfS, yBot, pz + halfS],
+          [px - halfS, yTop, pz - halfS],
+          [px + halfS, yTop, pz - halfS],
+          [px + halfS, yTop, pz + halfS],
+          [px - halfS, yTop, pz + halfS],
+        ];
+        for (let k = 0; k < 8; k++) {
+          posArr.push(pts[k][0], pts[k][1], pts[k][2]);
+          uvArr.push((k % 2) * 0.1, k >= 4 ? 0.7 : 0);
+        }
+        const b = vOffset;
+        idxArr.push(b + 0, b + 1, b + 5, b + 0, b + 5, b + 4);
+        idxArr.push(b + 1, b + 2, b + 6, b + 1, b + 6, b + 5);
+        idxArr.push(b + 2, b + 3, b + 7, b + 2, b + 7, b + 6);
+        idxArr.push(b + 3, b + 0, b + 4, b + 3, b + 4, b + 7);
+        idxArr.push(b + 4, b + 5, b + 6, b + 4, b + 6, b + 7);
+        return vOffset + 8;
+      };
+
       [-1, 1].forEach((side) => {
-        const railPositions: number[] = [];
-        const railIndices: number[] = [];
-        let rVertCount = 0;
+        const kerbPositions: number[] = [];
+        const kerbUvs: number[] = [];
+        const kerbIndices: number[] = [];
+        let kVertCount = 0;
+        let railSpanOpen = false;
+
+        const metalPositions: number[] = [];
+        const metalUvs: number[] = [];
+        const metalIndices: number[] = [];
+        let mVertCount = 0;
+
+        let prevSample: {
+          center: THREE.Vector3;
+          norm: THREE.Vector3;
+          baseRailY: number;
+          dist: number;
+        } | null = null;
+        let lastPostDist = -999;
 
         for (let i = 0; i <= segments; i++) {
-          if (!isBridgeSample[i] && !(i > 0 && isBridgeSample[i - 1]) && !(i < segments && isBridgeSample[i + 1])) {
+          const d = distances[i];
+          const inBridge =
+            isBridgeSample[i] ||
+            (i > 0 && isBridgeSample[i - 1]) ||
+            (i < segments && isBridgeSample[i + 1]);
+          if (!inBridge || d < swTrimStart || d > swTrimEnd) {
+            railSpanOpen = false;
+            prevSample = null;
             continue;
           }
+
           const pt = points[i];
           const norm = normals[i];
           const baseRailY = roadBaseY[i] + curbStep;
-          const topRailY = baseRailY + railH;
+          const topKerbY = baseRailY + curbLowH;
           const railOffset = side * totalBridgeHalfW;
 
-          const innerR = pt.clone().addScaledVector(norm, railOffset - side * railThick);
+          const innerR = pt.clone().addScaledVector(norm, railOffset - side * curbLowThick);
           const outerR = pt.clone().addScaledVector(norm, railOffset);
 
-          railPositions.push(innerR.x, topRailY, innerR.z);
-          railPositions.push(outerR.x, topRailY, outerR.z);
-          railPositions.push(innerR.x, baseRailY, innerR.z);
-          railPositions.push(outerR.x, baseRailY, outerR.z);
+          kerbPositions.push(innerR.x, topKerbY, innerR.z);
+          kerbPositions.push(outerR.x, topKerbY, outerR.z);
+          kerbPositions.push(innerR.x, baseRailY, innerR.z);
+          kerbPositions.push(outerR.x, baseRailY, outerR.z);
+          kerbUvs.push(d * 0.5, curbLowH, d * 0.5, 0, d * 0.5, 0, d * 0.5, curbLowH);
 
-          if (rVertCount >= 4) {
-            const v0 = rVertCount - 4;
-            const v1 = rVertCount - 3;
-            const v2 = rVertCount - 2;
-            const v3 = rVertCount - 1;
-            const c0 = rVertCount;
-            const c1 = rVertCount + 1;
-            const c2 = rVertCount + 2;
-            const c3 = rVertCount + 3;
-            // Top face
-            railIndices.push(v0, v1, c0);
-            railIndices.push(v1, c1, c0);
-            // Outer face
-            railIndices.push(v1, v3, c1);
-            railIndices.push(v3, c3, c1);
-            // Inner face
-            railIndices.push(v2, v0, c2);
-            railIndices.push(v0, c0, c2);
+          if (railSpanOpen && kVertCount >= 4) {
+            const v0 = kVertCount - 4;
+            const v1 = kVertCount - 3;
+            const v2 = kVertCount - 2;
+            const v3 = kVertCount - 1;
+            const c0 = kVertCount;
+            const c1 = kVertCount + 1;
+            const c2 = kVertCount + 2;
+            const c3 = kVertCount + 3;
+            kerbIndices.push(v0, v1, c0, v1, c1, c0);
+            kerbIndices.push(v1, v3, c1, v3, c3, c1);
+            kerbIndices.push(v2, v0, c2, v0, c0, c2);
           }
-          rVertCount += 4;
+
+          const railCenter = pt.clone().addScaledVector(norm, railOffset - side * (curbLowThick * 0.5));
+          if (d - lastPostDist >= 2.4 || !prevSample) {
+            mVertCount = appendVerticalPost(
+              metalPositions,
+              metalUvs,
+              metalIndices,
+              mVertCount,
+              railCenter.x,
+              baseRailY + curbLowH,
+              baseRailY + railMetalH,
+              railCenter.z,
+              0.032
+            );
+            lastPostDist = d;
+          }
+
+          if (prevSample) {
+            // Top handrail (+1.00m) and mid safety rail (+0.65m)
+            mVertCount = appendBoxSegment(
+              metalPositions,
+              metalUvs,
+              metalIndices,
+              mVertCount,
+              prevSample.center.x, prevSample.baseRailY + railMetalH - 0.025, prevSample.center.z,
+              railCenter.x, baseRailY + railMetalH - 0.025, railCenter.z,
+              norm.x, norm.z,
+              0.034,
+              0.028
+            );
+            mVertCount = appendBoxSegment(
+              metalPositions,
+              metalUvs,
+              metalIndices,
+              mVertCount,
+              prevSample.center.x, prevSample.baseRailY + 0.65, prevSample.center.z,
+              railCenter.x, baseRailY + 0.65, railCenter.z,
+              norm.x, norm.z,
+              0.022,
+              0.020
+            );
+          }
+
+          prevSample = { center: railCenter, norm: norm.clone(), baseRailY, dist: d };
+          railSpanOpen = true;
+          kVertCount += 4;
         }
 
-        if (railPositions.length > 0) {
-          const railGeom = new THREE.BufferGeometry();
-          railGeom.setAttribute('position', new THREE.Float32BufferAttribute(railPositions, 3));
-          railGeom.setIndex(railIndices);
-          railGeom.computeVertexNormals();
-          const railMesh = new THREE.Mesh(railGeom, concreteMat);
+        if (kerbPositions.length > 0) {
+          const kerbGeom = new THREE.BufferGeometry();
+          kerbGeom.setAttribute('position', new THREE.Float32BufferAttribute(kerbPositions, 3));
+          kerbGeom.setAttribute('uv', new THREE.Float32BufferAttribute(kerbUvs, 2));
+          kerbGeom.setIndex(kerbIndices);
+          kerbGeom.computeVertexNormals();
+          const railMesh = new THREE.Mesh(kerbGeom, concreteMat);
           railMesh.name = side === -1 ? 'BridgeParapetRailing_Left' : 'BridgeParapetRailing_Right';
           railMesh.castShadow = true;
           railMesh.receiveShadow = true;
+
+          if (metalPositions.length > 0) {
+            const metalGeom = new THREE.BufferGeometry();
+            metalGeom.setAttribute('position', new THREE.Float32BufferAttribute(metalPositions, 3));
+            metalGeom.setAttribute('uv', new THREE.Float32BufferAttribute(metalUvs, 2));
+            metalGeom.setIndex(metalIndices);
+            metalGeom.computeVertexNormals();
+            const metalMesh = new THREE.Mesh(metalGeom, railMetalMat);
+            metalMesh.name = side === -1 ? 'BridgeParapetRailingMetal_Left' : 'BridgeParapetRailingMetal_Right';
+            metalMesh.castShadow = true;
+            metalMesh.receiveShadow = true;
+            railMesh.add(metalMesh);
+          }
+
           group.add(railMesh);
         }
       });
@@ -1332,6 +1619,15 @@ export class RoadGeometryBuilder {
     subsurfaceGroup.name = 'SubsurfaceDrainage';
     subsurfaceGroup.visible = false;
     group.add(subsurfaceGroup);
+
+    group.userData.roadElevationProfile = {
+      distances: [...distances],
+      roadBaseY: [...roadBaseY],
+      totalArcLen,
+      curbStep,
+      asphaltHalfWidth: halfWidth,
+      corridorHalfWidth: halfWidth + (profile.sidewalkWidth || 0),
+    };
 
     // Tahap 2 (T2.5): Freeze static matrices for road ribbon, curbs, markings, and static props
     freezeStaticHierarchy(group);

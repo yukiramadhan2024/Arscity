@@ -6,6 +6,7 @@ import { LandscapeManager } from '../world/LandscapeManager';
 import { LotManager } from '../zones/LotManager';
 import { BuildingCatalogRegistry } from '../buildings/BuildingCatalogRegistry';
 import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
+import { WasmPhase2Batch } from '../wasm/WasmPhase2Batch';
 
 export interface BuildingAcousticReport {
   buildingId: string;
@@ -230,10 +231,13 @@ export class AcousticAnalyzer {
       }
     }
 
-    // Dynamic door state: physical open doors allow noise to infiltrate inside
-    const doorOpenRatio = InteriorInteractiveSystem.getInstance().getBuildingDoorOpenFactor(bld.id);
-    if (doorOpenRatio > 0.05) {
-      facadeDampingDba = Math.max(5.0, facadeDampingDba - doorOpenRatio * 9.0);
+    // Dynamic door & window state: physical open doors/windows allow noise to infiltrate inside
+    const interactiveSys = InteriorInteractiveSystem.getInstance();
+    const doorOpenRatio = interactiveSys.getBuildingDoorOpenFactor(bld.id);
+    const windowOpenRatio = interactiveSys.getBuildingWindowOpenFactor(bld.id);
+    const openApertureRatio = Math.max(doorOpenRatio, windowOpenRatio * 0.85);
+    if (openApertureRatio > 0.05) {
+      facadeDampingDba = Math.max(5.0, facadeDampingDba - openApertureRatio * 9.0);
     }
 
     const indoorNoiseDba = Math.max(28.0, Math.round((receivedNoiseDba - facadeDampingDba) * 10) / 10);
@@ -323,8 +327,40 @@ export class AcousticAnalyzer {
     let maxNoiseDba = 0;
     let maxNoiseBuildingName = '-';
 
+    const wasmBatch = buildingManager.buildings.size >= 16
+      ? WasmPhase2Batch.evaluateCityAcoustics(buildingManager, roadManager, landscapeManager, lotManager)
+      : null;
+
     for (const bld of buildingManager.buildings.values()) {
-      const rep = this.evaluateBuilding(bld, roadManager, landscapeManager, buildingManager, lotManager);
+      const wasmRep = wasmBatch?.get(bld.id);
+      const rep: BuildingAcousticReport = wasmRep
+        ? {
+            buildingId: bld.id,
+            receivedNoiseDba: wasmRep.receivedNoiseDba,
+            indoorNoiseDba: wasmRep.indoorNoiseDba,
+            status: wasmRep.status,
+            statusLabel:
+              wasmRep.status === 'noisy'
+                ? 'Bising / Di Luar Standar'
+                : wasmRep.status === 'moderate'
+                ? 'Sedang / Perlu Naungan'
+                : 'Tenang & Nyaman',
+            statusColor:
+              wasmRep.status === 'noisy' ? '#FF3B30' : wasmRep.status === 'moderate' ? '#FF9500' : '#34C759',
+            primaryNoiseSource: wasmRep.activityNoiseDba > wasmRep.roadNoiseDba ? 'Aktivitas Komersial' : 'Jalan Raya',
+            roadNoiseContributionDba: wasmRep.roadNoiseDba,
+            activityNoiseContributionDba: wasmRep.activityNoiseDba,
+            gsbAttenuationDba: wasmRep.gsbAttenuationDba,
+            treeBufferDba: wasmRep.treeBufferDba,
+            facadeDampingDba: wasmRep.facadeDampingDba,
+            hasVentilationNoiseDilemma: wasmRep.hasVentilationNoiseDilemma,
+            recommendations:
+              wasmRep.status === 'noisy'
+                ? ['Kebisingan fasad melampaui batas SNI 03-6386. Tambahkan sabuk pohon peneduh atau mundurkan GSB depan.']
+                : ['Akustik bangunan berada dalam koridor nyaman SNI 03-6386-2000.'],
+            isSniCompliant: wasmRep.isSniCompliant,
+          }
+        : this.evaluateBuilding(bld, roadManager, landscapeManager, buildingManager, lotManager);
       buildingReports.set(bld.id, rep);
 
       totalDba += rep.receivedNoiseDba;

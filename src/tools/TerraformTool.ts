@@ -3,8 +3,10 @@ import { Engine } from '../core/engine/Engine';
 import { SculptTerrainCommand } from '../core/commands/TerraformCommands';
 import { RaycastManager } from '../core/engine/RaycastManager';
 import { proceduralAudio } from '../audio/ProceduralAudio';
+import type { TerrainSculptMode } from '../world/Terrain';
+import { useUIStore } from '../ui/state/useUIStore';
 
-export type TerraformBrushMode = 'raise' | 'lower' | 'flatten' | 'river';
+export type TerraformBrushMode = TerrainSculptMode;
 
 export class TerraformTool {
   private engine: Engine;
@@ -12,12 +14,14 @@ export class TerraformTool {
   private scene: THREE.Scene;
 
   public mode: TerraformBrushMode = 'raise';
-  public radius: number = 12.0;
+  public radius: number = 14.0;
   public strength: number = 1.2;
+  public autoBiomeFlora: boolean = true;
 
   private brushIndicator: THREE.LineLoop;
   private isPointerDown: boolean = false;
   private lastActionTime: number = 0;
+  private strokeBounds: { minX: number; maxX: number; minZ: number; maxZ: number } | null = null;
 
   constructor(engine: Engine, raycastManager: RaycastManager, scene: THREE.Scene) {
     this.engine = engine;
@@ -37,9 +41,9 @@ export class TerraformTool {
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
     const mat = new THREE.LineBasicMaterial({
-      color: 0x38bdf8, // light cyan
+      color: 0x38bdf8,
       transparent: true,
-      opacity: 0.8,
+      opacity: 0.85,
       linewidth: 2,
     });
 
@@ -52,19 +56,25 @@ export class TerraformTool {
   public setMode(mode: TerraformBrushMode): void {
     this.mode = mode;
     const mat = this.brushIndicator.material as THREE.LineBasicMaterial;
-    if (mode === 'river') {
-      mat.color.setHex(0x0ea5e9); // Tropical river blue
-    } else if (mode === 'raise') {
-      mat.color.setHex(0x34c759); // Green
+    if (mode === 'river' || mode === 'lake_basin') {
+      mat.color.setHex(0x0ea5e9);
+    } else if (mode === 'mountain_ridge' || mode === 'raise') {
+      mat.color.setHex(0x2d5a40);
+    } else if (mode === 'beach_coast' || mode === 'island_raise') {
+      mat.color.setHex(0xfc8296);
     } else if (mode === 'lower') {
-      mat.color.setHex(0x0284c7); // Blue
+      mat.color.setHex(0x0284c7);
     } else {
-      mat.color.setHex(0xf59e0b); // Amber
+      mat.color.setHex(0xf59e0b);
     }
   }
 
+  public setAutoBiomeFlora(enabled: boolean): void {
+    this.autoBiomeFlora = enabled;
+  }
+
   public setRadius(radius: number): void {
-    this.radius = Math.max(4, Math.min(40, radius));
+    this.radius = Math.max(4, Math.min(48, radius));
     this.rebuildIndicator();
   }
 
@@ -89,17 +99,69 @@ export class TerraformTool {
 
   public handlePointerDown(pos: THREE.Vector3): void {
     this.isPointerDown = true;
+    this.strokeBounds = null;
+    try {
+      useUIStore.getState().setIsCanvasDragging(true);
+    } catch {}
     this.applyBrush(pos);
   }
 
   public handlePointerUp(): void {
+    const wasDown = this.isPointerDown;
     this.isPointerDown = false;
+    try {
+      useUIStore.getState().setIsCanvasDragging(false);
+    } catch {}
+
+    const bounds = this.strokeBounds;
+    this.strokeBounds = null;
+
+    if (
+      (wasDown || bounds !== null) &&
+      this.autoBiomeFlora &&
+      bounds &&
+      (this.mode === 'beach_coast' ||
+        this.mode === 'island_raise' ||
+        this.mode === 'mountain_ridge' ||
+        this.mode === 'lake_basin') &&
+      this.engine.landscapeManager &&
+      this.engine.terrain
+    ) {
+      this.engine.landscapeManager.populateBiomeFloraInRegion(
+        this.engine.terrain,
+        this.engine.roadManager,
+        this.engine.buildingManager,
+        {
+          minX: bounds.minX,
+          maxX: bounds.maxX,
+          minZ: bounds.minZ,
+          maxZ: bounds.maxZ,
+          clearExistingUnprotected: true,
+          animateGrowth: true,
+        }
+      );
+    }
   }
 
   public applyBrush(pos: THREE.Vector3): void {
     const now = performance.now();
     if (now - this.lastActionTime < 140) return; // throttle continuous drag
     this.lastActionTime = now;
+
+    const pad = this.radius + 8.0;
+    if (!this.strokeBounds) {
+      this.strokeBounds = {
+        minX: pos.x - pad,
+        maxX: pos.x + pad,
+        minZ: pos.z - pad,
+        maxZ: pos.z + pad,
+      };
+    } else {
+      this.strokeBounds.minX = Math.min(this.strokeBounds.minX, pos.x - pad);
+      this.strokeBounds.maxX = Math.max(this.strokeBounds.maxX, pos.x + pad);
+      this.strokeBounds.minZ = Math.min(this.strokeBounds.minZ, pos.z - pad);
+      this.strokeBounds.maxZ = Math.max(this.strokeBounds.maxZ, pos.z + pad);
+    }
 
     const cmd = new SculptTerrainCommand(
       this.engine,

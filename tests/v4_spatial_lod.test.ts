@@ -322,11 +322,16 @@ describe('Tahap 2: Render Jarak Bertingkat (3-Zone Spatial LOD) - T2.1 Verificat
       expect(bld.userData?.placedFurniture.length).toBe(1);
       expect(bld.userData?.placedFurniture[0].id).toBe('fur_test_sofa');
 
-      // Cycle LOD through First-Person (stays visible) and non-FP Zone 0, Zone 1, Zone 2 (toggles furniture visibility off)
-      buildingManager.updateSpatialLOD(new THREE.Vector3(130, 2, 0), true, null, true); // First-Person keeps furniture visible at 130m
+      // Cycle LOD through First-Person (< 55m visible, >= 55m smart-culled) and non-FP Zone 0/1/2
+      buildingManager.updateSpatialLOD(new THREE.Vector3(25, 2, 0), true, null, true); // First-Person < 55m keeps furniture visible
       const hostGroup = buildingManager.getBuildingGroup('bld_lod_test')!;
       const dynamicFur = hostGroup.getObjectByName('DynamicFurnitureGroup')!;
       expect(dynamicFur.visible).toBe(true);
+
+      buildingManager.updateSpatialLOD(new THREE.Vector3(130, 2, 0), true, null, true); // First-Person >= 55m smart-culls furniture
+      expect(hostGroup.visible).toBe(true);
+      expect(dynamicFur.visible).toBe(false);
+      expect(bld.userData?.placedFurniture.length, 'G6: Furniture array intact after FP >= 55m cull').toBe(1);
 
       buildingManager.updateSpatialLOD(new THREE.Vector3(10, 2, 0), false, null, true); // Zone 0
       buildingManager.updateSpatialLOD(new THREE.Vector3(35, 2, 0), false, null, true); // Zone 1

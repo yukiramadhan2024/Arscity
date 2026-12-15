@@ -130,7 +130,7 @@ describe('Tahap 5: Atmospheric SkyDome, Non-Emissive Night Roads, Warm Light Poo
       const matLib = MaterialLibrary.getInstance();
       const asphalt = matLib.getMaterial('road_asphalt') as THREE.MeshStandardMaterial;
       const sidewalk = matLib.getMaterial('sidewalk_paving') as THREE.MeshStandardMaterial;
-      expect(asphalt.color.getHex()).toBe(0x262c36);
+      expect(asphalt.color.getHex()).toBe(0x38414d);
       expect(asphalt.roughness).toBeGreaterThanOrEqual(0.88);
       expect(sidewalk.color.getHex()).toBe(0x475569);
 
@@ -191,14 +191,17 @@ describe('Tahap 5: Atmospheric SkyDome, Non-Emissive Night Roads, Warm Light Poo
 
       const bulbs: THREE.Object3D[] = [];
       const cones: THREE.Object3D[] = [];
+      const halos: THREE.Object3D[] = [];
       const pools: THREE.Object3D[] = [];
       roadManager.masterGroup.traverse((obj) => {
         if (obj.name === 'StreetLightBulbs') bulbs.push(obj);
         if (obj.name === 'StreetLightGlowCones') cones.push(obj);
+        if (obj.name === 'StreetLightHalos') halos.push(obj);
         if (obj.name === 'StreetLightGroundPools') pools.push(obj);
       });
       expect(bulbs.length).toBeGreaterThan(0);
-      expect(cones.length).toBeGreaterThan(0);
+      expect(cones.length).toBe(0);
+      expect(halos.length).toBeGreaterThan(0);
       expect(pools.length).toBeGreaterThan(0);
 
       // Verify Ground Pool geometry spans radius 7.5m (diameter 15m)
@@ -217,11 +220,11 @@ describe('Tahap 5: Atmospheric SkyDome, Non-Emissive Night Roads, Warm Light Poo
       for (const b of bulbs) {
         expect(b.visible).toBe(true);
         const bulbMat = (b as THREE.InstancedMesh).material as THREE.MeshStandardMaterial;
-        expect(bulbMat.emissiveIntensity).toBeCloseTo(2.0, 2);
+        expect(bulbMat.emissiveIntensity).toBeCloseTo(3.2, 2);
       }
-      for (const c of cones) expect(c.visible).toBe(true);
+      for (const h of halos) expect(h.visible).toBe(true);
       for (const p of pools) expect(p.visible).toBe(true);
-      expect(poolMat.opacity).toBeCloseTo(0.28, 2);
+      expect(poolMat.opacity).toBeCloseTo(0.14, 2);
 
       // 17:45 WIB -> Inside twilight schedule (17:40 - 05:45) -> Active
       lighting.setTime(17.75);
@@ -235,20 +238,20 @@ describe('Tahap 5: Atmospheric SkyDome, Non-Emissive Night Roads, Warm Light Poo
         const bulbMat = (b as THREE.InstancedMesh).material as THREE.MeshStandardMaterial;
         expect(bulbMat.emissiveIntensity).toBe(0);
       }
-      for (const c of cones) expect(c.visible).toBe(false);
+      for (const h of halos) expect(h.visible).toBe(false);
       for (const p of pools) expect(p.visible).toBe(false);
       expect(poolMat.opacity).toBe(0);
 
       // Dark Overcast daytime -> Streetlights automatically switch on
       lighting.setWeatherOvercast(true);
       for (const p of pools) expect(p.visible).toBe(true);
-      expect(poolMat.opacity).toBeGreaterThan(0.15);
+      expect(poolMat.opacity).toBeGreaterThan(0.10);
 
       lighting.dispose();
       roadManager.dispose();
     });
 
-    it('jendela lantai atas ruko & perumahan menyala dengan 3 variasi hangat 2700K-3200K tanpa cyan neon di Orbit maupun First-Person', () => {
+    it('jendela lantai atas ruko & perumahan menyala dengan 3 variasi hangat 2700K-3000K + gelap tanpa cyan neon di Orbit maupun First-Person', () => {
       const matLib = MaterialLibrary.getInstance();
       matLib.setNightGlow(1.0);
 
@@ -258,12 +261,12 @@ describe('Tahap 5: Atmospheric SkyDome, Non-Emissive Night Roads, Warm Light Poo
       const signMat = matLib.getMaterial('storefront_sign') as THREE.MeshStandardMaterial;
       const indicatorMat = matLib.getMaterial('indicator_led') as THREE.MeshStandardMaterial;
 
-      expect(litWarm.emissive.getHex()).toBe(0xffcc80);
-      expect(litWarm.emissiveIntensity).toBeCloseTo(0.85, 2);
-      expect(litSoft.emissive.getHex()).toBe(0xfff0c2);
-      expect(litSoft.emissiveIntensity).toBeCloseTo(0.65, 2);
-      expect(dimSleep.emissive.getHex()).toBe(0x1e293b);
-      expect(dimSleep.emissiveIntensity).toBeCloseTo(0.12, 2);
+      expect(litWarm.emissive.getHex()).toBe(0xffd28e);
+      expect(litWarm.emissiveIntensity).toBeCloseTo(0.65, 2);
+      expect(litSoft.emissive.getHex()).toBe(0xffe8b8);
+      expect(litSoft.emissiveIntensity).toBeCloseTo(0.45, 2);
+      expect(dimSleep.emissive.getHex()).toBe(0x000000);
+      expect(dimSleep.emissiveIntensity).toBeCloseTo(0.0, 2);
 
       // Zero neon cyan (#00FFFF / #2DD4BF) on signboards or indicators
       expect(signMat.emissive.getHex()).not.toBe(0x00ffff);
@@ -508,20 +511,23 @@ describe('Tahap 5: Atmospheric SkyDome, Non-Emissive Night Roads, Warm Light Poo
       lighting.setTime(20.0);
 
       let polesMesh: THREE.InstancedMesh | null = null;
+      let halosMesh: THREE.InstancedMesh | null = null;
       let conesMesh: THREE.InstancedMesh | null = null;
       let poolsMesh: THREE.InstancedMesh | null = null;
       roadManager.masterGroup.traverse((obj) => {
         if (obj.name === 'StreetLightPoles') polesMesh = obj as THREE.InstancedMesh;
+        if (obj.name === 'StreetLightHalos') halosMesh = obj as THREE.InstancedMesh;
         if (obj.name === 'StreetLightGlowCones') conesMesh = obj as THREE.InstancedMesh;
         if (obj.name === 'StreetLightGroundPools') poolsMesh = obj as THREE.InstancedMesh;
       });
       expect(polesMesh).not.toBeNull();
-      expect(conesMesh).not.toBeNull();
+      expect(conesMesh).toBeNull();
+      expect(halosMesh).not.toBeNull();
       expect(poolsMesh).not.toBeNull();
 
-      // Cone material must use gradient alpha map instead of solid bare triangles
-      const coneMat = conesMesh!.material as THREE.MeshBasicMaterial;
-      expect(coneMat.map).not.toBeNull();
+      // Optical halo around bulb must use soft radial gradient alpha map instead of bare paper cone triangles
+      const haloMat = halosMesh!.material as THREE.MeshBasicMaterial;
+      expect(haloMat.map).not.toBeNull();
 
       // Ground pool remains 7.5m radius (diameter 15m)
       poolsMesh!.geometry.computeBoundingBox();

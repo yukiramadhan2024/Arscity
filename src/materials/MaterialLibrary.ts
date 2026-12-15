@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { ProceduralTextureGen } from './ProceduralTextureGen';
 import { applyWindShader } from './WindShader';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface MaterialOptions {
   color?: string | number;
@@ -46,6 +47,10 @@ export class MaterialLibrary {
   private maxAnisotropy: number = 16;
   private weatheringIntensity: number = 0.85;
   private sunDirection: THREE.Vector3 = new THREE.Vector3(-0.85, 0.46, 0.22).normalize();
+  private readonly wetPuddleUniforms = {
+    uWetnessFactor: { value: 0.0 },
+    uNightStreetlightBoost: { value: 0.0 },
+  };
 
   public static readonly PHYSICAL_UV_SCALES: Record<string, number> = {
     asphalt: 4.0,
@@ -86,6 +91,10 @@ export class MaterialLibrary {
     metal: 2.0,
     soil: 4.0,
     grass: 4.0,
+    sand_beach: 4.0,
+    rock_cliff: 3.0,
+    highland_granite: 3.0,
+    lake_water: 4.0,
   };
 
   public getPhysicalScale(type: string): number {
@@ -216,6 +225,253 @@ export class MaterialLibrary {
     colorAttr.needsUpdate = true;
   }
 
+  /**
+   * Bakes studio-grade Procedural Contact Ambient Occlusion (15% - 22% darkening) into vertex colors
+   * across the bottom 0.35m foundation-to-ground contact band, under roof overhangs, or window recesses.
+   */
+  public static applyContactAOVertexColors(
+    geom: THREE.BufferGeometry,
+    options: {
+      minY?: number;
+      fadeHeight?: number;
+      darkening?: number;
+      topShadowY?: number;
+      topFadeHeight?: number;
+    } = {}
+  ): THREE.BufferGeometry {
+    const pos = geom.attributes.position;
+    if (!pos || pos.count === 0) return geom;
+
+    if (!geom.boundingBox) geom.computeBoundingBox();
+    const bbox = geom.boundingBox;
+    const minY = options.minY ?? (bbox ? bbox.min.y : 0);
+    const fadeH = Math.max(0.05, options.fadeHeight ?? 0.35);
+    const darkening = THREE.MathUtils.clamp(options.darkening ?? 0.19, 0.15, 0.22);
+    const baseAO = 1.0 - darkening;
+
+    const count = pos.count;
+    let colorAttr = geom.attributes.color as THREE.BufferAttribute | undefined;
+    if (!colorAttr || colorAttr.count !== count) {
+      const colors = new Float32Array(count * 3);
+      colors.fill(1.0);
+      colorAttr = new THREE.BufferAttribute(colors, 3);
+      geom.setAttribute('color', colorAttr);
+    }
+
+    const hasTopBand = options.topShadowY !== undefined;
+    const topY = options.topShadowY ?? 0;
+    const topFadeH = Math.max(0.05, options.topFadeHeight ?? 0.35);
+
+    const posArr = pos.array instanceof Float32Array ? pos.array : null;
+    const colArr = colorAttr.array instanceof Float32Array ? colorAttr.array : null;
+    const core = count >= 512 ? WasmCoreBridge.getShared() : null;
+
+    if (
+      core &&
+      posArr &&
+      colArr &&
+      typeof core.exports.mesh_apply_contact_ao === 'function'
+    ) {
+      const ex = core.exports;
+      const maxVerts = ex.mesh_max_verts();
+      const baseAOVal = 1.0 - darkening;
+      for (let offset = 0; offset < count; offset += maxVerts) {
+        const chunkCount = Math.min(maxVerts, count - offset);
+        const startF32 = offset * 3;
+        const f32Len = chunkCount * 3;
+        const wPos = core.f32View(ex.mesh_positions_ptr(), f32Len);
+        const wCol = core.f32View(ex.mesh_colors_ptr(), f32Len);
+        wPos.set(posArr.subarray(startF32, startF32 + f32Len));
+        wCol.set(colArr.subarray(startF32, startF32 + f32Len));
+        ex.mesh_apply_contact_ao(
+          chunkCount,
+          minY,
+          fadeH,
+          baseAOVal,
+          hasTopBand ? 1 : 0,
+          topY,
+          topFadeH
+        );
+        colArr.set(core.f32View(ex.mesh_colors_ptr(), f32Len), startF32);
+      }
+      colorAttr.needsUpdate = true;
+      geom.userData = { ...(geom.userData || {}), hasContactAO: true, contactAODarkening: darkening };
+      return geom;
+    }
+
+    if (posArr && colArr) {
+      const invFadeH = 1.0 / fadeH;
+      const invTopFadeH = 1.0 / topFadeH;
+      const oneMinusBase = 1.0 - baseAO;
+      for (let i = 0; i < count; i++) {
+        const cBase = i * 3;
+        const y = posArr[cBase + 1];
+        const distBottom = y > minY ? y - minY : 0;
+        const tBottom = distBottom * invFadeH < 1.0 ? distBottom * invFadeH : 1.0;
+        const smoothBottom = tBottom * tBottom * (3 - 2 * tBottom);
+        let ao = baseAO + oneMinusBase * smoothBottom;
+
+        if (hasTopBand && y <= topY + 0.02) {
+          const distTop = topY > y ? topY - y : 0;
+          const tTop = distTop * invTopFadeH < 1.0 ? distTop * invTopFadeH : 1.0;
+          const smoothTop = tTop * tTop * (3 - 2 * tTop);
+          const topAO = baseAO + oneMinusBase * smoothTop;
+          if (topAO < ao) ao = topAO;
+        }
+
+        colArr[cBase] *= ao;
+        colArr[cBase + 1] *= ao;
+        colArr[cBase + 2] *= ao;
+      }
+      colorAttr.needsUpdate = true;
+      geom.userData = { ...(geom.userData || {}), hasContactAO: true, contactAODarkening: darkening };
+      return geom;
+    }
+
+    for (let i = 0; i < count; i++) {
+      const y = pos.getY(i);
+      const distBottom = Math.max(0, y - minY);
+      const tBottom = THREE.MathUtils.clamp(distBottom / fadeH, 0, 1);
+      // Smoothstep easing so contact shadow hugs the 0.35m foundation contact tightly
+      const smoothBottom = tBottom * tBottom * (3 - 2 * tBottom);
+      let ao = THREE.MathUtils.lerp(baseAO, 1.0, smoothBottom);
+
+      if (hasTopBand && y <= topY + 0.02) {
+        const distTop = Math.max(0, topY - y);
+        const tTop = THREE.MathUtils.clamp(distTop / topFadeH, 0, 1);
+        const smoothTop = tTop * tTop * (3 - 2 * tTop);
+        ao = Math.min(ao, THREE.MathUtils.lerp(baseAO, 1.0, smoothTop));
+      }
+
+      colorAttr.setXYZ(
+        i,
+        colorAttr.getX(i) * ao,
+        colorAttr.getY(i) * ao,
+        colorAttr.getZ(i) * ao
+      );
+    }
+    colorAttr.needsUpdate = true;
+    geom.userData = { ...(geom.userData || {}), hasContactAO: true, contactAODarkening: darkening };
+    return geom;
+  }
+
+  /**
+   * Returns a pooled subtle Contact AO shadow skirt material (15% - 22% darkening, zero z-fighting, zero glow)
+   * used at 0.35m foundation-ground lines, beneath roof overhangs, and inside recessed window reveals.
+   */
+  public getContactAOSkirtMaterial(darkening: number = 0.19): THREE.MeshStandardMaterial {
+    const safeDarkening = THREE.MathUtils.clamp(darkening, 0.15, 0.22);
+    const key = `contact_ao_skirt_${safeDarkening.toFixed(2)}`;
+    return this.getPooledStandardMaterial(key, () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0x0a192f,
+        roughness: 0.96,
+        metalness: 0.0,
+        envMap: null,
+        envMapIntensity: 0.0,
+        emissive: new THREE.Color(0x000000),
+        emissiveIntensity: 0.0,
+        transparent: true,
+        opacity: safeDarkening,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+        polygonOffsetUnits: -2,
+      });
+      mat.userData.isPorousMatte = true;
+      mat.userData.allowEnvMap = false;
+      mat.userData.isContactAOSkirt = true;
+      mat.userData.aoDarkening = safeDarkening;
+      return mat;
+    });
+  }
+
+  /**
+   * Injects smooth low-frequency analytical organic rain puddle patches into wettable ground materials
+   * (asphalt, plaza stone, paving) with ZERO high-frequency pixel noise (0 specular fireflies).
+   * Completely inactive when uWetnessFactor === 0.
+   */
+  private injectSmoothOrganicWetnessShader(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+    if (mat.userData.hasOrganicWetPuddleShader) return mat;
+    mat.userData.hasOrganicWetPuddleShader = true;
+    mat.userData.wetPuddleUniforms = this.wetPuddleUniforms;
+    const prevOnBeforeCompile = mat.onBeforeCompile;
+    mat.customProgramCacheKey = () => 'arscity_smooth_wet_puddle_v5';
+    mat.onBeforeCompile = (shader, renderer) => {
+      if (prevOnBeforeCompile) {
+        prevOnBeforeCompile(shader, renderer);
+      }
+      shader.uniforms.uWetnessFactor = this.wetPuddleUniforms.uWetnessFactor;
+      shader.uniforms.uNightStreetlightBoost = this.wetPuddleUniforms.uNightStreetlightBoost;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vWetWorldPos;
+        `
+      );
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vWetWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vWetWorldPos;
+        uniform float uWetnessFactor;
+        uniform float uNightStreetlightBoost;
+
+        float smoothOrganicPuddleMask(vec2 wp) {
+          // Pure low-frequency organic trigonometric basins (wavelength 7m - 14m, zero high-frequency glitter)
+          float w1 = sin(wp.x * 0.42 + cos(wp.y * 0.36) * 1.15);
+          float w2 = cos(wp.y * 0.48 - sin(wp.x * 0.31) * 1.10);
+          float w3 = sin((wp.x + wp.y) * 0.27);
+          float field = (w1 * 0.45 + w2 * 0.35 + w3 * 0.20) * 0.5 + 0.5;
+          return smoothstep(0.42, 0.78, field);
+        }
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#include <color_fragment>
+        if (uWetnessFactor > 0.001) {
+          float pMask = smoothOrganicPuddleMask(vWetWorldPos.xz);
+          // Organic wet patches subtly deepen stone/asphalt absorption without pixel noise
+          diffuseColor.rgb *= (1.0 - pMask * 0.12 * uWetnessFactor);
+        }
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <roughnessmap_fragment>',
+        `#include <roughnessmap_fragment>
+        if (uWetnessFactor > 0.001) {
+          float pMask = smoothOrganicPuddleMask(vWetWorldPos.xz);
+          float puddleRough = mix(roughnessFactor, max(0.16, roughnessFactor * 0.58), pMask * uWetnessFactor);
+          roughnessFactor = puddleRough;
+        }
+        `
+      );
+
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <dithering_fragment>',
+        `#include <dithering_fragment>
+        if (uNightStreetlightBoost > 0.001) {
+          float pMask = smoothOrganicPuddleMask(vWetWorldPos.xz);
+          // Subtle warm golden streetlight bounce shimmer along wet night asphalt puddles
+          gl_FragColor.rgb += vec3(0.06, 0.045, 0.022) * pMask * uNightStreetlightBoost;
+        }
+        `
+      );
+    };
+    return mat;
+  }
+
   // Shared Singleton Glass Materials for 3-Zone Spatial LOD (Tahap 2 & Tahap 6)
   public readonly kacaDekat: THREE.MeshPhysicalMaterial;
   public readonly kacaJauh: THREE.MeshPhysicalMaterial;
@@ -223,7 +479,7 @@ export class MaterialLibrary {
   private globalEnvMap: THREE.Texture | null = null;
 
   private constructor() {
-    this.globalEnvMap = ProceduralTextureGen.getEnvMapTexture('day', 1024, 512);
+    this.globalEnvMap = ProceduralTextureGen.getEnvMapTexture('day', 256, 128);
 
     this.kacaDekat = new THREE.MeshPhysicalMaterial({
       name: 'kacaDekat',
@@ -683,6 +939,8 @@ export class MaterialLibrary {
     mat.bumpMap = null;
     mat.bumpScale = 0.0;
     mat.normalScale = new THREE.Vector2(safeNormal, safeNormal);
+    mat.emissive.setHex(0x000000);
+    mat.emissiveIntensity = 0.0;
     mat.map?.repeat.set(1, 1);
     mat.normalMap?.repeat.set(1, 1);
     mat.aoMap?.repeat.set(1, 1);
@@ -747,7 +1005,7 @@ export class MaterialLibrary {
 
   private buildMaterial(type: string, options: MaterialOptions): THREE.MeshStandardMaterial {
     switch (type) {
-      // 1. Aspal Hotmix Jalan Realistis
+      // 1. Aspal Hotmix Jalan Realistis (abu-abu aspal siang natural #38414D, matte 0.90)
       case 'asphalt':
       case 'road_asphalt': {
         const pkg = ProceduralTextureGen.getAsphaltPackage(512);
@@ -755,15 +1013,17 @@ export class MaterialLibrary {
           map: pkg.albedo,
           normalMap: pkg.normal,
           aoMap: pkg.ao,
-          aoMapIntensity: 0.85,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x262c36),
+          aoMapIntensity: 0.75,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x38414d),
           side: THREE.DoubleSide,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
-        const defaultRough = type === 'road_asphalt' ? 0.92 : 0.90;
-        return this.configurePorousMatte(mat, options.roughness ?? defaultRough, 0.30);
+        const defaultRough = 0.90;
+        return this.injectSmoothOrganicWetnessShader(
+          this.configurePorousMatte(mat, options.roughness ?? defaultRough, 0.30)
+        );
       }
 
       // 1b. Jalur Sepeda Khusus (Green Hotmix Asphalt)
@@ -781,7 +1041,9 @@ export class MaterialLibrary {
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.91, 0.30);
+        return this.injectSmoothOrganicWetnessShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.91, 0.30)
+        );
       }
 
       // 1c. Aspal Gang Lingkungan (Darker compact asphalt/communal paving)
@@ -800,7 +1062,9 @@ export class MaterialLibrary {
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.93, 0.30);
+        return this.injectSmoothOrganicWetnessShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.93, 0.30)
+        );
       }
 
       // 2. Beton Struktural & Papan Bekisting
@@ -877,6 +1141,7 @@ export class MaterialLibrary {
           normalMap: pkg.normalMap,
           aoMap: pkg.ao,
           aoMapIntensity: 0.95,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
@@ -927,8 +1192,50 @@ export class MaterialLibrary {
           normalMap: pkg.normalMap,
           aoMap: pkg.ao,
           aoMapIntensity: 0.80,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
         });
         return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.28);
+      }
+
+      // 7b. Pasir Pantai Keemasan, Tebing Cadas Pegunungan, Granit Puncak, & Air Danau
+      case 'sand_beach':
+      case 'beach_sand': {
+        const pkg = ProceduralTextureGen.getGrassPackage(512);
+        const mat = new THREE.MeshStandardMaterial({
+          normalMap: pkg.normalMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xead6b8),
+        });
+        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.25);
+      }
+
+      case 'rock_cliff':
+      case 'cliff_stone': {
+        const pkg = ProceduralTextureGen.getStoneCandiPackage(512);
+        const mat = new THREE.MeshStandardMaterial({
+          normalMap: pkg.normalMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x64748b),
+        });
+        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.34);
+      }
+
+      case 'highland_granite':
+      case 'peak_granite': {
+        const pkg = ProceduralTextureGen.getStoneCandiPackage(512);
+        const mat = new THREE.MeshStandardMaterial({
+          normalMap: pkg.normalMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x94a3b8),
+        });
+        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.30);
+      }
+
+      case 'lake_water': {
+        const baseWater = this.getMaterial('water').clone();
+        baseWater.color.set(options.color !== undefined ? options.color : 0x0ea5e9);
+        baseWater.roughness = options.roughness ?? 0.14;
+        baseWater.metalness = options.metalness ?? 0.08;
+        baseWater.transparent = true;
+        baseWater.opacity = options.opacity ?? 0.86;
+        return baseWater;
       }
 
       // 8. Paving Block Trotoar & Pedestrian
@@ -947,7 +1254,9 @@ export class MaterialLibrary {
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.34);
+        return this.injectSmoothOrganicWetnessShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.34)
+        );
       }
 
       // 9. Plat Trotoar Beton
@@ -962,7 +1271,9 @@ export class MaterialLibrary {
           aoMapIntensity: 0.85,
           color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x475569),
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.34);
+        return this.injectSmoothOrganicWetnessShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.34)
+        );
       }
 
       // Tactile Paving Block (Jalur Pemandu Disabilitas Kuning)
@@ -1087,6 +1398,8 @@ export class MaterialLibrary {
           aoMapIntensity: 0.80,
           normalScale: new THREE.Vector2(0.30, 0.30),
           color: options.color !== undefined ? new THREE.Color(options.color) : 0x383d45,
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 0.0,
           roughness: options.roughness ?? 0.48,
           metalness: options.metalness ?? 0.55,
           envMap: this.globalEnvMap,
@@ -1143,11 +1456,11 @@ export class MaterialLibrary {
       case 'architectural_glass': {
         const isNight = this.nightGlowFactor > 0.01;
         const isBalconyGlass = type === 'balcony_glass' || type === 'glass_balustrade';
-        const isSoft3200K = type === 'glass_lit_soft';
+        const isSoft3000K = type === 'glass_lit_soft';
         const isPrimary2700K = type === 'glass_lit';
-        const nightEmissiveHex = isBalconyGlass ? 0x000000 : isSoft3200K ? 0xfff0c2 : 0xffcc80;
-        const nightMaxIntensity = isBalconyGlass ? 0 : isSoft3200K ? 0.65 : isPrimary2700K ? 0.85 : 0.75;
-        const nightOpacity = isBalconyGlass ? 0.42 : isSoft3200K ? 0.82 : 0.88;
+        const nightEmissiveHex = isBalconyGlass ? 0x000000 : isPrimary2700K ? 0xffd28e : 0xffe8b8;
+        const nightMaxIntensity = isBalconyGlass ? 0 : isPrimary2700K ? 0.65 : isSoft3000K ? 0.45 : 0.45;
+        const nightOpacity = isBalconyGlass ? 0.42 : isSoft3000K ? 0.82 : 0.88;
         const mat = new THREE.MeshPhysicalMaterial({
           name: type,
           color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xdbeafe),
@@ -1218,19 +1531,19 @@ export class MaterialLibrary {
           roughness: 0.12,
           metalness: 0.05,
           transparent: true,
-          opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.50, 0.84, this.nightGlowFactor) : 0.50),
+          opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.50, 0.88, this.nightGlowFactor) : 0.50),
           transmission: 0.25,
           ior: 1.52,
           reflectivity: 0.55,
           clearcoat: 0.0,
           envMap: this.globalEnvMap,
-          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.35, 0.18, this.nightGlowFactor) : 0.35,
+          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.35, 0.14, this.nightGlowFactor) : 0.35,
           normalMap: null,
           bumpMap: null,
           roughnessMap: null,
           normalScale: new THREE.Vector2(0, 0),
-          emissive: new THREE.Color(isNight ? 0x1e293b : 0x000000),
-          emissiveIntensity: isNight ? this.nightGlowFactor * 0.12 : 0,
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 0,
           depthWrite: false,
           polygonOffset: true,
           polygonOffsetFactor: -2,
@@ -1240,7 +1553,7 @@ export class MaterialLibrary {
         return mat;
       }
 
-      // Warm Architectural Lighting Apertures, Street Lamps & Sconces (2700K)
+      // Warm Architectural Lighting Apertures, Street Lamps & Entrance Canopy Lights (2700K)
       case 'lamp_glow':
       case 'warm_light':
       case 'warm_led':
@@ -1248,13 +1561,13 @@ export class MaterialLibrary {
         const glow = this.nightGlowFactor;
         const isNight = glow > 0.01;
         return new THREE.MeshStandardMaterial({
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(isNight ? 0xffedd5 : 0x94a3b8),
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(isNight ? 0xfff3d1 : 0x94a3b8),
           roughness: 0.2,
           metalness: 0.1,
-          emissive: new THREE.Color(isNight ? 0xffcc80 : 0x000000),
-          emissiveIntensity: isNight ? (type === 'warm_uplight' ? glow * 0.95 : glow * 1.45) : 0,
+          emissive: new THREE.Color(isNight ? 0xffd28e : 0x000000),
+          emissiveIntensity: isNight ? (type === 'warm_uplight' ? glow * 0.75 : glow * 1.15) : 0,
           transparent: type === 'warm_uplight',
-          opacity: type === 'warm_uplight' ? 0.95 : 1.0,
+          opacity: type === 'warm_uplight' ? 0.90 : 1.0,
           polygonOffset: true,
           polygonOffsetFactor: -2,
           polygonOffsetUnits: -2,
@@ -1275,13 +1588,17 @@ export class MaterialLibrary {
         });
       }
 
-      // Window / Door Frame (Satin Powder-Coated Dark Architectural Aluminum)
-      case 'frame': {
+      // Window / Door Frame & Mullions (Satin Powder-Coated Dark Architectural Aluminum, strictly non-emissive)
+      case 'frame':
+      case 'dark_aluminum':
+      case 'mullion': {
         return new THREE.MeshStandardMaterial({
           color: options.color !== undefined ? new THREE.Color(options.color) : 0x1e293b,
-          roughness: 0.45,
-          metalness: 0.65,
-          envMapIntensity: 0.18,
+          roughness: 0.48,
+          metalness: 0.55,
+          envMapIntensity: 0.12,
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 0,
           normalScale: new THREE.Vector2(0, 0),
           polygonOffset: true,
           polygonOffsetFactor: -1,
@@ -1289,10 +1606,12 @@ export class MaterialLibrary {
         });
       }
 
-      // Floor Belt / Fascia Band
+      // Floor Belt / Fascia Band (strictly non-emissive)
       case 'floor_belt': {
         const mat = new THREE.MeshStandardMaterial({
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xe2e8f0,
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 0,
           polygonOffset: true,
           polygonOffsetFactor: -2,
           polygonOffsetUnits: -2,
@@ -1600,6 +1919,8 @@ export class MaterialLibrary {
           bumpMap: null,
           normalScale: new THREE.Vector2(0.28, 0.28),
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          emissive: new THREE.Color(0x000000),
+          emissiveIntensity: 0.0,
           roughness: options.roughness ?? 0.42,
           metalness: options.metalness ?? 0.45,
           envMap: this.globalEnvMap,
@@ -1845,7 +2166,9 @@ export class MaterialLibrary {
           opacity: 1.0,
           depthWrite: true,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.35);
+        return this.injectSmoothOrganicWetnessShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.35)
+        );
       }
 
       default: {
@@ -1905,8 +2228,30 @@ export class MaterialLibrary {
   public setWetness(factor: number): void {
     const clamped = THREE.MathUtils.clamp(factor, 0, 1);
     this.wetnessFactor = clamped;
+    this.wetPuddleUniforms.uWetnessFactor.value = clamped;
+    this.wetPuddleUniforms.uNightStreetlightBoost.value = clamped * this.nightGlowFactor;
 
-    const outdoorKeys = ['asphalt', 'road_asphalt', 'concrete', 'roof_tile', 'paving', 'sidewalk_paving', 'trotoar', 'sidewalk', 'stone_plinth', 'roof_gravel', 'curb'];
+    const outdoorKeys = [
+      'asphalt',
+      'road_asphalt',
+      'road_alley',
+      'alley',
+      'cycle',
+      'cycle_track',
+      'plaza_stone',
+      'paving',
+      'paving_block',
+      'sidewalk_paving',
+      'trotoar',
+      'sidewalk',
+      'concrete',
+      'roof_tile',
+      'stone_plinth',
+      'stone_candi',
+      'andesite',
+      'roof_gravel',
+      'curb',
+    ];
     for (const [key, mat] of this.materialCache.entries()) {
       if (mat.userData.parallaxUniforms?.uWetness) {
         mat.userData.parallaxUniforms.uWetness.value = clamped;
@@ -1922,32 +2267,53 @@ export class MaterialLibrary {
         mat.userData.baseMetalness = mat.metalness;
       }
       if (mat.userData.baseEnvMapIntensity === undefined) {
-        mat.userData.baseEnvMapIntensity = mat.envMapIntensity ?? 1.0;
+        mat.userData.baseEnvMapIntensity = mat.envMapIntensity ?? 0.0;
       }
       if (!mat.userData.baseColor) {
         mat.userData.baseColor = mat.color.clone();
       }
 
-      if (key.startsWith('road_asphalt') || key.startsWith('asphalt')) {
-        // Target roughness drops to 0.22 in wet mode, restores cleanly to matte when dry
-        mat.roughness = THREE.MathUtils.lerp(mat.userData.baseRoughness ?? 0.92, 0.22, clamped);
-        mat.metalness = clamped > 0.001 ? THREE.MathUtils.lerp(0.0, 0.20, clamped) : 0.0;
-        mat.envMap = clamped > 0.001 ? this.globalEnvMap : null;
-        mat.envMapIntensity = clamped > 0.001 ? THREE.MathUtils.lerp(0.0, 1.2, clamped) : 0.0;
-      } else if (key.startsWith('sidewalk_paving') || key.startsWith('paving') || key.startsWith('trotoar') || key.startsWith('sidewalk')) {
-        // Target roughness drops to 0.30 in wet mode, restores cleanly to matte when dry
-        mat.roughness = THREE.MathUtils.lerp(mat.userData.baseRoughness ?? 0.90, 0.30, clamped);
-        mat.metalness = clamped > 0.001 ? THREE.MathUtils.lerp(0.0, 0.15, clamped) : 0.0;
-        mat.envMap = clamped > 0.001 ? this.globalEnvMap : null;
-        mat.envMapIntensity = clamped > 0.001 ? THREE.MathUtils.lerp(0.0, 1.0, clamped) : 0.0;
+      const baseRough = Math.max(0.88, mat.userData.baseRoughness ?? 0.92);
+      const isAsphaltOrPlaza =
+        key.startsWith('road_asphalt') ||
+        key.startsWith('asphalt') ||
+        key.startsWith('road_alley') ||
+        key.startsWith('alley') ||
+        key.startsWith('cycle') ||
+        key.startsWith('plaza_stone') ||
+        key.startsWith('sidewalk_paving') ||
+        key.startsWith('paving') ||
+        key.startsWith('trotoar') ||
+        key.startsWith('sidewalk');
+
+      if (clamped <= 0.0005) {
+        // Strictly restore porous matte calibration when clear (roughness >= 0.88, metalness = 0, envMap = null)
+        mat.roughness = baseRough;
+        mat.metalness = 0.0;
+        mat.envMap = null;
+        mat.envMapIntensity = 0.0;
+        mat.roughnessMap = null;
+        mat.color.copy(mat.userData.baseColor);
+      } else if (isAsphaltOrPlaza) {
+        // Smooth organic rain-wetness transition: 0.92 -> 0.28, dielectric water film (metalness = 0, 0 fireflies)
+        mat.roughness = THREE.MathUtils.lerp(baseRough, 0.28, clamped);
+        mat.metalness = 0.0;
+        mat.envMap = this.globalEnvMap;
+        // Enhance wet night streetlight reflections while remaining calm and glitter-free in daytime rain
+        const targetEnvIntensity = 0.58 + this.nightGlowFactor * 0.35;
+        mat.envMapIntensity = THREE.MathUtils.lerp(0.0, targetEnvIntensity, clamped);
+        const darken = 1.0 - clamped * 0.22;
+        mat.color.copy(mat.userData.baseColor).multiplyScalar(darken);
       } else {
-        const targetRoughness = Math.max(0.12, mat.userData.baseRoughness * 0.4);
-        mat.roughness = THREE.MathUtils.lerp(mat.userData.baseRoughness, targetRoughness, clamped);
+        const targetRoughness = Math.max(0.32, baseRough * 0.52);
+        mat.roughness = THREE.MathUtils.lerp(baseRough, targetRoughness, clamped);
+        mat.metalness = 0.0;
+        mat.envMap = null;
+        mat.envMapIntensity = 0.0;
+        const darken = 1.0 - clamped * 0.16;
+        mat.color.copy(mat.userData.baseColor).multiplyScalar(darken);
       }
 
-      // Darken color slightly when saturated with water
-      const darken = 1.0 - clamped * 0.18;
-      mat.color.copy(mat.userData.baseColor).multiplyScalar(darken);
       mat.needsUpdate = true;
     }
   }
@@ -2002,6 +2368,7 @@ export class MaterialLibrary {
     const clamped = THREE.MathUtils.clamp(factor, 0, 1);
     if (Math.abs(this.nightGlowFactor - clamped) < 0.001) return;
     this.nightGlowFactor = clamped;
+    this.wetPuddleUniforms.uNightStreetlightBoost.value = this.wetnessFactor * clamped;
 
     const glassNightEnvIntensity = THREE.MathUtils.lerp(0.35, 0.18, clamped);
     this.kacaDekat.envMapIntensity = glassNightEnvIntensity;
@@ -2023,7 +2390,7 @@ export class MaterialLibrary {
         key.startsWith('architectural_glass') ||
         key.startsWith('ultra_glass');
 
-      // 1. Windows & Glass (Tahap 3: 50% 2700K #FFCC80 @ 0.85, 25% 3200K #FFF0C2 @ 0.65, 25% dim #1E293B @ 0.12)
+      // 1. Windows & Glass (Tahap 2: 50% 2700K #FFD28E @ 0.65, 25% 3000K #FFE8B8 @ 0.45, 25% unlit dark #0f172a @ 0.0)
       if (isArchitecturalRailingGlass) {
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
@@ -2033,23 +2400,17 @@ export class MaterialLibrary {
       } else if (key.startsWith('glass_dark')) {
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
-          if (clamped > 0) {
-            (mat as any).emissive.setHex(0x1e293b);
-            (mat as any).emissiveIntensity = clamped * 0.12;
-            mat.opacity = THREE.MathUtils.lerp(0.50, 0.84, clamped);
-          } else {
-            (mat as any).emissive.setHex(0x000000);
-            (mat as any).emissiveIntensity = 0;
-            mat.opacity = 0.50;
-          }
+          (mat as any).emissive.setHex(0x000000);
+          (mat as any).emissiveIntensity = 0;
+          mat.opacity = clamped > 0 ? THREE.MathUtils.lerp(0.50, 0.88, clamped) : 0.50;
         }
       } else if (key.startsWith('glass_lit_soft')) {
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
           if (clamped > 0) {
-            (mat as any).emissive.setHex(0xfff0c2);
-            (mat as any).emissiveIntensity = clamped * 0.65;
-            mat.opacity = THREE.MathUtils.lerp(0.45, 0.86, clamped);
+            (mat as any).emissive.setHex(0xffe8b8);
+            (mat as any).emissiveIntensity = clamped * 0.45;
+            mat.opacity = THREE.MathUtils.lerp(0.45, 0.84, clamped);
           } else {
             (mat as any).emissive.setHex(0x000000);
             (mat as any).emissiveIntensity = 0;
@@ -2060,9 +2421,9 @@ export class MaterialLibrary {
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
           if (clamped > 0) {
-            (mat as any).emissive.setHex(0xffcc80);
-            (mat as any).emissiveIntensity = clamped * 0.85;
-            mat.opacity = THREE.MathUtils.lerp(0.45, 0.90, clamped);
+            (mat as any).emissive.setHex(0xffd28e);
+            (mat as any).emissiveIntensity = clamped * 0.65;
+            mat.opacity = THREE.MathUtils.lerp(0.45, 0.88, clamped);
           } else {
             (mat as any).emissive.setHex(0x000000);
             (mat as any).emissiveIntensity = 0;
@@ -2070,18 +2431,38 @@ export class MaterialLibrary {
           }
         }
       } else if (isGlassKey) {
-        // Fallback architectural/storefront glass uses Soft Warm White 3200K (#FFF0C2) at night
+        // Fallback architectural/storefront glass uses Soft Warm White 3000K (#FFE8B8 @ 0.45) at night
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
           if (clamped > 0) {
-            (mat as any).emissive.setHex(0xfff0c2);
-            (mat as any).emissiveIntensity = clamped * 0.65;
+            (mat as any).emissive.setHex(0xffe8b8);
+            (mat as any).emissiveIntensity = clamped * 0.45;
             mat.opacity = THREE.MathUtils.lerp(0.45, 0.84, clamped);
           } else {
             (mat as any).emissive.setHex(0x000000);
             (mat as any).emissiveIntensity = 0;
             mat.opacity = 0.45;
           }
+        }
+      }
+
+      // 1b. Non-emissive structural lock (window frames, mullions, concrete columns & exterior walls)
+      if (
+        key.startsWith('frame') ||
+        key.startsWith('dark_aluminum') ||
+        key.startsWith('mullion') ||
+        key.startsWith('concrete') ||
+        key.startsWith('plaster') ||
+        key.startsWith('plester') ||
+        key.startsWith('floor_belt') ||
+        key.startsWith('stone') ||
+        key.startsWith('brick') ||
+        key.startsWith('wood') ||
+        key.startsWith('acp')
+      ) {
+        if ('emissive' in mat) {
+          (mat as any).emissive.setHex(0x000000);
+          (mat as any).emissiveIntensity = 0;
         }
       }
 
@@ -2102,8 +2483,8 @@ export class MaterialLibrary {
       ) {
         if ('emissive' in mat) {
           if (clamped > 0) {
-            (mat as any).emissive.setHex(key.startsWith('lamp_glow') ? 0xffb84d : 0xffcc80);
-            (mat as any).emissiveIntensity = clamped * (key.startsWith('lamp_glow') ? 2.0 : 1.45);
+            (mat as any).emissive.setHex(key.startsWith('lamp_glow') ? 0xffcc66 : 0xffd28e);
+            (mat as any).emissiveIntensity = clamped * (key.startsWith('lamp_glow') ? 3.2 : 1.15);
           } else {
             (mat as any).emissive.setHex(0x000000);
             (mat as any).emissiveIntensity = 0;
@@ -2111,11 +2492,16 @@ export class MaterialLibrary {
         }
       }
 
-      // 4. Asphalt Carriageway - Strictly matte in daytime, very subtle dusk/night dampening
+      // 4. Asphalt Carriageway - Strictly matte in dry daytime; preserve wet rain roughness when wet
       if (key.startsWith('asphalt') || key.startsWith('road')) {
         if ('roughness' in mat && 'metalness' in mat) {
           const baseRough = (mat as any).userData?.baseRoughness ?? 0.92;
-          if (clamped > 0.01) {
+          if (this.wetnessFactor > 0.001) {
+            (mat as any).roughness = THREE.MathUtils.lerp(baseRough, 0.28, this.wetnessFactor);
+            (mat as any).metalness = 0.0;
+            (mat as any).envMap = this.globalEnvMap;
+            (mat as any).envMapIntensity = THREE.MathUtils.lerp(0.0, 0.58 + clamped * 0.35, this.wetnessFactor);
+          } else if (clamped > 0.01) {
             (mat as any).roughness = THREE.MathUtils.lerp(baseRough, 0.72, clamped * 0.5);
             (mat as any).metalness = 0.0;
           } else {
@@ -2144,7 +2530,6 @@ export class MaterialLibrary {
 
   public reset(): void {
     this.dispose();
-    this.preloadTextures();
   }
 
   /**

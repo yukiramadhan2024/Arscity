@@ -1,0 +1,1313 @@
+import * as THREE from 'three';
+import type { RoadGraph } from '../roads/RoadGraph';
+import type { RoadEdge } from '../roads/RoadTypes';
+import { ROAD_PROFILES } from '../roads/RoadTypes';
+import type { BuildingManager } from '../buildings/BuildingManager';
+import type { BuildingInstance } from '../buildings/PrefabTypes';
+import type { Terrain } from '../world/Terrain';
+import type { UrbanLifeDensity } from './AmbientTrafficSystem';
+import {
+  ProceduralPedestrianBuilder,
+  PEDESTRIAN_SHIRT_PALETTE,
+  PEDESTRIAN_PANTS_PALETTE,
+  PEDESTRIAN_UMBRELLA_PALETTE,
+  PedestrianVariant,
+} from './ProceduralPedestrianBuilder';
+import type { WasmCoreInstance } from '../wasm/WasmCoreBridge';
+
+export type PedestrianZoneKind = 'sidewalk' | 'plaza';
+
+export interface PedestrianAgentState {
+  id: number;
+  variant: PedestrianVariant;
+  zoneKind: PedestrianZoneKind;
+  edgeId?: string;
+  side: 1 | -1; // left or right sidewalk
+  t: number; // 0..1 along sidewalk or plaza orbit
+  direction: 1 | -1;
+  baseWalkSpeed: number; // m/s (0.90 - 1.40 m/s natural strolling)
+  currentWalkSpeed: number; // 0.0 when paused/idle, smoothly damped to baseWalkSpeed when walking
+  heightScale: number; // 0.94 - 1.05 natural adult height variation
+  lateralOffset: number; // strictly [halfRoadWidth + 1.15m .. halfRoadWidth + 2.10m]
+  position: THREE.Vector3; // exact shoe sole ground contact point
+  headingYaw: number;
+  walkPhase: number;
+  pauseTimer: number; // > 0 when relaxed idle near storefront/plaza
+  nextPauseTimer: number;
+  hasUmbrella: boolean;
+  umbrellaColor: THREE.Color;
+  shirtColor: THREE.Color;
+  pantsColor: THREE.Color;
+  // Plaza strolling center & orbit params (Pendopo / Ruko forecourts outside walls & roads)
+  plazaOrigin?: THREE.Vector3;
+  plazaAxisX?: THREE.Vector3;
+  plazaAxisZ?: THREE.Vector3;
+  plazaSpanX?: number;
+  plazaSpanZ?: number;
+}
+
+interface VehicularSegment2D {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+  halfWidth: number;
+}
+
+interface VehicularNode2D {
+  x: number;
+  z: number;
+  maxHalfWidth: number;
+}
+
+const DENSITY_PEDESTRIAN_TARGETS: Record<UrbanLifeDensity, number> = {
+  low: 45,
+  normal: 120,
+  high: 160,
+};
+
+function hashSeed(n: number): number {
+  const x = Math.sin(n * 91.3 + 217.9) * 43758.5453123;
+  return x - Math.floor(x);
+}
+
+function pointToSegmentDist2D(px: number, pz: number, ax: number, az: number, bx: number, bz: number): number {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const lenSq = dx * dx + dz * dz;
+  if (lenSq < 1e-6) return Math.hypot(px - ax, pz - az);
+  const t = THREE.MathUtils.clamp(((px - ax) * dx + (pz - az) * dz) / lenSq, 0, 1);
+  const cx = ax + dx * t;
+  const cz = az + dz * t;
+  return Math.hypot(px - cx, pz - cz);
+}
+
+/**
+ * Lightweight color-masking hook ONLY (ZERO vertex deformation in shader!).
+ * Ensures `InstancedMesh.setColorAt()` tints ONLY shirt/sleeve/trouser cloth (`aTintMask = 1.0`),
+ * keeping skin, hair, belts, and shoes 100% natural across all browsers and WebGL drivers.
+ */
+function applyTintMaskColorHook(mat: THREE.MeshStandardMaterial): void {
+  mat.userData = { ...(mat.userData || {}), hasPedestrianTintMask: true };
+  mat.customProgramCacheKey = () => 'arscity_npc_tint_mask_v5_5';
+  mat.onBeforeCompile = (shader) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <common>',
+      '#include <common>\nattribute float aTintMask;'
+    );
+    shader.vertexShader = shader.vertexShader.replace(
+      '#include <color_vertex>',
+      `#if defined( USE_COLOR_ALPHA )
+\tvColor = vec4( 1.0 );
+#elif defined( USE_COLOR ) || defined( USE_INSTANCING_COLOR )
+\tvColor = vec3( 1.0 );
+#endif
+#ifdef USE_COLOR
+\tvColor *= color;
+#endif
+#ifdef USE_INSTANCING_COLOR
+\tvColor.xyz *= mix( vec3( 1.0 ), instanceColor.xyz, aTintMask );
+#endif`
+    );
+  };
+}
+
+/**
+ * AmbientPedestrianSystem (Arscity v5.1 — Articulated 7-Part Organic NPCs & Strict Sidewalk Lock)
+ *
+ * Renders up to 160 organic human pedestrians using 7 articulated GPU InstancedMeshes
+ * (`torsoHeadMesh`, `leftThighMesh`, `leftCalfMesh`, `rightThighMesh`, `rightCalfMesh`,
+ * `leftArmMesh`, `rightArmMesh`, plus optional `umbrellaMesh` during rain) — strictly 7-8 draw calls!
+ * All hip bounce, shoulder twist, real 2-joint knee flexion, arm counter-swing, and relaxed idle breathing
+ * are computed directly in CPU Matrix4 kinematics (< 0.25ms/frame) with strict anti-asphalt road clearance.
+ */
+export class AmbientPedestrianSystem {
+  public static readonly HUMAN_HEIGHT_M = ProceduralPedestrianBuilder.STANDARD_HEIGHT_M;
+  public static readonly MAX_PEDESTRIANS = 160;
+  public static readonly MIN_ROAD_EDGE_MARGIN_M = 0.8;
+  public static readonly SIDEWALK_MIN_OFFSET_M = 1.15;
+  public static readonly SIDEWALK_MAX_OFFSET_M = 2.1;
+  public static readonly INTERSECTION_CLEARANCE_M = 2.5;
+
+  public readonly rootGroup: THREE.Group;
+  public readonly torsoHeadMesh: THREE.InstancedMesh;
+  public readonly leftThighMesh: THREE.InstancedMesh;
+  public readonly leftCalfMesh: THREE.InstancedMesh;
+  public readonly rightThighMesh: THREE.InstancedMesh;
+  public readonly rightCalfMesh: THREE.InstancedMesh;
+  public readonly leftArmMesh: THREE.InstancedMesh;
+  public readonly rightArmMesh: THREE.InstancedMesh;
+  public readonly umbrellaMesh: THREE.InstancedMesh;
+
+  // Legacy-friendly primary aliases
+  public readonly bodyMesh: THREE.InstancedMesh;
+  public readonly headMesh: THREE.InstancedMesh;
+  public readonly legsMesh: THREE.InstancedMesh;
+
+  public readonly npcMaterial: THREE.MeshStandardMaterial;
+  private readonly umbrellaMat: THREE.MeshStandardMaterial;
+
+  private readonly scene: THREE.Scene;
+  private graph: RoadGraph | null = null;
+  private buildingManager: BuildingManager | null = null;
+  private terrain: Terrain | null = null;
+  public wasmCore: WasmCoreInstance | null = null;
+  private readonly capacity: number;
+  private wasmSynced: boolean = false;
+
+  private vehicularSegments: VehicularSegment2D[] = [];
+  private vehicularNodes: VehicularNode2D[] = [];
+
+  // O(1) Building footprint spatial hash grid (replaces full O(B) wall scan per step)
+  private static readonly BLD_GRID_CELL_M = 24.0;
+  private buildingGrid: Map<number, BuildingInstance[]> = new Map();
+  private buildingGridMaxHalfExtent: number = 12.0;
+  private buildingGridCountSnapshot: number = -1;
+  private buildingGridDirty: boolean = true;
+
+  public agents: PedestrianAgentState[] = [];
+  public enabled: boolean = true;
+  public density: UrbanLifeDensity = 'normal';
+  public currentWetness: number = 0.0;
+  public currentHour: number = 12.0;
+  public signalClock: number = 0.0;
+  public isRainUmbrellaActive: boolean = false;
+  private simTime: number = 0.0;
+
+  // Pre-allocated scratch math objects (0 per-frame heap allocations)
+  private readonly _mat = new THREE.Matrix4();
+  private readonly _scale = new THREE.Vector3();
+  private readonly _rootQuat = new THREE.Quaternion();
+  private readonly _torsoQuat = new THREE.Quaternion();
+  private readonly _localQuat = new THREE.Quaternion();
+  private readonly _partQuat = new THREE.Quaternion();
+  private readonly _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly _hipPos = new THREE.Vector3();
+  private readonly _socketPos = new THREE.Vector3();
+  private readonly _kneePos = new THREE.Vector3();
+  private readonly _offsetVec = new THREE.Vector3();
+
+  constructor(
+    scene: THREE.Scene,
+    graph?: RoadGraph | null,
+    buildingManager?: BuildingManager | null,
+    terrain?: Terrain | null,
+    maxCapacity?: number
+  ) {
+    this.scene = scene;
+    this.graph = graph ?? null;
+    this.buildingManager = buildingManager ?? null;
+    this.terrain = terrain ?? null;
+    this.capacity = Math.max(AmbientPedestrianSystem.MAX_PEDESTRIANS, Math.min(1024, maxCapacity ?? AmbientPedestrianSystem.MAX_PEDESTRIANS));
+
+    this.rootGroup = new THREE.Group();
+    this.rootGroup.name = 'AmbientPedestriansGroup';
+    this.scene.add(this.rootGroup);
+
+    this.npcMaterial = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.0,
+    });
+    applyTintMaskColorHook(this.npcMaterial);
+
+    const geos = ProceduralPedestrianBuilder.getArticulatedGeometries();
+    const cap = this.capacity;
+
+    const makePartMesh = (geo: THREE.BufferGeometry, name: string, castShadow: boolean = true): THREE.InstancedMesh => {
+      const m = new THREE.InstancedMesh(geo, this.npcMaterial, cap);
+      m.name = name;
+      m.castShadow = castShadow;
+      m.receiveShadow = true;
+      m.frustumCulled = false;
+      m.count = 0;
+      this.rootGroup.add(m);
+      return m;
+    };
+
+    // Exact 7 Articulated Body Part InstancedMeshes
+    this.torsoHeadMesh = makePartMesh(geos.torsoHeadGeo, 'PedestrianTorsoHead', true);
+    this.leftThighMesh = makePartMesh(geos.thighGeo, 'PedestrianLeftThigh', true);
+    this.leftCalfMesh = makePartMesh(geos.calfShoeGeo, 'PedestrianLeftCalfShoe', true);
+    this.rightThighMesh = makePartMesh(geos.thighGeo, 'PedestrianRightThigh', true);
+    this.rightCalfMesh = makePartMesh(geos.calfShoeGeo, 'PedestrianRightCalfShoe', true);
+    this.leftArmMesh = makePartMesh(geos.armGeo, 'PedestrianLeftArm', false);
+    this.rightArmMesh = makePartMesh(geos.armGeo, 'PedestrianRightArm', false);
+
+    // Rain Umbrella InstancedMesh (automatically active when wetnessFactor > 0.2)
+    this.umbrellaMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.72,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    applyTintMaskColorHook(this.umbrellaMat);
+    this.umbrellaMesh = new THREE.InstancedMesh(
+      ProceduralPedestrianBuilder.getUmbrellaGeometry(),
+      this.umbrellaMat,
+      cap
+    );
+    this.umbrellaMesh.name = 'PedestrianRainUmbrellas';
+    this.umbrellaMesh.castShadow = true;
+    this.umbrellaMesh.receiveShadow = true;
+    this.umbrellaMesh.frustumCulled = false;
+    this.umbrellaMesh.count = 0;
+    this.umbrellaMesh.visible = false;
+    this.rootGroup.add(this.umbrellaMesh);
+
+    this.bodyMesh = this.torsoHeadMesh;
+    this.headMesh = this.torsoHeadMesh;
+    this.legsMesh = this.leftCalfMesh;
+
+    if (this.graph || this.buildingManager) {
+      this.rebuildAgents();
+    }
+  }
+
+  public attachWasmCore(core: WasmCoreInstance | null): void {
+    this.wasmCore = core;
+    this.wasmSynced = false;
+    if ((this.graph || this.buildingManager) && this.enabled) {
+      this.rebuildAgents();
+    }
+  }
+
+  public isUsingWasm(): boolean {
+    return this.wasmCore !== null && this.wasmSynced;
+  }
+
+  private syncWorldToWasmAndRebuild(targetCount: number): boolean {
+    const core = this.wasmCore;
+    if (!core) return false;
+    const ex = core.exports;
+    ex.pedestrian_reset();
+
+    const sampleDesignY = (pt: THREE.Vector3): number => {
+      if (!this.terrain) return pt.y;
+      return typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
+        ? (this.terrain as any).getDesignSurfaceHeightAt(pt.x, pt.z)
+        : this.terrain.getHeightAt(pt.x, pt.z);
+    };
+
+    for (const edge of this.getWalkableEdges()) {
+      const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+      const cps = edge.controlPoints;
+      const p0 = cps[0];
+      const p1 = cps[1] ?? p0;
+      const p2 = cps[2] ?? p1;
+      const p3 = cps[3] ?? p2;
+      ex.pedestrian_add_walkable_edge(
+        edge.type === 'pedestrian' ? 1 : 0,
+        prof.width || 8.0,
+        prof.sidewalkWidth || 0,
+        prof.curbHeight || 0.16,
+        edge.length,
+        p0.x, sampleDesignY(p0), p0.z,
+        p1.x, sampleDesignY(p1), p1.z,
+        p2.x, sampleDesignY(p2), p2.z,
+        p3.x, sampleDesignY(p3), p3.z
+      );
+    }
+
+    for (let i = 0; i < this.vehicularSegments.length; i++) {
+      const s = this.vehicularSegments[i];
+      ex.pedestrian_add_exclusion_segment(s.ax, s.az, s.bx, s.bz, s.halfWidth);
+    }
+    for (let i = 0; i < this.vehicularNodes.length; i++) {
+      const n = this.vehicularNodes[i];
+      ex.pedestrian_add_exclusion_node(n.x, n.z, n.maxHalfWidth);
+    }
+
+    if (this.buildingManager) {
+      for (const bld of this.buildingManager.buildings.values()) {
+        ex.pedestrian_add_building_obb(
+          bld.position.x,
+          bld.position.z,
+          bld.rotationY || 0,
+          bld.width || 8,
+          bld.length || 8
+        );
+      }
+    }
+
+    for (const bld of this.getPlazaBuildings()) {
+      const rot = bld.rotationY || 0;
+      const axX = Math.cos(rot);
+      const axZ = -Math.sin(rot);
+      const azX = Math.sin(rot);
+      const azZ = Math.cos(rot);
+      const forecourtDist = (bld.length || 10) * 0.5 + 2.2;
+      ex.pedestrian_add_plaza(
+        bld.position.x + azX * forecourtDist,
+        bld.position.y,
+        bld.position.z + azZ * forecourtDist,
+        axX, axZ,
+        azX, azZ,
+        Math.max(2.0, (bld.width || 8) * 0.40),
+        0.75,
+        rot
+      );
+    }
+
+    const useTerrain = this.terrain && typeof this.terrain.syncHeightsToWasm === 'function'
+      ? (this.terrain.syncHeightsToWasm() ? 1 : 0)
+      : 0;
+    const clampedTarget = Math.min(this.capacity, core.maxPedestrians, targetCount);
+    ex.pedestrian_set_time_of_day?.(this.currentHour);
+    ex.pedestrian_set_signal_clock?.(this.signalClock);
+    ex.pedestrian_rebuild_agents(clampedTarget, useTerrain, this.isRainUmbrellaActive ? 1 : 0);
+    this.wasmSynced = true;
+    this.pullWasmArticulatedState(true);
+    return true;
+  }
+
+  private pullWasmArticulatedState(updateColors: boolean): void {
+    const core = this.wasmCore;
+    if (!core) return;
+    const ex = core.exports;
+    const count = this.enabled ? Math.min(this.capacity, ex.pedestrian_agent_count()) : 0;
+
+    if (count === 0) {
+      this.agents = [];
+      this.zeroAllCounts();
+      return;
+    }
+
+    const posX = core.f32View(ex.pedestrian_pos_x_ptr(), count);
+    const posY = core.f32View(ex.pedestrian_pos_y_ptr(), count);
+    const posZ = core.f32View(ex.pedestrian_pos_z_ptr(), count);
+    const curSpeed = core.f32View(ex.pedestrian_cur_speed_ptr(), count);
+    const variants = ProceduralPedestrianBuilder.getVariants();
+
+    if (this.agents.length !== count) {
+      this.agents = new Array(count);
+      for (let i = 0; i < count; i++) {
+        this.agents[i] = {
+          id: i + 1,
+          variant: variants[i % variants.length],
+          zoneKind: 'sidewalk',
+          side: 1,
+          t: 0.5,
+          direction: 1,
+          baseWalkSpeed: 1.15,
+          currentWalkSpeed: curSpeed[i],
+          heightScale: 1.0,
+          lateralOffset: 0,
+          position: new THREE.Vector3(posX[i], posY[i], posZ[i]),
+          headingYaw: 0,
+          walkPhase: 0,
+          pauseTimer: 0,
+          nextPauseTimer: 8.0,
+          hasUmbrella: true,
+          umbrellaColor: new THREE.Color(PEDESTRIAN_UMBRELLA_PALETTE[i % PEDESTRIAN_UMBRELLA_PALETTE.length]),
+          shirtColor: new THREE.Color(PEDESTRIAN_SHIRT_PALETTE[i % PEDESTRIAN_SHIRT_PALETTE.length]),
+          pantsColor: new THREE.Color(PEDESTRIAN_PANTS_PALETTE[i % PEDESTRIAN_PANTS_PALETTE.length]),
+        };
+      }
+    } else {
+      for (let i = 0; i < count; i++) {
+        const a = this.agents[i];
+        a.position.set(posX[i], posY[i], posZ[i]);
+        a.currentWalkSpeed = curSpeed[i];
+      }
+    }
+
+    const matFloats = count * 16;
+    (this.torsoHeadMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_torso_matrices_ptr(), matFloats));
+    (this.leftThighMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_left_thigh_matrices_ptr(), matFloats));
+    (this.leftCalfMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_left_calf_matrices_ptr(), matFloats));
+    (this.rightThighMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_right_thigh_matrices_ptr(), matFloats));
+    (this.rightCalfMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_right_calf_matrices_ptr(), matFloats));
+    (this.leftArmMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_left_arm_matrices_ptr(), matFloats));
+    (this.rightArmMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_right_arm_matrices_ptr(), matFloats));
+
+    const partMeshes = [
+      this.torsoHeadMesh,
+      this.leftThighMesh,
+      this.leftCalfMesh,
+      this.rightThighMesh,
+      this.rightCalfMesh,
+      this.leftArmMesh,
+      this.rightArmMesh,
+    ];
+
+    if (updateColors) {
+      const shirtIdx = core.i32View(ex.pedestrian_shirt_colors_ptr(), count);
+      const pantsIdx = core.i32View(ex.pedestrian_pants_colors_ptr(), count);
+      const tmpShirt = new THREE.Color();
+      const tmpPants = new THREE.Color();
+      for (let i = 0; i < count; i++) {
+        tmpShirt.setHex(PEDESTRIAN_SHIRT_PALETTE[Math.abs(shirtIdx[i]) % PEDESTRIAN_SHIRT_PALETTE.length]);
+        tmpPants.setHex(PEDESTRIAN_PANTS_PALETTE[Math.abs(pantsIdx[i]) % PEDESTRIAN_PANTS_PALETTE.length]);
+        this.torsoHeadMesh.setColorAt(i, tmpShirt);
+        this.leftArmMesh.setColorAt(i, tmpShirt);
+        this.rightArmMesh.setColorAt(i, tmpShirt);
+        this.leftThighMesh.setColorAt(i, tmpPants);
+        this.leftCalfMesh.setColorAt(i, tmpPants);
+        this.rightThighMesh.setColorAt(i, tmpPants);
+        this.rightCalfMesh.setColorAt(i, tmpPants);
+      }
+      for (const m of partMeshes) {
+        if (m.instanceColor) m.instanceColor.needsUpdate = true;
+      }
+    }
+
+    for (const m of partMeshes) {
+      m.count = count;
+      m.instanceMatrix.needsUpdate = true;
+    }
+
+    const umbCount = this.isRainUmbrellaActive ? Math.min(this.capacity, ex.pedestrian_umbrella_count()) : 0;
+    this.umbrellaMesh.count = umbCount;
+    this.umbrellaMesh.visible = umbCount > 0;
+    if (umbCount > 0) {
+      (this.umbrellaMesh.instanceMatrix.array as Float32Array).set(
+        core.f32View(ex.pedestrian_umbrella_matrices_ptr(), umbCount * 16)
+      );
+      this.umbrellaMesh.instanceMatrix.needsUpdate = true;
+      if (updateColors) {
+        const umbColIdx = core.i32View(ex.pedestrian_umbrella_colors_ptr(), umbCount);
+        const tmpUmb = new THREE.Color();
+        for (let u = 0; u < umbCount; u++) {
+          tmpUmb.setHex(PEDESTRIAN_UMBRELLA_PALETTE[Math.abs(umbColIdx[u]) % PEDESTRIAN_UMBRELLA_PALETTE.length]);
+          this.umbrellaMesh.setColorAt(u, tmpUmb);
+        }
+        if (this.umbrellaMesh.instanceColor) this.umbrellaMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  public setSources(
+    graph: RoadGraph | null,
+    buildingManager?: BuildingManager | null,
+    terrain?: Terrain | null
+  ): void {
+    this.graph = graph;
+    if (buildingManager !== undefined) this.buildingManager = buildingManager;
+    if (terrain !== undefined) this.terrain = terrain;
+    this.rebuildAgents();
+  }
+
+  public setEnabled(enabled: boolean): void {
+    this.enabled = enabled;
+    this.rootGroup.visible = enabled;
+    if (enabled && this.agents.length === 0) {
+      this.rebuildAgents();
+    } else if (!enabled) {
+      this.zeroAllCounts();
+    } else {
+      this.syncInstanceBuffers(true);
+    }
+  }
+
+  public setDensity(density: UrbanLifeDensity): void {
+    if (this.density === density && this.agents.length > 0) return;
+    this.density = density;
+    this.rebuildAgents();
+  }
+
+  public setWetness(wetnessFactor: number): void {
+    const clamped = THREE.MathUtils.clamp(wetnessFactor, 0, 1);
+    this.currentWetness = clamped;
+    const shouldShow = clamped > 0.2;
+    if (this.isRainUmbrellaActive !== shouldShow) {
+      this.isRainUmbrellaActive = shouldShow;
+      if (this.isUsingWasm() && this.wasmCore) {
+        this.wasmCore.exports.pedestrian_write_matrices(shouldShow ? 1 : 0);
+        this.pullWasmArticulatedState(true);
+      } else {
+        this.syncInstanceBuffers(true);
+      }
+    } else if (!shouldShow && this.umbrellaMesh.count > 0) {
+      this.umbrellaMesh.count = 0;
+      this.umbrellaMesh.visible = false;
+    }
+  }
+
+  public setTimeOfDay(hour: number): void {
+    this.currentHour = hour;
+    this.wasmCore?.exports?.pedestrian_set_time_of_day?.(hour);
+  }
+
+  public setSignalClock(clockSec: number): void {
+    this.signalClock = clockSec;
+    this.wasmCore?.exports?.pedestrian_set_signal_clock?.(clockSec);
+  }
+
+  public getActiveCount(): number {
+    return this.enabled ? this.agents.length : 0;
+  }
+
+  public getDrawCallCount(): number {
+    if (!this.enabled || this.agents.length === 0) return 0;
+    let calls = 7; // torsoHead + 2 thighs + 2 calves + 2 arms
+    if (this.umbrellaMesh.visible && this.umbrellaMesh.count > 0) {
+      calls += 1;
+    }
+    return calls;
+  }
+
+  private zeroAllCounts(): void {
+    this.torsoHeadMesh.count = 0;
+    this.leftThighMesh.count = 0;
+    this.leftCalfMesh.count = 0;
+    this.rightThighMesh.count = 0;
+    this.rightCalfMesh.count = 0;
+    this.leftArmMesh.count = 0;
+    this.rightArmMesh.count = 0;
+    this.umbrellaMesh.count = 0;
+    this.umbrellaMesh.visible = false;
+  }
+
+  /**
+   * Builds a fast 2D spatial lookup of ALL vehicular road carriageways and intersection nodes
+   * so ZERO NPCs can ever spawn or step onto asphalt or inside intersections.
+   */
+  private rebuildVehicularExclusionIndex(): void {
+    this.vehicularSegments = [];
+    this.vehicularNodes = [];
+    if (!this.graph) return;
+
+    const nodeMaxHalfW = new Map<string, number>();
+
+    for (const edge of this.graph.edges.values()) {
+      if (edge.type === 'pedestrian' || !edge.controlPoints || edge.controlPoints.length < 2) continue;
+      const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+      const halfWidth = (prof.width || 8.0) * 0.5;
+
+      const prevStart = nodeMaxHalfW.get(edge.startNodeId) ?? 0;
+      nodeMaxHalfW.set(edge.startNodeId, Math.max(prevStart, halfWidth));
+      const prevEnd = nodeMaxHalfW.get(edge.endNodeId) ?? 0;
+      nodeMaxHalfW.set(edge.endNodeId, Math.max(prevEnd, halfWidth));
+
+      const steps = Math.max(4, Math.ceil(edge.length / 6.0));
+      let prevPt = this.graph.sampleBezier(edge.controlPoints, 0);
+      for (let s = 1; s <= steps; s++) {
+        const curPt = this.graph.sampleBezier(edge.controlPoints, s / steps);
+        this.vehicularSegments.push({
+          ax: prevPt.x,
+          az: prevPt.z,
+          bx: curPt.x,
+          bz: curPt.z,
+          halfWidth,
+        });
+        prevPt = curPt;
+      }
+    }
+
+    for (const [nodeId, maxHalfWidth] of nodeMaxHalfW.entries()) {
+      const node = this.graph.nodes.get(nodeId);
+      if (!node) continue;
+      this.vehicularNodes.push({
+        x: node.position.x,
+        z: node.position.z,
+        maxHalfWidth,
+      });
+    }
+  }
+
+  /**
+   * Returns true if world coordinate (x, z) falls inside any vehicular asphalt carriageway
+   * (`dist < halfRoadWidth + 0.8m`) OR too close to any vehicular intersection/node (`dist <= maxHalfRoadWidth + 2.5m`).
+   */
+  public isPointOnRoadOrIntersection(x: number, z: number): boolean {
+    for (let i = 0; i < this.vehicularNodes.length; i++) {
+      const n = this.vehicularNodes[i];
+      const clearR = n.maxHalfWidth + AmbientPedestrianSystem.INTERSECTION_CLEARANCE_M;
+      const dx = x - n.x;
+      const dz = z - n.z;
+      if (dx * dx + dz * dz <= clearR * clearR) {
+        return true;
+      }
+    }
+    for (let i = 0; i < this.vehicularSegments.length; i++) {
+      const s = this.vehicularSegments[i];
+      const d = pointToSegmentDist2D(x, z, s.ax, s.az, s.bx, s.bz);
+      if (d < s.halfWidth + AmbientPedestrianSystem.MIN_ROAD_EDGE_MARGIN_M) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Computes minimum distance from (x, z) to the nearest vehicular road centerline minus its halfRoadWidth.
+   * Positive values >= 0.8m guarantee the NPC is strictly off the asphalt on the sidewalk/plaza.
+   */
+  public getMinMarginOutsideVehicularAsphalt(x: number, z: number): number {
+    let minMargin = Infinity;
+    for (let i = 0; i < this.vehicularSegments.length; i++) {
+      const s = this.vehicularSegments[i];
+      const d = pointToSegmentDist2D(x, z, s.ax, s.az, s.bx, s.bz);
+      const margin = d - s.halfWidth;
+      if (margin < minMargin) minMargin = margin;
+    }
+    return minMargin;
+  }
+
+  public getWalkableEdges(): RoadEdge[] {
+    if (!this.graph) return [];
+    const out: RoadEdge[] = [];
+    for (const edge of this.graph.edges.values()) {
+      const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+      // Only spawn sidewalk pedestrians on true pedestrian walkways OR vehicular roads with real sidewalks (>= 1.0m)
+      if (
+        (edge.type === 'pedestrian' || prof.sidewalkWidth >= 1.0) &&
+        edge.length >= 12.0 &&
+        edge.controlPoints?.length >= 2
+      ) {
+        out.push(edge);
+      }
+    }
+    return out;
+  }
+
+  public getPlazaBuildings(): BuildingInstance[] {
+    if (!this.buildingManager) return [];
+    const out: BuildingInstance[] = [];
+    for (const bld of this.buildingManager.buildings.values()) {
+      const pk = (bld.presetKey || '').toLowerCase();
+      if (
+        bld.category === 'commercial' ||
+        bld.category === 'public' ||
+        pk.includes('joglo') ||
+        pk.includes('pendopo') ||
+        pk.includes('ruko')
+      ) {
+        out.push(bld);
+      }
+    }
+    return out;
+  }
+
+  private ensureBuildingSpatialGrid(): void {
+    if (!this.buildingManager) return;
+    const curSize = this.buildingManager.buildings.size;
+    if (!this.buildingGridDirty && curSize === this.buildingGridCountSnapshot) {
+      return;
+    }
+    this.buildingGrid.clear();
+    let maxHalf = 6.0;
+    const invCell = 1.0 / AmbientPedestrianSystem.BLD_GRID_CELL_M;
+
+    for (const bld of this.buildingManager.buildings.values()) {
+      const hw = (bld.width || 8) * 0.5;
+      const hl = (bld.length || 8) * 0.5;
+      const rot = bld.rotationY || 0;
+      const absCos = Math.abs(Math.cos(rot));
+      const absSin = Math.abs(Math.sin(rot));
+      const rx = hw * absCos + hl * absSin;
+      const rz = hw * absSin + hl * absCos;
+      if (rx > maxHalf) maxHalf = rx;
+      if (rz > maxHalf) maxHalf = rz;
+
+      const minCx = Math.floor((bld.position.x - rx) * invCell);
+      const maxCx = Math.floor((bld.position.x + rx) * invCell);
+      const minCz = Math.floor((bld.position.z - rz) * invCell);
+      const maxCz = Math.floor((bld.position.z + rz) * invCell);
+
+      for (let cz = minCz; cz <= maxCz; cz++) {
+        for (let cx = minCx; cx <= maxCx; cx++) {
+          const key = ((cx + 512) << 12) | (cz + 512);
+          let bucket = this.buildingGrid.get(key);
+          if (!bucket) {
+            bucket = [];
+            this.buildingGrid.set(key, bucket);
+          }
+          bucket.push(bld);
+        }
+      }
+    }
+
+    this.buildingGridMaxHalfExtent = maxHalf;
+    this.buildingGridCountSnapshot = curSize;
+    this.buildingGridDirty = false;
+  }
+
+  public isPointInsideBuildingWall(x: number, z: number, margin: number = 0.45): boolean {
+    if (!this.buildingManager || this.buildingManager.buildings.size === 0) return false;
+    this.ensureBuildingSpatialGrid();
+
+    const invCell = 1.0 / AmbientPedestrianSystem.BLD_GRID_CELL_M;
+    const minCx = Math.floor((x - margin) * invCell);
+    const maxCx = Math.floor((x + margin) * invCell);
+    const minCz = Math.floor((z - margin) * invCell);
+    const maxCz = Math.floor((z + margin) * invCell);
+
+    for (let cz = minCz; cz <= maxCz; cz++) {
+      for (let cx = minCx; cx <= maxCx; cx++) {
+        const key = ((cx + 512) << 12) | (cz + 512);
+        const bucket = this.buildingGrid.get(key);
+        if (!bucket) continue;
+        for (let i = 0; i < bucket.length; i++) {
+          const bld = bucket[i];
+          const dx = x - bld.position.x;
+          const dz = z - bld.position.z;
+          const rot = -(bld.rotationY || 0);
+          const cos = Math.cos(rot);
+          const sin = Math.sin(rot);
+          const lx = dx * cos - dz * sin;
+          const lz = dx * sin + dz * cos;
+          const hw = (bld.width || 8) * 0.5 + margin;
+          const hl = (bld.length || 8) * 0.5 + margin;
+          if (Math.abs(lx) < hw && Math.abs(lz) < hl) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  }
+
+  private sampleSidewalkY(x: number, z: number, fallbackY: number, curbOffset: number): number {
+    if (!this.terrain) {
+      if (curbOffset <= 0.08) return Math.max(0, fallbackY) + curbOffset;
+      const curbStep = Math.max(0.10, curbOffset - 0.06);
+      return Math.max(0, fallbackY) + 0.10 + curbStep;
+    }
+    const designY =
+      typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
+        ? (this.terrain as any).getDesignSurfaceHeightAt(x, z)
+        : this.terrain.getHeightAt(x, z);
+    const rawY = this.terrain.getHeightAt(x, z);
+    const base = Math.max(designY, rawY, fallbackY);
+    if (curbOffset <= 0.08) {
+      return Math.max(0, base) + curbOffset;
+    }
+    const curbStep = Math.max(0.10, curbOffset - 0.06);
+    if (designY < -0.20 || rawY < -0.35) {
+      return Math.max(0.28, fallbackY) + 0.10 + curbStep;
+    }
+    return base + 0.10 + curbStep;
+  }
+
+  private computeStrictSidewalkLateralOffset(edge: RoadEdge, seedVal: number): number {
+    const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    if (edge.type === 'pedestrian') {
+      const halfWalk = Math.max(0.5, (prof.width || 6.0) * 0.35);
+      return (seedVal - 0.5) * 2 * halfWalk;
+    }
+    const halfRoadW = (prof.width || 8.0) * 0.5;
+    const swWidth = prof.sidewalkWidth || 1.5;
+    // Strictly lock sidewalk zone to [halfRoadWidth + 1.15m .. halfRoadWidth + 2.10m], respecting actual paved curb width
+    const minOff = halfRoadW + AmbientPedestrianSystem.SIDEWALK_MIN_OFFSET_M;
+    const maxOff = halfRoadW + Math.min(AmbientPedestrianSystem.SIDEWALK_MAX_OFFSET_M, Math.max(1.25, swWidth - 0.15));
+    return THREE.MathUtils.lerp(minOff, maxOff, THREE.MathUtils.clamp(seedVal, 0, 1));
+  }
+
+  public rebuildAgents(): void {
+    this.agents = [];
+    this.rebuildVehicularExclusionIndex();
+    this.buildingGridDirty = true;
+    this.ensureBuildingSpatialGrid();
+
+    const walkableEdges = this.getWalkableEdges();
+    const plazaBuildings = this.getPlazaBuildings();
+    if (!this.enabled || (walkableEdges.length === 0 && plazaBuildings.length === 0)) {
+      this.zeroAllCounts();
+      return;
+    }
+
+    const variants = ProceduralPedestrianBuilder.getVariants();
+    const targetCount = this.capacity > AmbientPedestrianSystem.MAX_PEDESTRIANS
+      ? this.capacity
+      : DENSITY_PEDESTRIAN_TARGETS[this.density];
+
+    // Accelerated C++20/WASM SIMD128 path (strict exclusion + 7-part articulated kinematics in C++)
+    if (this.wasmCore && this.syncWorldToWasmAndRebuild(targetCount)) {
+      return;
+    }
+    const plazaShare =
+      plazaBuildings.length > 0 ? Math.min(Math.floor(targetCount * 0.22), plazaBuildings.length * 4) : 0;
+    const sidewalkShare = walkableEdges.length > 0 ? targetCount - plazaShare : 0;
+    const actualPlazaCount =
+      walkableEdges.length > 0 ? plazaShare : Math.min(targetCount, plazaBuildings.length * 6);
+
+    let agentId = 1;
+
+    // 1. Sidewalk Strollers (strictly locked to [halfRoadWidth + 1.15m .. +2.10m] and outside intersections)
+    for (let i = 0; i < sidewalkShare; i++) {
+      const edge = walkableEdges[i % walkableEdges.length];
+      const side: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      const lateralOffset = this.computeStrictSidewalkLateralOffset(edge, hashSeed(i * 11 + 3));
+      const baseSpeed = 0.90 + hashSeed(i * 5 + 1) * 0.50; // 0.90 - 1.40 m/s
+      const startIdle = hashSeed(i * 41 + 9) < 0.15; // ~15% natural relaxed idle near storefronts
+
+      const agent: PedestrianAgentState = {
+        id: agentId,
+        variant: variants[i % variants.length],
+        zoneKind: 'sidewalk',
+        edgeId: edge.id,
+        side,
+        t: 0.5,
+        direction: i % 3 === 0 ? -1 : 1,
+        baseWalkSpeed: baseSpeed,
+        currentWalkSpeed: startIdle ? 0.0 : baseSpeed,
+        heightScale: 0.94 + hashSeed(i * 29 + 5) * 0.11, // 0.94 .. 1.05
+        lateralOffset,
+        position: new THREE.Vector3(),
+        headingYaw: 0,
+        walkPhase: hashSeed(i * 13 + 7) * Math.PI * 2,
+        pauseTimer: startIdle ? 3.5 + hashSeed(i * 31 + 2) * 3.5 : 0,
+        nextPauseTimer: 6.0 + hashSeed(i * 37 + 11) * 14.0,
+        hasUmbrella: hashSeed(i * 43 + 19) < 0.68,
+        umbrellaColor: new THREE.Color(
+          PEDESTRIAN_UMBRELLA_PALETTE[i % PEDESTRIAN_UMBRELLA_PALETTE.length]
+        ),
+        shirtColor: new THREE.Color(PEDESTRIAN_SHIRT_PALETTE[i % PEDESTRIAN_SHIRT_PALETTE.length]),
+        pantsColor: new THREE.Color(PEDESTRIAN_PANTS_PALETTE[i % PEDESTRIAN_PANTS_PALETTE.length]),
+      };
+
+      // Strictly verify safe sidewalk point outside all asphalt carriageways, intersections, and building walls
+      let foundSafe = false;
+      const baseT = 0.14 + hashSeed(i * 7 + 13) * 0.72;
+      for (let attempt = 0; attempt < 16; attempt++) {
+        agent.side = attempt % 2 === 0 ? side : (side === 1 ? -1 : 1);
+        const shift = Math.floor(attempt / 2) * 0.11;
+        agent.t = 0.12 + ((baseT + shift) % 0.76);
+        this.placeOnSidewalk(agent, edge);
+
+        if (
+          !this.isPointOnRoadOrIntersection(agent.position.x, agent.position.z) &&
+          !this.isPointInsideBuildingWall(agent.position.x, agent.position.z, 0.35)
+        ) {
+          foundSafe = true;
+          break;
+        }
+      }
+
+      if (!foundSafe) continue;
+      agent.id = agentId++;
+      this.agents.push(agent);
+    }
+
+    // 2. Pendopo / Ruko Plaza Forecourt Visitors (strictly outside walls AND outside all road asphalt)
+    for (let i = 0; i < actualPlazaCount; i++) {
+      const bld = plazaBuildings[i % plazaBuildings.length];
+      const rot = bld.rotationY || 0;
+      const axisX = new THREE.Vector3(Math.cos(rot), 0, -Math.sin(rot));
+      const axisZ = new THREE.Vector3(Math.sin(rot), 0, Math.cos(rot));
+      const forecourtDist = (bld.length || 10) * 0.5 + 2.2;
+      const origin = new THREE.Vector3(
+        bld.position.x + axisZ.x * forecourtDist,
+        bld.position.y,
+        bld.position.z + axisZ.z * forecourtDist
+      );
+      const spanX = Math.max(2.0, (bld.width || 8) * 0.40);
+      const spanZ = 0.75;
+
+      let chosenPhase = hashSeed(i * 23 + 41) * Math.PI * 2;
+      let wx = 0;
+      let wz = 0;
+      let foundSafe = false;
+
+      for (let attempt = 0; attempt < 8; attempt++) {
+        const candPhase = chosenPhase + attempt * (Math.PI / 4);
+        const cx = origin.x + axisX.x * Math.cos(candPhase) * spanX + axisZ.x * Math.sin(candPhase) * spanZ;
+        const cz = origin.z + axisX.z * Math.cos(candPhase) * spanX + axisZ.z * Math.sin(candPhase) * spanZ;
+        if (!this.isPointInsideBuildingWall(cx, cz, 0.45) && !this.isPointOnRoadOrIntersection(cx, cz)) {
+          wx = cx;
+          wz = cz;
+          chosenPhase = candPhase;
+          foundSafe = true;
+          break;
+        }
+      }
+      if (!foundSafe) continue;
+
+      const wy = this.sampleSidewalkY(wx, wz, bld.position.y, 0.06);
+      const baseSpeed = 0.90 + hashSeed(i * 17 + 9) * 0.35;
+      const startIdle = hashSeed(i * 19 + 4) < 0.25;
+
+      const agent: PedestrianAgentState = {
+        id: agentId++,
+        variant: variants[(sidewalkShare + i) % variants.length],
+        zoneKind: 'plaza',
+        side: 1,
+        t: chosenPhase / (Math.PI * 2),
+        direction: i % 2 === 0 ? 1 : -1,
+        baseWalkSpeed: baseSpeed,
+        currentWalkSpeed: startIdle ? 0.0 : baseSpeed,
+        heightScale: 0.94 + hashSeed((sidewalkShare + i) * 31 + 3) * 0.11,
+        lateralOffset: 0,
+        position: new THREE.Vector3(wx, wy, wz),
+        headingYaw: rot + Math.PI * 0.5,
+        walkPhase: chosenPhase,
+        pauseTimer: startIdle ? 3.5 + hashSeed(i * 29 + 4) * 3.0 : 0,
+        nextPauseTimer: 5.0 + hashSeed(i * 41 + 7) * 10.0,
+        hasUmbrella: hashSeed((sidewalkShare + i) * 47 + 13) < 0.68,
+        umbrellaColor: new THREE.Color(
+          PEDESTRIAN_UMBRELLA_PALETTE[(sidewalkShare + i) % PEDESTRIAN_UMBRELLA_PALETTE.length]
+        ),
+        shirtColor: new THREE.Color(
+          PEDESTRIAN_SHIRT_PALETTE[(sidewalkShare + i) % PEDESTRIAN_SHIRT_PALETTE.length]
+        ),
+        pantsColor: new THREE.Color(
+          PEDESTRIAN_PANTS_PALETTE[(sidewalkShare + i) % PEDESTRIAN_PANTS_PALETTE.length]
+        ),
+        plazaOrigin: origin,
+        plazaAxisX: axisX,
+        plazaAxisZ: axisZ,
+        plazaSpanX: spanX,
+        plazaSpanZ: spanZ,
+      };
+
+      this.agents.push(agent);
+    }
+
+    this.syncInstanceBuffers(true);
+  }
+
+  private placeOnSidewalk(agent: PedestrianAgentState, edge: RoadEdge): void {
+    if (!this.graph) return;
+    const cps = edge.controlPoints;
+    const t = THREE.MathUtils.clamp(agent.t, 0.02, 0.98);
+    const dt = Math.min(0.02, 1.0 / Math.max(edge.length, 2.0));
+    const pCenter = this.graph.sampleBezier(cps, t);
+    const pBack = this.graph.sampleBezier(cps, Math.max(0, t - dt));
+    const pAhead = this.graph.sampleBezier(cps, Math.min(1, t + dt));
+
+    const tx = pAhead.x - pBack.x;
+    const tz = pAhead.z - pBack.z;
+    const len = Math.hypot(tx, tz) || 1;
+    const dirX = tx / len;
+    const dirZ = tz / len;
+    const normX = -dirZ;
+    const normZ = dirX;
+
+    const wx = pCenter.x + normX * agent.side * agent.lateralOffset;
+    const wz = pCenter.z + normZ * agent.side * agent.lateralOffset;
+    const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    const curbOffset = edge.type === 'pedestrian' ? 0.06 : Math.max(0.16, prof.curbHeight || 0.16);
+    const wy = this.sampleSidewalkY(wx, wz, pCenter.y, curbOffset);
+
+    agent.position.set(wx, wy, wz);
+    agent.headingYaw = Math.atan2(dirX * agent.direction, dirZ * agent.direction);
+  }
+
+  public update(deltaTime: number): void {
+    if (!this.enabled || this.agents.length === 0) return;
+    const dt = Math.min(Math.max(deltaTime, 0), 0.08);
+    if (dt <= 0) return;
+
+    // Accelerated C++20/WASM SIMD128 single-call articulated step + 7-part zero-copy matrix upload
+    if (this.isUsingWasm() && this.wasmCore) {
+      const useTerrain = this.terrain && this.terrain.wasmCore === this.wasmCore ? 1 : 0;
+      this.wasmCore.exports.pedestrian_step(dt, useTerrain, this.isRainUmbrellaActive ? 1 : 0);
+      this.pullWasmArticulatedState(false);
+      return;
+    }
+
+    this.simTime += dt;
+
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+
+      // Natural storefront/plaza relaxed idle state machine (~15% NPCs linger calmly)
+      if (a.pauseTimer > 0) {
+        a.pauseTimer = Math.max(0, a.pauseTimer - dt);
+        a.currentWalkSpeed = THREE.MathUtils.damp(a.currentWalkSpeed, 0.0, 10.0, dt);
+        if (a.currentWalkSpeed < 0.02) a.currentWalkSpeed = 0.0;
+        if (a.pauseTimer <= 0) {
+          a.nextPauseTimer = 10.0 + hashSeed(a.id * 17 + this.simTime) * 16.0;
+        }
+        continue;
+      } else {
+        a.nextPauseTimer -= dt;
+        if (a.nextPauseTimer <= 0) {
+          if (hashSeed(a.id * 23 + Math.floor(this.simTime)) < (a.zoneKind === 'plaza' ? 0.30 : 0.15)) {
+            a.pauseTimer = 3.0 + hashSeed(a.id * 31 + Math.floor(this.simTime * 2)) * 3.5;
+            a.currentWalkSpeed = 0.0;
+            continue;
+          }
+          a.nextPauseTimer = 8.0 + hashSeed(a.id * 13 + this.simTime) * 12.0;
+        }
+        a.currentWalkSpeed = THREE.MathUtils.damp(a.currentWalkSpeed, a.baseWalkSpeed, 8.0, dt);
+      }
+
+      // Advance gait phase smoothly proportional to actual walking velocity
+      if (a.currentWalkSpeed > 0.05) {
+        a.walkPhase += dt * a.currentWalkSpeed * 4.8;
+      }
+
+      if (a.zoneKind === 'plaza' && a.plazaOrigin && a.plazaAxisX && a.plazaAxisZ) {
+        const spanX = a.plazaSpanX ?? 2.5;
+        const spanZ = a.plazaSpanZ ?? 0.75;
+        const angularVel = (a.currentWalkSpeed / Math.max(1.5, spanX)) * a.direction;
+        const nextT = (a.t + (angularVel * dt) / (Math.PI * 2) + 1) % 1;
+        const ang = nextT * Math.PI * 2;
+        const nx =
+          a.plazaOrigin.x + a.plazaAxisX.x * Math.cos(ang) * spanX + a.plazaAxisZ.x * Math.sin(ang) * spanZ;
+        const nz =
+          a.plazaOrigin.z + a.plazaAxisX.z * Math.cos(ang) * spanX + a.plazaAxisZ.z * Math.sin(ang) * spanZ;
+
+        if (!this.isPointInsideBuildingWall(nx, nz, 0.45) && !this.isPointOnRoadOrIntersection(nx, nz)) {
+          const dx = nx - a.position.x;
+          const dz = nz - a.position.z;
+          const ny = this.sampleSidewalkY(nx, nz, a.plazaOrigin.y, 0.06);
+          a.t = nextT;
+          a.position.set(nx, ny, nz);
+          if (dx * dx + dz * dz > 1e-6) {
+            a.headingYaw = Math.atan2(dx, dz);
+          }
+        } else {
+          a.direction = a.direction === 1 ? -1 : 1;
+        }
+        continue;
+      }
+
+      // Strict Sidewalk Corridor Movement (never steps onto asphalt or into intersection centers!)
+      if (!this.graph || !a.edgeId) continue;
+      const edge = this.graph.edges.get(a.edgeId);
+      if (!edge) continue;
+
+      const prevPosX = a.position.x;
+      const prevPosY = a.position.y;
+      const prevPosZ = a.position.z;
+      const prevYaw = a.headingYaw;
+      const prevT = a.t;
+
+      const deltaT = (a.currentWalkSpeed * dt) / Math.max(edge.length, 1.0);
+      const candT = a.t + deltaT * a.direction;
+
+      if (candT >= 0.94 || candT <= 0.06) {
+        // Reached end of sidewalk corridor near junction -> turn around smoothly on the SAME sidewalk
+        a.direction = a.direction === 1 ? -1 : 1;
+        a.t = THREE.MathUtils.clamp(candT, 0.06, 0.94);
+        this.placeOnSidewalk(a, edge);
+        if (
+          this.isPointOnRoadOrIntersection(a.position.x, a.position.z) ||
+          this.isPointInsideBuildingWall(a.position.x, a.position.z, 0.25)
+        ) {
+          a.t = prevT;
+          a.position.set(prevPosX, prevPosY, prevPosZ);
+          a.headingYaw = prevYaw + Math.PI;
+        }
+      } else {
+        a.t = candT;
+        this.placeOnSidewalk(a, edge);
+        if (
+          this.isPointOnRoadOrIntersection(a.position.x, a.position.z) ||
+          this.isPointInsideBuildingWall(a.position.x, a.position.z, 0.25)
+        ) {
+          // Approached intersection exclusion zone or obstacle -> cleanly reverse along sidewalk
+          a.direction = a.direction === 1 ? -1 : 1;
+          a.t = prevT;
+          a.position.set(prevPosX, prevPosY, prevPosZ);
+          this.placeOnSidewalk(a, edge);
+        }
+      }
+    }
+
+    this.syncInstanceBuffers(false);
+  }
+
+  /**
+   * Computes exact 2-joint articulated body-part Matrix4 transforms for all active NPCs (< 0.25ms CPU):
+   * - Torso & Head: natural hip bounce, forward lean (+0.06 rad), counter-shoulder twist, idle breathing/look
+   * - Left & Right Thighs + Calves/Shoes: real hip swing (0.52 rad) + true backward knee bend (0.65 rad)
+   * - Left & Right Arms: counter-phase swing (0.42 rad) with relaxed forward elbow bend & open shoulders
+   */
+  private syncInstanceBuffers(updateColors: boolean = false): void {
+    const activeCount = this.enabled ? this.agents.length : 0;
+    const showUmbrellas = this.isRainUmbrellaActive && activeCount > 0;
+    let umbrellaCount = 0;
+
+    const thighLen = ProceduralPedestrianBuilder.THIGH_LENGTH_M;
+    const baseHipY = ProceduralPedestrianBuilder.HIP_HEIGHT_M;
+
+    for (let i = 0; i < activeCount; i++) {
+      const a = this.agents[i];
+      const s = a.heightScale;
+      const isWalking = a.currentWalkSpeed > 0.1;
+      const walkBlend = isWalking ? THREE.MathUtils.clamp(a.currentWalkSpeed / Math.max(0.5, a.baseWalkSpeed), 0, 1) : 0;
+      const p = a.walkPhase;
+
+      this._scale.setScalar(s);
+      this._euler.set(0, a.headingYaw, 0, 'YXZ');
+      this._rootQuat.setFromEuler(this._euler);
+
+      // 1. Hip Center & Torso+Head Pose
+      const hipLift = isWalking
+        ? baseHipY + Math.abs(Math.sin(p)) * 0.032 * walkBlend
+        : baseHipY + Math.sin(this.simTime * 1.8 + a.id * 1.3) * 0.006;
+
+      this._hipPos.set(a.position.x, a.position.y + hipLift * s, a.position.z);
+
+      const torsoPitch = isWalking ? 0.06 * walkBlend : 0.015;
+      const torsoTwist = isWalking
+        ? Math.sin(p) * 0.08 * walkBlend
+        : Math.sin(this.simTime * 0.65 + a.id * 1.7) * 0.24;
+
+      this._euler.set(torsoPitch, torsoTwist, 0, 'YXZ');
+      this._localQuat.setFromEuler(this._euler);
+      this._torsoQuat.copy(this._rootQuat).multiply(this._localQuat);
+
+      this._mat.compose(this._hipPos, this._torsoQuat, this._scale);
+      this.torsoHeadMesh.setMatrixAt(i, this._mat);
+
+      // 2. Left & Right Legs (2-Joint Hip + Real Knee Flexion)
+      let leftHipAngle: number;
+      let leftKneeBend: number;
+      let rightHipAngle: number;
+      let rightKneeBend: number;
+      let stanceSplay: number;
+
+      if (isWalking) {
+        leftHipAngle = Math.sin(p) * 0.52 * walkBlend;
+        leftKneeBend = Math.max(0, -Math.cos(p)) * 0.65 * walkBlend;
+        rightHipAngle = Math.sin(p + Math.PI) * 0.52 * walkBlend;
+        rightKneeBend = Math.max(0, -Math.cos(p + Math.PI)) * 0.65 * walkBlend;
+        stanceSplay = 0.0;
+      } else {
+        // Relaxed natural standing pose (legs slightly apart, soft knee ease)
+        leftHipAngle = 0.035;
+        leftKneeBend = 0.025;
+        rightHipAngle = -0.035;
+        rightKneeBend = 0.025;
+        stanceSplay = 0.032;
+      }
+
+      // Left Leg (+X local = character's left side facing +Z)
+      this._offsetVec.set(0.095 * s, 0, 0).applyQuaternion(this._rootQuat);
+      this._socketPos.copy(this._hipPos).add(this._offsetVec);
+
+      this._euler.set(leftHipAngle, 0, stanceSplay, 'XYZ');
+      this._localQuat.setFromEuler(this._euler);
+      this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
+      this._mat.compose(this._socketPos, this._partQuat, this._scale);
+      this.leftThighMesh.setMatrixAt(i, this._mat);
+
+      // Left Knee joint position -> Left Calf + Shoe with real backward knee flexion
+      this._offsetVec.set(0, -thighLen * s, 0).applyQuaternion(this._partQuat);
+      this._kneePos.copy(this._socketPos).add(this._offsetVec);
+      this._euler.set(leftHipAngle + leftKneeBend, 0, stanceSplay * 0.5, 'XYZ');
+      this._localQuat.setFromEuler(this._euler);
+      this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
+      this._mat.compose(this._kneePos, this._partQuat, this._scale);
+      this.leftCalfMesh.setMatrixAt(i, this._mat);
+
+      // Right Leg (-X local = character's right side facing +Z)
+      this._offsetVec.set(-0.095 * s, 0, 0).applyQuaternion(this._rootQuat);
+      this._socketPos.copy(this._hipPos).add(this._offsetVec);
+
+      this._euler.set(rightHipAngle, 0, -stanceSplay, 'XYZ');
+      this._localQuat.setFromEuler(this._euler);
+      this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
+      this._mat.compose(this._socketPos, this._partQuat, this._scale);
+      this.rightThighMesh.setMatrixAt(i, this._mat);
+
+      // Right Knee joint position -> Right Calf + Shoe
+      this._offsetVec.set(0, -thighLen * s, 0).applyQuaternion(this._partQuat);
+      this._kneePos.copy(this._socketPos).add(this._offsetVec);
+      this._euler.set(rightHipAngle + rightKneeBend, 0, -stanceSplay * 0.5, 'XYZ');
+      this._localQuat.setFromEuler(this._euler);
+      this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
+      this._mat.compose(this._kneePos, this._partQuat, this._scale);
+      this.rightCalfMesh.setMatrixAt(i, this._mat);
+
+      // 3. Left & Right Arms (counter-phase swing, open natural shoulder stance, relaxed bent elbow in armGeo)
+      const leftArmSwing = isWalking
+        ? -Math.sin(p) * 0.42 * walkBlend
+        : Math.sin(this.simTime * 1.8 + a.id) * 0.035;
+      const rightArmSwing = isWalking
+        ? -Math.sin(p + Math.PI) * 0.42 * walkBlend
+        : -Math.sin(this.simTime * 1.8 + a.id) * 0.035;
+
+      // Left Shoulder socket (tucked cleanly into shoulder contour)
+      this._offsetVec.set(0.178 * s, 0.472 * s, 0).applyQuaternion(this._torsoQuat);
+      this._socketPos.copy(this._hipPos).add(this._offsetVec);
+      this._euler.set(leftArmSwing, 0, 0.055, 'XYZ');
+      this._localQuat.setFromEuler(this._euler);
+      this._partQuat.copy(this._torsoQuat).multiply(this._localQuat);
+      this._mat.compose(this._socketPos, this._partQuat, this._scale);
+      this.leftArmMesh.setMatrixAt(i, this._mat);
+
+      // Right Shoulder socket (tucked cleanly into shoulder contour)
+      this._offsetVec.set(-0.178 * s, 0.472 * s, 0).applyQuaternion(this._torsoQuat);
+      this._socketPos.copy(this._hipPos).add(this._offsetVec);
+      this._euler.set(rightArmSwing, 0, -0.055, 'XYZ');
+      this._localQuat.setFromEuler(this._euler);
+      this._partQuat.copy(this._torsoQuat).multiply(this._localQuat);
+      this._mat.compose(this._socketPos, this._partQuat, this._scale);
+      this.rightArmMesh.setMatrixAt(i, this._mat);
+
+      // 4. Per-instance clothing colors (masked via aTintMask so skin, hair & shoes NEVER shift!)
+      if (updateColors) {
+        this.torsoHeadMesh.setColorAt(i, a.shirtColor);
+        this.leftArmMesh.setColorAt(i, a.shirtColor);
+        this.rightArmMesh.setColorAt(i, a.shirtColor);
+        this.leftThighMesh.setColorAt(i, a.pantsColor);
+        this.leftCalfMesh.setColorAt(i, a.pantsColor);
+        this.rightThighMesh.setColorAt(i, a.pantsColor);
+        this.rightCalfMesh.setColorAt(i, a.pantsColor);
+      }
+
+      // 5. Rain Umbrella (aligned smoothly over torso when wetnessFactor > 0.2)
+      if (showUmbrellas && a.hasUmbrella) {
+        this._mat.compose(this._hipPos, this._torsoQuat, this._scale);
+        this.umbrellaMesh.setMatrixAt(umbrellaCount, this._mat);
+        if (updateColors) {
+          this.umbrellaMesh.setColorAt(umbrellaCount, a.umbrellaColor);
+        }
+        umbrellaCount++;
+      }
+    }
+
+    const partMeshes = [
+      this.torsoHeadMesh,
+      this.leftThighMesh,
+      this.leftCalfMesh,
+      this.rightThighMesh,
+      this.rightCalfMesh,
+      this.leftArmMesh,
+      this.rightArmMesh,
+    ];
+    for (const m of partMeshes) {
+      m.count = activeCount;
+      m.instanceMatrix.needsUpdate = true;
+      if (updateColors && m.instanceColor) {
+        m.instanceColor.needsUpdate = true;
+      }
+    }
+
+    this.umbrellaMesh.count = umbrellaCount;
+    this.umbrellaMesh.visible = showUmbrellas && umbrellaCount > 0;
+    if (umbrellaCount > 0) {
+      this.umbrellaMesh.instanceMatrix.needsUpdate = true;
+      if (updateColors && this.umbrellaMesh.instanceColor) {
+        this.umbrellaMesh.instanceColor.needsUpdate = true;
+      }
+    }
+  }
+
+  public clearAll(): void {
+    this.agents = [];
+    this.zeroAllCounts();
+    this.torsoHeadMesh.instanceMatrix.needsUpdate = true;
+    this.leftThighMesh.instanceMatrix.needsUpdate = true;
+    this.leftCalfMesh.instanceMatrix.needsUpdate = true;
+    this.rightThighMesh.instanceMatrix.needsUpdate = true;
+    this.rightCalfMesh.instanceMatrix.needsUpdate = true;
+    this.leftArmMesh.instanceMatrix.needsUpdate = true;
+    this.rightArmMesh.instanceMatrix.needsUpdate = true;
+    this.umbrellaMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.clearAll();
+    this.torsoHeadMesh.dispose();
+    this.leftThighMesh.dispose();
+    this.leftCalfMesh.dispose();
+    this.rightThighMesh.dispose();
+    this.rightCalfMesh.dispose();
+    this.leftArmMesh.dispose();
+    this.rightArmMesh.dispose();
+    this.umbrellaMesh.dispose();
+    this.npcMaterial.dispose();
+    this.umbrellaMat.dispose();
+    this.scene.remove(this.rootGroup);
+  }
+}

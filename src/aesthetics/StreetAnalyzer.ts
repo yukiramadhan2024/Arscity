@@ -17,6 +17,9 @@
  * - Jan Gehl (2010) "Cities for People" (Dimensi Spasial dan Enclosure).
  */
 
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmPhase3Batch } from '../wasm/WasmPhase3Batch';
+
 export type StreetSpatialStatus = 'baik' | 'terlalu sempit' | 'terlalu terbuka';
 
 export interface StreetCorridorSegmentInput {
@@ -248,4 +251,19 @@ export function analyzeStreetCorridor(input: StreetCorridorSegmentInput): Street
     recommendations,
     literatureNote: 'Allan B. Jacobs (1993) "Great Streets"; Permen PUPR RDTR Koridor Jalan Perkotaan.'
   };
+}
+
+/**
+ * Evaluates a batch of street corridors using C++20/WASM SubdivisionAestheticKernel
+ * with automatic graceful fallback to TypeScript when WASM is not yet initialized.
+ */
+export function analyzeStreetCorridorsBatch(
+  inputs: StreetCorridorSegmentInput[]
+): StreetCorridorAnalysisResult[] {
+  if (inputs.length === 0) return [];
+  if (WasmCoreBridge.isReady()) {
+    const wasmResults = WasmPhase3Batch.analyzeStreetCorridorsBatchWasm(inputs);
+    if (wasmResults) return wasmResults;
+  }
+  return inputs.map(analyzeStreetCorridor);
 }

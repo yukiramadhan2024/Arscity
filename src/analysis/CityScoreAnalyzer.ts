@@ -6,6 +6,7 @@ import { LandscapeManager } from '../world/LandscapeManager';
 import { LotManager } from '../zones/LotManager';
 import { BuildingCatalogRegistry } from '../buildings/BuildingCatalogRegistry';
 import { costEstimator } from '../simulation/CostEstimator';
+import { simulationWorkerBridge } from '../simulation/SimulationWorkerBridge';
 import { runoffSimulator } from '../simulation/RunoffSimulator';
 import { acousticAnalyzer } from './AcousticAnalyzer';
 
@@ -234,6 +235,19 @@ export class CityScoreAnalyzer {
       isolatedLotIds,
       reachableEdgeIds: Array.from(reachableEdgeSet)
     };
+  }
+  public async evaluateCityAcousticsAsync(engine: {
+    buildingManager: BuildingManager;
+    roadManager: RoadManager;
+    landscapeManager: LandscapeManager;
+    lotManager: LotManager;
+  }) {
+    return simulationWorkerBridge.evaluateAcoustics(
+      engine.buildingManager,
+      engine.roadManager,
+      engine.landscapeManager,
+      engine.lotManager
+    );
   }
 }
 

@@ -1,23 +1,45 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Engine } from '../core/engine/Engine';
 import { useUIStore } from '../ui/state/useUIStore';
 import { HudLayout } from '../ui/components/HudLayout';
-import { HelpModal } from '../ui/components/HelpModal';
-import { GlossaryModal } from '../ui/components/GlossaryModal';
-import { StyleLibraryModal } from '../ui/components/StyleLibraryModal';
-import { SaveLoadModal } from '../ui/components/SaveLoadModal';
-import { SettingsModal } from '../ui/components/SettingsModal';
-import { CustomBuildingCreatorModal } from '../ui/components/CustomBuildingCreatorModal';
-import { PhotoModeOverlay } from '../ui/components/PhotoModeOverlay';
-import { RealWorldExportModal } from '../ui/components/RealWorldExportModal';
 import { LoginPage } from '../ui/components/LoginPage';
 import { WorldHubModal } from '../ui/components/WorldHubModal';
 import { FirstPersonHUD } from '../ui/components/FirstPersonHUD';
 import { SnackbarHost } from '../ui/components/SnackbarHost';
-import { NewMapCustomizerModal } from '../ui/components/NewMapCustomizerModal';
 import { saveActiveCity } from '../io/LocalStorageManager';
 import { useSnackbarStore } from '../ui/state/useSnackbarStore';
+
+const HelpModal = lazy(() =>
+  import('../ui/components/HelpModal').then((m) => ({ default: m.HelpModal }))
+);
+const GlossaryModal = lazy(() =>
+  import('../ui/components/GlossaryModal').then((m) => ({ default: m.GlossaryModal }))
+);
+const StyleLibraryModal = lazy(() =>
+  import('../ui/components/StyleLibraryModal').then((m) => ({ default: m.StyleLibraryModal }))
+);
+const SaveLoadModal = lazy(() =>
+  import('../ui/components/SaveLoadModal').then((m) => ({ default: m.SaveLoadModal }))
+);
+const SettingsModal = lazy(() =>
+  import('../ui/components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
+);
+const CustomBuildingCreatorModal = lazy(() =>
+  import('../ui/components/CustomBuildingCreatorModal').then((m) => ({ default: m.CustomBuildingCreatorModal }))
+);
+const PhotoModeOverlay = lazy(() =>
+  import('../ui/components/PhotoModeOverlay').then((m) => ({ default: m.PhotoModeOverlay }))
+);
+const RealWorldExportModal = lazy(() =>
+  import('../ui/components/RealWorldExportModal').then((m) => ({ default: m.RealWorldExportModal }))
+);
+const StudioHubModal = lazy(() =>
+  import('../ui/components/StudioHubModal').then((m) => ({ default: m.StudioHubModal }))
+);
+const NewMapCustomizerModal = lazy(() =>
+  import('../ui/components/NewMapCustomizerModal').then((m) => ({ default: m.NewMapCustomizerModal }))
+);
 
 export const App: React.FC = () => {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -48,10 +70,13 @@ export const App: React.FC = () => {
     setIsPhotoMode,
     showRealWorldExport,
     setShowRealWorldExport,
+    showStudioHub,
+    setShowStudioHub,
     isWalkMode,
     toggleWalkMode,
     showHelp,
     setShowHelp,
+    isNewMapCustomizerOpen,
   } = useUIStore();
   const [, setSelectionTrigger] = useState<number>(0);
 
@@ -130,10 +155,23 @@ export const App: React.FC = () => {
         setShowHelp(!useUIStore.getState().showHelp);
       } else if (e.key === 'Escape') {
         setShowHelp(false);
-        setIsPhotoMode(false);
+        if (useUIStore.getState().isPhotoMode) {
+          setIsPhotoMode(false);
+          return;
+        }
         if (useUIStore.getState().activeTool !== 'select') {
           useUIStore.getState().setActiveTool('select');
         }
+      } else if (
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        e.code === 'KeyP' &&
+        useUIStore.getState().cameraMode !== 'first_person' &&
+        useUIStore.getState().cameraMode !== 'fps'
+      ) {
+        e.preventDefault();
+        setIsPhotoMode(!useUIStore.getState().isPhotoMode);
       } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (useUIStore.getState().cameraMode === 'orbit' || useUIStore.getState().cameraMode === '2d')) {
         // Quick Tool Switching Hotkeys (1-8) matching exact visual order of BottomToolbar
         const toolMap: Record<string, import('../ui/state/useUIStore').MainToolType> = {
@@ -186,37 +224,53 @@ export const App: React.FC = () => {
             <HudLayout onOpenHelp={() => setShowHelp(true)} />
           )}
 
-          {/* Dedicated Help Modal */}
-          <HelpModal isOpen={showHelp} onClose={() => setShowHelp(false)} />
+          <Suspense fallback={null}>
+            {/* Dedicated Help Modal */}
+            {showHelp && <HelpModal isOpen={showHelp} onClose={() => setShowHelp(false)} />}
 
-          {/* Architectural Education Modals */}
-          <GlossaryModal isOpen={showGlossary} onClose={() => setShowGlossary(false)} />
-          <StyleLibraryModal isOpen={showStyles} onClose={() => setShowStyles(false)} />
+            {/* Architectural Education Modals */}
+            {showGlossary && <GlossaryModal isOpen={showGlossary} onClose={() => setShowGlossary(false)} />}
+            {showStyles && <StyleLibraryModal isOpen={showStyles} onClose={() => setShowStyles(false)} />}
 
-          {/* Polish Modals & Photo Mode */}
-          <PhotoModeOverlay />
-          <SaveLoadModal isOpen={showSaveLoad} onClose={() => setShowSaveLoad(false)} />
-          <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
-          <RealWorldExportModal
-            isOpen={showRealWorldExport}
-            onClose={() => setShowRealWorldExport(false)}
-          />
+            {/* Polish Modals & Photo Mode */}
+            {isPhotoMode && <PhotoModeOverlay />}
+            {showSaveLoad && <SaveLoadModal isOpen={showSaveLoad} onClose={() => setShowSaveLoad(false)} />}
+            {showSettings && <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />}
+            {showRealWorldExport && (
+              <RealWorldExportModal
+                isOpen={showRealWorldExport}
+                onClose={() => setShowRealWorldExport(false)}
+              />
+            )}
+            {showStudioHub && (
+              <StudioHubModal
+                isOpen={showStudioHub}
+                onClose={() => setShowStudioHub(false)}
+              />
+            )}
+          </Suspense>
         </>
       )}
 
       {/* Studio Rancang Bangunan (Studio CAD) - Top-Level Fullscreen Layer (z-index: 99999) */}
       {(isCustomBuildingModalOpen || showCustomBuildingStudio) && (
-        <CustomBuildingCreatorModal
-          isOpen={true}
-          onClose={() => {
-            setCustomBuildingModalOpen(false);
-            setShowCustomBuildingStudio(false);
-          }}
-        />
+        <Suspense fallback={null}>
+          <CustomBuildingCreatorModal
+            isOpen={true}
+            onClose={() => {
+              setCustomBuildingModalOpen(false);
+              setShowCustomBuildingStudio(false);
+            }}
+          />
+        </Suspense>
       )}
 
       {/* Modal Kustomisasi Peta Baru (Tahap 2) */}
-      <NewMapCustomizerModal />
+      {isNewMapCustomizerOpen && (
+        <Suspense fallback={null}>
+          <NewMapCustomizerModal />
+        </Suspense>
+      )}
 
       {/* Global Apple Dynamic Island Feedback Host */}
       <SnackbarHost />

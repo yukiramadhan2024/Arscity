@@ -116,7 +116,7 @@ const WhyCard: React.FC<{ principle: WhyPrinciple; targetPos?: THREE.Vector3 }> 
 };
 
 export const InspectorPanel: React.FC = () => {
-  const { engine, inspectorVisible, setInspectorVisible, setCustomBuildingModalOpen } = useUIStore();
+  const { engine, inspectorVisible, setInspectorVisible, setCustomBuildingModalOpen, isCanvasDragging } = useUIStore();
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
   const [showAdvancedPhysics, setShowAdvancedPhysics] = useState<boolean>(false);
 
@@ -244,7 +244,7 @@ export const InspectorPanel: React.FC = () => {
   if (!isExpanded) {
     return (
       <motion.aside
-        className="inspector-panel interactive arscity-glass-bar"
+        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-glass-bar`}
         initial={{ opacity: 0, x: 28, scale: 0.96 }}
         animate={{ opacity: 1, x: 0, scale: 1 }}
         exit={{ opacity: 0, x: 28, scale: 0.96 }}
@@ -267,7 +267,9 @@ export const InspectorPanel: React.FC = () => {
           gap: '12px',
           zIndex: 'var(--z-hud)' as any,
           userSelect: 'none',
-          color: 'var(--label)'
+          color: 'var(--label)',
+          pointerEvents: isCanvasDragging ? 'none' : 'auto',
+          transition: 'opacity 150ms ease'
         }}
       >
         {/* Blok 1: KDB */}
@@ -420,12 +422,16 @@ export const InspectorPanel: React.FC = () => {
 
     return (
       <motion.aside
-        className="inspector-panel interactive arscity-glass-bar"
+        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-glass-bar`}
         initial={{ opacity: 0, x: 28, scale: 0.96 }}
         animate={{ opacity: 1, x: 0, scale: 1 }}
         exit={{ opacity: 0, x: 28, scale: 0.96 }}
         transition={SPRING_SHEET}
-        style={{ transformOrigin: 'right center' }}
+        style={{
+          transformOrigin: 'right center',
+          pointerEvents: isCanvasDragging ? 'none' : 'auto',
+          transition: 'opacity 150ms ease'
+        }}
       >
         {/* Thin Glass Header */}
         <div className="glass-surface inspector-header">
@@ -803,12 +809,16 @@ export const InspectorPanel: React.FC = () => {
 
     return (
       <motion.aside
-        className="inspector-panel interactive arscity-glass-bar"
+        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-glass-bar`}
         initial={{ opacity: 0, x: 28, scale: 0.96 }}
         animate={{ opacity: 1, x: 0, scale: 1 }}
         exit={{ opacity: 0, x: 28, scale: 0.96 }}
         transition={SPRING_SHEET}
-        style={{ transformOrigin: 'right center' }}
+        style={{
+          transformOrigin: 'right center',
+          pointerEvents: isCanvasDragging ? 'none' : 'auto',
+          transition: 'opacity 150ms ease'
+        }}
       >
         {/* Thin Glass Header */}
         <div className="glass-surface inspector-header">
@@ -1647,12 +1657,16 @@ export const InspectorPanel: React.FC = () => {
 
   return (
     <motion.aside
-      className="inspector-panel interactive arscity-glass-bar"
+      className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-glass-bar`}
       initial={{ opacity: 0, x: 28, scale: 0.96 }}
       animate={{ opacity: 1, x: 0, scale: 1 }}
       exit={{ opacity: 0, x: 28, scale: 0.96 }}
       transition={SPRING_SHEET}
-      style={{ transformOrigin: 'right center' }}
+      style={{
+        transformOrigin: 'right center',
+        pointerEvents: isCanvasDragging ? 'none' : 'auto',
+        transition: 'opacity 150ms ease'
+      }}
     >
       {/* Thin Glass Header */}
       <div className="glass-surface inspector-header">

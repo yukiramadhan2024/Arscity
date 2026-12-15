@@ -202,22 +202,21 @@ describe('Adversarial UI Stress Test Suite - Tahap 1 (T1.4 - T1.9)', () => {
    * 4. PHOTO MODE UNIFICATION & ZERO DUPLICATES (T1.8)
    * ================================================================ */
   describe('Photo Mode Unification & Lens Map (T1.8)', () => {
-    it('verifies Orbit mode uses PhotoModeOverlay and FirstPersonHUD is disabled', () => {
-      // PhotoModeOverlay only for orbit mode
-      expect(photoOverlayContent).toContain("if (!isPhotoMode || cameraMode !== 'orbit') return null;");
+    it('verifies unified PhotoModeOverlay renders across Orbit, Drone, and First-Person while FirstPersonHUD avoids duplicate bars', () => {
+      // Unified PhotoModeOverlay gates solely on isPhotoMode (handles Orbit, Drone, & First-Person)
+      expect(photoOverlayContent).toContain('if (!isPhotoMode) return null;');
 
-      // FirstPersonHUD only for first_person or drone mode
-      expect(fpHudContent).toContain('{isPhotoMode && (isFirstPerson || isDrone) && (');
+      // FirstPersonHUD must not render a duplicate inline photo shutter bar
+      expect(fpHudContent).not.toContain('<span>Ambil Foto PNG</span>');
     });
 
-    it('ensures no duplicated photo button exists in FirstPersonHUD or PhotoModeOverlay', () => {
-      // In FirstPersonHUD: exactly one unified shutter button
-      const shutterMatches = fpHudContent.match(/<span>Ambil Foto PNG<\/span>/g);
+    it('ensures exactly one unified shutter button and 24-85mm lenses exist in PhotoModeOverlay', () => {
+      const shutterMatches = photoOverlayContent.match(/<span>Potret Resolusi Tinggi \(4K PNG\)<\/span>/g);
       expect(shutterMatches).not.toBeNull();
       expect(shutterMatches!.length).toBe(1);
 
-      // Unified lens selector has 24mm, 35mm, 50mm, 85mm
-      expect(fpHudContent).toContain("'24mm', '35mm', '50mm', '85mm'");
+      // Unified optical lens selector has 24mm, 35mm, 50mm, 85mm
+      expect(photoOverlayContent).toContain("'24mm', '35mm', '50mm', '85mm'");
     });
   });
 
