@@ -1174,4 +1174,117 @@ export class CitySerializer {
       };
     }
   }
+
+  public static encodeSnapshotBinaryViaWasm(input: {
+    mapSize: number;
+    geoPreset?: number;
+    atmoPreset?: number;
+    hourWib?: number;
+    terrainSegs?: number;
+    nodes?: ReadonlyArray<{ x: number; y: number; z: number }>;
+    edges?: ReadonlyArray<{ start: number; end: number; typeCode?: number }>;
+    buildings?: ReadonlyArray<{ x: number; y: number; z: number; yaw: number; w: number; d: number; floors: number; hash?: number }>;
+    lots?: ReadonlyArray<{ cx: number; cz: number; w: number; d: number; zoneCode?: number }>;
+  }): { payload: Uint8Array; checksum: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.city_bin_encode !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.city_bin_reset();
+    const nc = Math.min(1024, input.nodes?.length ?? 0);
+    const ec = Math.min(1024, input.edges?.length ?? 0);
+    const bc = Math.min(1024, input.buildings?.length ?? 0);
+    const lc = Math.min(512, input.lots?.length ?? 0);
+    ex.city_bin_set_meta(
+      input.mapSize,
+      input.geoPreset ?? 0,
+      input.atmoPreset ?? 0,
+      input.hourWib ?? 12.0,
+      input.terrainSegs ?? 64
+    );
+    ex.city_bin_set_counts(0, nc, ec, bc, lc);
+
+    if (nc > 0 && input.nodes) {
+      const nx = inst.f32View(ex.city_bin_node_x_ptr(), nc);
+      const ny = inst.f32View(ex.city_bin_node_y_ptr(), nc);
+      const nz = inst.f32View(ex.city_bin_node_z_ptr(), nc);
+      for (let i = 0; i < nc; i++) {
+        nx[i] = input.nodes[i].x;
+        ny[i] = input.nodes[i].y;
+        nz[i] = input.nodes[i].z;
+      }
+    }
+    if (ec > 0 && input.edges) {
+      const es = inst.i32View(ex.city_bin_edge_s_ptr(), ec);
+      const ee = inst.i32View(ex.city_bin_edge_e_ptr(), ec);
+      const et = inst.i32View(ex.city_bin_edge_t_ptr(), ec);
+      for (let i = 0; i < ec; i++) {
+        es[i] = input.edges[i].start;
+        ee[i] = input.edges[i].end;
+        et[i] = input.edges[i].typeCode ?? 0;
+      }
+    }
+    if (bc > 0 && input.buildings) {
+      const bx = inst.f32View(ex.city_bin_bld_x_ptr(), bc);
+      const by = inst.f32View(ex.city_bin_bld_y_ptr(), bc);
+      const bz = inst.f32View(ex.city_bin_bld_z_ptr(), bc);
+      const byaw = inst.f32View(ex.city_bin_bld_yaw_ptr(), bc);
+      const bw = inst.f32View(ex.city_bin_bld_w_ptr(), bc);
+      const bd = inst.f32View(ex.city_bin_bld_d_ptr(), bc);
+      const bfl = inst.i32View(ex.city_bin_bld_floors_ptr(), bc);
+      const bha = inst.u32View(ex.city_bin_bld_hash_ptr(), bc);
+      for (let i = 0; i < bc; i++) {
+        const b = input.buildings[i];
+        bx[i] = b.x; by[i] = b.y; bz[i] = b.z;
+        byaw[i] = b.yaw; bw[i] = b.w; bd[i] = b.d;
+        bfl[i] = b.floors; bha[i] = b.hash ?? 0;
+      }
+    }
+    if (lc > 0 && input.lots) {
+      const lcx = inst.f32View(ex.city_bin_lot_cx_ptr(), lc);
+      const lcz = inst.f32View(ex.city_bin_lot_cz_ptr(), lc);
+      const lw = inst.f32View(ex.city_bin_lot_w_ptr(), lc);
+      const ld = inst.f32View(ex.city_bin_lot_d_ptr(), lc);
+      const lz = inst.i32View(ex.city_bin_lot_zone_ptr(), lc);
+      for (let i = 0; i < lc; i++) {
+        const l = input.lots[i];
+        lcx[i] = l.cx; lcz[i] = l.cz; lw[i] = l.w; ld[i] = l.d; lz[i] = l.zoneCode ?? 0;
+      }
+    }
+
+    const byteLen = ex.city_bin_encode();
+    if (byteLen <= 0) return null;
+    return {
+      payload: new Uint8Array(inst.u8View(ex.city_bin_data_ptr(), byteLen)),
+      checksum: ex.city_bin_checksum(),
+    };
+  }
+
+  public static decodeSnapshotBinaryViaWasm(payload: Uint8Array): {
+    valid: boolean;
+    mapSize: number;
+    nodeCount: number;
+    buildingCount: number;
+    checksum: number;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.city_bin_decode !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    if (payload.byteLength <= 0 || payload.byteLength > 262144) {
+      return { valid: false, mapSize: 0, nodeCount: 0, buildingCount: 0, checksum: 0 };
+    }
+    const view = inst.u8View(ex.city_bin_data_ptr(), payload.byteLength);
+    view.set(payload);
+    const ok = ex.city_bin_decode(payload.byteLength);
+    return {
+      valid: ok === 1,
+      mapSize: ex.city_bin_map_size(),
+      nodeCount: ex.city_bin_node_count(),
+      buildingCount: ex.city_bin_bld_count(),
+      checksum: ex.city_bin_checksum(),
+    };
+  }
 }

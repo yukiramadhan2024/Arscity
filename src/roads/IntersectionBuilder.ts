@@ -4,6 +4,8 @@ import { RoadGraph } from './RoadGraph';
 import { RoadNode, ROAD_PROFILES, RoadType } from './RoadTypes';
 import { RoadMaterialHelper } from './RoadMaterialHelper';
 import type { Terrain } from '../world/Terrain';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
 export interface CulDeSacMetrics {
   asphaltRadius: number;
@@ -612,10 +614,53 @@ export class IntersectionBuilder {
     // Sort edges counter-clockwise by angle
     edgeData.sort((a, b) => a.angle - b.angle);
 
-    // Matching trimming radius used in RoadGeometryBuilder: max(widths) * 0.52
     const maxW = Math.max(...edgeData.map((e) => e.width));
     const radius = maxW * 0.52;
 
+    let meshPoints: THREE.Vector3[] = [];
+    let ringPoints: THREE.Vector3[] = [];
+    let geometry: THREE.BufferGeometry | null = null;
+    let intersectionAsphaltY = 0;
+
+    const core = WasmCoreBridge.getShared();
+    let builtViaWasm = false;
+    if (core && typeof core.exports.junc_build_deck === 'function' && edgeData.length <= 16) {
+      const ex = core.exports;
+      ex.junc_reset_arms();
+      for (const ed of edgeData) {
+        ex.junc_add_arm(ed.dir.x, ed.dir.z, ed.width, ed.angle);
+      }
+      const idxCount = ex.junc_build_deck(node.position.x, node.position.z, 0.0);
+      const vertCount = ex.junc_vert_count();
+      if (idxCount > 0 && vertCount >= 3) {
+        const posArr = core.f32View(ex.junc_positions_ptr(), vertCount * 3);
+        for (let i = 0; i < vertCount; i++) {
+          meshPoints.push(new THREE.Vector3(posArr[i * 3], 0, posArr[i * 3 + 2]));
+        }
+        // Star-shaped layout stores [hub, midRing(n), outerRing(n)], Ear-clip stores [outerRing(n)]
+        if (vertCount > 5 && (vertCount - 1) % 2 === 0 && Math.hypot(meshPoints[0].x - node.position.x, meshPoints[0].z - node.position.z) < 1e-3) {
+          const halfN = (vertCount - 1) / 2;
+          ringPoints = meshPoints.slice(1 + halfN);
+        } else {
+          ringPoints = meshPoints;
+        }
+        intersectionAsphaltY = this.getJunctionAsphaltY(node, graph, terrain, meshPoints);
+        ex.junc_set_deck_y(intersectionAsphaltY);
+        geometry = WasmGeometryBridge.extractIndexedGeometry(core, {
+          posPtr: ex.junc_positions_ptr(),
+          normPtr: ex.junc_normals_ptr(),
+          uvPtr: ex.junc_uvs_ptr(),
+          colPtr: null,
+          idxPtr: ex.junc_indices_ptr(),
+          vertCount,
+          indexCount: idxCount,
+        }, { includeUv: true });
+        geometry.computeTangents();
+        builtViaWasm = true;
+      }
+    }
+
+    if (!builtViaWasm) {
     // Build boundary polygon vertices around the intersection with smooth inner fillets and outer corner arcs
     const polyPoints: THREE.Vector3[] = [];
 
@@ -706,7 +751,7 @@ export class IntersectionBuilder {
     }
 
     // Deduplicate coincident sequential boundary vertices so degenerate zero-area triangles cannot occur
-    const ringPoints: THREE.Vector3[] = [];
+    ringPoints = [];
     for (const p of polyPoints) {
       if (ringPoints.length === 0 || p.distanceToSquared(ringPoints[ringPoints.length - 1]) > 1e-4) {
         ringPoints.push(p);
@@ -721,10 +766,10 @@ export class IntersectionBuilder {
     const centerPt = new THREE.Vector3(node.position.x, 0, node.position.z);
     let starSign = 0;
     let isStarShaped = true;
-    const nRing = ringPoints.length;
-    for (let k = 0; k < nRing; k++) {
+    const nRingLocal = ringPoints.length;
+    for (let k = 0; k < nRingLocal; k++) {
       const a = ringPoints[k];
-      const b = ringPoints[(k + 1) % nRing];
+      const b = ringPoints[(k + 1) % nRingLocal];
       const crossY = (a.z - centerPt.z) * (b.x - centerPt.x) - (a.x - centerPt.x) * (b.z - centerPt.z);
       if (Math.abs(crossY) < 1e-4) {
         isStarShaped = false;
@@ -738,32 +783,30 @@ export class IntersectionBuilder {
       }
     }
 
-    let meshPoints: THREE.Vector3[] = [];
+    meshPoints = [];
     let indices: number[] = [];
 
     if (isStarShaped) {
-      // Hub (0) + mid-ring (1..nRing) + outer ring (nRing+1..2*nRing): prevents hilltop terrain poke-through
       meshPoints.push(centerPt);
-      for (let k = 0; k < nRing; k++) {
+      for (let k = 0; k < nRingLocal; k++) {
         meshPoints.push(new THREE.Vector3().lerpVectors(centerPt, ringPoints[k], 0.52));
       }
-      for (let k = 0; k < nRing; k++) {
+      for (let k = 0; k < nRingLocal; k++) {
         meshPoints.push(ringPoints[k]);
       }
 
-      for (let k = 0; k < nRing; k++) {
-        const nextK = (k + 1) % nRing;
+      for (let k = 0; k < nRingLocal; k++) {
+        const nextK = (k + 1) % nRingLocal;
         const m0 = 1 + k;
         const m1 = 1 + nextK;
-        const o0 = 1 + nRing + k;
-        const o1 = 1 + nRing + nextK;
+        const o0 = 1 + nRingLocal + k;
+        const o1 = 1 + nRingLocal + nextK;
 
         indices.push(0, m0, m1);
         indices.push(m0, o0, o1);
         indices.push(m0, o1, m1);
       }
     } else {
-      // Fallback: Earcut outer ring + center hub excluded
       meshPoints = ringPoints;
       const flatCoords: number[] = [];
       for (const p of meshPoints) {
@@ -793,7 +836,7 @@ export class IntersectionBuilder {
       }
     }
 
-    const intersectionAsphaltY = this.getJunctionAsphaltY(node, graph, terrain, meshPoints);
+    intersectionAsphaltY = this.getJunctionAsphaltY(node, graph, terrain, meshPoints);
 
     const positions = new Float32Array(meshPoints.length * 3);
     const uvs = new Float32Array(meshPoints.length * 2);
@@ -801,20 +844,24 @@ export class IntersectionBuilder {
     for (let i = 0; i < meshPoints.length; i++) {
       const pt = meshPoints[i];
       positions[i * 3] = pt.x;
-      positions[i * 3 + 1] = intersectionAsphaltY; // Syncs center & outer ring to max meeting road + 0.10m
+      positions[i * 3 + 1] = intersectionAsphaltY;
       positions[i * 3 + 2] = pt.z;
 
-      // Planar UV projection based on world coordinates (u = worldX / 4.0, v = worldZ / 4.0)
       uvs[i * 2] = pt.x / 4.0;
       uvs[i * 2 + 1] = pt.z / 4.0;
     }
 
-    const geometry = new THREE.BufferGeometry();
+    geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geometry.setIndex(indices);
     geometry.computeVertexNormals();
     geometry.computeTangents();
+    }
+
+    if (!geometry) return null;
+
+    const nRing = ringPoints.length;
 
     const mat = RoadMaterialHelper.getIntersectionMaterial(node, graph);
     mat.side = THREE.DoubleSide;

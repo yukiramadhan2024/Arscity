@@ -13,7 +13,7 @@ import {
   PEDESTRIAN_UMBRELLA_PALETTE,
   PedestrianVariant,
 } from './ProceduralPedestrianBuilder';
-import type { WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
 
 export type PedestrianZoneKind = 'sidewalk' | 'plaza';
 
@@ -1309,5 +1309,43 @@ export class AmbientPedestrianSystem {
     this.npcMaterial.dispose();
     this.umbrellaMat.dispose();
     this.scene.remove(this.rootGroup);
+  }
+
+  public static solveCrowdFlowViaWasm(params: {
+    agents: ReadonlyArray<{ x: number; z: number; vx?: number; vz?: number }>;
+    goals: ReadonlyArray<{ x: number; z: number; weight?: number }>;
+    obstacles?: ReadonlyArray<{ cx: number; cz: number; hw: number; hd: number }>;
+    worldHalfSize?: number;
+    relaxIters?: number;
+    preferredSpeedMs?: number;
+  }): { steerX: number[]; steerZ: number[]; meanFlowSpeed: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.crowd_flow_solve !== 'function') return null;
+    const ex = inst.exports;
+    ex.crowd_flow_reset();
+    if (params.obstacles) {
+      for (let i = 0; i < Math.min(256, params.obstacles.length); i++) {
+        const o = params.obstacles[i];
+        ex.crowd_flow_add_obb(o.cx, o.cz, o.hw, o.hd);
+      }
+    }
+    for (let i = 0; i < Math.min(32, params.goals.length); i++) {
+      const g = params.goals[i];
+      ex.crowd_flow_add_goal(g.x, g.z, g.weight ?? 1.0);
+    }
+    for (let i = 0; i < Math.min(256, params.agents.length); i++) {
+      const a = params.agents[i];
+      ex.crowd_flow_add_agent(a.x, a.z, a.vx ?? 0, a.vz ?? 0);
+    }
+    const count = ex.crowd_flow_solve(
+      params.worldHalfSize ?? 180,
+      params.relaxIters ?? 8,
+      params.preferredSpeedMs ?? 1.35
+    );
+    return {
+      steerX: Array.from(inst.f32View(ex.crowd_flow_steer_x_ptr(), count)),
+      steerZ: Array.from(inst.f32View(ex.crowd_flow_steer_z_ptr(), count)),
+      meanFlowSpeed: ex.crowd_flow_mean_speed(),
+    };
   }
 }

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { WallOpening } from './CustomBuildingModel';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
 export class SubQuadWallBuilder {
   public static applyWorldScaleUVs(geometry: THREE.BufferGeometry, metersPerRepeat: number = 3.0): void {
@@ -42,6 +44,49 @@ export class SubQuadWallBuilder {
       return group;
     }
 
+    const angle = Math.atan2(dir.y, dir.x);
+    const wallSubGroup = new THREE.Group();
+    wallSubGroup.position.set(start.x, 0, start.y);
+    wallSubGroup.rotation.y = -angle;
+
+    // Accelerated C++20/WASM BuildingGeometryKernel fast path (emits 3 batched meshes vs ~25 boxes)
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.bld_build_subquad_wall === 'function') {
+      const ex = core.exports;
+      ex.bld_reset_openings();
+      for (const op of openings) {
+        ex.bld_add_opening(op.positionRatio, op.width, op.sillHeight, op.height, op.type.startsWith('window') ? 1 : 0);
+      }
+      ex.bld_build_subquad_wall(length, baseY, height, thickness, -1);
+
+      const wallGeom = WasmGeometryBridge.extractFromBuildingArena(core, 0, { includeUv: true });
+      if (wallGeom) {
+        const wallMesh = new THREE.Mesh(wallGeom, wallMaterial);
+        wallMesh.castShadow = true;
+        wallMesh.receiveShadow = true;
+        wallSubGroup.add(wallMesh);
+      }
+
+      const frameGeom = WasmGeometryBridge.extractFromBuildingArena(core, 1, { includeUv: true });
+      if (frameGeom) {
+        const frameMesh = new THREE.Mesh(frameGeom, frameMaterial);
+        frameMesh.castShadow = false;
+        wallSubGroup.add(frameMesh);
+      }
+
+      const glassGeom = WasmGeometryBridge.extractFromBuildingArena(core, 2, { includeUv: true });
+      if (glassGeom) {
+        const glassMesh = new THREE.Mesh(glassGeom, glassMaterial);
+        glassMesh.name = 'WindowGlass';
+        glassMesh.userData.isWindowGlass = true;
+        wallSubGroup.add(glassMesh);
+      }
+
+      group.add(wallSubGroup);
+      return group;
+    }
+
+    // Pure TS fallback (pre-WASM init)
     // Sort openings from left to right (0 to length)
     const sorted = [...openings].map((op) => {
       const cx = op.positionRatio * length;
@@ -55,11 +100,6 @@ export class SubQuadWallBuilder {
         y1: Math.min(height, op.sillHeight + op.height)
       };
     }).sort((a, b) => a.x0 - b.x0);
-
-    const angle = Math.atan2(dir.y, dir.x);
-    const wallSubGroup = new THREE.Group();
-    wallSubGroup.position.set(start.x, 0, start.y);
-    wallSubGroup.rotation.y = -angle;
 
     let prevX = 0;
 

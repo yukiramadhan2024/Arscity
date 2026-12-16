@@ -1634,4 +1634,79 @@ export class RoadGeometryBuilder {
 
     return group;
   }
+
+  public static buildBridgeSuperstructureViaWasm(
+    samples: ReadonlyArray<{
+      x: number;
+      y: number;
+      z: number;
+      nx: number;
+      nz: number;
+      dist: number;
+      isBridge: boolean;
+    }>,
+    halfTotalWidth: number,
+    deckThick: number = 0.25,
+    girderDepth: number = 0.85,
+    pierSpacingM: number = 22.0,
+    useTerrain: boolean = true
+  ): { geometry: THREE.BufferGeometry; pierCount: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.bridge_mesh_build !== 'function' || samples.length < 2) {
+      return null;
+    }
+    const ex = inst.exports;
+    const count = Math.min(256, samples.length);
+    const sx = inst.f32View(ex.bridge_mesh_sample_x_ptr(), count);
+    const sy = inst.f32View(ex.bridge_mesh_sample_y_ptr(), count);
+    const sz = inst.f32View(ex.bridge_mesh_sample_z_ptr(), count);
+    const snx = inst.f32View(ex.bridge_mesh_sample_nx_ptr(), count);
+    const snz = inst.f32View(ex.bridge_mesh_sample_nz_ptr(), count);
+    const sd = inst.f32View(ex.bridge_mesh_sample_dist_ptr(), count);
+    const sf = inst.u8View(ex.bridge_mesh_sample_flag_ptr(), count);
+
+    for (let i = 0; i < count; i++) {
+      const s = samples[i];
+      sx[i] = s.x;
+      sy[i] = s.y;
+      sz[i] = s.z;
+      snx[i] = s.nx;
+      snz[i] = s.nz;
+      sd[i] = s.dist;
+      sf[i] = s.isBridge ? 1 : 0;
+    }
+
+    const totalIdx = ex.bridge_mesh_build(
+      count,
+      halfTotalWidth,
+      deckThick,
+      girderDepth,
+      pierSpacingM,
+      useTerrain ? 1 : 0
+    );
+    const vCount = ex.bridge_mesh_vert_count();
+    if (totalIdx <= 0 || vCount <= 0) {
+      return null;
+    }
+
+    const pos = new Float32Array(inst.f32View(ex.bridge_mesh_positions_ptr(), vCount * 3));
+    const norm = new Float32Array(inst.f32View(ex.bridge_mesh_normals_ptr(), vCount * 3));
+    const uv = new Float32Array(inst.f32View(ex.bridge_mesh_uvs_ptr(), vCount * 2));
+    const col = new Float32Array(inst.f32View(ex.bridge_mesh_colors_ptr(), vCount * 3));
+    const idx = new Uint32Array(inst.u32View(ex.bridge_mesh_indices_ptr(), totalIdx));
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geometry.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+    geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geometry.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    geometry.setIndex(new THREE.BufferAttribute(idx, 1));
+    for (let r = 0; r < 3; r++) {
+      const start = ex.bridge_mesh_range_start(r);
+      const rCount = ex.bridge_mesh_range_count(r);
+      if (rCount > 0) geometry.addGroup(start, rCount, r);
+    }
+    geometry.computeBoundingSphere();
+    return { geometry, pierCount: ex.bridge_mesh_pier_count() };
+  }
 }

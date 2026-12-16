@@ -21,6 +21,11 @@
 #include "core/roads/RoadSpatialKernel.hpp"
 #include "core/geometry/MeshBufferKernel.hpp"
 
+extern void runV6GeometryTransitTests(void (*checkFn)(bool, const char*));
+extern void runV6Wave2Tests(void (*checkFn)(bool, const char*));
+extern void runV6Wave3Tests(void (*checkFn)(bool, const char*));
+extern void runV6Wave4Tests(void (*checkFn)(bool, const char*));
+
 using namespace arscity::math;
 using namespace arscity::spatial;
 using namespace arscity::terrain;
@@ -175,6 +180,23 @@ void testTrafficAntiPileupAndScale500() noexcept {
         }
     }
     check(minObserved >= 3.8f, "TrafficKernel maintains >= 3.8m separation across 200 multi-intersection frames");
+
+    const int32_t countBeforeRemove = gTraffic.agentCount;
+    check(countBeforeRemove >= 10, "TrafficKernel has vehicles before removeAgent test");
+    const bool removed = gTraffic.removeAgent(0);
+    gTraffic.writeOutputMatrices(true);
+    check(removed && gTraffic.agentCount == countBeforeRemove - 1, "TrafficKernel::removeAgent removes hijacked vehicle cleanly");
+    check(isFiniteF(gTraffic.bodyMatrices[0][12]), "TrafficKernel keeps finite Mat4 buffers after removeAgent");
+
+    if (gTraffic.agentCount > 0) {
+        const float px = gTraffic.agentPosX[0] + sinf_det(gTraffic.agentYaw[0]) * 4.0f;
+        const float py = gTraffic.agentPosY[0];
+        const float pz = gTraffic.agentPosZ[0] + cosf_det(gTraffic.agentYaw[0]) * 4.0f;
+        gTraffic.setPlayerObstacle(1, px, py, pz);
+        for (int32_t s = 0; s < 10; ++s) gTraffic.step(0.05f, nullptr, false);
+        check(gTraffic.agentCurSpeed[0] < 3.0f, "TrafficKernel brakes when player car obstacle is directly ahead");
+        gTraffic.setPlayerObstacle(0, 0.0f, 0.0f, 0.0f);
+    }
 
     // 500-vehicle high-scale arena test
     gTraffic.resetRoadNetwork();
@@ -724,6 +746,10 @@ void runAllTests() noexcept {
     testStage3RoadSpatialAndMeshBuffer();
     testStage4SerializerLotsAndMeshNormals();
     testV6FloodSignalsAndGathering();
+    runV6GeometryTransitTests(check);
+    runV6Wave2Tests(check);
+    runV6Wave3Tests(check);
+    runV6Wave4Tests(check);
 }
 
 } // namespace

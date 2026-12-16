@@ -3,6 +3,7 @@ import { BuildingManager } from '../buildings/BuildingManager';
 import { BuildingInstance } from '../buildings/PrefabTypes';
 import { calculateSolarPosition } from '../core/math/SolarPosition';
 import { WasmPhase2Batch, WasmSolarBatchResult } from '../wasm/WasmPhase2Batch';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface FacadeHeatData {
   buildingId: string;
@@ -523,9 +524,60 @@ export class SolarAnalyzer {
     this.setHeatmapVisible(false);
     this.scene.remove(this.heatmapOverlayGroup);
   }
+
+  public static evaluateSolarAndScoreViaWasm(params: {
+    hourWib: number;
+    dayOfYear: number;
+    windAzimuthRad?: number;
+    cityMeanKdhPct?: number;
+    walkabilityScore?: number;
+    buildings?: ReadonlyArray<{ cx: number; cz: number; w: number; d: number; height: number; heatScore?: number }>;
+  }) {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.solar_vent_eval !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.solar_vent_reset();
+    const blds = params.buildings ?? [];
+    const n = Math.min(512, blds.length);
+    ex.solar_vent_set_bld_count(n);
+    if (n > 0) {
+      const cx = inst.f32View(ex.solar_vent_bld_cx_ptr(), n);
+      const cz = inst.f32View(ex.solar_vent_bld_cz_ptr(), n);
+      const bw = inst.f32View(ex.solar_vent_bld_w_ptr(), n);
+      const bd = inst.f32View(ex.solar_vent_bld_d_ptr(), n);
+      const bh = inst.f32View(ex.solar_vent_bld_h_ptr(), n);
+      const heat = inst.f32View(ex.solar_vent_bld_heat_ptr(), n);
+      for (let i = 0; i < n; i++) {
+        cx[i] = blds[i].cx;
+        cz[i] = blds[i].cz;
+        bw[i] = blds[i].w;
+        bd[i] = blds[i].d;
+        bh[i] = blds[i].height;
+        heat[i] = blds[i].heatScore ?? 45;
+      }
+    }
+    const cityScore = ex.solar_vent_eval(
+      params.hourWib,
+      params.dayOfYear,
+      params.windAzimuthRad ?? 0.5,
+      params.cityMeanKdhPct ?? 35,
+      params.walkabilityScore ?? 78
+    );
+    return {
+      solarAltDeg: ex.solar_vent_alt_deg(),
+      solarAzimDeg: ex.solar_vent_azim_deg(),
+      dniWm2: ex.solar_vent_dni(),
+      annualPvKwh: ex.solar_vent_pv_kwh(),
+      windCorridorPermeability: ex.solar_vent_permeability(),
+      cityScore,
+    };
+  }
 }
 
 export const solarAnalyzer = {
   evaluateDaylightAutonomy: SolarAnalyzer.evaluateDaylightAutonomy,
-  estimateRooftopSolar: SolarAnalyzer.estimateRooftopSolar
+  estimateRooftopSolar: SolarAnalyzer.estimateRooftopSolar,
+  evaluateSolarAndScoreViaWasm: SolarAnalyzer.evaluateSolarAndScoreViaWasm,
 };

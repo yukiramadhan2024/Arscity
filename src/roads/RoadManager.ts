@@ -1619,4 +1619,58 @@ export class RoadManager {
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.scene.remove(this.masterGroup);
   }
+
+  public static sampleRoadSplineViaWasm(
+    controlsXZ: ReadonlyArray<{ x: number; z: number }>,
+    sampleCount: number = 32,
+    bridgeDeckLiftY: number = 0.0,
+    useTerrain: boolean = true
+  ): {
+    points: { x: number; y: number; z: number; tx: number; tz: number; nx: number; nz: number; dist: number; curvature: number }[];
+    totalLength: number;
+    minTurnRadius: number;
+    maxSlopePct: number;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.road_spline_sample !== 'function' || controlsXZ.length < 2) {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.road_spline_reset();
+    const nc = Math.min(64, controlsXZ.length);
+    ex.road_spline_set_ctrl_count(nc);
+    const cx = inst.f32View(ex.road_spline_ctrl_x_ptr(), nc);
+    const cz = inst.f32View(ex.road_spline_ctrl_z_ptr(), nc);
+    for (let i = 0; i < nc; i++) {
+      cx[i] = controlsXZ[i].x;
+      cz[i] = controlsXZ[i].z;
+    }
+    const ns = ex.road_spline_sample(sampleCount, bridgeDeckLiftY, useTerrain ? 1 : 0);
+    if (ns <= 0) return null;
+
+    const ox = inst.f32View(ex.road_spline_out_x_ptr(), ns);
+    const oy = inst.f32View(ex.road_spline_out_y_ptr(), ns);
+    const oz = inst.f32View(ex.road_spline_out_z_ptr(), ns);
+    const tx = inst.f32View(ex.road_spline_out_tx_ptr(), ns);
+    const tz = inst.f32View(ex.road_spline_out_tz_ptr(), ns);
+    const nx = inst.f32View(ex.road_spline_out_nx_ptr(), ns);
+    const nz = inst.f32View(ex.road_spline_out_nz_ptr(), ns);
+    const dist = inst.f32View(ex.road_spline_out_dist_ptr(), ns);
+    const curv = inst.f32View(ex.road_spline_out_curv_ptr(), ns);
+
+    const points = [];
+    for (let i = 0; i < ns; i++) {
+      points.push({
+        x: ox[i], y: oy[i], z: oz[i],
+        tx: tx[i], tz: tz[i], nx: nx[i], nz: nz[i],
+        dist: dist[i], curvature: curv[i],
+      });
+    }
+    return {
+      points,
+      totalLength: ex.road_spline_total_len(),
+      minTurnRadius: ex.road_spline_min_radius(),
+      maxSlopePct: ex.road_spline_max_slope_pct(),
+    };
+  }
 }

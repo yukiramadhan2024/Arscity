@@ -13,6 +13,49 @@
 #include "core/physics/PhysicsLodKernel.hpp"
 #include "core/aesthetics/SubdivisionAestheticKernel.hpp"
 #include "core/world/BiomeFloraKernel.hpp"
+#include "core/buildings/BuildingGeometryKernel.hpp"
+#include "core/buildings/FacadeTectonicKernel.hpp"
+#include "core/roads/IntersectionGeometryKernel.hpp"
+#include "core/transit/TransitGraphKernel.hpp"
+#include "core/world/FloraGeometryKernel.hpp"
+#include "core/simulation/AgentMeshKernel.hpp"
+#include "core/buildings/InteriorGeometryKernel.hpp"
+#include "core/buildings/FurnitureMeshKernel.hpp"
+#include "core/buildings/TectonicComponentKernel.hpp"
+#include "core/world/HydrologyMeshKernel.hpp"
+#include "core/roads/StreetscapePropKernel.hpp"
+#include "core/spatial/SpatialCullingBatchKernel.hpp"
+#include "core/analysis/MicroclimateAcousticKernel.hpp"
+#include "core/simulation/HydroRunoffStructuralKernel.hpp"
+#include "core/buildings/PrefabArchetypeKernel.hpp"
+#include "core/buildings/CustomCadGeometryKernel.hpp"
+#include "core/world/PlacemakingPropKernel.hpp"
+#include "core/zoning/DistrictSubdivisionKernel.hpp"
+#include "core/roads/BridgeViaductMeshKernel.hpp"
+#include "core/world/AtmosphereWeatherKernel.hpp"
+#include "core/buildings/RoofEquipmentMeshKernel.hpp"
+#include "core/buildings/InteriorLayoutSolverKernel.hpp"
+#include "core/buildings/RoofSuperstructureKernel.hpp"
+#include "core/audio/ProceduralAudioDspKernel.hpp"
+#include "core/textures/ArchitecturalPbrAtlasKernel.hpp"
+#include "core/animation/SpringKinematicsKernel.hpp"
+#include "core/io/CityBinaryCodecKernel.hpp"
+#include "core/zoning/LotEvaluationBatchKernel.hpp"
+#include "core/spatial/RoadCurvatureSplineKernel.hpp"
+#include "core/buildings/CatalogParametricKernel.hpp"
+#include "core/spatial/SnapGizmoRayKernel.hpp"
+#include "core/analysis/SolarVentilationScoreKernel.hpp"
+#include "core/world/ProceduralMapGeneratorKernel.hpp"
+#include "core/world/SkyDomeLightingKernel.hpp"
+#include "core/analysis/CityEconomyAndInfraKernel.hpp"
+#include "core/world/LandscapeBiomeLayoutKernel.hpp"
+#include "core/buildings/CurtainWallGlazingKernel.hpp"
+#include "core/world/WindAndFoliageSwayKernel.hpp"
+#include "core/roads/IntersectionSignalPhaseKernel.hpp"
+#include "core/simulation/CrowdFlowFieldKernel.hpp"
+#include "core/analysis/PhotoOpticsCameraKernel.hpp"
+#include "core/buildings/BuildingThermalEnvelopeKernel.hpp"
+#include "core/world/CoastalWaveHydroKernel.hpp"
 
 #if defined(__wasm__)
 #define ARSCITY_EXPORT(name) __attribute__((export_name(#name)))
@@ -35,6 +78,49 @@ arscity::world::BiomeFloraKernel gFlora;
 arscity::roads::RoadSpatialKernel gRoadSpatial;
 arscity::geometry::MeshBufferKernel gMeshBuf;
 arscity::simulation::FloodSimulationKernel gFlood;
+arscity::buildings::BuildingGeometryKernel gBuildingGeo;
+arscity::buildings::FacadeTectonicKernel gFacade;
+arscity::roads::IntersectionGeometryKernel gIntersection;
+arscity::transit::TransitGraphKernel gTransit;
+arscity::world::FloraGeometryKernel gFloraGeo;
+arscity::simulation::AgentMeshKernel gAgentMesh;
+arscity::buildings::InteriorGeometryKernel gInteriorGeo;
+arscity::buildings::FurnitureMeshKernel gFurnGeo;
+arscity::buildings::TectonicComponentKernel gTectGeo;
+arscity::world::HydrologyMeshKernel gHydroMesh;
+arscity::roads::StreetscapePropKernel gPropGeo;
+arscity::spatial::SpatialCullingBatchKernel gCullBatch;
+arscity::analysis::MicroclimateAcousticKernel gMicroEnv;
+arscity::simulation::HydroRunoffStructuralKernel gRunoffStruct;
+arscity::buildings::PrefabArchetypeKernel gPrefabArch;
+arscity::buildings::CustomCadGeometryKernel gCadGeo;
+arscity::world::PlacemakingPropKernel gPlaceProp;
+arscity::zoning::DistrictSubdivisionKernel gDistrictSubdiv;
+arscity::roads::BridgeViaductMeshKernel gBridgeMesh;
+arscity::world::AtmosphereWeatherKernel gAtmoWx;
+arscity::buildings::RoofEquipmentMeshKernel gRoofEq;
+arscity::buildings::InteriorLayoutSolverKernel gIntLayout;
+arscity::buildings::RoofSuperstructureKernel gRoofSuper;
+arscity::audio::ProceduralAudioDspKernel gAudioDsp;
+arscity::textures::ArchitecturalPbrAtlasKernel gPbrAtlas;
+arscity::animation::SpringKinematicsKernel gSpringKin;
+arscity::io::CityBinaryCodecKernel gCityBin;
+arscity::zoning::LotEvaluationBatchKernel gLotEval;
+arscity::spatial::RoadCurvatureSplineKernel gRoadSpline;
+arscity::buildings::CatalogParametricKernel gCatParam;
+arscity::spatial::SnapGizmoRayKernel gGizmoRay;
+arscity::analysis::SolarVentilationScoreKernel gSolarVent;
+arscity::world::ProceduralMapGeneratorKernel gMapGen;
+arscity::world::SkyDomeLightingKernel gSkyLight;
+arscity::analysis::CityEconomyAndInfraKernel gCityEcon;
+arscity::world::LandscapeBiomeLayoutKernel gBiomeLayout;
+arscity::buildings::CurtainWallGlazingKernel gCurtainWall;
+arscity::world::WindAndFoliageSwayKernel gWindSway;
+arscity::roads::IntersectionSignalPhaseKernel gSigPhase;
+arscity::simulation::CrowdFlowFieldKernel gCrowdFlow;
+arscity::analysis::PhotoOpticsCameraKernel gPhotoOpt;
+arscity::buildings::BuildingThermalEnvelopeKernel gOttvEnv;
+arscity::world::CoastalWaveHydroKernel gWaveHydro;
 } // namespace
 
 extern "C" {
@@ -353,6 +439,27 @@ float traffic_signal_clock() { return gTraffic.signalClock; }
 
 ARSCITY_EXPORT(traffic_node_signal_ptr)
 uint8_t* traffic_node_signal_ptr() { return gTraffic.nodeSignalPhase; }
+
+ARSCITY_EXPORT(traffic_remove_agent)
+int32_t traffic_remove_agent(int32_t idx, int32_t buildBeams) {
+    if (!gTraffic.removeAgent(idx)) return 0;
+    gTraffic.writeOutputMatrices(buildBeams != 0);
+    return 1;
+}
+
+ARSCITY_EXPORT(traffic_yaw_ptr)
+float* traffic_yaw_ptr() { return gTraffic.agentYaw; }
+
+ARSCITY_EXPORT(traffic_color_idx_ptr)
+int32_t* traffic_color_idx_ptr() { return gTraffic.agentColorIndex; }
+
+ARSCITY_EXPORT(traffic_id_ptr)
+int32_t* traffic_id_ptr() { return gTraffic.agentId; }
+
+ARSCITY_EXPORT(traffic_set_player_obstacle)
+void traffic_set_player_obstacle(int32_t active, float x, float y, float z) {
+    gTraffic.setPlayerObstacle(active, x, y, z);
+}
 
 // ==================== PEDESTRIAN KERNEL C ABI ====================
 
@@ -1384,5 +1491,1308 @@ ARSCITY_EXPORT(mesh_compute_vertex_normals)
 void mesh_compute_vertex_normals(int32_t vertCount, int32_t indexCount) {
     gMeshBuf.computeTriangleVertexNormals(vertCount, indexCount);
 }
+
+// ==================== PHASE 1: BUILDING & FACADE GEOMETRY KERNELS C ABI ====================
+
+ARSCITY_EXPORT(bld_positions_ptr)
+float* bld_positions_ptr() { return gBuildingGeo.positions; }
+
+ARSCITY_EXPORT(bld_normals_ptr)
+float* bld_normals_ptr() { return gBuildingGeo.normals; }
+
+ARSCITY_EXPORT(bld_uvs_ptr)
+float* bld_uvs_ptr() { return gBuildingGeo.uvs; }
+
+ARSCITY_EXPORT(bld_colors_ptr)
+float* bld_colors_ptr() { return gBuildingGeo.colors; }
+
+ARSCITY_EXPORT(bld_indices_ptr)
+uint32_t* bld_indices_ptr() { return gBuildingGeo.indices; }
+
+ARSCITY_EXPORT(bld_vert_count)
+int32_t bld_vert_count() { return gBuildingGeo.outVertCount; }
+
+ARSCITY_EXPORT(bld_index_count)
+int32_t bld_index_count() { return gBuildingGeo.outIndexCount; }
+
+ARSCITY_EXPORT(bld_range_start)
+int32_t bld_range_start(int32_t r) { return (r >= 0 && r < 4) ? gBuildingGeo.rangeStart[r] : 0; }
+
+ARSCITY_EXPORT(bld_range_count)
+int32_t bld_range_count(int32_t r) { return (r >= 0 && r < 4) ? gBuildingGeo.rangeCount[r] : 0; }
+
+ARSCITY_EXPORT(bld_reset_openings)
+void bld_reset_openings() { gBuildingGeo.resetWallOpenings(); }
+
+ARSCITY_EXPORT(bld_add_opening)
+int32_t bld_add_opening(float posRatio, float width, float sillH, float height, int32_t isWindow) {
+    return gBuildingGeo.addWallOpening(posRatio, width, sillH, height, isWindow);
+}
+
+ARSCITY_EXPORT(bld_reset_box_batch)
+void bld_reset_box_batch() { gBuildingGeo.resetBoxBatch(); }
+
+ARSCITY_EXPORT(bld_add_box_batch)
+int32_t bld_add_box_batch(
+    float w, float h, float d,
+    float cx, float cy, float cz,
+    float rx, float ry, float rz,
+    float uvScale, int32_t rangeIdx,
+    int32_t applyAO, float aoMinY, float aoFadeH, float aoDarkening
+) {
+    return gBuildingGeo.addBoxBatchItem(w, h, d, cx, cy, cz, rx, ry, rz, uvScale, rangeIdx, applyAO, aoMinY, aoFadeH, aoDarkening);
+}
+
+ARSCITY_EXPORT(bld_build_box_batch)
+int32_t bld_build_box_batch(int32_t count) {
+    return gBuildingGeo.buildBoxBatch(count);
+}
+
+ARSCITY_EXPORT(bld_build_subquad_wall)
+int32_t bld_build_subquad_wall(float length, float baseY, float height, float thickness, int32_t openingCount) {
+    return gBuildingGeo.buildSubQuadWall(length, baseY, height, thickness, openingCount);
+}
+
+ARSCITY_EXPORT(bld_build_frustum_tier)
+int32_t bld_build_frustum_tier(float bw, float bl, float tw, float tl, float y0, float h, int32_t includeUnderside, float aoDarkening) {
+    return gBuildingGeo.buildRoofFrustumTier(bw, bl, tw, tl, y0, h, includeUnderside, aoDarkening);
+}
+
+ARSCITY_EXPORT(bld_build_roof_typology)
+int32_t bld_build_roof_typology(int32_t roofTypeCode, float rw, float rl, float baseY, float roofH, int32_t teethCount, float aoDarkening) {
+    return gBuildingGeo.buildRoofTypology(roofTypeCode, rw, rl, baseY, roofH, teethCount, aoDarkening);
+}
+
+ARSCITY_EXPORT(facade_positions_ptr)
+float* facade_positions_ptr() { return gFacade.positions; }
+
+ARSCITY_EXPORT(facade_normals_ptr)
+float* facade_normals_ptr() { return gFacade.normals; }
+
+ARSCITY_EXPORT(facade_uvs_ptr)
+float* facade_uvs_ptr() { return gFacade.uvs; }
+
+ARSCITY_EXPORT(facade_colors_ptr)
+float* facade_colors_ptr() { return gFacade.colors; }
+
+ARSCITY_EXPORT(facade_indices_ptr)
+uint32_t* facade_indices_ptr() { return gFacade.indices; }
+
+ARSCITY_EXPORT(facade_poly_x_ptr)
+float* facade_poly_x_ptr() { return gFacade.polyX; }
+
+ARSCITY_EXPORT(facade_poly_z_ptr)
+float* facade_poly_z_ptr() { return gFacade.polyZ; }
+
+ARSCITY_EXPORT(facade_vert_count)
+int32_t facade_vert_count() { return gFacade.outVertCount; }
+
+ARSCITY_EXPORT(facade_index_count)
+int32_t facade_index_count() { return gFacade.outIndexCount; }
+
+ARSCITY_EXPORT(facade_range_start)
+int32_t facade_range_start(int32_t r) { return (r >= 0 && r < 4) ? gFacade.rangeStart[r] : 0; }
+
+ARSCITY_EXPORT(facade_range_count)
+int32_t facade_range_count(int32_t r) { return (r >= 0 && r < 4) ? gFacade.rangeCount[r] : 0; }
+
+ARSCITY_EXPORT(facade_extrude_polygon)
+int32_t facade_extrude_polygon(int32_t vertCount, float baseY, float height, float uvScale, int32_t applyContactAO, float aoDarkening) {
+    return gFacade.extrudeFootprintPolygon(vertCount, baseY, height, uvScale, applyContactAO, aoDarkening);
+}
+
+ARSCITY_EXPORT(facade_build_fenestration)
+int32_t facade_build_fenestration(
+    float wallW, float baseY, int32_t floorCount, float floorH,
+    float winW, float winH, float sillH, float baySpacing,
+    float wallHalfDepth, float recessDepth
+) {
+    return gFacade.buildFenestrationGrid(wallW, baseY, floorCount, floorH, winW, winH, sillH, baySpacing, wallHalfDepth, recessDepth);
+}
+
+ARSCITY_EXPORT(facade_build_louvers)
+int32_t facade_build_louvers(float wallW, float baseY, float totalH, float spacing, float bladeW, float bladeD, float offsetZ) {
+    return gFacade.buildSecondarySkinLouvers(wallW, baseY, totalH, spacing, bladeW, bladeD, offsetZ);
+}
+
+ARSCITY_EXPORT(facade_build_balcony)
+int32_t facade_build_balcony(float width, float depth, float baseY, float railH, float postSpacing) {
+    return gFacade.buildBalconyAndRailing(width, depth, baseY, railH, postSpacing);
+}
+
+ARSCITY_EXPORT(facade_build_column_grid)
+int32_t facade_build_column_grid(float width, float length, float baseY, float height, float colSize, int32_t nx, int32_t nz) {
+    return gFacade.buildColumnGrid(width, length, baseY, height, colSize, nx, nz);
+}
+
+// ==================== PHASE 2: INTERSECTION & TRANSIT KERNELS C ABI ====================
+
+ARSCITY_EXPORT(junc_positions_ptr)
+float* junc_positions_ptr() { return gIntersection.positions; }
+
+ARSCITY_EXPORT(junc_normals_ptr)
+float* junc_normals_ptr() { return gIntersection.normals; }
+
+ARSCITY_EXPORT(junc_uvs_ptr)
+float* junc_uvs_ptr() { return gIntersection.uvs; }
+
+ARSCITY_EXPORT(junc_indices_ptr)
+uint32_t* junc_indices_ptr() { return gIntersection.indices; }
+
+ARSCITY_EXPORT(junc_vert_count)
+int32_t junc_vert_count() { return gIntersection.outVertCount; }
+
+ARSCITY_EXPORT(junc_index_count)
+int32_t junc_index_count() { return gIntersection.outIndexCount; }
+
+ARSCITY_EXPORT(junc_range_start)
+int32_t junc_range_start(int32_t r) { return (r >= 0 && r < 4) ? gIntersection.rangeStart[r] : 0; }
+
+ARSCITY_EXPORT(junc_range_count)
+int32_t junc_range_count(int32_t r) { return (r >= 0 && r < 4) ? gIntersection.rangeCount[r] : 0; }
+
+ARSCITY_EXPORT(junc_reset_arms)
+void junc_reset_arms() { gIntersection.resetArms(); }
+
+ARSCITY_EXPORT(junc_add_arm)
+int32_t junc_add_arm(float dirX, float dirZ, float width, float angle) {
+    return gIntersection.addArm(dirX, dirZ, width, angle);
+}
+
+ARSCITY_EXPORT(junc_build_deck)
+int32_t junc_build_deck(float cx, float cz, float asphaltY) {
+    return gIntersection.buildJunctionDeck(cx, cz, asphaltY);
+}
+
+ARSCITY_EXPORT(junc_set_deck_y)
+void junc_set_deck_y(float asphaltY) {
+    gIntersection.applyUniformDeckHeight(asphaltY);
+}
+
+ARSCITY_EXPORT(junc_build_culdesac)
+int32_t junc_build_culdesac(
+    float cx, float cz, float asphaltY,
+    float roadDirX, float roadDirZ,
+    float roadWidth, float asphaltRadius, float outerRadius,
+    float sidewalkStep, int32_t arcSegs, int32_t useTerrain
+) {
+    return gIntersection.buildCulDeSacGeometry(
+        cx, cz, asphaltY, roadDirX, roadDirZ,
+        roadWidth, asphaltRadius, outerRadius, sidewalkStep, arcSegs,
+        useTerrain ? &gTerrain : nullptr
+    );
+}
+
+ARSCITY_EXPORT(junc_build_crosswalks)
+int32_t junc_build_crosswalks(float cx, float cz, float stripeY, float radiusOffset, float stripeWidth, float stripeLen) {
+    return gIntersection.buildCrosswalkStripes(cx, cz, stripeY, radiusOffset, stripeWidth, stripeLen);
+}
+
+ARSCITY_EXPORT(transit_reset)
+void transit_reset() { gTransit.reset(); }
+
+ARSCITY_EXPORT(transit_add_node)
+int32_t transit_add_node(float x, float y, float z) { return gTransit.addNode(x, y, z); }
+
+ARSCITY_EXPORT(transit_add_edge)
+int32_t transit_add_edge(int32_t nodeA, int32_t nodeB, float lengthM, int32_t isPedestrian) {
+    return gTransit.addEdge(nodeA, nodeB, lengthM, isPedestrian);
+}
+
+ARSCITY_EXPORT(transit_add_building)
+int32_t transit_add_building(float x, float z, int32_t isResidential) {
+    return gTransit.addBuilding(x, z, isResidential);
+}
+
+ARSCITY_EXPORT(transit_find_astar)
+int32_t transit_find_astar(int32_t startIdx, int32_t goalIdx, int32_t excludePedestrian) {
+    return gTransit.findShortestPathAStar(startIdx, goalIdx, excludePedestrian);
+}
+
+ARSCITY_EXPORT(transit_out_path_ptr)
+int32_t* transit_out_path_ptr() { return gTransit.outPathNodes; }
+
+ARSCITY_EXPORT(transit_out_path_len)
+int32_t transit_out_path_len() { return gTransit.outPathLen; }
+
+ARSCITY_EXPORT(transit_out_path_length_m)
+float transit_out_path_length_m() { return gTransit.outPathLengthM; }
+
+ARSCITY_EXPORT(transit_source_nodes_ptr)
+int32_t* transit_source_nodes_ptr() { return gTransit.sourceNodes; }
+
+ARSCITY_EXPORT(transit_compute_multi_dijkstra)
+int32_t transit_compute_multi_dijkstra(int32_t sourceCount, int32_t excludePedestrian) {
+    return gTransit.computeMultiSourceDijkstra(sourceCount, excludePedestrian);
+}
+
+ARSCITY_EXPORT(transit_out_node_dist_ptr)
+float* transit_out_node_dist_ptr() { return gTransit.outNodeDistM; }
+
+ARSCITY_EXPORT(transit_build_brt_and_walkability)
+int32_t transit_build_brt_and_walkability(int32_t useTerrain, int32_t maxStops, float coverageRadiusM) {
+    return gTransit.buildBrtCorridorAndWalkability(useTerrain ? &gTerrain : nullptr, maxStops, coverageRadiusM);
+}
+
+ARSCITY_EXPORT(transit_stop_x_ptr)
+float* transit_stop_x_ptr() { return gTransit.stopX; }
+
+ARSCITY_EXPORT(transit_stop_y_ptr)
+float* transit_stop_y_ptr() { return gTransit.stopY; }
+
+ARSCITY_EXPORT(transit_stop_z_ptr)
+float* transit_stop_z_ptr() { return gTransit.stopZ; }
+
+ARSCITY_EXPORT(transit_stop_yaw_ptr)
+float* transit_stop_yaw_ptr() { return gTransit.stopYaw; }
+
+ARSCITY_EXPORT(transit_out_bld_covered_ptr)
+uint8_t* transit_out_bld_covered_ptr() { return gTransit.outBldCovered; }
+
+ARSCITY_EXPORT(transit_out_stop_count)
+int32_t transit_out_stop_count() { return gTransit.outStopCount; }
+
+ARSCITY_EXPORT(transit_out_route_length_m)
+float transit_out_route_length_m() { return gTransit.outRouteLengthM; }
+
+ARSCITY_EXPORT(transit_out_coverage_pct)
+int32_t transit_out_coverage_pct() { return gTransit.outTransitCoveragePct; }
+
+ARSCITY_EXPORT(transit_out_walkability_score)
+int32_t transit_out_walkability_score() { return gTransit.outWalkabilityScore; }
+
+ARSCITY_EXPORT(transit_out_avg_distance_m)
+int32_t transit_out_avg_distance_m() { return gTransit.outAvgDistanceM; }
+
+// ==================== FLORA GEOMETRY KERNEL (PHASE 3 C++ 15% EXPANSION) ====================
+
+ARSCITY_EXPORT(flora_geo_build_coconut_palm)
+int32_t flora_geo_build_coconut_palm(float scaleRadius) {
+    return gFloraGeo.buildCoconutPalm(scaleRadius);
+}
+
+ARSCITY_EXPORT(flora_geo_build_highland_pine)
+int32_t flora_geo_build_highland_pine(float scaleRadius, int32_t extendSlopeRoot) {
+    return gFloraGeo.buildHighlandPine(scaleRadius, extendSlopeRoot);
+}
+
+ARSCITY_EXPORT(flora_geo_build_tropical_shade)
+int32_t flora_geo_build_tropical_shade(float scaleRadius, float totalHeight, int32_t variantId) {
+    return gFloraGeo.buildTropicalShadeTree(scaleRadius, totalHeight, variantId);
+}
+
+ARSCITY_EXPORT(flora_geo_positions_ptr)
+float* flora_geo_positions_ptr() { return gFloraGeo.positions; }
+
+ARSCITY_EXPORT(flora_geo_normals_ptr)
+float* flora_geo_normals_ptr() { return gFloraGeo.normals; }
+
+ARSCITY_EXPORT(flora_geo_uvs_ptr)
+float* flora_geo_uvs_ptr() { return gFloraGeo.uvs; }
+
+ARSCITY_EXPORT(flora_geo_colors_ptr)
+float* flora_geo_colors_ptr() { return gFloraGeo.colors; }
+
+ARSCITY_EXPORT(flora_geo_tint_ptr)
+float* flora_geo_tint_ptr() { return gFloraGeo.tintMask; }
+
+ARSCITY_EXPORT(flora_geo_indices_ptr)
+uint32_t* flora_geo_indices_ptr() { return gFloraGeo.indices; }
+
+ARSCITY_EXPORT(flora_geo_vert_count)
+int32_t flora_geo_vert_count() { return gFloraGeo.outVertCount; }
+
+ARSCITY_EXPORT(flora_geo_index_count)
+int32_t flora_geo_index_count() { return gFloraGeo.outIndexCount; }
+
+ARSCITY_EXPORT(flora_geo_range_start)
+int32_t flora_geo_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::world::FLORA_SUB_RANGES) ? gFloraGeo.rangeStart[r] : 0;
+}
+
+ARSCITY_EXPORT(flora_geo_range_count)
+int32_t flora_geo_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::world::FLORA_SUB_RANGES) ? gFloraGeo.rangeCount[r] : 0;
+}
+
+// ==================== AGENT MESH KERNEL (PHASE 3 C++ 15% EXPANSION) ====================
+
+ARSCITY_EXPORT(agent_mesh_build_vehicle_part)
+int32_t agent_mesh_build_vehicle_part(int32_t archetypeId, int32_t partId) {
+    return gAgentMesh.buildVehiclePart(archetypeId, partId);
+}
+
+ARSCITY_EXPORT(agent_mesh_build_pedestrian_part)
+int32_t agent_mesh_build_pedestrian_part(int32_t partId) {
+    return gAgentMesh.buildPedestrianPart(partId);
+}
+
+ARSCITY_EXPORT(agent_mesh_positions_ptr)
+float* agent_mesh_positions_ptr() { return gAgentMesh.positions; }
+
+ARSCITY_EXPORT(agent_mesh_normals_ptr)
+float* agent_mesh_normals_ptr() { return gAgentMesh.normals; }
+
+ARSCITY_EXPORT(agent_mesh_uvs_ptr)
+float* agent_mesh_uvs_ptr() { return gAgentMesh.uvs; }
+
+ARSCITY_EXPORT(agent_mesh_colors_ptr)
+float* agent_mesh_colors_ptr() { return gAgentMesh.colors; }
+
+ARSCITY_EXPORT(agent_mesh_tint_ptr)
+float* agent_mesh_tint_ptr() { return gAgentMesh.tintMask; }
+
+ARSCITY_EXPORT(agent_mesh_indices_ptr)
+uint32_t* agent_mesh_indices_ptr() { return gAgentMesh.indices; }
+
+ARSCITY_EXPORT(agent_mesh_vert_count)
+int32_t agent_mesh_vert_count() { return gAgentMesh.outVertCount; }
+
+ARSCITY_EXPORT(agent_mesh_index_count)
+int32_t agent_mesh_index_count() { return gAgentMesh.outIndexCount; }
+
+// ==================== WAVE 2 PHASE A: INTERIOR, FURNITURE & TECTONIC KERNELS ====================
+
+ARSCITY_EXPORT(int_geo_build_room_shell)
+int32_t int_geo_build_room_shell(
+    float width, float depth, float floorY, float height,
+    float wallInset, float slabThick, int32_t includeCoveCeiling
+) {
+    return gInteriorGeo.buildRoomShell(width, depth, floorY, height, wallInset, slabThick, includeCoveCeiling);
+}
+
+ARSCITY_EXPORT(int_geo_build_partition_wall)
+int32_t int_geo_build_partition_wall(
+    float length, float baseY, float height, float thickness,
+    float doorCenterRatio, float doorW, float doorH
+) {
+    return gInteriorGeo.buildPartitionWallWithPortal(length, baseY, height, thickness, doorCenterRatio, doorW, doorH);
+}
+
+ARSCITY_EXPORT(int_geo_build_staircase)
+int32_t int_geo_build_staircase(
+    float flightW, float runLen, float riseH, float baseY,
+    int32_t stepCount, int32_t isLShaped
+) {
+    return gInteriorGeo.buildStaircaseFlight(flightW, runLen, riseH, baseY, stepCount, isLShaped);
+}
+
+ARSCITY_EXPORT(int_geo_build_slat_divider)
+int32_t int_geo_build_slat_divider(
+    float width, float height, float baseY,
+    int32_t slatCount, float slatW, float slatD
+) {
+    return gInteriorGeo.buildJapandiSlatDivider(width, height, baseY, slatCount, slatW, slatD);
+}
+
+ARSCITY_EXPORT(int_geo_positions_ptr) float* int_geo_positions_ptr() { return gInteriorGeo.positions; }
+ARSCITY_EXPORT(int_geo_normals_ptr) float* int_geo_normals_ptr() { return gInteriorGeo.normals; }
+ARSCITY_EXPORT(int_geo_uvs_ptr) float* int_geo_uvs_ptr() { return gInteriorGeo.uvs; }
+ARSCITY_EXPORT(int_geo_colors_ptr) float* int_geo_colors_ptr() { return gInteriorGeo.colors; }
+ARSCITY_EXPORT(int_geo_indices_ptr) uint32_t* int_geo_indices_ptr() { return gInteriorGeo.indices; }
+ARSCITY_EXPORT(int_geo_vert_count) int32_t int_geo_vert_count() { return gInteriorGeo.outVertCount; }
+ARSCITY_EXPORT(int_geo_index_count) int32_t int_geo_index_count() { return gInteriorGeo.outIndexCount; }
+ARSCITY_EXPORT(int_geo_range_start) int32_t int_geo_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::INT_SUB_RANGES) ? gInteriorGeo.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(int_geo_range_count) int32_t int_geo_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::INT_SUB_RANGES) ? gInteriorGeo.rangeCount[r] : 0;
+}
+
+ARSCITY_EXPORT(furn_geo_build_archetype)
+int32_t furn_geo_build_archetype(int32_t archetypeId, float w, float d, float h) {
+    return gFurnGeo.buildFurnitureArchetype(archetypeId, w, d, h);
+}
+
+ARSCITY_EXPORT(furn_geo_positions_ptr) float* furn_geo_positions_ptr() { return gFurnGeo.positions; }
+ARSCITY_EXPORT(furn_geo_normals_ptr) float* furn_geo_normals_ptr() { return gFurnGeo.normals; }
+ARSCITY_EXPORT(furn_geo_uvs_ptr) float* furn_geo_uvs_ptr() { return gFurnGeo.uvs; }
+ARSCITY_EXPORT(furn_geo_colors_ptr) float* furn_geo_colors_ptr() { return gFurnGeo.colors; }
+ARSCITY_EXPORT(furn_geo_indices_ptr) uint32_t* furn_geo_indices_ptr() { return gFurnGeo.indices; }
+ARSCITY_EXPORT(furn_geo_vert_count) int32_t furn_geo_vert_count() { return gFurnGeo.outVertCount; }
+ARSCITY_EXPORT(furn_geo_index_count) int32_t furn_geo_index_count() { return gFurnGeo.outIndexCount; }
+ARSCITY_EXPORT(furn_geo_range_start) int32_t furn_geo_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::FURN_SUB_RANGES) ? gFurnGeo.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(furn_geo_range_count) int32_t furn_geo_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::FURN_SUB_RANGES) ? gFurnGeo.rangeCount[r] : 0;
+}
+
+ARSCITY_EXPORT(tect_geo_build_roster)
+int32_t tect_geo_build_roster(float width, float height, float depth, int32_t cols, int32_t rows, int32_t patternType) {
+    return gTectGeo.buildBreezeBlockRoster(width, height, depth, cols, rows, patternType);
+}
+
+ARSCITY_EXPORT(tect_geo_build_brise_soleil)
+int32_t tect_geo_build_brise_soleil(float width, float projDepth, float baseY, int32_t bladeCount, float bladeAngleRad) {
+    return gTectGeo.buildBriseSoleilCanopy(width, projDepth, baseY, bladeCount, bladeAngleRad);
+}
+
+ARSCITY_EXPORT(tect_geo_build_plinth_steps)
+int32_t tect_geo_build_plinth_steps(float width, float depth, float plinthH, float stepWidth, int32_t stepCount) {
+    return gTectGeo.buildFoundationPlinthWithSteps(width, depth, plinthH, stepWidth, stepCount);
+}
+
+ARSCITY_EXPORT(tect_geo_build_walkway)
+int32_t tect_geo_build_walkway(float width, float length, float slabH, float paverPitch) {
+    return gTectGeo.buildEntranceWalkway(width, length, slabH, paverPitch);
+}
+
+ARSCITY_EXPORT(tect_geo_build_truss_mustaka)
+int32_t tect_geo_build_truss_mustaka(float spanW, float roofH, float baseY, int32_t trussCount) {
+    return gTectGeo.buildRoofTrussAndMustaka(spanW, roofH, baseY, trussCount);
+}
+
+ARSCITY_EXPORT(tect_geo_positions_ptr) float* tect_geo_positions_ptr() { return gTectGeo.positions; }
+ARSCITY_EXPORT(tect_geo_normals_ptr) float* tect_geo_normals_ptr() { return gTectGeo.normals; }
+ARSCITY_EXPORT(tect_geo_uvs_ptr) float* tect_geo_uvs_ptr() { return gTectGeo.uvs; }
+ARSCITY_EXPORT(tect_geo_colors_ptr) float* tect_geo_colors_ptr() { return gTectGeo.colors; }
+ARSCITY_EXPORT(tect_geo_indices_ptr) uint32_t* tect_geo_indices_ptr() { return gTectGeo.indices; }
+ARSCITY_EXPORT(tect_geo_vert_count) int32_t tect_geo_vert_count() { return gTectGeo.outVertCount; }
+ARSCITY_EXPORT(tect_geo_index_count) int32_t tect_geo_index_count() { return gTectGeo.outIndexCount; }
+ARSCITY_EXPORT(tect_geo_range_start) int32_t tect_geo_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::TECT_SUB_RANGES) ? gTectGeo.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(tect_geo_range_count) int32_t tect_geo_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::TECT_SUB_RANGES) ? gTectGeo.rangeCount[r] : 0;
+}
+
+// ==================== WAVE 2 PHASE B: HYDROLOGY, STREETSCAPE PROP & SPATIAL CULLING KERNELS ====================
+
+ARSCITY_EXPORT(hydro_mesh_reset_ctrl) void hydro_mesh_reset_ctrl() { gHydroMesh.resetControlPoints(); }
+ARSCITY_EXPORT(hydro_mesh_add_ctrl) int32_t hydro_mesh_add_ctrl(float x, float y, float z, float width) {
+    return gHydroMesh.addControlPoint(x, y, z, width);
+}
+ARSCITY_EXPORT(hydro_mesh_build_river) int32_t hydro_mesh_build_river(int32_t segs, float waterOffsetY, float bankDepth, int32_t useTerrain) {
+    return gHydroMesh.buildRiverRibbon(segs, waterOffsetY, bankDepth, useTerrain ? &gTerrain : nullptr);
+}
+ARSCITY_EXPORT(hydro_mesh_build_lake_disc) int32_t hydro_mesh_build_lake_disc(
+    float radiusX, float radiusZ, float thickness, int32_t radialSegs, int32_t ringSegs
+) {
+    return gHydroMesh.buildLakeWaterDisc(radiusX, radiusZ, thickness, radialSegs, ringSegs);
+}
+ARSCITY_EXPORT(hydro_mesh_positions_ptr) float* hydro_mesh_positions_ptr() { return gHydroMesh.positions; }
+ARSCITY_EXPORT(hydro_mesh_normals_ptr) float* hydro_mesh_normals_ptr() { return gHydroMesh.normals; }
+ARSCITY_EXPORT(hydro_mesh_uvs_ptr) float* hydro_mesh_uvs_ptr() { return gHydroMesh.uvs; }
+ARSCITY_EXPORT(hydro_mesh_colors_ptr) float* hydro_mesh_colors_ptr() { return gHydroMesh.colors; }
+ARSCITY_EXPORT(hydro_mesh_indices_ptr) uint32_t* hydro_mesh_indices_ptr() { return gHydroMesh.indices; }
+ARSCITY_EXPORT(hydro_mesh_vert_count) int32_t hydro_mesh_vert_count() { return gHydroMesh.outVertCount; }
+ARSCITY_EXPORT(hydro_mesh_index_count) int32_t hydro_mesh_index_count() { return gHydroMesh.outIndexCount; }
+ARSCITY_EXPORT(hydro_mesh_range_start) int32_t hydro_mesh_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::world::HYDRO_SUB_RANGES) ? gHydroMesh.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(hydro_mesh_range_count) int32_t hydro_mesh_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::world::HYDRO_SUB_RANGES) ? gHydroMesh.rangeCount[r] : 0;
+}
+
+ARSCITY_EXPORT(prop_geo_build) int32_t prop_geo_build(int32_t propType) { return gPropGeo.buildPropGeometry(propType); }
+ARSCITY_EXPORT(prop_geo_positions_ptr) float* prop_geo_positions_ptr() { return gPropGeo.positions; }
+ARSCITY_EXPORT(prop_geo_normals_ptr) float* prop_geo_normals_ptr() { return gPropGeo.normals; }
+ARSCITY_EXPORT(prop_geo_uvs_ptr) float* prop_geo_uvs_ptr() { return gPropGeo.uvs; }
+ARSCITY_EXPORT(prop_geo_indices_ptr) uint32_t* prop_geo_indices_ptr() { return gPropGeo.indices; }
+ARSCITY_EXPORT(prop_geo_vert_count) int32_t prop_geo_vert_count() { return gPropGeo.outVertCount; }
+ARSCITY_EXPORT(prop_geo_index_count) int32_t prop_geo_index_count() { return gPropGeo.outIndexCount; }
+ARSCITY_EXPORT(prop_geo_range_start) int32_t prop_geo_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::roads::PROP_SUB_RANGES) ? gPropGeo.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(prop_geo_range_count) int32_t prop_geo_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::roads::PROP_SUB_RANGES) ? gPropGeo.rangeCount[r] : 0;
+}
+ARSCITY_EXPORT(prop_sample_x_ptr) float* prop_sample_x_ptr() { return gPropGeo.sampleX; }
+ARSCITY_EXPORT(prop_sample_y_ptr) float* prop_sample_y_ptr() { return gPropGeo.sampleY; }
+ARSCITY_EXPORT(prop_sample_z_ptr) float* prop_sample_z_ptr() { return gPropGeo.sampleZ; }
+ARSCITY_EXPORT(prop_sample_nx_ptr) float* prop_sample_nx_ptr() { return gPropGeo.sampleNormX; }
+ARSCITY_EXPORT(prop_sample_nz_ptr) float* prop_sample_nz_ptr() { return gPropGeo.sampleNormZ; }
+ARSCITY_EXPORT(prop_sample_dist_ptr) float* prop_sample_dist_ptr() { return gPropGeo.sampleDist; }
+ARSCITY_EXPORT(prop_sample_bridge_ptr) uint8_t* prop_sample_bridge_ptr() { return gPropGeo.sampleIsBridge; }
+ARSCITY_EXPORT(prop_solve_placements) int32_t prop_solve_placements(
+    int32_t sampleCount, float lateralOffset, float spacingM,
+    float startClearance, float endClearance, float sidewalkStep, int32_t bilateral
+) {
+    return gPropGeo.solveCorridorPlacements(sampleCount, lateralOffset, spacingM, startClearance, endClearance, sidewalkStep, bilateral);
+}
+ARSCITY_EXPORT(prop_out_x_ptr) float* prop_out_x_ptr() { return gPropGeo.outPlaceX; }
+ARSCITY_EXPORT(prop_out_y_ptr) float* prop_out_y_ptr() { return gPropGeo.outPlaceY; }
+ARSCITY_EXPORT(prop_out_z_ptr) float* prop_out_z_ptr() { return gPropGeo.outPlaceZ; }
+ARSCITY_EXPORT(prop_out_yaw_ptr) float* prop_out_yaw_ptr() { return gPropGeo.outPlaceYaw; }
+ARSCITY_EXPORT(prop_out_side_ptr) int8_t* prop_out_side_ptr() { return gPropGeo.outPlaceSide; }
+
+ARSCITY_EXPORT(cull_batch_pos_x_ptr) float* cull_batch_pos_x_ptr() { return gCullBatch.posX; }
+ARSCITY_EXPORT(cull_batch_pos_y_ptr) float* cull_batch_pos_y_ptr() { return gCullBatch.posY; }
+ARSCITY_EXPORT(cull_batch_pos_z_ptr) float* cull_batch_pos_z_ptr() { return gCullBatch.posZ; }
+ARSCITY_EXPORT(cull_batch_yaw_ptr) float* cull_batch_yaw_ptr() { return gCullBatch.yaw; }
+ARSCITY_EXPORT(cull_batch_scale_ptr) float* cull_batch_scale_ptr() { return gCullBatch.scaleXYZ; }
+ARSCITY_EXPORT(cull_batch_radii_ptr) float* cull_batch_radii_ptr() { return gCullBatch.radii; }
+ARSCITY_EXPORT(cull_batch_view_proj_ptr) float* cull_batch_view_proj_ptr() { return gCullBatch.viewProjMatrix; }
+ARSCITY_EXPORT(cull_batch_extract_frustum) void cull_batch_extract_frustum() { gCullBatch.extractFrustumPlanes(); }
+ARSCITY_EXPORT(cull_batch_compose_trs) int32_t cull_batch_compose_trs(
+    int32_t count, float camX, float camY, float camZ, float maxDist, float nearBypassDist, float defaultRadius
+) {
+    return gCullBatch.composeTRSAndCullBatch(count, camX, camY, camZ, maxDist, nearBypassDist, defaultRadius);
+}
+ARSCITY_EXPORT(cull_batch_classify_buildings) int32_t cull_batch_classify_buildings(
+    int32_t count, float camX, float camZ, float interiorCutoffM, float nearBypassM, int32_t xRayActive, int32_t activeIndoorIdx
+) {
+    return gCullBatch.classifyHybridBuildingVisibility(count, camX, camZ, interiorCutoffM, nearBypassM, xRayActive, activeIndoorIdx);
+}
+ARSCITY_EXPORT(cull_batch_out_matrices_ptr) float* cull_batch_out_matrices_ptr() { return gCullBatch.outMatrices; }
+ARSCITY_EXPORT(cull_batch_out_vis_indices_ptr) int32_t* cull_batch_out_vis_indices_ptr() { return gCullBatch.outVisibleIndices; }
+ARSCITY_EXPORT(cull_batch_out_vis_mask_ptr) uint8_t* cull_batch_out_vis_mask_ptr() { return gCullBatch.outVisibleMask; }
+ARSCITY_EXPORT(cull_batch_out_int_mask_ptr) uint8_t* cull_batch_out_int_mask_ptr() { return gCullBatch.outInteriorMask; }
+ARSCITY_EXPORT(cull_batch_out_frustum_mask_ptr) uint8_t* cull_batch_out_frustum_mask_ptr() { return gCullBatch.outFrustumCulledMask; }
+ARSCITY_EXPORT(cull_batch_out_lod_ptr) uint8_t* cull_batch_out_lod_ptr() { return gCullBatch.outLodTier; }
+
+// ==================== WAVE 2 PHASE C: MICROCLIMATE, ACOUSTICS, SOLAR, RUNOFF & STRUCTURAL ====================
+
+ARSCITY_EXPORT(micro_env_reset) void micro_env_reset() { gMicroEnv.resetAll(); }
+ARSCITY_EXPORT(micro_env_add_building) int32_t micro_env_add_building(
+    float x, float z, float halfW, float halfD, float height,
+    int32_t floors, float activityNoiseDba, float gsbM, int32_t isHeavyGlass
+) {
+    return gMicroEnv.addBuilding(x, z, halfW, halfD, height, floors, activityNoiseDba, gsbM, isHeavyGlass);
+}
+ARSCITY_EXPORT(micro_env_add_tree) int32_t micro_env_add_tree(float x, float z, int32_t isDenseBuffer) {
+    return gMicroEnv.addTree(x, z, isDenseBuffer);
+}
+ARSCITY_EXPORT(micro_env_add_river_pt) int32_t micro_env_add_river_pt(float x, float z) {
+    return gMicroEnv.addRiverPoint(x, z);
+}
+ARSCITY_EXPORT(micro_env_add_road_seg) int32_t micro_env_add_road_seg(float midX, float midZ, float width, float baseDba) {
+    return gMicroEnv.addRoadSegment(midX, midZ, width, baseDba);
+}
+ARSCITY_EXPORT(micro_env_query_x_ptr) float* micro_env_query_x_ptr() { return gMicroEnv.queryX; }
+ARSCITY_EXPORT(micro_env_query_z_ptr) float* micro_env_query_z_ptr() { return gMicroEnv.queryZ; }
+ARSCITY_EXPORT(micro_env_eval_thermal) int32_t micro_env_eval_thermal(
+    int32_t queryCount, float baselineTempC, float tempPerFloor,
+    float coolPerTree, float coolPerRiver, float bldRad, float treeRad, float riverRad
+) {
+    return gMicroEnv.evaluateThermalPoints(queryCount, baselineTempC, tempPerFloor, coolPerTree, coolPerRiver, bldRad, treeRad, riverRad);
+}
+ARSCITY_EXPORT(micro_env_out_temp_ptr) float* micro_env_out_temp_ptr() { return gMicroEnv.outTempC; }
+ARSCITY_EXPORT(micro_env_out_grass_hex_ptr) uint32_t* micro_env_out_grass_hex_ptr() { return gMicroEnv.outGrassHex; }
+ARSCITY_EXPORT(micro_env_eval_acoustics) int32_t micro_env_eval_acoustics(float windowDampingBiasDba) {
+    return gMicroEnv.evaluateBuildingAcoustics(windowDampingBiasDba);
+}
+ARSCITY_EXPORT(micro_env_out_road_dba_ptr) float* micro_env_out_road_dba_ptr() { return gMicroEnv.outRoadNoiseDba; }
+ARSCITY_EXPORT(micro_env_out_act_dba_ptr) float* micro_env_out_act_dba_ptr() { return gMicroEnv.outActivityNoiseDba; }
+ARSCITY_EXPORT(micro_env_out_rec_dba_ptr) float* micro_env_out_rec_dba_ptr() { return gMicroEnv.outReceivedNoiseDba; }
+ARSCITY_EXPORT(micro_env_out_tree_buf_ptr) float* micro_env_out_tree_buf_ptr() { return gMicroEnv.outTreeBufferDba; }
+ARSCITY_EXPORT(micro_env_out_gsb_atten_ptr) float* micro_env_out_gsb_atten_ptr() { return gMicroEnv.outGsbAttenDba; }
+ARSCITY_EXPORT(micro_env_out_sni_ok_ptr) uint8_t* micro_env_out_sni_ok_ptr() { return gMicroEnv.outSniCompliant; }
+ARSCITY_EXPORT(micro_env_eval_solar) int32_t micro_env_eval_solar(float sunHourWib) {
+    return gMicroEnv.evaluateSolarIrradiance(sunHourWib);
+}
+ARSCITY_EXPORT(micro_env_out_solar_direct_ptr) float* micro_env_out_solar_direct_ptr() { return gMicroEnv.outSolarDirectRatio; }
+ARSCITY_EXPORT(micro_env_out_svf_ptr) float* micro_env_out_svf_ptr() { return gMicroEnv.outSkyViewFactor; }
+
+ARSCITY_EXPORT(runoff_struct_reset_runoff) void runoff_struct_reset_runoff() { gRunoffStruct.resetRunoff(); }
+ARSCITY_EXPORT(runoff_struct_add_lot) int32_t runoff_struct_add_lot(
+    float x, float z, float w, float l, float builtAreaM2, float kdhPct,
+    int32_t wellCount, int32_t bioporeCount, float neighborImpactM3Hr
+) {
+    return gRunoffStruct.addLot(x, z, w, l, builtAreaM2, kdhPct, wellCount, bioporeCount, neighborImpactM3Hr);
+}
+ARSCITY_EXPORT(runoff_struct_add_mitigation) int32_t runoff_struct_add_mitigation(float x, float z, int32_t typeCode) {
+    return gRunoffStruct.addMitigationItem(x, z, typeCode);
+}
+ARSCITY_EXPORT(runoff_struct_eval_lots) int32_t runoff_struct_eval_lots(float rainfallIntensityMmHr, float wetnessFactor) {
+    return gRunoffStruct.evaluateLotsRunoff(rainfallIntensityMmHr, wetnessFactor);
+}
+ARSCITY_EXPORT(runoff_struct_out_depth_cm_ptr) float* runoff_struct_out_depth_cm_ptr() { return gRunoffStruct.outLotFloodDepthCm; }
+ARSCITY_EXPORT(runoff_struct_out_unabsorbed_ptr) float* runoff_struct_out_unabsorbed_ptr() { return gRunoffStruct.outLotUnabsorbedM3; }
+ARSCITY_EXPORT(runoff_struct_out_puddle_ptr) float* runoff_struct_out_puddle_ptr() { return gRunoffStruct.outLotPuddleIntensity; }
+ARSCITY_EXPORT(runoff_struct_out_risk_ptr) uint8_t* runoff_struct_out_risk_ptr() { return gRunoffStruct.outLotRiskLevel; }
+
+ARSCITY_EXPORT(runoff_struct_reset_structural) void runoff_struct_reset_structural() { gRunoffStruct.resetStructural(); }
+ARSCITY_EXPORT(runoff_struct_add_building) int32_t runoff_struct_add_building(
+    float w, float l, int32_t floors, float floorH, float overhang,
+    int32_t isModularTimber, int32_t isSoftStoryPreset, int32_t isWaterlogged
+) {
+    return gRunoffStruct.addStructuralBuilding(w, l, floors, floorH, overhang, isModularTimber, isSoftStoryPreset, isWaterlogged);
+}
+ARSCITY_EXPORT(runoff_struct_eval_structural) int32_t runoff_struct_eval_structural(
+    float maxSpanM, float maxAspect, float maxSlenderness, float maxCantileverM
+) {
+    return gRunoffStruct.evaluateStructuralAndCost(maxSpanM, maxAspect, maxSlenderness, maxCantileverM);
+}
+ARSCITY_EXPORT(runoff_struct_out_score_ptr) int32_t* runoff_struct_out_score_ptr() { return gRunoffStruct.outStructScore; }
+ARSCITY_EXPORT(runoff_struct_out_flags_ptr) uint32_t* runoff_struct_out_flags_ptr() { return gRunoffStruct.outStructFlags; }
+ARSCITY_EXPORT(runoff_struct_out_found_depth_ptr) float* runoff_struct_out_found_depth_ptr() { return gRunoffStruct.outFoundationDepthM; }
+ARSCITY_EXPORT(runoff_struct_out_cost_idr_ptr) float* runoff_struct_out_cost_idr_ptr() { return gRunoffStruct.outCostMillionsIdr; }
+
+// ==================== WAVE 3 PHASE E: PREFAB, CUSTOM CAD & PLACEMAKING KERNELS ====================
+
+ARSCITY_EXPORT(prefab_arch_build) int32_t prefab_arch_build(
+    int32_t archetypeCode, float width, float depth, int32_t floors, float floorH
+) {
+    return gPrefabArch.buildPrefabArchetype(archetypeCode, width, depth, floors, floorH);
+}
+ARSCITY_EXPORT(prefab_arch_positions_ptr) float* prefab_arch_positions_ptr() { return gPrefabArch.positions; }
+ARSCITY_EXPORT(prefab_arch_normals_ptr) float* prefab_arch_normals_ptr() { return gPrefabArch.normals; }
+ARSCITY_EXPORT(prefab_arch_uvs_ptr) float* prefab_arch_uvs_ptr() { return gPrefabArch.uvs; }
+ARSCITY_EXPORT(prefab_arch_colors_ptr) float* prefab_arch_colors_ptr() { return gPrefabArch.colors; }
+ARSCITY_EXPORT(prefab_arch_indices_ptr) uint32_t* prefab_arch_indices_ptr() { return gPrefabArch.indices; }
+ARSCITY_EXPORT(prefab_arch_vert_count) int32_t prefab_arch_vert_count() { return gPrefabArch.outVertCount; }
+ARSCITY_EXPORT(prefab_arch_index_count) int32_t prefab_arch_index_count() { return gPrefabArch.outIndexCount; }
+ARSCITY_EXPORT(prefab_arch_range_start) int32_t prefab_arch_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::PREFAB_SUB_RANGES) ? gPrefabArch.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(prefab_arch_range_count) int32_t prefab_arch_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::PREFAB_SUB_RANGES) ? gPrefabArch.rangeCount[r] : 0;
+}
+
+ARSCITY_EXPORT(cad_geo_poly_x_ptr) float* cad_geo_poly_x_ptr() { return gCadGeo.polyX; }
+ARSCITY_EXPORT(cad_geo_poly_z_ptr) float* cad_geo_poly_z_ptr() { return gCadGeo.polyZ; }
+ARSCITY_EXPORT(cad_geo_build_floor) int32_t cad_geo_build_floor(
+    int32_t polyVerts, float baseY, float height, float wallThick, int32_t includeOpenings
+) {
+    return gCadGeo.buildCustomFloorVolume(polyVerts, baseY, height, wallThick, includeOpenings);
+}
+ARSCITY_EXPORT(cad_geo_build_wing_roof) int32_t cad_geo_build_wing_roof(
+    float mainW, float mainD, float wingW, float wingD,
+    float wingOffsetX, float wingOffsetZ, float baseY, float roofH, int32_t isGable
+) {
+    return gCadGeo.buildCompositeWingRoof(mainW, mainD, wingW, wingD, wingOffsetX, wingOffsetZ, baseY, roofH, isGable);
+}
+ARSCITY_EXPORT(cad_geo_positions_ptr) float* cad_geo_positions_ptr() { return gCadGeo.positions; }
+ARSCITY_EXPORT(cad_geo_normals_ptr) float* cad_geo_normals_ptr() { return gCadGeo.normals; }
+ARSCITY_EXPORT(cad_geo_uvs_ptr) float* cad_geo_uvs_ptr() { return gCadGeo.uvs; }
+ARSCITY_EXPORT(cad_geo_colors_ptr) float* cad_geo_colors_ptr() { return gCadGeo.colors; }
+ARSCITY_EXPORT(cad_geo_indices_ptr) uint32_t* cad_geo_indices_ptr() { return gCadGeo.indices; }
+ARSCITY_EXPORT(cad_geo_vert_count) int32_t cad_geo_vert_count() { return gCadGeo.outVertCount; }
+ARSCITY_EXPORT(cad_geo_index_count) int32_t cad_geo_index_count() { return gCadGeo.outIndexCount; }
+ARSCITY_EXPORT(cad_geo_range_start) int32_t cad_geo_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::CAD_SUB_RANGES) ? gCadGeo.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(cad_geo_range_count) int32_t cad_geo_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::CAD_SUB_RANGES) ? gCadGeo.rangeCount[r] : 0;
+}
+
+ARSCITY_EXPORT(place_prop_build) int32_t place_prop_build(int32_t propCode, float scale) {
+    return gPlaceProp.buildPlacemakingLandmark(propCode, scale);
+}
+ARSCITY_EXPORT(place_prop_positions_ptr) float* place_prop_positions_ptr() { return gPlaceProp.positions; }
+ARSCITY_EXPORT(place_prop_normals_ptr) float* place_prop_normals_ptr() { return gPlaceProp.normals; }
+ARSCITY_EXPORT(place_prop_uvs_ptr) float* place_prop_uvs_ptr() { return gPlaceProp.uvs; }
+ARSCITY_EXPORT(place_prop_colors_ptr) float* place_prop_colors_ptr() { return gPlaceProp.colors; }
+ARSCITY_EXPORT(place_prop_indices_ptr) uint32_t* place_prop_indices_ptr() { return gPlaceProp.indices; }
+ARSCITY_EXPORT(place_prop_vert_count) int32_t place_prop_vert_count() { return gPlaceProp.outVertCount; }
+ARSCITY_EXPORT(place_prop_index_count) int32_t place_prop_index_count() { return gPlaceProp.outIndexCount; }
+ARSCITY_EXPORT(place_prop_range_start) int32_t place_prop_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::world::PLACE_SUB_RANGES) ? gPlaceProp.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(place_prop_range_count) int32_t place_prop_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::world::PLACE_SUB_RANGES) ? gPlaceProp.rangeCount[r] : 0;
+}
+
+// ==================== WAVE 3 PHASE F: SUBDIVISION, BRIDGE & ATMOSPHERE KERNELS ====================
+
+ARSCITY_EXPORT(subdiv_reset) void subdiv_reset() { gDistrictSubdiv.reset(); }
+ARSCITY_EXPORT(subdiv_poly_x_ptr) float* subdiv_poly_x_ptr() { return gDistrictSubdiv.polyX; }
+ARSCITY_EXPORT(subdiv_poly_z_ptr) float* subdiv_poly_z_ptr() { return gDistrictSubdiv.polyZ; }
+ARSCITY_EXPORT(subdiv_run) int32_t subdiv_run(
+    int32_t polyVerts, int32_t patternMode, int32_t densityMode, int32_t parkingPolicy, float roadWidth
+) {
+    return gDistrictSubdiv.subdivideDistrict(polyVerts, patternMode, densityMode, parkingPolicy, roadWidth);
+}
+ARSCITY_EXPORT(subdiv_road_count) int32_t subdiv_road_count() { return gDistrictSubdiv.outRoadCount; }
+ARSCITY_EXPORT(subdiv_road_ax_ptr) float* subdiv_road_ax_ptr() { return gDistrictSubdiv.roadAx; }
+ARSCITY_EXPORT(subdiv_road_az_ptr) float* subdiv_road_az_ptr() { return gDistrictSubdiv.roadAz; }
+ARSCITY_EXPORT(subdiv_road_bx_ptr) float* subdiv_road_bx_ptr() { return gDistrictSubdiv.roadBx; }
+ARSCITY_EXPORT(subdiv_road_bz_ptr) float* subdiv_road_bz_ptr() { return gDistrictSubdiv.roadBz; }
+ARSCITY_EXPORT(subdiv_road_ped_ptr) uint8_t* subdiv_road_ped_ptr() { return gDistrictSubdiv.roadIsPedestrian; }
+ARSCITY_EXPORT(subdiv_cul_de_sac_count) int32_t subdiv_cul_de_sac_count() { return gDistrictSubdiv.outCulDeSacCount; }
+ARSCITY_EXPORT(subdiv_cul_de_sac_x) float subdiv_cul_de_sac_x() { return gDistrictSubdiv.outCulDeSacX; }
+ARSCITY_EXPORT(subdiv_cul_de_sac_z) float subdiv_cul_de_sac_z() { return gDistrictSubdiv.outCulDeSacZ; }
+ARSCITY_EXPORT(subdiv_lot_count) int32_t subdiv_lot_count() { return gDistrictSubdiv.outLotCount; }
+ARSCITY_EXPORT(subdiv_lot_cx_ptr) float* subdiv_lot_cx_ptr() { return gDistrictSubdiv.lotCx; }
+ARSCITY_EXPORT(subdiv_lot_cz_ptr) float* subdiv_lot_cz_ptr() { return gDistrictSubdiv.lotCz; }
+ARSCITY_EXPORT(subdiv_lot_w_ptr) float* subdiv_lot_w_ptr() { return gDistrictSubdiv.lotW; }
+ARSCITY_EXPORT(subdiv_lot_d_ptr) float* subdiv_lot_d_ptr() { return gDistrictSubdiv.lotD; }
+ARSCITY_EXPORT(subdiv_lot_yaw_ptr) float* subdiv_lot_yaw_ptr() { return gDistrictSubdiv.lotYaw; }
+ARSCITY_EXPORT(subdiv_lot_kdb_ptr) float* subdiv_lot_kdb_ptr() { return gDistrictSubdiv.lotKdbPct; }
+ARSCITY_EXPORT(subdiv_lot_kdh_ptr) float* subdiv_lot_kdh_ptr() { return gDistrictSubdiv.lotKdhPct; }
+ARSCITY_EXPORT(subdiv_lot_park_ptr) float* subdiv_lot_park_ptr() { return gDistrictSubdiv.lotParkAreaM2; }
+ARSCITY_EXPORT(subdiv_fence_count) int32_t subdiv_fence_count() { return gDistrictSubdiv.outFenceCount; }
+ARSCITY_EXPORT(subdiv_fence_ax_ptr) float* subdiv_fence_ax_ptr() { return gDistrictSubdiv.fenceAx; }
+ARSCITY_EXPORT(subdiv_fence_az_ptr) float* subdiv_fence_az_ptr() { return gDistrictSubdiv.fenceAz; }
+ARSCITY_EXPORT(subdiv_fence_bx_ptr) float* subdiv_fence_bx_ptr() { return gDistrictSubdiv.fenceBx; }
+ARSCITY_EXPORT(subdiv_fence_bz_ptr) float* subdiv_fence_bz_ptr() { return gDistrictSubdiv.fenceBz; }
+ARSCITY_EXPORT(subdiv_park_cx) float subdiv_park_cx() { return gDistrictSubdiv.outParkCx; }
+ARSCITY_EXPORT(subdiv_park_cz) float subdiv_park_cz() { return gDistrictSubdiv.outParkCz; }
+ARSCITY_EXPORT(subdiv_park_radius) float subdiv_park_radius() { return gDistrictSubdiv.outParkRadius; }
+
+ARSCITY_EXPORT(bridge_mesh_sample_x_ptr) float* bridge_mesh_sample_x_ptr() { return gBridgeMesh.sampleX; }
+ARSCITY_EXPORT(bridge_mesh_sample_y_ptr) float* bridge_mesh_sample_y_ptr() { return gBridgeMesh.sampleY; }
+ARSCITY_EXPORT(bridge_mesh_sample_z_ptr) float* bridge_mesh_sample_z_ptr() { return gBridgeMesh.sampleZ; }
+ARSCITY_EXPORT(bridge_mesh_sample_nx_ptr) float* bridge_mesh_sample_nx_ptr() { return gBridgeMesh.sampleNormX; }
+ARSCITY_EXPORT(bridge_mesh_sample_nz_ptr) float* bridge_mesh_sample_nz_ptr() { return gBridgeMesh.sampleNormZ; }
+ARSCITY_EXPORT(bridge_mesh_sample_dist_ptr) float* bridge_mesh_sample_dist_ptr() { return gBridgeMesh.sampleDist; }
+ARSCITY_EXPORT(bridge_mesh_sample_flag_ptr) uint8_t* bridge_mesh_sample_flag_ptr() { return gBridgeMesh.sampleIsBridge; }
+ARSCITY_EXPORT(bridge_mesh_build) int32_t bridge_mesh_build(
+    int32_t sampleCount, float halfTotalWidth, float deckThick, float girderDepth, float pierSpacingM, int32_t useTerrain
+) {
+    return gBridgeMesh.buildBridgeSuperstructure(
+        sampleCount, halfTotalWidth, deckThick, girderDepth, pierSpacingM,
+        useTerrain ? &gTerrain : nullptr
+    );
+}
+ARSCITY_EXPORT(bridge_mesh_positions_ptr) float* bridge_mesh_positions_ptr() { return gBridgeMesh.positions; }
+ARSCITY_EXPORT(bridge_mesh_normals_ptr) float* bridge_mesh_normals_ptr() { return gBridgeMesh.normals; }
+ARSCITY_EXPORT(bridge_mesh_uvs_ptr) float* bridge_mesh_uvs_ptr() { return gBridgeMesh.uvs; }
+ARSCITY_EXPORT(bridge_mesh_colors_ptr) float* bridge_mesh_colors_ptr() { return gBridgeMesh.colors; }
+ARSCITY_EXPORT(bridge_mesh_indices_ptr) uint32_t* bridge_mesh_indices_ptr() { return gBridgeMesh.indices; }
+ARSCITY_EXPORT(bridge_mesh_vert_count) int32_t bridge_mesh_vert_count() { return gBridgeMesh.outVertCount; }
+ARSCITY_EXPORT(bridge_mesh_index_count) int32_t bridge_mesh_index_count() { return gBridgeMesh.outIndexCount; }
+ARSCITY_EXPORT(bridge_mesh_pier_count) int32_t bridge_mesh_pier_count() { return gBridgeMesh.outPierCount; }
+ARSCITY_EXPORT(bridge_mesh_range_start) int32_t bridge_mesh_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::roads::BRIDGE_SUB_RANGES) ? gBridgeMesh.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(bridge_mesh_range_count) int32_t bridge_mesh_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::roads::BRIDGE_SUB_RANGES) ? gBridgeMesh.rangeCount[r] : 0;
+}
+
+ARSCITY_EXPORT(atmo_wx_eval_state) void atmo_wx_eval_state(
+    float hourWib, int32_t presetCode, int32_t isRaining, float dtSec, float prevWetness
+) {
+    gAtmoWx.evaluateAtmosphereState(hourWib, presetCode, isRaining, dtSec, prevWetness);
+}
+ARSCITY_EXPORT(atmo_wx_sun_dir_ptr) float* atmo_wx_sun_dir_ptr() { return gAtmoWx.outSunDir; }
+ARSCITY_EXPORT(atmo_wx_zenith_rgb_ptr) float* atmo_wx_zenith_rgb_ptr() { return gAtmoWx.outZenithRgb; }
+ARSCITY_EXPORT(atmo_wx_horizon_rgb_ptr) float* atmo_wx_horizon_rgb_ptr() { return gAtmoWx.outHorizonRgb; }
+ARSCITY_EXPORT(atmo_wx_fog_rgb_ptr) float* atmo_wx_fog_rgb_ptr() { return gAtmoWx.outFogRgb; }
+ARSCITY_EXPORT(atmo_wx_fog_density) float atmo_wx_fog_density() { return gAtmoWx.outFogDensity; }
+ARSCITY_EXPORT(atmo_wx_night_glow) float atmo_wx_night_glow() { return gAtmoWx.outNightGlowFactor; }
+ARSCITY_EXPORT(atmo_wx_wetness) float atmo_wx_wetness() { return gAtmoWx.outWetnessFactor; }
+ARSCITY_EXPORT(atmo_wx_asphalt_roughness) float atmo_wx_asphalt_roughness() { return gAtmoWx.outAsphaltRoughness; }
+ARSCITY_EXPORT(atmo_wx_albedo_scale) float atmo_wx_albedo_scale() { return gAtmoWx.outAlbedoDarkenScale; }
+ARSCITY_EXPORT(atmo_wx_wind_strength) float atmo_wx_wind_strength() { return gAtmoWx.outWindStrength; }
+ARSCITY_EXPORT(atmo_wx_init_rain) void atmo_wx_init_rain(int32_t count, float camX, float camZ, float boxHalfSize) {
+    gAtmoWx.initRainParticles(count, camX, camZ, boxHalfSize);
+}
+ARSCITY_EXPORT(atmo_wx_step_rain) int32_t atmo_wx_step_rain(
+    int32_t count, float dtSec, float camX, float camY, float camZ, float windX, float windZ, float boxHalfSize
+) {
+    return gAtmoWx.stepRainParticles(count, dtSec, camX, camY, camZ, windX, windZ, boxHalfSize);
+}
+ARSCITY_EXPORT(atmo_wx_rain_positions_ptr) float* atmo_wx_rain_positions_ptr() { return gAtmoWx.rainPositions; }
+ARSCITY_EXPORT(atmo_wx_synth_biome) int32_t atmo_wx_synth_biome(int32_t geoPresetCode, uint32_t seed) {
+    return gAtmoWx.synthesizeBiomeHeightfield(&gTerrain, geoPresetCode, seed);
+}
+
+// ==================== WAVE 4 PHASE G: ROOF EQUIPMENT, INTERIOR SOLVER & ROOF SUPERSTRUCTURE ====================
+
+ARSCITY_EXPORT(roof_eq_build) int32_t roof_eq_build(
+    int32_t presetCode, float roofW, float roofD, float roofBaseY, uint32_t seed
+) {
+    return gRoofEq.buildEquipmentPack(presetCode, roofW, roofD, roofBaseY, seed);
+}
+ARSCITY_EXPORT(roof_eq_positions_ptr) float* roof_eq_positions_ptr() { return gRoofEq.positions; }
+ARSCITY_EXPORT(roof_eq_normals_ptr) float* roof_eq_normals_ptr() { return gRoofEq.normals; }
+ARSCITY_EXPORT(roof_eq_uvs_ptr) float* roof_eq_uvs_ptr() { return gRoofEq.uvs; }
+ARSCITY_EXPORT(roof_eq_colors_ptr) float* roof_eq_colors_ptr() { return gRoofEq.colors; }
+ARSCITY_EXPORT(roof_eq_indices_ptr) uint32_t* roof_eq_indices_ptr() { return gRoofEq.indices; }
+ARSCITY_EXPORT(roof_eq_vert_count) int32_t roof_eq_vert_count() { return gRoofEq.outVertCount; }
+ARSCITY_EXPORT(roof_eq_index_count) int32_t roof_eq_index_count() { return gRoofEq.outIndexCount; }
+ARSCITY_EXPORT(roof_eq_unit_count) int32_t roof_eq_unit_count() { return gRoofEq.outUnitCount; }
+ARSCITY_EXPORT(roof_eq_range_start) int32_t roof_eq_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::ROOFEQ_SUB_RANGES) ? gRoofEq.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(roof_eq_range_count) int32_t roof_eq_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::ROOFEQ_SUB_RANGES) ? gRoofEq.rangeCount[r] : 0;
+}
+
+ARSCITY_EXPORT(int_layout_solve) int32_t int_layout_solve(
+    int32_t buildingTypeCode, float width, float depth, int32_t floorIndex, float floorH, float doorSideAngle, uint32_t seed
+) {
+    return gIntLayout.solveBuildingFloorplan(buildingTypeCode, width, depth, floorIndex, floorH, doorSideAngle, seed);
+}
+ARSCITY_EXPORT(int_layout_room_count) int32_t int_layout_room_count() { return gIntLayout.outRoomCount; }
+ARSCITY_EXPORT(int_layout_room_type_ptr) int32_t* int_layout_room_type_ptr() { return gIntLayout.roomType; }
+ARSCITY_EXPORT(int_layout_room_x0_ptr) float* int_layout_room_x0_ptr() { return gIntLayout.roomX0; }
+ARSCITY_EXPORT(int_layout_room_z0_ptr) float* int_layout_room_z0_ptr() { return gIntLayout.roomZ0; }
+ARSCITY_EXPORT(int_layout_room_x1_ptr) float* int_layout_room_x1_ptr() { return gIntLayout.roomX1; }
+ARSCITY_EXPORT(int_layout_room_z1_ptr) float* int_layout_room_z1_ptr() { return gIntLayout.roomZ1; }
+ARSCITY_EXPORT(int_layout_room_door_x_ptr) float* int_layout_room_door_x_ptr() { return gIntLayout.roomDoorX; }
+ARSCITY_EXPORT(int_layout_room_door_z_ptr) float* int_layout_room_door_z_ptr() { return gIntLayout.roomDoorZ; }
+ARSCITY_EXPORT(int_layout_item_count) int32_t int_layout_item_count() { return gIntLayout.outItemCount; }
+ARSCITY_EXPORT(int_layout_item_code_ptr) int32_t* int_layout_item_code_ptr() { return gIntLayout.itemCode; }
+ARSCITY_EXPORT(int_layout_item_room_ptr) int32_t* int_layout_item_room_ptr() { return gIntLayout.itemRoomId; }
+ARSCITY_EXPORT(int_layout_item_x_ptr) float* int_layout_item_x_ptr() { return gIntLayout.itemX; }
+ARSCITY_EXPORT(int_layout_item_y_ptr) float* int_layout_item_y_ptr() { return gIntLayout.itemY; }
+ARSCITY_EXPORT(int_layout_item_z_ptr) float* int_layout_item_z_ptr() { return gIntLayout.itemZ; }
+ARSCITY_EXPORT(int_layout_item_yaw_ptr) float* int_layout_item_yaw_ptr() { return gIntLayout.itemYaw; }
+ARSCITY_EXPORT(int_layout_item_hw_ptr) float* int_layout_item_hw_ptr() { return gIntLayout.itemHalfW; }
+ARSCITY_EXPORT(int_layout_item_hd_ptr) float* int_layout_item_hd_ptr() { return gIntLayout.itemHalfD; }
+ARSCITY_EXPORT(int_layout_usable_area) float int_layout_usable_area() { return gIntLayout.outUsableAreaM2; }
+ARSCITY_EXPORT(int_layout_circulation_pct) float int_layout_circulation_pct() { return gIntLayout.outCirculationPct; }
+ARSCITY_EXPORT(int_layout_min_corridor_w) float int_layout_min_corridor_w() { return gIntLayout.outMinCorridorWidth; }
+
+ARSCITY_EXPORT(roof_super_build) int32_t roof_super_build(
+    int32_t roofStyleCode, float width, float depth, float baseY, float overhang, float pitchDeg, float ridgeHeight
+) {
+    return gRoofSuper.buildRoofSuperstructure(roofStyleCode, width, depth, baseY, overhang, pitchDeg, ridgeHeight);
+}
+ARSCITY_EXPORT(roof_super_positions_ptr) float* roof_super_positions_ptr() { return gRoofSuper.positions; }
+ARSCITY_EXPORT(roof_super_normals_ptr) float* roof_super_normals_ptr() { return gRoofSuper.normals; }
+ARSCITY_EXPORT(roof_super_uvs_ptr) float* roof_super_uvs_ptr() { return gRoofSuper.uvs; }
+ARSCITY_EXPORT(roof_super_colors_ptr) float* roof_super_colors_ptr() { return gRoofSuper.colors; }
+ARSCITY_EXPORT(roof_super_indices_ptr) uint32_t* roof_super_indices_ptr() { return gRoofSuper.indices; }
+ARSCITY_EXPORT(roof_super_vert_count) int32_t roof_super_vert_count() { return gRoofSuper.outVertCount; }
+ARSCITY_EXPORT(roof_super_index_count) int32_t roof_super_index_count() { return gRoofSuper.outIndexCount; }
+ARSCITY_EXPORT(roof_super_peak_y) float roof_super_peak_y() { return gRoofSuper.outPeakY; }
+ARSCITY_EXPORT(roof_super_range_start) int32_t roof_super_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::ROOFSUPER_SUB_RANGES) ? gRoofSuper.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(roof_super_range_count) int32_t roof_super_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::ROOFSUPER_SUB_RANGES) ? gRoofSuper.rangeCount[r] : 0;
+}
+
+// ==================== WAVE 4 PHASE H: AUDIO DSP, ARCH PBR ATLAS & SPRING/FP KINEMATICS ====================
+
+ARSCITY_EXPORT(audio_dsp_synth) int32_t audio_dsp_synth(
+    int32_t soundCode, int32_t frameCount, float sampleRate, float intensity, float windSpeed, uint32_t seed
+) {
+    return gAudioDsp.synthesizeSoundEffect(soundCode, frameCount, sampleRate, intensity, windSpeed, seed);
+}
+ARSCITY_EXPORT(audio_dsp_left_ptr) float* audio_dsp_left_ptr() { return gAudioDsp.outLeft; }
+ARSCITY_EXPORT(audio_dsp_right_ptr) float* audio_dsp_right_ptr() { return gAudioDsp.outRight; }
+ARSCITY_EXPORT(audio_dsp_rms) float audio_dsp_rms() { return gAudioDsp.outRms; }
+ARSCITY_EXPORT(audio_dsp_peak) float audio_dsp_peak() { return gAudioDsp.outPeak; }
+
+ARSCITY_EXPORT(pbr_atlas_generate) int32_t pbr_atlas_generate(
+    int32_t matCode, int32_t dim, float wetnessFactor, uint32_t seed
+) {
+    return gPbrAtlas.generateArchitecturalMaterial(matCode, dim, wetnessFactor, seed);
+}
+ARSCITY_EXPORT(pbr_atlas_albedo_ptr) uint8_t* pbr_atlas_albedo_ptr() { return gPbrAtlas.outAlbedoRgba; }
+ARSCITY_EXPORT(pbr_atlas_roughness_ptr) uint8_t* pbr_atlas_roughness_ptr() { return gPbrAtlas.outRoughnessU8; }
+ARSCITY_EXPORT(pbr_atlas_height_ptr) uint8_t* pbr_atlas_height_ptr() { return gPbrAtlas.outHeightU8; }
+ARSCITY_EXPORT(pbr_atlas_min_rough) float pbr_atlas_min_rough() { return gPbrAtlas.outMinRoughness; }
+ARSCITY_EXPORT(pbr_atlas_mean_rough) float pbr_atlas_mean_rough() { return gPbrAtlas.outMeanRoughness; }
+ARSCITY_EXPORT(pbr_atlas_max_rough) float pbr_atlas_max_rough() { return gPbrAtlas.outMaxRoughness; }
+
+ARSCITY_EXPORT(spring_kin_reset_springs) void spring_kin_reset_springs() { gSpringKin.resetSprings(); }
+ARSCITY_EXPORT(spring_kin_pos_ptr) float* spring_kin_pos_ptr() { return gSpringKin.spPos; }
+ARSCITY_EXPORT(spring_kin_vel_ptr) float* spring_kin_vel_ptr() { return gSpringKin.spVel; }
+ARSCITY_EXPORT(spring_kin_target_ptr) float* spring_kin_target_ptr() { return gSpringKin.spTarget; }
+ARSCITY_EXPORT(spring_kin_stiffness_ptr) float* spring_kin_stiffness_ptr() { return gSpringKin.spStiffness; }
+ARSCITY_EXPORT(spring_kin_damping_ptr) float* spring_kin_damping_ptr() { return gSpringKin.spDamping; }
+ARSCITY_EXPORT(spring_kin_active_ptr) uint8_t* spring_kin_active_ptr() { return gSpringKin.spActive; }
+ARSCITY_EXPORT(spring_kin_step_batch) int32_t spring_kin_step_batch(int32_t count, float dtSec) {
+    return gSpringKin.stepSpringBatch(count, dtSec);
+}
+ARSCITY_EXPORT(spring_kin_step_orbit) void spring_kin_step_orbit(
+    float goalTx, float goalTy, float goalTz, float goalRadius, float goalTheta, float goalPhi,
+    float mapSize, float dampingFactor, float dtSec
+) {
+    gSpringKin.stepOrbitCameraSpring(goalTx, goalTy, goalTz, goalRadius, goalTheta, goalPhi, mapSize, dampingFactor, dtSec);
+}
+ARSCITY_EXPORT(spring_kin_cam_tx) float spring_kin_cam_tx() { return gSpringKin.camTargetX; }
+ARSCITY_EXPORT(spring_kin_cam_tz) float spring_kin_cam_tz() { return gSpringKin.camTargetZ; }
+ARSCITY_EXPORT(spring_kin_cam_radius) float spring_kin_cam_radius() { return gSpringKin.camRadius; }
+ARSCITY_EXPORT(spring_kin_reset_obbs) void spring_kin_reset_obbs() { gSpringKin.resetObbColliders(); }
+ARSCITY_EXPORT(spring_kin_add_obb) int32_t spring_kin_add_obb(
+    float cx, float cz, float halfW, float halfD, float yaw, float minY, float maxY, int32_t hasDoorway
+) {
+    return gSpringKin.addObbCollider(cx, cz, halfW, halfD, yaw, minY, maxY, static_cast<uint8_t>(hasDoorway ? 1 : 0));
+}
+ARSCITY_EXPORT(spring_kin_solve_fp) int32_t spring_kin_solve_fp(
+    float curX, float curY, float curZ, float curVelY, float curHeading, float curSpeed,
+    float wishFwd, float wishRight, float wishSteer, float dtSec,
+    float eyeHeight, float playerRadius, float mapSize,
+    int32_t xRayGhost, int32_t jumpPressed, int32_t drivingMode, int32_t useTerrain
+) {
+    return gSpringKin.solveFirstPersonStep(
+        curX, curY, curZ, curVelY, curHeading, curSpeed,
+        wishFwd, wishRight, wishSteer, dtSec,
+        eyeHeight, playerRadius, mapSize,
+        xRayGhost, jumpPressed, drivingMode,
+        useTerrain ? &gTerrain : nullptr
+    );
+}
+ARSCITY_EXPORT(spring_kin_fp_x) float spring_kin_fp_x() { return gSpringKin.fpOutX; }
+ARSCITY_EXPORT(spring_kin_fp_y) float spring_kin_fp_y() { return gSpringKin.fpOutY; }
+ARSCITY_EXPORT(spring_kin_fp_z) float spring_kin_fp_z() { return gSpringKin.fpOutZ; }
+ARSCITY_EXPORT(spring_kin_fp_vel_y) float spring_kin_fp_vel_y() { return gSpringKin.fpOutVelY; }
+ARSCITY_EXPORT(spring_kin_fp_heading) float spring_kin_fp_heading() { return gSpringKin.fpOutHeading; }
+ARSCITY_EXPORT(spring_kin_fp_speed) float spring_kin_fp_speed() { return gSpringKin.fpOutSpeed; }
+ARSCITY_EXPORT(spring_kin_fp_pitch) float spring_kin_fp_pitch() { return gSpringKin.fpOutPitch; }
+ARSCITY_EXPORT(spring_kin_fp_roll) float spring_kin_fp_roll() { return gSpringKin.fpOutRoll; }
+ARSCITY_EXPORT(spring_kin_fp_collided) int32_t spring_kin_fp_collided() { return gSpringKin.fpOutCollided; }
+
+// ==================== WAVE 4 PHASE I: BINARY SNAPSHOT CODEC, LOT EVAL & ROAD SPLINES ====================
+
+ARSCITY_EXPORT(city_bin_reset) void city_bin_reset() { gCityBin.reset(); }
+ARSCITY_EXPORT(city_bin_data_ptr) uint8_t* city_bin_data_ptr() { return gCityBin.binData; }
+ARSCITY_EXPORT(city_bin_set_meta) void city_bin_set_meta(float mapSize, int32_t geo, int32_t atmo, float hourWib, int32_t segs) {
+    gCityBin.metaMapSize = mapSize;
+    gCityBin.metaGeoPreset = geo;
+    gCityBin.metaAtmoPreset = atmo;
+    gCityBin.metaHourWib = hourWib;
+    gCityBin.metaTerrainSegs = segs;
+}
+ARSCITY_EXPORT(city_bin_set_counts) void city_bin_set_counts(int32_t tv, int32_t nc, int32_t ec, int32_t bc, int32_t lc) {
+    gCityBin.terrainVertCount = tv;
+    gCityBin.nodeCount = nc;
+    gCityBin.edgeCount = ec;
+    gCityBin.bldCount = bc;
+    gCityBin.lotCount = lc;
+}
+ARSCITY_EXPORT(city_bin_terrain_cm_ptr) int16_t* city_bin_terrain_cm_ptr() { return gCityBin.terrainCm; }
+ARSCITY_EXPORT(city_bin_node_x_ptr) float* city_bin_node_x_ptr() { return gCityBin.nodeX; }
+ARSCITY_EXPORT(city_bin_node_y_ptr) float* city_bin_node_y_ptr() { return gCityBin.nodeY; }
+ARSCITY_EXPORT(city_bin_node_z_ptr) float* city_bin_node_z_ptr() { return gCityBin.nodeZ; }
+ARSCITY_EXPORT(city_bin_edge_s_ptr) int32_t* city_bin_edge_s_ptr() { return gCityBin.edgeStartNode; }
+ARSCITY_EXPORT(city_bin_edge_e_ptr) int32_t* city_bin_edge_e_ptr() { return gCityBin.edgeEndNode; }
+ARSCITY_EXPORT(city_bin_edge_t_ptr) int32_t* city_bin_edge_t_ptr() { return gCityBin.edgeTypeCode; }
+ARSCITY_EXPORT(city_bin_bld_x_ptr) float* city_bin_bld_x_ptr() { return gCityBin.bldX; }
+ARSCITY_EXPORT(city_bin_bld_y_ptr) float* city_bin_bld_y_ptr() { return gCityBin.bldY; }
+ARSCITY_EXPORT(city_bin_bld_z_ptr) float* city_bin_bld_z_ptr() { return gCityBin.bldZ; }
+ARSCITY_EXPORT(city_bin_bld_yaw_ptr) float* city_bin_bld_yaw_ptr() { return gCityBin.bldYaw; }
+ARSCITY_EXPORT(city_bin_bld_w_ptr) float* city_bin_bld_w_ptr() { return gCityBin.bldW; }
+ARSCITY_EXPORT(city_bin_bld_d_ptr) float* city_bin_bld_d_ptr() { return gCityBin.bldD; }
+ARSCITY_EXPORT(city_bin_bld_floors_ptr) int32_t* city_bin_bld_floors_ptr() { return gCityBin.bldFloors; }
+ARSCITY_EXPORT(city_bin_bld_hash_ptr) uint32_t* city_bin_bld_hash_ptr() { return gCityBin.bldPresetHash; }
+ARSCITY_EXPORT(city_bin_lot_cx_ptr) float* city_bin_lot_cx_ptr() { return gCityBin.lotCx; }
+ARSCITY_EXPORT(city_bin_lot_cz_ptr) float* city_bin_lot_cz_ptr() { return gCityBin.lotCz; }
+ARSCITY_EXPORT(city_bin_lot_w_ptr) float* city_bin_lot_w_ptr() { return gCityBin.lotW; }
+ARSCITY_EXPORT(city_bin_lot_d_ptr) float* city_bin_lot_d_ptr() { return gCityBin.lotD; }
+ARSCITY_EXPORT(city_bin_lot_zone_ptr) int32_t* city_bin_lot_zone_ptr() { return gCityBin.lotZoneCode; }
+ARSCITY_EXPORT(city_bin_encode) int32_t city_bin_encode() { return gCityBin.encodeSnapshot(); }
+ARSCITY_EXPORT(city_bin_decode) int32_t city_bin_decode(int32_t byteLen) { return gCityBin.decodeSnapshot(byteLen); }
+ARSCITY_EXPORT(city_bin_checksum) uint32_t city_bin_checksum() { return gCityBin.outChecksum; }
+ARSCITY_EXPORT(city_bin_map_size) float city_bin_map_size() { return gCityBin.metaMapSize; }
+ARSCITY_EXPORT(city_bin_bld_count) int32_t city_bin_bld_count() { return gCityBin.bldCount; }
+ARSCITY_EXPORT(city_bin_node_count) int32_t city_bin_node_count() { return gCityBin.nodeCount; }
+
+ARSCITY_EXPORT(lot_eval_reset) void lot_eval_reset() { gLotEval.reset(); }
+ARSCITY_EXPORT(lot_eval_set_counts) void lot_eval_set_counts(int32_t nl, int32_t nb) {
+    gLotEval.lotCount = nl;
+    gLotEval.bldCount = nb;
+}
+ARSCITY_EXPORT(lot_eval_lot_cx_ptr) float* lot_eval_lot_cx_ptr() { return gLotEval.lotCx; }
+ARSCITY_EXPORT(lot_eval_lot_cz_ptr) float* lot_eval_lot_cz_ptr() { return gLotEval.lotCz; }
+ARSCITY_EXPORT(lot_eval_lot_w_ptr) float* lot_eval_lot_w_ptr() { return gLotEval.lotW; }
+ARSCITY_EXPORT(lot_eval_lot_d_ptr) float* lot_eval_lot_d_ptr() { return gLotEval.lotD; }
+ARSCITY_EXPORT(lot_eval_lot_yaw_ptr) float* lot_eval_lot_yaw_ptr() { return gLotEval.lotYaw; }
+ARSCITY_EXPORT(lot_eval_lot_max_kdb_ptr) float* lot_eval_lot_max_kdb_ptr() { return gLotEval.lotMaxKdb; }
+ARSCITY_EXPORT(lot_eval_lot_max_klb_ptr) float* lot_eval_lot_max_klb_ptr() { return gLotEval.lotMaxKlb; }
+ARSCITY_EXPORT(lot_eval_lot_min_kdh_ptr) float* lot_eval_lot_min_kdh_ptr() { return gLotEval.lotMinKdh; }
+ARSCITY_EXPORT(lot_eval_lot_gsb_front_ptr) float* lot_eval_lot_gsb_front_ptr() { return gLotEval.lotMinGsbFront; }
+ARSCITY_EXPORT(lot_eval_lot_gsb_side_ptr) float* lot_eval_lot_gsb_side_ptr() { return gLotEval.lotMinGsbSide; }
+ARSCITY_EXPORT(lot_eval_lot_max_fl_ptr) int32_t* lot_eval_lot_max_fl_ptr() { return gLotEval.lotMaxFloors; }
+ARSCITY_EXPORT(lot_eval_lot_req_park_ptr) int32_t* lot_eval_lot_req_park_ptr() { return gLotEval.lotReqParking; }
+ARSCITY_EXPORT(lot_eval_lot_has_park_ptr) int32_t* lot_eval_lot_has_park_ptr() { return gLotEval.lotHasParking; }
+ARSCITY_EXPORT(lot_eval_lot_paved_ptr) float* lot_eval_lot_paved_ptr() { return gLotEval.lotPavedArea; }
+ARSCITY_EXPORT(lot_eval_bld_cx_ptr) float* lot_eval_bld_cx_ptr() { return gLotEval.bldCx; }
+ARSCITY_EXPORT(lot_eval_bld_cz_ptr) float* lot_eval_bld_cz_ptr() { return gLotEval.bldCz; }
+ARSCITY_EXPORT(lot_eval_bld_w_ptr) float* lot_eval_bld_w_ptr() { return gLotEval.bldW; }
+ARSCITY_EXPORT(lot_eval_bld_d_ptr) float* lot_eval_bld_d_ptr() { return gLotEval.bldD; }
+ARSCITY_EXPORT(lot_eval_bld_floors_ptr) int32_t* lot_eval_bld_floors_ptr() { return gLotEval.bldFloors; }
+ARSCITY_EXPORT(lot_eval_run) int32_t lot_eval_run() { return gLotEval.evaluateAllLots(); }
+ARSCITY_EXPORT(lot_eval_out_kdb_ptr) float* lot_eval_out_kdb_ptr() { return gLotEval.outKdbPct; }
+ARSCITY_EXPORT(lot_eval_out_klb_ptr) float* lot_eval_out_klb_ptr() { return gLotEval.outKlb; }
+ARSCITY_EXPORT(lot_eval_out_kdh_ptr) float* lot_eval_out_kdh_ptr() { return gLotEval.outKdhPct; }
+ARSCITY_EXPORT(lot_eval_out_runoff_ptr) float* lot_eval_out_runoff_ptr() { return gLotEval.outRunoffCoeff; }
+ARSCITY_EXPORT(lot_eval_out_score_ptr) float* lot_eval_out_score_ptr() { return gLotEval.outAestheticScore; }
+ARSCITY_EXPORT(lot_eval_out_v_mask_ptr) uint32_t* lot_eval_out_v_mask_ptr() { return gLotEval.outViolationMask; }
+ARSCITY_EXPORT(lot_eval_mean_score) float lot_eval_mean_score() { return gLotEval.outCityMeanScore; }
+ARSCITY_EXPORT(lot_eval_compliant_count) int32_t lot_eval_compliant_count() { return gLotEval.outCompliantLotCount; }
+
+ARSCITY_EXPORT(road_spline_reset) void road_spline_reset() { gRoadSpline.reset(); }
+ARSCITY_EXPORT(road_spline_set_ctrl_count) void road_spline_set_ctrl_count(int32_t c) { gRoadSpline.ctrlCount = c; }
+ARSCITY_EXPORT(road_spline_ctrl_x_ptr) float* road_spline_ctrl_x_ptr() { return gRoadSpline.ctrlX; }
+ARSCITY_EXPORT(road_spline_ctrl_z_ptr) float* road_spline_ctrl_z_ptr() { return gRoadSpline.ctrlZ; }
+ARSCITY_EXPORT(road_spline_sample) int32_t road_spline_sample(int32_t sampleCount, float bridgeDeckLiftY, int32_t useTerrain) {
+    return gRoadSpline.sampleRoadSpline(sampleCount, bridgeDeckLiftY, useTerrain ? &gTerrain : nullptr);
+}
+ARSCITY_EXPORT(road_spline_out_x_ptr) float* road_spline_out_x_ptr() { return gRoadSpline.outX; }
+ARSCITY_EXPORT(road_spline_out_y_ptr) float* road_spline_out_y_ptr() { return gRoadSpline.outY; }
+ARSCITY_EXPORT(road_spline_out_z_ptr) float* road_spline_out_z_ptr() { return gRoadSpline.outZ; }
+ARSCITY_EXPORT(road_spline_out_tx_ptr) float* road_spline_out_tx_ptr() { return gRoadSpline.outTanX; }
+ARSCITY_EXPORT(road_spline_out_tz_ptr) float* road_spline_out_tz_ptr() { return gRoadSpline.outTanZ; }
+ARSCITY_EXPORT(road_spline_out_nx_ptr) float* road_spline_out_nx_ptr() { return gRoadSpline.outNormX; }
+ARSCITY_EXPORT(road_spline_out_nz_ptr) float* road_spline_out_nz_ptr() { return gRoadSpline.outNormZ; }
+ARSCITY_EXPORT(road_spline_out_dist_ptr) float* road_spline_out_dist_ptr() { return gRoadSpline.outArcDist; }
+ARSCITY_EXPORT(road_spline_out_curv_ptr) float* road_spline_out_curv_ptr() { return gRoadSpline.outCurvature; }
+ARSCITY_EXPORT(road_spline_total_len) float road_spline_total_len() { return gRoadSpline.outTotalLength; }
+ARSCITY_EXPORT(road_spline_min_radius) float road_spline_min_radius() { return gRoadSpline.outMinTurnRadius; }
+ARSCITY_EXPORT(road_spline_max_slope_pct) float road_spline_max_slope_pct() { return gRoadSpline.outMaxSlopePct; }
+ARSCITY_EXPORT(road_spline_solve_fillet) int32_t road_spline_solve_fillet(
+    float cornerX, float cornerZ, float dirAx, float dirAz, float dirBx, float dirBz, float filletRadius
+) {
+    return gRoadSpline.solveIntersectionFillet(cornerX, cornerZ, dirAx, dirAz, dirBx, dirBz, filletRadius);
+}
+ARSCITY_EXPORT(road_spline_fillet_cx) float road_spline_fillet_cx() { return gRoadSpline.outFilletCx; }
+ARSCITY_EXPORT(road_spline_fillet_cz) float road_spline_fillet_cz() { return gRoadSpline.outFilletCz; }
+ARSCITY_EXPORT(road_spline_fillet_sweep) float road_spline_fillet_sweep() { return gRoadSpline.outFilletSweepRad; }
+
+// ==================== WAVE 4 PHASE J: CATALOG, GIZMO/SAT, SOLAR/VENT & HYDRAULIC MAP GEN ====================
+
+ARSCITY_EXPORT(cat_param_reset) void cat_param_reset() { gCatParam.reset(); }
+ARSCITY_EXPORT(cat_param_load_canonical) int32_t cat_param_load_canonical() { return gCatParam.loadCanonicalTemplates(); }
+ARSCITY_EXPORT(cat_param_match) int32_t cat_param_match(
+    float lotW, float lotD, uint32_t zoneBitMask, float maxKdbPct, float maxKlb, int32_t maxFloors, int32_t maxResults
+) {
+    return gCatParam.matchCatalogForLot(lotW, lotD, zoneBitMask, maxKdbPct, maxKlb, maxFloors, maxResults);
+}
+ARSCITY_EXPORT(cat_param_out_idx_ptr) int32_t* cat_param_out_idx_ptr() { return gCatParam.outMatchIdx; }
+ARSCITY_EXPORT(cat_param_out_score_ptr) float* cat_param_out_score_ptr() { return gCatParam.outMatchScore; }
+ARSCITY_EXPORT(cat_param_out_rec_w_ptr) float* cat_param_out_rec_w_ptr() { return gCatParam.outRecW; }
+ARSCITY_EXPORT(cat_param_out_rec_d_ptr) float* cat_param_out_rec_d_ptr() { return gCatParam.outRecD; }
+ARSCITY_EXPORT(cat_param_out_rec_fl_ptr) int32_t* cat_param_out_rec_fl_ptr() { return gCatParam.outRecFloors; }
+ARSCITY_EXPORT(cat_param_out_capex_ptr) float* cat_param_out_capex_ptr() { return gCatParam.outEstCapexIdrM; }
+
+ARSCITY_EXPORT(gizmo_ray_reset) void gizmo_ray_reset() { gGizmoRay.reset(); }
+ARSCITY_EXPORT(gizmo_ray_add_edge) int32_t gizmo_ray_add_edge(float ax, float az, float bx, float bz, float halfW) {
+    return gGizmoRay.addSnapEdge(ax, az, bx, bz, halfW);
+}
+ARSCITY_EXPORT(gizmo_ray_add_obb) int32_t gizmo_ray_add_obb(float cx, float cz, float halfW, float halfD, float yaw) {
+    return gGizmoRay.addPlacedObb(cx, cz, halfW, halfD, yaw);
+}
+ARSCITY_EXPORT(gizmo_ray_intersect_plane) int32_t gizmo_ray_intersect_plane(
+    float ox, float oy, float oz, float dx, float dy, float dz, float planeY
+) {
+    return gGizmoRay.intersectRayPlaneY(ox, oy, oz, dx, dy, dz, planeY);
+}
+ARSCITY_EXPORT(gizmo_ray_intersect_obb) int32_t gizmo_ray_intersect_obb(
+    float ox, float oy, float oz, float dx, float dy, float dz,
+    float bcx, float bcy, float bcz, float hw, float hh, float hd, float yaw
+) {
+    return gGizmoRay.intersectRayObb3D(ox, oy, oz, dx, dy, dz, bcx, bcy, bcz, hw, hh, hd, yaw);
+}
+ARSCITY_EXPORT(gizmo_ray_hit_x) float gizmo_ray_hit_x() { return gGizmoRay.outHitX; }
+ARSCITY_EXPORT(gizmo_ray_hit_y) float gizmo_ray_hit_y() { return gGizmoRay.outHitY; }
+ARSCITY_EXPORT(gizmo_ray_hit_z) float gizmo_ray_hit_z() { return gGizmoRay.outHitZ; }
+ARSCITY_EXPORT(gizmo_ray_solve_snap) int32_t gizmo_ray_solve_snap(
+    float candX, float candZ, float candYaw, float candHalfW, float candHalfD,
+    float setbackM, float snapThresholdM, float gridStepM
+) {
+    return gGizmoRay.solveMagneticSnapAndSat(candX, candZ, candYaw, candHalfW, candHalfD, setbackM, snapThresholdM, gridStepM);
+}
+ARSCITY_EXPORT(gizmo_ray_snap_x) float gizmo_ray_snap_x() { return gGizmoRay.outSnappedX; }
+ARSCITY_EXPORT(gizmo_ray_snap_z) float gizmo_ray_snap_z() { return gGizmoRay.outSnappedZ; }
+ARSCITY_EXPORT(gizmo_ray_snap_yaw) float gizmo_ray_snap_yaw() { return gGizmoRay.outSnappedYaw; }
+ARSCITY_EXPORT(gizmo_ray_did_snap) int32_t gizmo_ray_did_snap() { return gGizmoRay.outDidSnap; }
+ARSCITY_EXPORT(gizmo_ray_sat_collided) int32_t gizmo_ray_sat_collided() { return gGizmoRay.outSatCollided; }
+
+ARSCITY_EXPORT(solar_vent_reset) void solar_vent_reset() { gSolarVent.reset(); }
+ARSCITY_EXPORT(solar_vent_set_bld_count) void solar_vent_set_bld_count(int32_t n) { gSolarVent.bldCount = n; }
+ARSCITY_EXPORT(solar_vent_bld_cx_ptr) float* solar_vent_bld_cx_ptr() { return gSolarVent.bldCx; }
+ARSCITY_EXPORT(solar_vent_bld_cz_ptr) float* solar_vent_bld_cz_ptr() { return gSolarVent.bldCz; }
+ARSCITY_EXPORT(solar_vent_bld_w_ptr) float* solar_vent_bld_w_ptr() { return gSolarVent.bldW; }
+ARSCITY_EXPORT(solar_vent_bld_d_ptr) float* solar_vent_bld_d_ptr() { return gSolarVent.bldD; }
+ARSCITY_EXPORT(solar_vent_bld_h_ptr) float* solar_vent_bld_h_ptr() { return gSolarVent.bldHeight; }
+ARSCITY_EXPORT(solar_vent_bld_heat_ptr) float* solar_vent_bld_heat_ptr() { return gSolarVent.bldHeatScore; }
+ARSCITY_EXPORT(solar_vent_eval) float solar_vent_eval(
+    float hourWib, int32_t dayOfYear, float windAzimuthRad, float cityMeanKdhPct, float walkabilityScore
+) {
+    return gSolarVent.evaluateUrbanSolarVentAndScore(hourWib, dayOfYear, windAzimuthRad, cityMeanKdhPct, walkabilityScore);
+}
+ARSCITY_EXPORT(solar_vent_alt_deg) float solar_vent_alt_deg() { return gSolarVent.outSolarAltDeg; }
+ARSCITY_EXPORT(solar_vent_azim_deg) float solar_vent_azim_deg() { return gSolarVent.outSolarAzimDeg; }
+ARSCITY_EXPORT(solar_vent_dni) float solar_vent_dni() { return gSolarVent.outDniWm2; }
+ARSCITY_EXPORT(solar_vent_pv_kwh) float solar_vent_pv_kwh() { return gSolarVent.outAnnualPvKwh; }
+ARSCITY_EXPORT(solar_vent_city_score) float solar_vent_city_score() { return gSolarVent.outCityScore; }
+ARSCITY_EXPORT(solar_vent_permeability) float solar_vent_permeability() { return gSolarVent.outWindCorridorPermeability; }
+
+ARSCITY_EXPORT(map_gen_reset) void map_gen_reset() { gMapGen.reset(); }
+ARSCITY_EXPORT(map_gen_erode_terrain) int32_t map_gen_erode_terrain(
+    int32_t contourStyle, int32_t erosionDroplets, uint32_t seed
+) {
+    return gMapGen.generateAndErodeTerrain(&gTerrain, contourStyle, erosionDroplets, seed);
+}
+ARSCITY_EXPORT(map_gen_skeleton) int32_t map_gen_skeleton(
+    int32_t patternCode, float mapSize, int32_t riverMode, uint32_t seed
+) {
+    return gMapGen.generateUrbanSkeleton(patternCode, mapSize, riverMode, seed);
+}
+ARSCITY_EXPORT(map_gen_road_ax_ptr) float* map_gen_road_ax_ptr() { return gMapGen.roadAx; }
+ARSCITY_EXPORT(map_gen_road_az_ptr) float* map_gen_road_az_ptr() { return gMapGen.roadAz; }
+ARSCITY_EXPORT(map_gen_road_bx_ptr) float* map_gen_road_bx_ptr() { return gMapGen.roadBx; }
+ARSCITY_EXPORT(map_gen_road_bz_ptr) float* map_gen_road_bz_ptr() { return gMapGen.roadBz; }
+ARSCITY_EXPORT(map_gen_road_type_ptr) int32_t* map_gen_road_type_ptr() { return gMapGen.roadTypeCode; }
+ARSCITY_EXPORT(map_gen_min_h) float map_gen_min_h() { return gMapGen.outMinHeight; }
+ARSCITY_EXPORT(map_gen_max_h) float map_gen_max_h() { return gMapGen.outMaxHeight; }
+ARSCITY_EXPORT(map_gen_mean_slope) float map_gen_mean_slope() { return gMapGen.outMeanSlopeDeg; }
+
+// ==================== WAVE 4 PHASE K: SKYDOME, CITY ECONOMY, BIOME FLORA & CURTAIN WALL ====================
+
+ARSCITY_EXPORT(sky_light_eval) void sky_light_eval(float hourWib, int32_t isFoggyOrRainy, float exposureBiasEv) {
+    gSkyLight.evaluateSkyLighting(hourWib, isFoggyOrRainy, exposureBiasEv);
+}
+ARSCITY_EXPORT(sky_light_build_stars) int32_t sky_light_build_stars(int32_t count, float domeRadius, uint32_t seed) {
+    return gSkyLight.buildStarfieldDome(count, domeRadius, seed);
+}
+ARSCITY_EXPORT(sky_light_zenith_ptr) float* sky_light_zenith_ptr() { return gSkyLight.outSkyZenithRgb; }
+ARSCITY_EXPORT(sky_light_horizon_ptr) float* sky_light_horizon_ptr() { return gSkyLight.outSkyHorizonRgb; }
+ARSCITY_EXPORT(sky_light_sun_col_ptr) float* sky_light_sun_col_ptr() { return gSkyLight.outSunColorRgb; }
+ARSCITY_EXPORT(sky_light_sun_intensity) float sky_light_sun_intensity() { return gSkyLight.outSunIntensity; }
+ARSCITY_EXPORT(sky_light_hemi_intensity) float sky_light_hemi_intensity() { return gSkyLight.outHemiIntensity; }
+ARSCITY_EXPORT(sky_light_star_vis) float sky_light_star_vis() { return gSkyLight.outStarVisibility; }
+ARSCITY_EXPORT(sky_light_window_glow) float sky_light_window_glow() { return gSkyLight.outWindowGlowFactor; }
+ARSCITY_EXPORT(sky_light_window_kelvin_ptr) float* sky_light_window_kelvin_ptr() { return gSkyLight.outWindowKelvinRgb; }
+ARSCITY_EXPORT(sky_light_star_x_ptr) float* sky_light_star_x_ptr() { return gSkyLight.starPosX; }
+ARSCITY_EXPORT(sky_light_star_y_ptr) float* sky_light_star_y_ptr() { return gSkyLight.starPosY; }
+ARSCITY_EXPORT(sky_light_star_z_ptr) float* sky_light_star_z_ptr() { return gSkyLight.starPosZ; }
+ARSCITY_EXPORT(sky_light_star_bright_ptr) float* sky_light_star_bright_ptr() { return gSkyLight.starBrightness; }
+ARSCITY_EXPORT(sky_light_star_count) int32_t sky_light_star_count() { return gSkyLight.outStarCount; }
+
+ARSCITY_EXPORT(city_econ_reset) void city_econ_reset() { gCityEcon.reset(); }
+ARSCITY_EXPORT(city_econ_add_building) int32_t city_econ_add_building(
+    float x, float z, float footprintM2, int32_t floors, int32_t zoneClass
+) {
+    return gCityEcon.addBuilding(x, z, footprintM2, floors, zoneClass);
+}
+ARSCITY_EXPORT(city_econ_add_stop) int32_t city_econ_add_stop(float x, float z) {
+    return gCityEcon.addTransitStop(x, z);
+}
+ARSCITY_EXPORT(city_econ_evaluate) float city_econ_evaluate(float cityGreenKdhPct, float renewableSolarKwhYr) {
+    return gCityEcon.evaluateCityEconomy(cityGreenKdhPct, renewableSolarKwhYr);
+}
+ARSCITY_EXPORT(city_econ_total_capex) float city_econ_total_capex() { return gCityEcon.outTotalCapexIdrM; }
+ARSCITY_EXPORT(city_econ_annual_tax) float city_econ_annual_tax() { return gCityEcon.outAnnualTaxIdrM; }
+ARSCITY_EXPORT(city_econ_population) float city_econ_population() { return gCityEcon.outEstimatedPop; }
+ARSCITY_EXPORT(city_econ_jobs) float city_econ_jobs() { return gCityEcon.outEstimatedJobs; }
+ARSCITY_EXPORT(city_econ_power_kva) float city_econ_power_kva() { return gCityEcon.outPowerPeakKva; }
+ARSCITY_EXPORT(city_econ_water_m3d) float city_econ_water_m3d() { return gCityEcon.outWaterDemandM3Day; }
+ARSCITY_EXPORT(city_econ_transit_cov_pct) float city_econ_transit_cov_pct() { return gCityEcon.outTransitCoveragePct; }
+ARSCITY_EXPORT(city_econ_sustainability) float city_econ_sustainability() { return gCityEcon.outSustainabilityIndex; }
+
+ARSCITY_EXPORT(biome_layout_reset) void biome_layout_reset() { gBiomeLayout.reset(); }
+ARSCITY_EXPORT(biome_layout_add_road) int32_t biome_layout_add_road(float ax, float az, float bx, float bz, float halfW) {
+    return gBiomeLayout.addExclusionRoad(ax, az, bx, bz, halfW);
+}
+ARSCITY_EXPORT(biome_layout_add_obb) int32_t biome_layout_add_obb(float cx, float cz, float halfW, float halfD, float yaw) {
+    return gBiomeLayout.addExclusionObb(cx, cz, halfW, halfD, yaw);
+}
+ARSCITY_EXPORT(biome_layout_scatter) int32_t biome_layout_scatter(
+    float minX, float maxX, float minZ, float maxZ, int32_t maxTrees, uint32_t seed
+) {
+    return gBiomeLayout.scatterBiomeFloraInRegion(&gTerrain, minX, maxX, minZ, maxZ, maxTrees, seed);
+}
+ARSCITY_EXPORT(biome_layout_resnap) int32_t biome_layout_resnap() {
+    return gBiomeLayout.resnapPropsToTerrain(&gTerrain);
+}
+ARSCITY_EXPORT(biome_layout_count) int32_t biome_layout_count() { return gBiomeLayout.propCount; }
+ARSCITY_EXPORT(biome_layout_x_ptr) float* biome_layout_x_ptr() { return gBiomeLayout.propX; }
+ARSCITY_EXPORT(biome_layout_y_ptr) float* biome_layout_y_ptr() { return gBiomeLayout.propY; }
+ARSCITY_EXPORT(biome_layout_z_ptr) float* biome_layout_z_ptr() { return gBiomeLayout.propZ; }
+ARSCITY_EXPORT(biome_layout_yaw_ptr) float* biome_layout_yaw_ptr() { return gBiomeLayout.propYaw; }
+ARSCITY_EXPORT(biome_layout_scale_ptr) float* biome_layout_scale_ptr() { return gBiomeLayout.propScale; }
+ARSCITY_EXPORT(biome_layout_species_ptr) int32_t* biome_layout_species_ptr() { return gBiomeLayout.propSpecies; }
+
+ARSCITY_EXPORT(curtain_wall_build) int32_t curtain_wall_build(
+    float width, float depth, int32_t floors, float floorH, float nightLitRatio, int32_t includeBalconies, uint32_t seed
+) {
+    return gCurtainWall.buildCurtainWallFacade(width, depth, floors, floorH, nightLitRatio, includeBalconies, seed);
+}
+ARSCITY_EXPORT(curtain_wall_positions_ptr) float* curtain_wall_positions_ptr() { return gCurtainWall.positions; }
+ARSCITY_EXPORT(curtain_wall_normals_ptr) float* curtain_wall_normals_ptr() { return gCurtainWall.normals; }
+ARSCITY_EXPORT(curtain_wall_uvs_ptr) float* curtain_wall_uvs_ptr() { return gCurtainWall.uvs; }
+ARSCITY_EXPORT(curtain_wall_colors_ptr) float* curtain_wall_colors_ptr() { return gCurtainWall.colors; }
+ARSCITY_EXPORT(curtain_wall_indices_ptr) uint32_t* curtain_wall_indices_ptr() { return gCurtainWall.indices; }
+ARSCITY_EXPORT(curtain_wall_vert_count) int32_t curtain_wall_vert_count() { return gCurtainWall.outVertCount; }
+ARSCITY_EXPORT(curtain_wall_index_count) int32_t curtain_wall_index_count() { return gCurtainWall.outIndexCount; }
+ARSCITY_EXPORT(curtain_wall_range_start) int32_t curtain_wall_range_start(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::CW_SUB_RANGES) ? gCurtainWall.rangeStart[r] : 0;
+}
+ARSCITY_EXPORT(curtain_wall_range_count) int32_t curtain_wall_range_count(int32_t r) {
+    return (r >= 0 && r < arscity::buildings::CW_SUB_RANGES) ? gCurtainWall.rangeCount[r] : 0;
+}
+
+// ==================== WAVE 4 PHASE L: WIND, SIGNAL, CROWD, OPTICS, OTTV & WAVE KERNELS ====================
+
+ARSCITY_EXPORT(wind_sway_reset) void wind_sway_reset() { gWindSway.reset(); }
+ARSCITY_EXPORT(wind_sway_add_bld) int32_t wind_sway_add_bld(float cx, float cz, float w, float d, float h) {
+    return gWindSway.addBuildingObstacle(cx, cz, w, d, h);
+}
+ARSCITY_EXPORT(wind_sway_add_tree) int32_t wind_sway_add_tree(float x, float z, float h, int32_t species) {
+    return gWindSway.addTreeSpecimen(x, z, h, species);
+}
+ARSCITY_EXPORT(wind_sway_eval) int32_t wind_sway_eval(float timeSec, float baseWindMs, float windDirRad, float gustMult) {
+    return gWindSway.evaluateWindField(timeSec, baseWindMs, windDirRad, gustMult);
+}
+ARSCITY_EXPORT(wind_sway_bend_x_ptr) float* wind_sway_bend_x_ptr() { return gWindSway.outBendX; }
+ARSCITY_EXPORT(wind_sway_bend_z_ptr) float* wind_sway_bend_z_ptr() { return gWindSway.outBendZ; }
+ARSCITY_EXPORT(wind_sway_mean_speed) float wind_sway_mean_speed() { return gWindSway.outMeanSpeedMs; }
+ARSCITY_EXPORT(wind_sway_rustle_db) float wind_sway_rustle_db() { return gWindSway.outRustleDb; }
+
+ARSCITY_EXPORT(sig_phase_reset) void sig_phase_reset() { gSigPhase.reset(); }
+ARSCITY_EXPORT(sig_phase_add_junction) int32_t sig_phase_add_junction(float x, float z, float nsDur, float ewDur, float off) {
+    return gSigPhase.addJunction(x, z, nsDur, ewDur, off);
+}
+ARSCITY_EXPORT(sig_phase_set_queues) void sig_phase_set_queues(int32_t idx, int32_t nsQ, int32_t ewQ, int32_t pedQ) {
+    gSigPhase.setJunctionQueues(idx, nsQ, ewQ, pedQ);
+}
+ARSCITY_EXPORT(sig_phase_step) int32_t sig_phase_step(float dtSec, float emergencyMult) {
+    return gSigPhase.stepSignals(dtSec, emergencyMult);
+}
+ARSCITY_EXPORT(sig_phase_state_ptr) int32_t* sig_phase_state_ptr() { return gSigPhase.phaseState; }
+ARSCITY_EXPORT(sig_phase_allow_ns_ptr) uint8_t* sig_phase_allow_ns_ptr() { return gSigPhase.allowNsDrive; }
+ARSCITY_EXPORT(sig_phase_allow_ew_ptr) uint8_t* sig_phase_allow_ew_ptr() { return gSigPhase.allowEwDrive; }
+ARSCITY_EXPORT(sig_phase_allow_ped_ptr) uint8_t* sig_phase_allow_ped_ptr() { return gSigPhase.allowPedWalk; }
+ARSCITY_EXPORT(sig_phase_active_ns) int32_t sig_phase_active_ns() { return gSigPhase.outActiveNsGreen; }
+ARSCITY_EXPORT(sig_phase_active_ew) int32_t sig_phase_active_ew() { return gSigPhase.outActiveEwGreen; }
+
+ARSCITY_EXPORT(crowd_flow_reset) void crowd_flow_reset() { gCrowdFlow.reset(); }
+ARSCITY_EXPORT(crowd_flow_add_obb) int32_t crowd_flow_add_obb(float cx, float cz, float hw, float hd) {
+    return gCrowdFlow.addBuildingObstacle(cx, cz, hw, hd);
+}
+ARSCITY_EXPORT(crowd_flow_add_goal) int32_t crowd_flow_add_goal(float x, float z, float weight) {
+    return gCrowdFlow.addPlazaAttractor(x, z, weight);
+}
+ARSCITY_EXPORT(crowd_flow_add_agent) int32_t crowd_flow_add_agent(float x, float z, float vx, float vz) {
+    return gCrowdFlow.addAgentState(x, z, vx, vz);
+}
+ARSCITY_EXPORT(crowd_flow_solve) int32_t crowd_flow_solve(float worldHalfSize, float relaxIters, float preferredSpeedMs) {
+    return gCrowdFlow.solveCrowdFlow(worldHalfSize, relaxIters, preferredSpeedMs);
+}
+ARSCITY_EXPORT(crowd_flow_steer_x_ptr) float* crowd_flow_steer_x_ptr() { return gCrowdFlow.outSteerX; }
+ARSCITY_EXPORT(crowd_flow_steer_z_ptr) float* crowd_flow_steer_z_ptr() { return gCrowdFlow.outSteerZ; }
+ARSCITY_EXPORT(crowd_flow_mean_speed) float crowd_flow_mean_speed() { return gCrowdFlow.outMeanFlowSpeed; }
+
+ARSCITY_EXPORT(photo_opt_compute) void photo_opt_compute(
+    float focalMm, float fStop, float focusDistM, float vpW, float vpH, float evBias, float vignette
+) {
+    gPhotoOpt.computePhotoOptics(focalMm, fStop, focusDistM, vpW, vpH, evBias, vignette);
+}
+ARSCITY_EXPORT(photo_opt_fov_v) float photo_opt_fov_v() { return gPhotoOpt.outFovVerticalDeg; }
+ARSCITY_EXPORT(photo_opt_fov_h) float photo_opt_fov_h() { return gPhotoOpt.outFovHorizontalDeg; }
+ARSCITY_EXPORT(photo_opt_hyperfocal) float photo_opt_hyperfocal() { return gPhotoOpt.outHyperfocalDistM; }
+ARSCITY_EXPORT(photo_opt_near_focus) float photo_opt_near_focus() { return gPhotoOpt.outNearFocusM; }
+ARSCITY_EXPORT(photo_opt_far_focus) float photo_opt_far_focus() { return gPhotoOpt.outFarFocusM; }
+ARSCITY_EXPORT(photo_opt_exp_scale) float photo_opt_exp_scale() { return gPhotoOpt.outExposureScale; }
+ARSCITY_EXPORT(photo_opt_export_w) int32_t photo_opt_export_w() { return gPhotoOpt.outExportW; }
+ARSCITY_EXPORT(photo_opt_export_h) int32_t photo_opt_export_h() { return gPhotoOpt.outExportH; }
+
+ARSCITY_EXPORT(ottv_env_reset) void ottv_env_reset() { gOttvEnv.reset(); }
+ARSCITY_EXPORT(ottv_env_add_bld) int32_t ottv_env_add_bld(
+    float w, float d, int32_t floors, float floorH, float yaw, float wwr, float sc, float uVal
+) {
+    return gOttvEnv.addEnvelopeBuilding(w, d, floors, floorH, yaw, wwr, sc, uVal);
+}
+ARSCITY_EXPORT(ottv_env_eval) int32_t ottv_env_eval(float outdoorTempC, float solarPeakWm2) {
+    return gOttvEnv.evaluateOttvBatch(outdoorTempC, solarPeakWm2);
+}
+ARSCITY_EXPORT(ottv_env_out_ottv_ptr) float* ottv_env_out_ottv_ptr() { return gOttvEnv.outOttvWm2; }
+ARSCITY_EXPORT(ottv_env_out_rttv_ptr) float* ottv_env_out_rttv_ptr() { return gOttvEnv.outRttvWm2; }
+ARSCITY_EXPORT(ottv_env_out_kwh_ptr) float* ottv_env_out_kwh_ptr() { return gOttvEnv.outAnnualHvacKwh; }
+ARSCITY_EXPORT(ottv_env_out_compliant_ptr) uint8_t* ottv_env_out_compliant_ptr() { return gOttvEnv.outSniCompliant; }
+ARSCITY_EXPORT(ottv_env_mean_ottv) float ottv_env_mean_ottv() { return gOttvEnv.outCityMeanOttv; }
+
+ARSCITY_EXPORT(wave_hydro_reset) void wave_hydro_reset() { gWaveHydro.reset(); }
+ARSCITY_EXPORT(wave_hydro_sample_x_ptr) float* wave_hydro_sample_x_ptr() { return gWaveHydro.sampleX; }
+ARSCITY_EXPORT(wave_hydro_sample_z_ptr) float* wave_hydro_sample_z_ptr() { return gWaveHydro.sampleZ; }
+ARSCITY_EXPORT(wave_hydro_eval) int32_t wave_hydro_eval(
+    int32_t count, float timeSec, float windMs, float waveDirRad, float seaLevelY, int32_t useTerrain
+) {
+    return gWaveHydro.evaluateCoastalWaves(count, timeSec, windMs, waveDirRad, seaLevelY, useTerrain ? &gTerrain : nullptr);
+}
+ARSCITY_EXPORT(wave_hydro_out_y_ptr) float* wave_hydro_out_y_ptr() { return gWaveHydro.outWaveY; }
+ARSCITY_EXPORT(wave_hydro_out_foam_ptr) float* wave_hydro_out_foam_ptr() { return gWaveHydro.outFoamFactor; }
+ARSCITY_EXPORT(wave_hydro_max_crest) float wave_hydro_max_crest() { return gWaveHydro.outMaxCrestM; }
+ARSCITY_EXPORT(wave_hydro_mean_foam) float wave_hydro_mean_foam() { return gWaveHydro.outMeanFoam; }
 
 } // extern "C"

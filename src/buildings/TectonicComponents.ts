@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
 /**
  * TectonicComponents.ts
@@ -278,6 +280,30 @@ export class TectonicComponents {
     const thickness = 0.25;
     const cols = Math.max(1, Math.floor(width / blockW));
     const rows = Math.max(1, Math.floor(height / blockH));
+
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.tect_geo_build_roster === 'function') {
+      const ex = core.exports;
+      const idxCount = ex.tect_geo_build_roster(width, height, thickness, cols, rows, 0);
+      const vertCount = ex.tect_geo_vert_count();
+      if (idxCount > 0 && vertCount > 0) {
+        const geom = WasmGeometryBridge.extractIndexedGeometry(core, {
+          posPtr: ex.tect_geo_positions_ptr(),
+          normPtr: ex.tect_geo_normals_ptr(),
+          uvPtr: ex.tect_geo_uvs_ptr(),
+          colPtr: ex.tect_geo_colors_ptr(),
+          idxPtr: ex.tect_geo_indices_ptr(),
+          vertCount,
+          indexCount: idxCount,
+        }, { includeColor: false, includeUv: true });
+        const mesh = new THREE.Mesh(geom, mat);
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+        return group;
+      }
+    }
+
     const strutT = 0.06;
 
     for (let r = 0; r < rows; r++) {

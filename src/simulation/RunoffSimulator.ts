@@ -403,6 +403,53 @@ export class RunoffSimulator {
     const w = THREE.MathUtils.clamp(wetnessFactor, 0, 1);
     if (w <= 0.02 || !lotManager) return [];
 
+    const core = WasmCoreBridge.getShared();
+    if (
+      core &&
+      typeof core.exports.runoff_struct_eval_lots === 'function' &&
+      lotManager.lots.size > 0 &&
+      lotManager.lots.size <= 1024
+    ) {
+      const ex = core.exports;
+      ex.runoff_struct_reset_runoff();
+      const lotsList: LotParcel[] = [];
+      for (const lot of lotManager.lots.values()) {
+        const area = (lot.width || 10) * (lot.length || 10);
+        const kdb = lot.metrics?.kdbPercent ?? 50;
+        const builtArea = lot.metrics?.groundFootprintM2 ?? (area * (kdb / 100));
+        const kdh = lot.metrics?.kdhPercent ?? 0;
+        if (ex.runoff_struct_add_lot(lot.position.x, lot.position.z, lot.width || 10, lot.length || 10, builtArea, kdh, 0, 0, 0) >= 0) {
+          lotsList.push(lot);
+        }
+      }
+      if (landscapeManager) {
+        for (const item of landscapeManager.items.values()) {
+          if (item.type === 'retention_pond') ex.runoff_struct_add_mitigation(item.position.x, item.position.z, 0);
+          else if (item.type === 'bioswale_channel') ex.runoff_struct_add_mitigation(item.position.x, item.position.z, 1);
+        }
+      }
+      ex.runoff_struct_eval_lots(this.coefficients.rainfallIntensityMmHr, w);
+      const outDepth = core.f32View(ex.runoff_struct_out_depth_cm_ptr(), lotsList.length);
+      const outPuddle = core.f32View(ex.runoff_struct_out_puddle_ptr(), lotsList.length);
+      const specs: LowKdhRainPuddleSpec[] = [];
+      for (let i = 0; i < lotsList.length; i++) {
+        const lot = lotsList[i];
+        const kdhPercent = lot.metrics?.kdhPercent ?? 0;
+        if (kdhPercent >= 15 || outPuddle[i] <= 0) continue;
+        specs.push({
+          lotId: lot.id,
+          position: lot.position.clone(),
+          width: Math.max(2.0, (lot.width || 10) * 0.78),
+          length: Math.max(2.0, (lot.length || 10) * 0.78),
+          rotationY: lot.rotationY || 0,
+          kdhPercent,
+          puddleIntensity: outPuddle[i],
+          floodDepthCm: outDepth[i],
+        });
+      }
+      return specs;
+    }
+
     const specs: LowKdhRainPuddleSpec[] = [];
     for (const lot of lotManager.lots.values()) {
       const kdhPercent = lot.metrics?.kdhPercent ?? 0;

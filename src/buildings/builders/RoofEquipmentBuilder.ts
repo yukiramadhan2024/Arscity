@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MaterialLibrary } from '../../materials/MaterialLibrary';
 import { BuildingInstance } from '../PrefabTypes';
+import { WasmCoreBridge } from '../../wasm/WasmCoreBridge';
 
 /**
  * RoofEquipmentBuilder - Generates detailed, high-fidelity architectural rooftop equipment
@@ -880,6 +881,37 @@ export class RoofEquipmentBuilder {
     const ventX = -usableW * 0.25;
     const ventZ = usableL * 0.28;
     this.buildTurbineVentilator(group, ventX, roofY, ventZ, { count: 2, spacing: 1.2 });
+  }
+
+  public static buildRoofEquipmentViaWasm(
+    presetCode: number,
+    roofW: number,
+    roofD: number,
+    roofBaseY: number = 0.0,
+    seed: number = 1337
+  ): { geometry: THREE.BufferGeometry; unitCount: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.roof_eq_build !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    const totalIdx = ex.roof_eq_build(presetCode, roofW, roofD, roofBaseY, seed);
+    const vCount = ex.roof_eq_vert_count();
+    if (totalIdx <= 0 || vCount <= 0) return null;
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.roof_eq_positions_ptr(), vCount * 3)), 3));
+    geom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.roof_eq_normals_ptr(), vCount * 3)), 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.roof_eq_uvs_ptr(), vCount * 2)), 2));
+    geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.roof_eq_colors_ptr(), vCount * 3)), 3));
+    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(inst.u32View(ex.roof_eq_indices_ptr(), totalIdx)), 1));
+    for (let r = 0; r < 4; r++) {
+      const start = ex.roof_eq_range_start(r);
+      const count = ex.roof_eq_range_count(r);
+      if (count > 0) geom.addGroup(start, count, r);
+    }
+    geom.computeBoundingSphere();
+    return { geometry: geom, unitCount: ex.roof_eq_unit_count() };
   }
 }
 

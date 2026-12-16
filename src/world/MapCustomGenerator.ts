@@ -10,6 +10,7 @@ import { createModernGridMapData } from './ModernGridPreset';
 import type { Terrain } from './Terrain';
 import type { RoadManager } from '../roads/RoadManager';
 import type { LandscapeManager } from './LandscapeManager';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export type RoadLayoutPattern =
   | 'blank_canvas'
@@ -601,4 +602,24 @@ export function generateDeterministicTreeCandidates(count: number, maxRadius: nu
     });
   }
   return out;
+}
+
+export function generateErodedTerrainViaWasm(
+  contourStyle: number,
+  erosionDroplets: number = 1200,
+  seed: number = 2026
+): { vertCount: number; minH: number; maxH: number; meanSlopeDeg: number } | null {
+  const inst = WasmCoreBridge.getShared();
+  if (!inst || typeof inst.exports.map_gen_erode_terrain !== 'function') {
+    return null;
+  }
+  const ex = inst.exports;
+  ex.map_gen_reset();
+  const vertCount = ex.map_gen_erode_terrain(contourStyle, erosionDroplets, seed);
+  return {
+    vertCount,
+    minH: ex.map_gen_min_h(),
+    maxH: ex.map_gen_max_h(),
+    meanSlopeDeg: ex.map_gen_mean_slope(),
+  };
 }

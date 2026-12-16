@@ -1,4 +1,5 @@
 export type FootstepMaterial = 'grass' | 'asphalt' | 'paving' | 'wood' | 'ceramic' | 'dirt';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export class ProceduralAudio {
   private ctx: AudioContext | null = null;
@@ -1056,6 +1057,93 @@ export class ProceduralAudio {
 
   public getActiveFootstepVoiceCount(): number {
     return this.activeFootstepVoiceCount;
+  }
+
+  public playCarDoor(entering: boolean = true): void {
+    const ctx = this.initContext();
+    if (!ctx) return;
+
+    try {
+      const now = ctx.currentTime;
+      // Mechanical latch click + solid damped body thud
+      const latchOsc = ctx.createOscillator();
+      const latchGain = ctx.createGain();
+      latchOsc.type = 'triangle';
+      latchOsc.frequency.setValueAtTime(entering ? 620 : 510, now);
+      latchOsc.frequency.exponentialRampToValueAtTime(180, now + 0.03);
+      latchGain.gain.setValueAtTime(0.08 * this.volume, now);
+      latchGain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+      latchOsc.connect(latchGain);
+      latchGain.connect(ctx.destination);
+      latchOsc.start(now);
+      latchOsc.stop(now + 0.035);
+
+      const thudTime = now + (entering ? 0.045 : 0.035);
+      const thudOsc = ctx.createOscillator();
+      const thudGain = ctx.createGain();
+      thudOsc.type = 'sine';
+      thudOsc.frequency.setValueAtTime(140, thudTime);
+      thudOsc.frequency.exponentialRampToValueAtTime(48, thudTime + 0.11);
+      thudGain.gain.setValueAtTime(0.24 * this.volume, thudTime);
+      thudGain.gain.exponentialRampToValueAtTime(0.001, thudTime + 0.12);
+      thudOsc.connect(thudGain);
+      thudGain.connect(ctx.destination);
+      thudOsc.start(thudTime);
+      thudOsc.stop(thudTime + 0.125);
+    } catch { }
+  }
+
+  public playCarHorn(): void {
+    const ctx = this.initContext();
+    if (!ctx) return;
+
+    try {
+      const now = ctx.currentTime;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(1400, now);
+
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.001, now);
+      master.gain.linearRampToValueAtTime(0.16 * this.volume, now + 0.015);
+      master.gain.setValueAtTime(0.15 * this.volume, now + 0.17);
+      master.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+
+      filter.connect(master);
+      master.connect(ctx.destination);
+
+      for (const freq of [415, 523]) {
+        const osc = ctx.createOscillator();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(freq, now);
+        osc.connect(filter);
+        osc.start(now);
+        osc.stop(now + 0.25);
+      }
+    } catch { }
+  }
+
+  public static synthesizePcmBufferViaWasm(
+    soundCode: number,
+    frameCount: number = 2048,
+    sampleRate: number = 44100,
+    intensity: number = 0.85,
+    windSpeed: number = 1.0,
+    seed: number = 777
+  ): { left: Float32Array; right: Float32Array; rms: number; peak: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.audio_dsp_synth !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    const frames = ex.audio_dsp_synth(soundCode, frameCount, sampleRate, intensity, windSpeed, seed);
+    if (frames <= 0) return null;
+    return {
+      left: new Float32Array(inst.f32View(ex.audio_dsp_left_ptr(), frames)),
+      right: new Float32Array(inst.f32View(ex.audio_dsp_right_ptr(), frames)),
+      rms: ex.audio_dsp_rms(),
+      peak: ex.audio_dsp_peak(),
+    };
   }
 }
 

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface InstancedPartSpec {
   name: string;
@@ -441,6 +442,81 @@ export class InstancedWorldBatcher {
 
   public getBucketMeshes(bucketKey: string): THREE.InstancedMesh[] {
     return this.buckets.get(bucketKey)?.meshes ?? [];
+  }
+
+  /**
+   * Composes and frusum-culls an instance batch directly inside C++20/WASM SIMD128,
+   * updating the GPU instanceMatrix buffer in a single contiguous Float32Array slice.
+   */
+  public syncTransformBatchViaWasm(
+    bucketKey: string,
+    positions: Array<{ x: number; y: number; z: number; yaw: number; scale?: number }>,
+    camera: THREE.Camera,
+    maxDist: number = 900,
+    nearBypassDist: number = 22
+  ): number {
+    const bucket = this.buckets.get(bucketKey);
+    const core = WasmCoreBridge.getShared();
+    if (!bucket || !core || typeof core.exports.cull_batch_compose_trs !== 'function') return -1;
+
+    const n = Math.min(positions.length, 4096);
+    if (n <= 0) {
+      for (const m of bucket.meshes) m.count = 0;
+      return 0;
+    }
+    if (n > bucket.capacity) {
+      this.growBucket(bucket, n);
+    }
+
+    const ex = core.exports;
+    const pX = core.f32View(ex.cull_batch_pos_x_ptr(), n);
+    const pY = core.f32View(ex.cull_batch_pos_y_ptr(), n);
+    const pZ = core.f32View(ex.cull_batch_pos_z_ptr(), n);
+    const pYaw = core.f32View(ex.cull_batch_yaw_ptr(), n);
+    const pScale = core.f32View(ex.cull_batch_scale_ptr(), n * 3);
+    const pRad = core.f32View(ex.cull_batch_radii_ptr(), n);
+
+    for (let i = 0; i < n; i++) {
+      const it = positions[i];
+      pX[i] = it.x;
+      pY[i] = it.y;
+      pZ[i] = it.z;
+      pYaw[i] = it.yaw;
+      const sc = it.scale ?? 1.0;
+      pScale[i * 3 + 0] = sc;
+      pScale[i * 3 + 1] = sc;
+      pScale[i * 3 + 2] = sc;
+      pRad[i] = 4.0 * sc;
+    }
+
+    const vp = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    core.f32View(ex.cull_batch_view_proj_ptr(), 16).set(vp.elements);
+    ex.cull_batch_extract_frustum();
+
+    const visCount = ex.cull_batch_compose_trs(
+      n,
+      camera.position.x,
+      camera.position.y,
+      camera.position.z,
+      maxDist,
+      nearBypassDist,
+      4.0
+    );
+
+    const outMats = core.f32View(ex.cull_batch_out_matrices_ptr(), n * 16);
+    const visIndices = core.i32View(ex.cull_batch_out_vis_indices_ptr(), visCount);
+    bucket.count = visCount;
+
+    for (const mesh of bucket.meshes) {
+      const dst = mesh.instanceMatrix.array as Float32Array;
+      for (let i = 0; i < visCount; i++) {
+        const srcIdx = visIndices[i];
+        dst.set(outMats.subarray(srcIdx * 16, srcIdx * 16 + 16), i * 16);
+      }
+      mesh.count = visCount;
+      mesh.instanceMatrix.needsUpdate = true;
+    }
+    return visCount;
   }
 
   public getStats(): InstancedBatcherStats {

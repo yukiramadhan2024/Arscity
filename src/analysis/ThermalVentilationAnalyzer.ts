@@ -7,6 +7,7 @@ import { BuildingCatalogRegistry } from '../buildings/BuildingCatalogRegistry';
 import { advancedBuildingCodeRegistry } from '../zones/AdvancedBuildingCode';
 import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
 import { WasmPhase2Batch } from '../wasm/WasmPhase2Batch';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface ThermalComfortReport {
   buildingId: string;
@@ -593,5 +594,29 @@ export class ThermalVentilationAnalyzer {
     this.setWindVisible(false);
     this.scene.remove(this.visualGroup);
     this.scene.remove(this.windArrowsGroup);
+  }
+
+  public static evaluateOttvBatchViaWasm(params: {
+    buildings: ReadonlyArray<{ w: number; d: number; floors: number; floorH?: number; yaw?: number; wwr?: number; sc?: number; wallU?: number }>;
+    outdoorTempC?: number;
+    solarPeakWm2?: number;
+  }): { compliantCount: number; meanOttvWm2: number; ottvWm2: number[]; rttvWm2: number[]; annualHvacKwh: number[] } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.ottv_env_eval !== 'function' || params.buildings.length === 0) return null;
+    const ex = inst.exports;
+    ex.ottv_env_reset();
+    const n = Math.min(256, params.buildings.length);
+    for (let i = 0; i < n; i++) {
+      const b = params.buildings[i];
+      ex.ottv_env_add_bld(b.w, b.d, b.floors, b.floorH ?? 3.2, b.yaw ?? 0, b.wwr ?? 0.35, b.sc ?? 0.45, b.wallU ?? 2.2);
+    }
+    const compliantCount = ex.ottv_env_eval(params.outdoorTempC ?? 30.5, params.solarPeakWm2 ?? 820);
+    return {
+      compliantCount,
+      meanOttvWm2: ex.ottv_env_mean_ottv(),
+      ottvWm2: Array.from(inst.f32View(ex.ottv_env_out_ottv_ptr(), n)),
+      rttvWm2: Array.from(inst.f32View(ex.ottv_env_out_rttv_ptr(), n)),
+      annualHvacKwh: Array.from(inst.f32View(ex.ottv_env_out_kwh_ptr(), n)),
+    };
   }
 }

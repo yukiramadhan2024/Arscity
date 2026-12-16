@@ -4,6 +4,7 @@ import { RoadPropPlacer } from '../roads/RoadPropPlacer';
 import { GraphicsQuality, GRAPHICS_PRESETS } from '../core/engine/GraphicsPresets';
 
 import { proceduralAudio } from '../audio/ProceduralAudio';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export type WeatherType = 'clear' | 'overcast' | 'rain' | 'fog';
 
@@ -167,21 +168,81 @@ export class WeatherSystem {
 
     if (this.currentWeather === 'rain' && this.rainParticles && this.rainGeometry) {
       const positions = this.rainGeometry.attributes.position.array as Float32Array;
-      const speed = 65 * deltaTime;
-      const boxSize = 100;
+      const wasm = WasmCoreBridge.getShared();
+      if (wasm && typeof wasm.exports.atmo_wx_step_rain === 'function' && this.rainCount <= 2048) {
+        const ex = wasm.exports;
+        const rainView = wasm.f32View(ex.atmo_wx_rain_positions_ptr(), this.rainCount * 3);
+        rainView.set(positions.subarray(0, this.rainCount * 3));
+        ex.atmo_wx_step_rain(
+          this.rainCount,
+          deltaTime,
+          cameraPosition.x,
+          cameraPosition.y,
+          cameraPosition.z,
+          this.currentWindStrength * 2.5,
+          this.currentWindStrength * 1.2,
+          100
+        );
+        positions.set(rainView);
+      } else {
+        const speed = 65 * deltaTime;
+        const boxSize = 100;
 
-      for (let i = 0; i < this.rainCount; i++) {
-        positions[i * 3 + 1] -= speed; // Fall downwards
+        for (let i = 0; i < this.rainCount; i++) {
+          positions[i * 3 + 1] -= speed; // Fall downwards
 
-        // Reset if hit ground or out of view
-        if (positions[i * 3 + 1] < 0) {
-          positions[i * 3 + 1] = 50 + Math.random() * 15;
-          positions[i * 3] = cameraPosition.x + (Math.random() - 0.5) * boxSize * 2;
-          positions[i * 3 + 2] = cameraPosition.z + (Math.random() - 0.5) * boxSize * 2;
+          // Reset if hit ground or out of view
+          if (positions[i * 3 + 1] < 0) {
+            positions[i * 3 + 1] = 50 + Math.random() * 15;
+            positions[i * 3] = cameraPosition.x + (Math.random() - 0.5) * boxSize * 2;
+            positions[i * 3 + 2] = cameraPosition.z + (Math.random() - 0.5) * boxSize * 2;
+          }
         }
       }
       this.rainGeometry.attributes.position.needsUpdate = true;
     }
+  }
+
+  public static evaluateAtmosphereViaWasm(
+    hourWib: number,
+    presetCode: number,
+    isRaining: boolean,
+    dtSec: number,
+    prevWetness: number
+  ): {
+    sunDir: [number, number, number];
+    zenithRgb: [number, number, number];
+    horizonRgb: [number, number, number];
+    fogRgb: [number, number, number];
+    fogDensity: number;
+    nightGlowFactor: number;
+    wetnessFactor: number;
+    asphaltRoughness: number;
+    albedoDarkenScale: number;
+    windStrength: number;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.atmo_wx_eval_state !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.atmo_wx_eval_state(hourWib, presetCode, isRaining ? 1 : 0, dtSec, prevWetness);
+    const sun = inst.f32View(ex.atmo_wx_sun_dir_ptr(), 3);
+    const zen = inst.f32View(ex.atmo_wx_zenith_rgb_ptr(), 3);
+    const hor = inst.f32View(ex.atmo_wx_horizon_rgb_ptr(), 3);
+    const fog = inst.f32View(ex.atmo_wx_fog_rgb_ptr(), 3);
+    return {
+      sunDir: [sun[0], sun[1], sun[2]],
+      zenithRgb: [zen[0], zen[1], zen[2]],
+      horizonRgb: [hor[0], hor[1], hor[2]],
+      fogRgb: [fog[0], fog[1], fog[2]],
+      fogDensity: ex.atmo_wx_fog_density(),
+      nightGlowFactor: ex.atmo_wx_night_glow(),
+      wetnessFactor: ex.atmo_wx_wetness(),
+      asphaltRoughness: ex.atmo_wx_asphalt_roughness(),
+      albedoDarkenScale: ex.atmo_wx_albedo_scale(),
+      windStrength: ex.atmo_wx_wind_strength(),
+    };
   }
 
   public dispose(): void {

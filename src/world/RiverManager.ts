@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { RiverSegment, RiverNode, RiverType, RIVER_PROFILES } from './RiverTypes';
 import { Terrain } from './Terrain';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
 export class RiverManager {
   public scene: THREE.Scene;
@@ -39,7 +41,27 @@ export class RiverManager {
     radius: number,
     waterLevelY: number
   ): THREE.Mesh {
-    const geom = new THREE.CylinderGeometry(radius, radius, 0.08, 36);
+    let geom: THREE.BufferGeometry | null = null;
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.hydro_mesh_build_lake_disc === 'function') {
+      const ex = core.exports;
+      const idxCount = ex.hydro_mesh_build_lake_disc(radius, radius, 0.08, 36, 3);
+      const vertCount = ex.hydro_mesh_vert_count();
+      if (idxCount > 0 && vertCount > 0) {
+        geom = WasmGeometryBridge.extractIndexedGeometry(core, {
+          posPtr: ex.hydro_mesh_positions_ptr(),
+          normPtr: ex.hydro_mesh_normals_ptr(),
+          uvPtr: ex.hydro_mesh_uvs_ptr(),
+          colPtr: ex.hydro_mesh_colors_ptr(),
+          idxPtr: ex.hydro_mesh_indices_ptr(),
+          vertCount,
+          indexCount: idxCount,
+        }, { includeColor: false, includeUv: true });
+      }
+    }
+    if (!geom) {
+      geom = new THREE.CylinderGeometry(radius, radius, 0.08, 36);
+    }
     const matLib = MaterialLibrary.getInstance();
     const waterMat = matLib.getMaterial('water').clone();
     if (waterMat.normalMap) {
@@ -698,5 +720,40 @@ export class RiverManager {
       this.removeRiverSegment(segId);
     }
     this.scene.remove(this.masterGroup);
+  }
+
+  public static sampleCoastalWavesViaWasm(params: {
+    pointsXZ: ReadonlyArray<{ x: number; z: number }>;
+    timeSec: number;
+    windMs?: number;
+    waveDirRad?: number;
+    seaLevelY?: number;
+    useTerrain?: boolean;
+  }): { waveY: number[]; foam: number[]; maxCrestM: number; meanFoam: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.wave_hydro_eval !== 'function' || params.pointsXZ.length === 0) return null;
+    const ex = inst.exports;
+    ex.wave_hydro_reset();
+    const count = Math.min(512, params.pointsXZ.length);
+    const sx = inst.f32View(ex.wave_hydro_sample_x_ptr(), count);
+    const sz = inst.f32View(ex.wave_hydro_sample_z_ptr(), count);
+    for (let i = 0; i < count; i++) {
+      sx[i] = params.pointsXZ[i].x;
+      sz[i] = params.pointsXZ[i].z;
+    }
+    const n = ex.wave_hydro_eval(
+      count,
+      params.timeSec,
+      params.windMs ?? 6.5,
+      params.waveDirRad ?? 0.35,
+      params.seaLevelY ?? 0.0,
+      params.useTerrain ? 1 : 0
+    );
+    return {
+      waveY: Array.from(inst.f32View(ex.wave_hydro_out_y_ptr(), n)),
+      foam: Array.from(inst.f32View(ex.wave_hydro_out_foam_ptr(), n)),
+      maxCrestM: ex.wave_hydro_max_crest(),
+      meanFoam: ex.wave_hydro_mean_foam(),
+    };
   }
 }

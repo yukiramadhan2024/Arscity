@@ -9,6 +9,7 @@ import { costEstimator } from '../simulation/CostEstimator';
 import { simulationWorkerBridge } from '../simulation/SimulationWorkerBridge';
 import { runoffSimulator } from '../simulation/RunoffSimulator';
 import { acousticAnalyzer } from './AcousticAnalyzer';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface PublicFacilityCoverage {
   buildingId: string;
@@ -248,6 +249,52 @@ export class CityScoreAnalyzer {
       engine.landscapeManager,
       engine.lotManager
     );
+  }
+
+  public static evaluateCityEconomyViaWasm(params: {
+    buildings: ReadonlyArray<{ x: number; z: number; footprintM2: number; floors: number; zoneClass?: number }>;
+    stops?: ReadonlyArray<{ x: number; z: number }>;
+    cityGreenKdhPct?: number;
+    renewableSolarKwhYr?: number;
+  }): {
+    totalCapexIdrM: number;
+    annualTaxIdrM: number;
+    population: number;
+    jobs: number;
+    powerPeakKva: number;
+    waterDemandM3Day: number;
+    transitCoveragePct: number;
+    sustainabilityIndex: number;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.city_econ_evaluate !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.city_econ_reset();
+    for (let i = 0; i < Math.min(512, params.buildings.length); i++) {
+      const b = params.buildings[i];
+      ex.city_econ_add_building(b.x, b.z, b.footprintM2, b.floors, b.zoneClass ?? 0);
+    }
+    if (params.stops) {
+      for (let i = 0; i < Math.min(64, params.stops.length); i++) {
+        ex.city_econ_add_stop(params.stops[i].x, params.stops[i].z);
+      }
+    }
+    const sustainabilityIndex = ex.city_econ_evaluate(
+      params.cityGreenKdhPct ?? 32,
+      params.renewableSolarKwhYr ?? 45000
+    );
+    return {
+      totalCapexIdrM: ex.city_econ_total_capex(),
+      annualTaxIdrM: ex.city_econ_annual_tax(),
+      population: ex.city_econ_population(),
+      jobs: ex.city_econ_jobs(),
+      powerPeakKva: ex.city_econ_power_kva(),
+      waterDemandM3Day: ex.city_econ_water_m3d(),
+      transitCoveragePct: ex.city_econ_transit_cov_pct(),
+      sustainabilityIndex,
+    };
   }
 }
 

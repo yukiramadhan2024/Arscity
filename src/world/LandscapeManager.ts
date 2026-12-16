@@ -8,7 +8,7 @@ import { applyFoliageSubsurfaceShader, applyWindShader } from '../materials/Wind
 import { AestheticLandscapeBuilder } from './AestheticLandscapeBuilder';
 import { InstancedWorldBatcher, InstancedPartSpec } from './InstancedWorldBatcher';
 import { ROAD_PROFILES } from '../roads/RoadTypes';
-import type { WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
 import type { Terrain } from './Terrain';
 import type { RoadManager } from '../roads/RoadManager';
 import type { BuildingManager } from '../buildings/BuildingManager';
@@ -1827,5 +1827,61 @@ export class LandscapeManager {
     this.itemZones.clear();
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.scene.remove(this.masterGroup);
+  }
+
+  public static scatterBiomePoissonViaWasm(params: {
+    minX: number;
+    maxX: number;
+    minZ: number;
+    maxZ: number;
+    maxTrees?: number;
+    seed?: number;
+    roads?: ReadonlyArray<{ ax: number; az: number; bx: number; bz: number; halfW: number }>;
+    obbs?: ReadonlyArray<{ cx: number; cz: number; halfW: number; halfD: number; yaw: number }>;
+  }): {
+    x: number;
+    y: number;
+    z: number;
+    yaw: number;
+    scale: number;
+    species: number;
+  }[] | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.biome_layout_scatter !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.biome_layout_reset();
+    if (params.roads) {
+      for (let i = 0; i < Math.min(512, params.roads.length); i++) {
+        const r = params.roads[i];
+        ex.biome_layout_add_road(r.ax, r.az, r.bx, r.bz, r.halfW);
+      }
+    }
+    if (params.obbs) {
+      for (let i = 0; i < Math.min(512, params.obbs.length); i++) {
+        const o = params.obbs[i];
+        ex.biome_layout_add_obb(o.cx, o.cz, o.halfW, o.halfD, o.yaw);
+      }
+    }
+    const n = ex.biome_layout_scatter(
+      params.minX,
+      params.maxX,
+      params.minZ,
+      params.maxZ,
+      params.maxTrees ?? 120,
+      params.seed ?? 2026
+    );
+    const px = inst.f32View(ex.biome_layout_x_ptr(), n);
+    const py = inst.f32View(ex.biome_layout_y_ptr(), n);
+    const pz = inst.f32View(ex.biome_layout_z_ptr(), n);
+    const pyaw = inst.f32View(ex.biome_layout_yaw_ptr(), n);
+    const psc = inst.f32View(ex.biome_layout_scale_ptr(), n);
+    const psp = inst.i32View(ex.biome_layout_species_ptr(), n);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      out.push({ x: px[i], y: py[i], z: pz[i], yaw: pyaw[i], scale: psc[i], species: psp[i] });
+    }
+    return out;
   }
 }

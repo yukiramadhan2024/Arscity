@@ -37,6 +37,16 @@ import { showSnackbar } from '../../ui/state/useSnackbarStore';
 import { WasmCoreBridge, WasmCoreInstance } from '../../wasm/WasmCoreBridge';
 import { WasmPhase3Batch, WasmFurnitureColliderInput } from '../../wasm/WasmPhase3Batch';
 import type { Engine } from './Engine';
+import type { VehicleArchetype } from '../../simulation/ProceduralVehicleBuilder';
+import { VEHICLE_PAINT_PALETTE } from '../../simulation/ProceduralVehicleBuilder';
+import {
+  createStandaloneVehicleVisual,
+  DrivableVehiclePhysics,
+  type EnterableVehicleCandidate,
+  type VehicleCameraMode,
+  type VehicleGear,
+  type VehicleVisualHandle,
+} from '../../simulation/DrivableVehicleController';
 
 const FURNITURE_CATALOG_BY_ID = new Map<string, FurnitureCatalogItem>(
   FIRST_PERSON_FURNITURE_CATALOG.map((it) => [it.id, it])
@@ -92,6 +102,14 @@ export interface FirstPersonState {
   isFloorFading?: boolean;
   isDrivingMode?: boolean;
   isVehicleHeadlightOn?: boolean;
+  nearbyVehicleLabel?: string | null;
+  nearbyVehicleKind?: VehicleArchetype | null;
+  activeVehicleLabel?: string | null;
+  activeVehicleKind?: VehicleArchetype | null;
+  activeVehicleColorHex?: number | null;
+  vehicleSpeedKmh?: number;
+  vehicleGear?: VehicleGear;
+  vehicleCameraMode?: VehicleCameraMode;
 }
 
 export class FirstPersonController {
@@ -116,11 +134,23 @@ export class FirstPersonController {
   public eyeHeight: number = 1.65;  // Human scale 1.65m
   public ceilingHeadClearance: number = 0.25; // 0.25m head clearance from ceiling
 
-  // Driving Mode (Key V) & Single Vehicle-Nose Headlight SpotLight (Arscity v5.0)
+  // Driving Mode (Key V / F) & Single Vehicle-Nose Headlight SpotLight (Arscity v5.0+)
   public isDrivingMode: boolean = false;
   public vehicleHeadlight: THREE.SpotLight | null = null;
   public vehicleHeadlightTarget: THREE.Object3D | null = null;
   public isVehicleHeadlightOn: boolean = false;
+  public nearbyVehicle: EnterableVehicleCandidate | null = null;
+  public activeVehiclePhysics: DrivableVehiclePhysics = new DrivableVehiclePhysics();
+  public activeVehicleVisual: VehicleVisualHandle | null = null;
+  public vehicleCameraMode: VehicleCameraMode = 'chase';
+  private manualHeadlightOverride: boolean | null = null;
+  private hasActiveRealWorldVehicle: boolean = false;
+  private drivingCameraPos: THREE.Vector3 = new THREE.Vector3();
+  private lastVehicleObstacleSyncPos: THREE.Vector3 = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private readonly _scratchAimDir = new THREE.Vector3();
+  private readonly _scratchChaseIdeal = new THREE.Vector3();
+  private readonly _scratchCamOrigin = new THREE.Vector3();
+  private readonly _scratchCamDir = new THREE.Vector3();
 
   // Smooth horizontal velocity (m/s)
   public currentVelocityX: number = 0;
@@ -385,6 +415,14 @@ export class FirstPersonController {
   private onMouseMove = (e: MouseEvent): void => {
     if (!this.isActive || !this.isPointerLocked) return;
 
+    if (this.isDrivingMode) {
+      this.activeVehiclePhysics.addFreelookDelta(
+        -e.movementX * 0.0024,
+        e.movementY * 0.0018
+      );
+      return;
+    }
+
     this.seatYawTarget = null;
     const sensitivity = 0.0022;
     this.yaw -= e.movementX * sensitivity;
@@ -511,10 +549,16 @@ export class FirstPersonController {
   }
 
   public handleHandsFreePrimaryAction(): boolean {
+    if (this.isDrivingMode) {
+      return false;
+    }
     if (this.hoveredDoor) {
       InteriorInteractiveSystem.getInstance().toggleDoor(this.hoveredDoor.id, this.position);
       this.updateCenterRaycast();
       this.emitState();
+      return true;
+    }
+    if (this.nearbyVehicle && this.enterNearestVehicle(7.5)) {
       return true;
     }
     if (this.isSeated) {
@@ -614,7 +658,9 @@ export class FirstPersonController {
     this.keysDown.add(e.code);
 
     if (e.code === 'Space') {
-      if (this.isSeated) {
+      if (this.isDrivingMode) {
+        e.preventDefault();
+      } else if (this.isSeated) {
         e.preventDefault();
         this.standUp();
       } else if (this.isGrounded) {
@@ -624,12 +670,17 @@ export class FirstPersonController {
       }
     } else if (e.code === 'KeyH') {
       e.preventDefault();
-      this.toggleHandsFreeMode();
+      if (!this.isDrivingMode) {
+        this.toggleHandsFreeMode();
+      }
     } else if (e.code === 'KeyN') {
       e.preventDefault();
       this.toggleGhostWalkXRay();
     } else if (e.code === 'KeyE') {
-      if (this.hoveredDoor) {
+      if (this.isDrivingMode) {
+        e.preventDefault();
+        this.honkVehicleHorn();
+      } else if (this.hoveredDoor) {
         e.preventDefault();
         InteriorInteractiveSystem.getInstance().toggleDoor(this.hoveredDoor.id, this.position);
         this.updateCenterRaycast();
@@ -644,33 +695,36 @@ export class FirstPersonController {
         this.traverseFloor('down');
       }
     } else if (e.code === 'KeyR') {
-      if (!this.fpHandsFreeMode) {
+      if (!this.fpHandsFreeMode && !this.isDrivingMode) {
         this.rotatePlacement(Math.PI / 12);
       }
     } else if (e.code === 'KeyX') {
-      if (!this.fpHandsFreeMode) {
+      if (!this.fpHandsFreeMode && !this.isDrivingMode) {
         this.executeRemove();
       }
     } else if (e.code === 'KeyG') {
-      if (!this.fpHandsFreeMode) {
+      if (!this.fpHandsFreeMode && !this.isDrivingMode) {
         this.grabHoveredFurniture();
       }
     } else if (e.code === 'KeyV') {
-      if (!this.fpHandsFreeMode && this.hoveredFurniture) {
+      if (!this.fpHandsFreeMode && !this.isDrivingMode && this.hoveredFurniture) {
         this.cloneHoveredFurniture();
       } else {
         e.preventDefault();
         this.toggleDrivingMode();
       }
     } else if (e.code === 'KeyC') {
-      if (!this.fpHandsFreeMode) {
+      if (this.isDrivingMode) {
+        e.preventDefault();
+        this.toggleVehicleCameraMode();
+      } else if (!this.fpHandsFreeMode) {
         this.cancelGrabFurniture();
         this.activeTool = this.activeTool === 'material_painter' ? 'pointer' : 'material_painter';
         this.clearLaserMeasure();
         this.emitState();
       }
     } else if (e.code === 'KeyM') {
-      if (!this.fpHandsFreeMode) {
+      if (!this.fpHandsFreeMode && !this.isDrivingMode) {
         this.cancelGrabFurniture();
         this.activeTool = this.activeTool === 'laser_measure' ? 'pointer' : 'laser_measure';
         if (this.activeTool === 'pointer') {
@@ -679,9 +733,22 @@ export class FirstPersonController {
         this.emitState();
       }
     } else if (e.code === 'KeyF') {
-      this.sitOrStand();
+      if (this.isDrivingMode) {
+        e.preventDefault();
+        this.exitVehicle(true);
+      } else if (this.nearbyVehicle) {
+        e.preventDefault();
+        this.enterNearestVehicle(7.5);
+      } else {
+        this.sitOrStand();
+      }
     } else if (e.code === 'KeyL') {
-      this.toggleCeilingLight();
+      if (this.isDrivingMode) {
+        e.preventDefault();
+        this.toggleVehicleHeadlightManual();
+      } else {
+        this.toggleCeilingLight();
+      }
     } else if (e.code === 'KeyP') {
       e.preventDefault();
       const nextOpen = !this.isPhotoModeOpen;
@@ -1073,6 +1140,27 @@ export class FirstPersonController {
 
     const safeDt = Math.min(Math.max(deltaTime, 0), 0.05);
     const dt = safeDt;
+
+    if (this.isDrivingMode) {
+      this.updateDriving(dt);
+      return;
+    }
+
+    // Query nearest enterable AI traffic or parked car when exploring outdoors
+    if (!this.insideBuildingId && this.engine?.ambientTrafficSystem) {
+      if (typeof this.camera.getWorldDirection === 'function') {
+        this.camera.getWorldDirection(this._scratchAimDir);
+      } else {
+        this._scratchAimDir.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+      }
+      this.nearbyVehicle = this.engine.ambientTrafficSystem.findNearestEnterableVehicle(
+        this.position,
+        6.5,
+        this._scratchAimDir
+      );
+    } else {
+      this.nearbyVehicle = null;
+    }
 
     // Seated state check
     if (this.isSeated) {
@@ -2569,6 +2657,8 @@ export class FirstPersonController {
     if (this.fpHandsFreeMode) {
       if (this.isSeated) {
         this.reticleActionLabel = '[Spasi / F] Berdiri Kembali';
+      } else if (this.nearbyVehicle) {
+        this.reticleActionLabel = `[Klik Kiri / F] Kendarai ${this.nearbyVehicle.label}`;
       } else if (this.nearbySeat) {
         this.reticleActionLabel = `[Klik Kiri / F] Duduk di ${this.nearbySeat.label}`;
       } else if (isInside && this.insideBuildingId) {
@@ -2579,6 +2669,10 @@ export class FirstPersonController {
         }
       }
       return;
+    }
+
+    if (this.nearbyVehicle && this.activeTool === 'pointer') {
+      this.reticleActionLabel = `[F] Kendarai ${this.nearbyVehicle.label}`;
     }
 
     // 2. Active Tool: Laser Measure
@@ -3631,8 +3725,8 @@ export class FirstPersonController {
   }
 
   /**
-   * Toggles Driving Mode (Key V) with realistic driver height (1.42m), road cruise speed,
-   * and an automatic night/dark-rain vehicle-nose SpotLight headlamp.
+   * Toggles Driving Mode (Key V): enters nearby traffic/parked car or a studio car,
+   * or exits cleanly leaving the car parked physically in the world.
    */
   public toggleDrivingMode(): boolean {
     this.setDrivingMode(!this.isDrivingMode);
@@ -3641,22 +3735,477 @@ export class FirstPersonController {
 
   public setDrivingMode(enabled: boolean): void {
     if (enabled) {
-      if (this.isSeated) this.standUp();
-      this.cancelGrabFurniture();
-      this.clearGhostPreview();
-      this.isDrivingMode = true;
-      this.eyeHeight = 1.42;
-      this.ensureVehicleHeadlight();
-      this.updateVehicleHeadlight();
+      if (this.isDrivingMode) return;
+      if (this.enterNearestVehicle(12.0)) {
+        return;
+      }
+      const groundY = this.calculateGroundHeight(this.position.x, this.position.z, true);
+      const carPos = new THREE.Vector3(
+        this.position.x,
+        Math.max(-0.1, groundY) + 0.04,
+        this.position.z
+      );
+      this.enterVehicle(
+        {
+          kind: 'mpv',
+          colorHex: VEHICLE_PAINT_PALETTE[0],
+          position: carPos,
+          headingYaw: this.yaw,
+          pitch: 0,
+        },
+        Boolean(this.engine?.ambientTrafficSystem)
+      );
     } else {
-      this.isDrivingMode = false;
+      this.exitVehicle(true);
+    }
+  }
+
+  public enterNearestVehicle(maxRadiusM: number = 6.5): boolean {
+    const traffic = this.engine?.ambientTrafficSystem;
+    if (!traffic) return false;
+    if (typeof this.camera.getWorldDirection === 'function') {
+      this.camera.getWorldDirection(this._scratchAimDir);
+    } else {
+      this._scratchAimDir.set(Math.sin(this.yaw), 0, Math.cos(this.yaw));
+    }
+    const candidate = traffic.findNearestEnterableVehicle(this.position, maxRadiusM, this._scratchAimDir);
+    if (!candidate) return false;
+    const hijacked = traffic.hijackVehicle(candidate.source, candidate.id);
+    if (!hijacked) return false;
+    return this.enterVehicle(hijacked, true);
+  }
+
+  public enterVehicle(
+    spec: {
+      kind: VehicleArchetype;
+      colorHex: number;
+      position: THREE.Vector3;
+      headingYaw: number;
+      pitch?: number;
+    },
+    fromWorldTraffic: boolean = true
+  ): boolean {
+    if (this.isSeated) this.standUp();
+    this.cancelGrabFurniture();
+    this.clearGhostPreview();
+    this.clearLaserMeasure();
+    this.nearbySeat = null;
+    this.nearbyVehicle = null;
+    this.insideBuildingId = null;
+    this.insideBuildingName = null;
+
+    if (this.activeVehicleVisual) {
+      this.activeVehicleVisual.dispose();
+      this.activeVehicleVisual = null;
+    }
+
+    this.activeVehiclePhysics.mount(spec);
+    this.activeVehiclePhysics.cameraMode = this.vehicleCameraMode;
+
+    const visual = createStandaloneVehicleVisual(spec.kind, spec.colorHex);
+    const scene = this.resolveAttachedScene();
+    if (scene) {
+      scene.add(visual.root);
+    }
+    this.activeVehicleVisual = visual;
+
+    this.isDrivingMode = true;
+    this.hasActiveRealWorldVehicle = fromWorldTraffic;
+    this.manualHeadlightOverride = null;
+    this.eyeHeight = 1.42;
+    this.yaw = spec.headingYaw;
+    this.pitch = 0;
+    this.currentVelocityX = 0;
+    this.currentVelocityZ = 0;
+    this.velocityY = 0;
+    this.position.set(spec.position.x, spec.position.y + 1.42, spec.position.z);
+    this.smoothedCameraY = this.position.y;
+
+    const driveSpec = this.activeVehiclePhysics.getSpec();
+    const fwdX = Math.sin(spec.headingYaw);
+    const fwdZ = Math.cos(spec.headingYaw);
+    this.drivingCameraPos.set(
+      spec.position.x - fwdX * driveSpec.chaseDist,
+      spec.position.y + driveSpec.chaseHeight,
+      spec.position.z - fwdZ * driveSpec.chaseDist
+    );
+
+    this.lastVehicleObstacleSyncPos.copy(spec.position);
+    this.engine?.ambientTrafficSystem?.setPlayerVehicleObstacle(spec.position);
+
+    this.ensureVehicleHeadlight();
+    this.updateVehicleHeadlight();
+    this.activeVehiclePhysics.applyToVisual(this.activeVehicleVisual, this.isVehicleHeadlightOn);
+
+    try {
+      proceduralAudio.playCarDoor(true);
+    } catch { }
+
+    this.emitState();
+    return true;
+  }
+
+  public exitVehicle(parkInWorld: boolean = true): void {
+    const wasDriving = this.isDrivingMode;
+    const carPos = this.activeVehiclePhysics.position.clone();
+    const carKind = this.activeVehiclePhysics.archetype;
+    const carColor = this.activeVehiclePhysics.colorHex;
+    const carYaw = this.activeVehiclePhysics.headingYaw;
+    const carPitch = this.activeVehiclePhysics.hillPitch;
+
+    if (this.activeVehicleVisual) {
+      this.activeVehicleVisual.dispose();
+      this.activeVehicleVisual = null;
+    }
+
+    this.engine?.ambientTrafficSystem?.setPlayerVehicleObstacle(null);
+    this.lastVehicleObstacleSyncPos.set(Infinity, Infinity, Infinity);
+
+    if (wasDriving && parkInWorld && this.hasActiveRealWorldVehicle && this.engine?.ambientTrafficSystem) {
+      this.engine.ambientTrafficSystem.parkVehicle({
+        kind: carKind,
+        colorHex: carColor,
+        position: carPos,
+        headingYaw: carYaw,
+        pitch: carPitch,
+      });
+
+      // Place player safely beside left driver door (fallback right, rear, or clearance)
+      const leftX = Math.cos(carYaw);
+      const leftZ = -Math.sin(carYaw);
+      const fwdX = Math.sin(carYaw);
+      const fwdZ = Math.cos(carYaw);
+      const halfW = 1.0;
+      const offsets: Array<[number, number]> = [
+        [leftX * (halfW + 1.15), leftZ * (halfW + 1.15)],
+        [-leftX * (halfW + 1.15), -leftZ * (halfW + 1.15)],
+        [-fwdX * 3.2, -fwdZ * 3.2],
+        [fwdX * 3.2, fwdZ * 3.2],
+      ];
+      let chosenX = carPos.x + offsets[0][0];
+      let chosenZ = carPos.z + offsets[0][1];
+      for (const [ox, oz] of offsets) {
+        const cx = carPos.x + ox;
+        const cz = carPos.z + oz;
+        if (!this.isDeepUnbridgedWater(cx, cz) && this.isPointClearOfBuildingWalls(cx, cz, 0.35)) {
+          chosenX = cx;
+          chosenZ = cz;
+          break;
+        }
+      }
+      const groundY = this.sampleDriveGroundY(chosenX, chosenZ);
+      this.eyeHeight = 1.65;
+      this.position.set(chosenX, Math.max(-0.1, groundY) + 1.65, chosenZ);
+      this.smoothedCameraY = this.position.y;
+      this.yaw = carYaw;
+      this.pitch = 0;
+    } else {
       this.eyeHeight = this.isSeated ? 1.12 : 1.65;
-      this.isVehicleHeadlightOn = false;
-      if (this.vehicleHeadlight) {
-        this.vehicleHeadlight.intensity = 0.0;
-        this.vehicleHeadlight.visible = false;
+    }
+
+    this.isDrivingMode = false;
+    this.hasActiveRealWorldVehicle = false;
+    this.manualHeadlightOverride = null;
+    this.currentVelocityX = 0;
+    this.currentVelocityZ = 0;
+    this.velocityY = 0;
+    this.isVehicleHeadlightOn = false;
+    if (this.vehicleHeadlight) {
+      this.vehicleHeadlight.intensity = 0.0;
+      this.vehicleHeadlight.visible = false;
+    }
+
+    if (wasDriving) {
+      try {
+        proceduralAudio.playCarDoor(false);
+      } catch { }
+    }
+    this.emitState();
+  }
+
+  public toggleVehicleCameraMode(): VehicleCameraMode {
+    this.vehicleCameraMode = this.vehicleCameraMode === 'chase' ? 'hood' : 'chase';
+    this.activeVehiclePhysics.cameraMode = this.vehicleCameraMode;
+    this.activeVehiclePhysics.chaseOrbitYawOffset = 0;
+    this.activeVehiclePhysics.chaseOrbitPitch = this.vehicleCameraMode === 'chase' ? 0.18 : 0.0;
+    try {
+      proceduralAudio.playClick();
+    } catch { }
+    this.emitState();
+    return this.vehicleCameraMode;
+  }
+
+  public toggleVehicleHeadlightManual(): boolean {
+    if (!this.isDrivingMode) return false;
+    const currentlyOn = this.manualHeadlightOverride ?? this.shouldVehicleHeadlightBeOn();
+    this.manualHeadlightOverride = !currentlyOn;
+    this.updateVehicleHeadlight();
+    this.activeVehiclePhysics.applyToVisual(this.activeVehicleVisual, this.isVehicleHeadlightOn);
+    try {
+      proceduralAudio.playClick();
+    } catch { }
+    this.emitState();
+    return this.isVehicleHeadlightOn;
+  }
+
+  public honkVehicleHorn(): void {
+    if (!this.isDrivingMode) return;
+    try {
+      proceduralAudio.playCarHorn();
+    } catch { }
+  }
+
+  private sampleDriveGroundY(x: number, z: number): number {
+    let bestY = this.terrain ? this.terrain.getHeightAt(x, z) : 0;
+    const roadMaster =
+      (this.engine as any)?.roadManager?.masterGroup ??
+      (this.buildingManager as any)?.roadManager?.masterGroup;
+    if (roadMaster && roadMaster.children && roadMaster.children.length > 0) {
+      const roadRayStartY = Math.max(bestY + 6.0, 20.0);
+      this._scratchRayOrigin.set(x, roadRayStartY, z);
+      this.downRaycaster.set(this._scratchRayOrigin, this._scratchDownDir);
+      this.downRaycaster.far = Math.max(25.0, roadRayStartY - bestY + 5.0);
+      const nearbyRoads = this.filterNearbyRayTargets(
+        roadMaster.children,
+        this._scratchRayOrigin,
+        1.2,
+        this._nearbyTargetsScratch,
+        this.downRaycaster.ray,
+        true
+      );
+      if (nearbyRoads.length > 0) {
+        const roadHits = this.downRaycaster.intersectObjects(nearbyRoads, true);
+        for (const hit of roadHits) {
+          const obj = hit.object;
+          if ((obj as THREE.InstancedMesh).isInstancedMesh) continue;
+          const objName = obj.name || '';
+          if (
+            objName.startsWith('RoadProps') ||
+            objName.startsWith('BridgeParapet') ||
+            objName.startsWith('BridgePier') ||
+            objName.includes('Skirt') ||
+            objName === 'SubsurfaceDrainage' ||
+            objName === 'BoulevardMedianCurb'
+          ) {
+            continue;
+          }
+          if (hit.face) {
+            this._scratchWorldNormal
+              .copy(hit.face.normal)
+              .applyQuaternion(obj.getWorldQuaternion(this._scratchWorldQuat));
+            if (this._scratchWorldNormal.y > 0.6 && hit.point.y > bestY) {
+              bestY = hit.point.y;
+            }
+          }
+        }
       }
     }
+    return bestY;
+  }
+
+  private isPointClearOfBuildingWalls(x: number, z: number, margin: number): boolean {
+    if (!this.buildingManager || !this.buildingManager.buildings) return true;
+    for (const bld of this.buildingManager.buildings.values()) {
+      const dx = x - bld.position.x;
+      const dz = z - bld.position.z;
+      const maxSpan = Math.max(bld.width || 12, bld.length || 12) + margin + 2.0;
+      if (Math.abs(dx) > maxSpan || Math.abs(dz) > maxSpan) continue;
+      const rot = bld.rotationY || 0;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      const localX = dx * cos - dz * sin;
+      const localZ = dx * sin + dz * cos;
+      const hw = (bld.width || 10) * 0.5 + margin;
+      const hl = (bld.length || 10) * 0.5 + margin;
+      if (Math.abs(localX) < hw && Math.abs(localZ) < hl) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private canVehicleMoveTo(
+    _fromX: number,
+    _fromZ: number,
+    toX: number,
+    toZ: number,
+    halfW: number,
+    halfL: number,
+    yaw: number
+  ): boolean {
+    if (this.fpGhostWalkXRay) return true;
+    if (this.isDeepUnbridgedWater(toX, toZ)) return false;
+
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    const leftX = Math.cos(yaw);
+    const leftZ = -Math.sin(yaw);
+
+    // Sample 4 corners + front/rear bumpers against building footprints
+    const samples: Array<[number, number]> = [
+      [toX + fwdX * halfL + leftX * halfW, toZ + fwdZ * halfL + leftZ * halfW],
+      [toX + fwdX * halfL - leftX * halfW, toZ + fwdZ * halfL - leftZ * halfW],
+      [toX - fwdX * halfL + leftX * halfW, toZ - fwdZ * halfL + leftZ * halfW],
+      [toX - fwdX * halfL - leftX * halfW, toZ - fwdZ * halfL - leftZ * halfW],
+      [toX + fwdX * halfL, toZ + fwdZ * halfL],
+      [toX - fwdX * halfL, toZ - fwdZ * halfL],
+    ];
+    for (const [sx, sz] of samples) {
+      if (!this.isPointClearOfBuildingWalls(sx, sz, 0.25)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private updateDriving(dt: number): void {
+    const blockedByUi = this.isDrawerOpen || this.isPhotoModeOpen;
+    const throttle = !blockedByUi && (this.keysDown.has('KeyW') || this.keysDown.has('ArrowUp')) ? 1 : 0;
+    const brakeReverse = !blockedByUi && (this.keysDown.has('KeyS') || this.keysDown.has('ArrowDown')) ? 1 : 0;
+    let steer = 0;
+    if (!blockedByUi) {
+      if (this.keysDown.has('KeyA') || this.keysDown.has('ArrowLeft')) steer += 1;
+      if (this.keysDown.has('KeyD') || this.keysDown.has('ArrowRight')) steer -= 1;
+    }
+    const boost = !blockedByUi && (this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight'));
+    const handbrake = !blockedByUi && this.keysDown.has('Space');
+
+    const traffic = this.engine?.ambientTrafficSystem;
+    this.activeVehiclePhysics.step(
+      dt,
+      { throttle, brakeReverse, steer, boost, handbrake },
+      {
+        sampleGroundY: (x, z) => this.sampleDriveGroundY(x, z),
+        canMoveTo: (fx, fz, tx, tz, hw, hl, yaw) =>
+          this.canVehicleMoveTo(fx, fz, tx, tz, hw, hl, yaw),
+        checkTrafficBump: traffic
+          ? (x, z) => {
+              this._scratchAimDir.set(x, this.activeVehiclePhysics.position.y, z);
+              return traffic.checkCollisionWithVehicles(this._scratchAimDir, 2.35);
+            }
+          : undefined,
+      }
+    );
+
+    const carPos = this.activeVehiclePhysics.position;
+    this.yaw = this.activeVehiclePhysics.headingYaw;
+    this.position.set(carPos.x, carPos.y + 1.42, carPos.z);
+    this.smoothedCameraY = this.position.y;
+    const fwdX = Math.sin(this.yaw);
+    const fwdZ = Math.cos(this.yaw);
+    this.currentVelocityX = fwdX * this.activeVehiclePhysics.forwardSpeed;
+    this.currentVelocityZ = fwdZ * this.activeVehiclePhysics.forwardSpeed;
+    this.isGrounded = true;
+
+    if (traffic && carPos.distanceToSquared(this.lastVehicleObstacleSyncPos) > 0.04) {
+      this.lastVehicleObstacleSyncPos.copy(carPos);
+      traffic.setPlayerVehicleObstacle(carPos);
+    }
+
+    this.updateVehicleHeadlight();
+    this.activeVehiclePhysics.applyToVisual(this.activeVehicleVisual, this.isVehicleHeadlightOn);
+
+    // Update Chase vs Hood camera
+    const driveSpec = this.activeVehiclePhysics.getSpec();
+    if (this.activeVehiclePhysics.cameraMode === 'chase') {
+      const camYaw = this.yaw + this.activeVehiclePhysics.chaseOrbitYawOffset;
+      const camPitch = this.activeVehiclePhysics.chaseOrbitPitch;
+      const speedPullback = THREE.MathUtils.clamp(
+        Math.abs(this.activeVehiclePhysics.forwardSpeed) * 0.045,
+        0,
+        1.15
+      );
+      const dist = driveSpec.chaseDist + speedPullback;
+      const horizDist = dist * Math.cos(camPitch);
+      const vertHeight = driveSpec.chaseHeight + Math.sin(camPitch) * 2.5;
+
+      this._scratchChaseIdeal.set(
+        carPos.x - Math.sin(camYaw) * horizDist,
+        carPos.y + vertHeight,
+        carPos.z - Math.cos(camYaw) * horizDist
+      );
+
+      // Camera ground clamp
+      const groundUnderCam = this.sampleDriveGroundY(this._scratchChaseIdeal.x, this._scratchChaseIdeal.z);
+      if (this._scratchChaseIdeal.y < groundUnderCam + 0.85) {
+        this._scratchChaseIdeal.y = groundUnderCam + 0.85;
+      }
+
+      // Camera wall avoidance pullback so buildings never block the car in 3rd-person
+      if (!this.fpGhostWalkXRay && this.buildingManager?.masterGroup && this.buildingManager.masterGroup.children.length > 0) {
+        this._scratchCamOrigin.set(carPos.x, carPos.y + 1.35, carPos.z);
+        this._scratchCamDir.subVectors(this._scratchChaseIdeal, this._scratchCamOrigin);
+        const targetDist = this._scratchCamDir.length();
+        if (targetDist > 0.5) {
+          this._scratchCamDir.multiplyScalar(1 / targetDist);
+          this.horizontalRaycaster.set(this._scratchCamOrigin, this._scratchCamDir);
+          this.horizontalRaycaster.far = targetDist;
+          const nearbyBlds = this.filterNearbyRayTargets(
+            this.buildingManager.masterGroup.children,
+            this._scratchCamOrigin,
+            targetDist + 2.0,
+            this._nearbyTargetsScratch,
+            this.horizontalRaycaster.ray
+          );
+          if (nearbyBlds.length > 0) {
+            const hits = this.horizontalRaycaster.intersectObjects(nearbyBlds, true);
+            for (const hit of hits) {
+              if (!hit.object.userData?.isPlayerVehicle && hit.distance > 1.2 && hit.distance < targetDist) {
+                this._scratchChaseIdeal.copy(this._scratchCamOrigin).addScaledVector(
+                  this._scratchCamDir,
+                  Math.max(1.2, hit.distance - 0.35)
+                );
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      if (this.drivingCameraPos.distanceToSquared(this._scratchChaseIdeal) > 2500) {
+        this.drivingCameraPos.copy(this._scratchChaseIdeal);
+      } else {
+        this.drivingCameraPos.x = THREE.MathUtils.damp(this.drivingCameraPos.x, this._scratchChaseIdeal.x, 12.0, dt);
+        this.drivingCameraPos.y = THREE.MathUtils.damp(this.drivingCameraPos.y, this._scratchChaseIdeal.y, 12.0, dt);
+        this.drivingCameraPos.z = THREE.MathUtils.damp(this.drivingCameraPos.z, this._scratchChaseIdeal.z, 12.0, dt);
+      }
+
+      this.camera.position.copy(this.drivingCameraPos);
+      this._scratchLookTarget.set(
+        carPos.x + fwdX * 2.4,
+        carPos.y + 1.32,
+        carPos.z + fwdZ * 2.4
+      );
+      this.camera.lookAt(this._scratchLookTarget);
+    } else {
+      const lookYaw = this.yaw + this.activeVehiclePhysics.chaseOrbitYawOffset;
+      const lookPitch = -this.activeVehiclePhysics.chaseOrbitPitch * 0.65;
+      this.camera.position.set(
+        carPos.x + fwdX * driveSpec.hoodEyeZ,
+        carPos.y + driveSpec.hoodEyeY,
+        carPos.z + fwdZ * driveSpec.hoodEyeZ
+      );
+      this._scratchLookTarget.set(
+        this.camera.position.x + Math.sin(lookYaw) * Math.cos(lookPitch),
+        this.camera.position.y + Math.sin(lookPitch),
+        this.camera.position.z + Math.cos(lookYaw) * Math.cos(lookPitch)
+      );
+      this.camera.lookAt(this._scratchLookTarget);
+    }
+
+    if (this.fpGhostWalkXRay && this.buildingManager && typeof this.buildingManager.updateXRayMode === 'function') {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const movedSq =
+        (this.position.x - this.lastXRaySyncPos.x) ** 2 +
+        (this.position.z - this.lastXRaySyncPos.z) ** 2;
+      if (now - this.lastXRaySyncTime >= 150 && movedSq >= 2.25) {
+        this.lastXRaySyncTime = now;
+        this.lastXRaySyncPos.copy(this.position);
+        this.buildingManager.updateXRayMode(true, this.position, 35.0);
+      }
+    }
+
+    this.reticleActionLabel = null;
     this.emitState();
   }
 
@@ -3729,29 +4278,39 @@ export class FirstPersonController {
     this.ensureVehicleHeadlight();
     if (!this.vehicleHeadlight || !this.vehicleHeadlightTarget) return;
 
+    const driveSpec = this.activeVehiclePhysics.getSpec();
+    const noseOffset = driveSpec.noseOffsetZ;
+    const carBaseY = this.activeVehicleVisual
+      ? this.activeVehiclePhysics.position.y
+      : Math.max(0.0, this.smoothedCameraY - this.eyeHeight);
     const dirX = Math.sin(this.yaw);
     const dirZ = Math.cos(this.yaw);
-    const noseY = Math.max(0.45, this.smoothedCameraY - 0.62);
+    const noseY = Math.max(0.45, carBaseY + 0.68);
 
-    // Mount at front bumper/nose (~1.65m ahead of driver eye)
+    // Mount at front bumper/nose ahead of vehicle chassis
     this.vehicleHeadlight.position.set(
-      this.position.x + dirX * 1.65,
+      this.position.x + dirX * noseOffset,
       noseY,
-      this.position.z + dirZ * 1.65
+      this.position.z + dirZ * noseOffset
     );
     // Point forward-downward onto the road ahead (~18m forward, dipping -2.6m downward)
     const aimPitchOffset = Math.sin(THREE.MathUtils.clamp(this.pitch, -0.35, 0.25)) * 5.0;
     this.vehicleHeadlightTarget.position.set(
-      this.position.x + dirX * 19.65,
+      this.position.x + dirX * (noseOffset + 18.0),
       noseY - 2.6 + aimPitchOffset,
-      this.position.z + dirZ * 19.65
+      this.position.z + dirZ * (noseOffset + 18.0)
     );
     this.vehicleHeadlightTarget.updateMatrixWorld();
 
-    const shouldLight = this.shouldVehicleHeadlightBeOn();
+    const shouldLight = this.manualHeadlightOverride !== null
+      ? this.manualHeadlightOverride
+      : this.shouldVehicleHeadlightBeOn();
     this.isVehicleHeadlightOn = shouldLight;
     this.vehicleHeadlight.visible = shouldLight;
     this.vehicleHeadlight.intensity = shouldLight ? 4.5 : 0.0;
+    if (this.activeVehicleVisual) {
+      this.activeVehiclePhysics.applyToVisual(this.activeVehicleVisual, shouldLight);
+    }
   }
 
   public emitState(): void {
@@ -3796,12 +4355,24 @@ export class FirstPersonController {
       isGrabbingFurniture: Boolean(this.grabbedFurniture),
       isFloorFading: this.isFloorFading,
       isDrivingMode: this.isDrivingMode,
-      isVehicleHeadlightOn: this.isVehicleHeadlightOn
+      isVehicleHeadlightOn: this.isVehicleHeadlightOn,
+      nearbyVehicleLabel: this.nearbyVehicle ? this.nearbyVehicle.label : null,
+      nearbyVehicleKind: this.nearbyVehicle ? this.nearbyVehicle.kind : null,
+      activeVehicleLabel: this.isDrivingMode ? this.activeVehiclePhysics.label : null,
+      activeVehicleKind: this.isDrivingMode ? this.activeVehiclePhysics.archetype : null,
+      activeVehicleColorHex: this.isDrivingMode ? this.activeVehiclePhysics.colorHex : null,
+      vehicleSpeedKmh: this.isDrivingMode ? this.activeVehiclePhysics.getSpeedKmh() : 0,
+      vehicleGear: this.isDrivingMode ? this.activeVehiclePhysics.gear : 'P',
+      vehicleCameraMode: this.vehicleCameraMode
     });
   }
 
   public dispose(): void {
     this.exit();
+    if (this.activeVehicleVisual) {
+      this.activeVehicleVisual.dispose();
+      this.activeVehicleVisual = null;
+    }
     if (this.vehicleHeadlight) {
       this.vehicleHeadlight.parent?.remove(this.vehicleHeadlight);
       this.vehicleHeadlight.dispose();
@@ -3823,5 +4394,68 @@ export class FirstPersonController {
       this.domElement.removeEventListener('click', this.onCanvasClick);
       this.domElement.removeEventListener('wheel', this.onWheel);
     }
+  }
+
+  public static solveFpMovementViaWasm(params: {
+    x: number;
+    y: number;
+    z: number;
+    velY: number;
+    heading: number;
+    speed: number;
+    wishFwd: number;
+    wishRight: number;
+    wishSteer: number;
+    dtSec: number;
+    eyeHeight?: number;
+    playerRadius?: number;
+    mapSize?: number;
+    xRayGhost?: boolean;
+    jumpPressed?: boolean;
+    drivingMode?: boolean;
+    useTerrain?: boolean;
+    obbs?: ReadonlyArray<{ cx: number; cz: number; halfW: number; halfD: number; yaw: number; minY: number; maxY: number; hasDoorway?: boolean }>;
+  }): {
+    x: number;
+    y: number;
+    z: number;
+    velY: number;
+    heading: number;
+    speed: number;
+    pitch: number;
+    roll: number;
+    collided: boolean;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.spring_kin_solve_fp !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    if (params.obbs) {
+      ex.spring_kin_reset_obbs();
+      const limit = Math.min(512, params.obbs.length);
+      for (let i = 0; i < limit; i++) {
+        const o = params.obbs[i];
+        ex.spring_kin_add_obb(o.cx, o.cz, o.halfW, o.halfD, o.yaw, o.minY, o.maxY, o.hasDoorway ? 1 : 0);
+      }
+    }
+    ex.spring_kin_solve_fp(
+      params.x, params.y, params.z, params.velY, params.heading, params.speed,
+      params.wishFwd, params.wishRight, params.wishSteer, params.dtSec,
+      params.eyeHeight ?? 1.68, params.playerRadius ?? 0.42, params.mapSize ?? 400,
+      params.xRayGhost ? 1 : 0, params.jumpPressed ? 1 : 0, params.drivingMode ? 1 : 0,
+      params.useTerrain ? 1 : 0
+    );
+    return {
+      x: ex.spring_kin_fp_x(),
+      y: ex.spring_kin_fp_y(),
+      z: ex.spring_kin_fp_z(),
+      velY: ex.spring_kin_fp_vel_y(),
+      heading: ex.spring_kin_fp_heading(),
+      speed: ex.spring_kin_fp_speed(),
+      pitch: ex.spring_kin_fp_pitch(),
+      roll: ex.spring_kin_fp_roll(),
+      collided: ex.spring_kin_fp_collided() !== 0,
+    };
   }
 }

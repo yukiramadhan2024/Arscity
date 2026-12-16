@@ -2907,5 +2907,38 @@ export class ProceduralTextureGen {
     this.thumbnailDataUrlCache.set(placeholderKey, dataUrl);
     return dataUrl;
   }
+
+  public static generateArchitecturalTextureViaWasm(
+    matCode: number,
+    dim: number = 64,
+    wetnessFactor: number = 0.0,
+    seed: number = 404
+  ): {
+    dim: number;
+    albedoRgba: Uint8Array;
+    roughnessU8: Uint8Array;
+    heightU8: Uint8Array;
+    minRoughness: number;
+    meanRoughness: number;
+    maxRoughness: number;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.pbr_atlas_generate !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    const pixels = ex.pbr_atlas_generate(matCode, dim, wetnessFactor, seed);
+    if (pixels <= 0) return null;
+    const actualDim = Math.round(Math.sqrt(pixels));
+    return {
+      dim: actualDim,
+      albedoRgba: new Uint8Array(inst.u8View(ex.pbr_atlas_albedo_ptr(), pixels * 4)),
+      roughnessU8: new Uint8Array(inst.u8View(ex.pbr_atlas_roughness_ptr(), pixels)),
+      heightU8: new Uint8Array(inst.u8View(ex.pbr_atlas_height_ptr(), pixels)),
+      minRoughness: ex.pbr_atlas_min_rough(),
+      meanRoughness: ex.pbr_atlas_mean_rough(),
+      maxRoughness: ex.pbr_atlas_max_rough(),
+    };
+  }
 }
 

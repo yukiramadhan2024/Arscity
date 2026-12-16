@@ -15,6 +15,7 @@ import { showSnackbar } from '../../ui/state/useSnackbarStore';
 import type { Engine } from './Engine';
 import { doesRayIntersectCachedSphere } from './RaycastManager';
 import { constructionAnimator } from '../ConstructionAnimator';
+import { WasmCoreBridge } from '../../wasm/WasmCoreBridge';
 
 export type ActiveGizmoHandle =
   | 'floor'
@@ -1252,5 +1253,60 @@ export class BuildingGizmoManager {
     }
     this.clearGizmoMeshes();
     this.scene.remove(this.masterGroup);
+  }
+
+  public static solveGizmoSnapViaWasm(params: {
+    candX: number;
+    candZ: number;
+    candYaw: number;
+    candHalfW: number;
+    candHalfD: number;
+    setbackM?: number;
+    snapThresholdM?: number;
+    gridStepM?: number;
+    edges?: ReadonlyArray<{ ax: number; az: number; bx: number; bz: number; halfW: number }>;
+    obbs?: ReadonlyArray<{ cx: number; cz: number; halfW: number; halfD: number; yaw: number }>;
+  }): {
+    snappedX: number;
+    snappedZ: number;
+    snappedYaw: number;
+    didSnap: boolean;
+    satCollided: boolean;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.gizmo_ray_solve_snap !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.gizmo_ray_reset();
+    if (params.edges) {
+      for (let i = 0; i < Math.min(1024, params.edges.length); i++) {
+        const e = params.edges[i];
+        ex.gizmo_ray_add_edge(e.ax, e.az, e.bx, e.bz, e.halfW);
+      }
+    }
+    if (params.obbs) {
+      for (let i = 0; i < Math.min(512, params.obbs.length); i++) {
+        const o = params.obbs[i];
+        ex.gizmo_ray_add_obb(o.cx, o.cz, o.halfW, o.halfD, o.yaw);
+      }
+    }
+    ex.gizmo_ray_solve_snap(
+      params.candX,
+      params.candZ,
+      params.candYaw,
+      params.candHalfW,
+      params.candHalfD,
+      params.setbackM ?? 3.0,
+      params.snapThresholdM ?? 4.5,
+      params.gridStepM ?? 0.5
+    );
+    return {
+      snappedX: ex.gizmo_ray_snap_x(),
+      snappedZ: ex.gizmo_ray_snap_z(),
+      snappedYaw: ex.gizmo_ray_snap_yaw(),
+      didSnap: ex.gizmo_ray_did_snap() !== 0,
+      satCollided: ex.gizmo_ray_sat_collided() !== 0,
+    };
   }
 }

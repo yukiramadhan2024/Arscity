@@ -7,6 +7,7 @@ import { LotManager } from '../zones/LotManager';
 import { BuildingCatalogRegistry } from '../buildings/BuildingCatalogRegistry';
 import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
 import { WasmPhase2Batch } from '../wasm/WasmPhase2Batch';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface BuildingAcousticReport {
   buildingId: string;
@@ -312,6 +313,65 @@ export class AcousticAnalyzer {
   /**
    * Evaluates aggregate citywide acoustic climate.
    */
+  /**
+   * High-throughput C++20/WASM MicroclimateAcousticKernel SNI 03-6386-2000 city batch evaluation.
+   */
+  public evaluateCityViaWasm(
+    buildingManager: BuildingManager,
+    roadManager: RoadManager,
+    landscapeManager: LandscapeManager,
+    lotManager?: LotManager
+  ): Array<{ buildingId: string; receivedNoiseDba: number; roadNoiseDba: number; isSniCompliant: boolean }> | null {
+    const core = WasmCoreBridge.getShared();
+    if (!core || typeof core.exports.micro_env_eval_acoustics !== 'function') return null;
+    if (buildingManager.buildings.size === 0 || buildingManager.buildings.size > 1024) return null;
+
+    const ex = core.exports;
+    ex.micro_env_reset();
+    const bldIds: string[] = [];
+    for (const bld of buildingManager.buildings.values()) {
+      const lot = lotManager?.getLotForBuilding(bld.id);
+      const gsbM = lot?.metrics?.gsbFrontActualM || lot?.metrics?.gsbDistanceM || 3.0;
+      const act = bld.presetKey ? (this.commercialActivityNoise[bld.presetKey] || 0) : 0;
+      const isGlass = bld.presetKey?.includes('office') || bld.presetKey?.includes('mall') ? 1 : 0;
+      if (ex.micro_env_add_building(bld.position.x, bld.position.z, (bld.width || 8) * 0.5, (bld.length || 8) * 0.5, 6, bld.floorCount || 1, act, gsbM, isGlass) >= 0) {
+        bldIds.push(bld.id);
+      }
+    }
+    for (const edge of roadManager.graph.edges.values()) {
+      const p1 = roadManager.graph.nodes.get(edge.startNodeId)?.position;
+      const p2 = roadManager.graph.nodes.get(edge.endNodeId)?.position;
+      if (!p1 || !p2) continue;
+      const w = edge.customProfile?.width || 8.0;
+      let baseE = this.roadNoiseEmission.localRoad7m;
+      if (w <= 5.0) baseE = this.roadNoiseEmission.alley4m;
+      else if (w >= 16.0) baseE = this.roadNoiseEmission.arterial20m;
+      else if (w >= 10.0) baseE = this.roadNoiseEmission.collector12m;
+      ex.micro_env_add_road_seg((p1.x + p2.x) * 0.5, (p1.z + p2.z) * 0.5, w, baseE);
+    }
+    for (const item of landscapeManager.items.values()) {
+      const isDense = item.type === 'flora_yellow_bamboo' || item.type === 'tree_banyan_kurung' ? 1 : 0;
+      if (isDense || item.type === 'tree' || item.type === 'shade_tree' || item.type.startsWith('tree_')) {
+        ex.micro_env_add_tree(item.position.x, item.position.z, isDense);
+      }
+    }
+    ex.micro_env_eval_acoustics(0);
+    const n = bldIds.length;
+    const outRec = core.f32View(ex.micro_env_out_rec_dba_ptr(), n);
+    const outRoad = core.f32View(ex.micro_env_out_road_dba_ptr(), n);
+    const outSni = core.u8View(ex.micro_env_out_sni_ok_ptr(), n);
+    const res: Array<{ buildingId: string; receivedNoiseDba: number; roadNoiseDba: number; isSniCompliant: boolean }> = [];
+    for (let i = 0; i < n; i++) {
+      res.push({
+        buildingId: bldIds[i],
+        receivedNoiseDba: Math.round(outRec[i] * 10) / 10,
+        roadNoiseDba: Math.round(outRoad[i] * 10) / 10,
+        isSniCompliant: outSni[i] === 1,
+      });
+    }
+    return res;
+  }
+
   public evaluateCity(
     buildingManager: BuildingManager,
     roadManager: RoadManager,

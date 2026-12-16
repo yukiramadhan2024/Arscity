@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { freezeStaticHierarchy } from './engine/MatrixOptimizer';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface BuildingAnimationOptions {
   duration?: number;
@@ -1352,6 +1353,40 @@ export class ConstructionAnimator {
       puff.scale.set(puffScale, puffScale * 0.72, puffScale);
       puff.updateMatrix();
     }
+  }
+
+  public static stepSpringBatchViaWasm(
+    channels: ReadonlyArray<{ pos: number; vel: number; target: number; stiffness?: number; damping?: number }>,
+    dtSec: number
+  ): { pos: number[]; vel: number[]; activeCount: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.spring_kin_step_batch !== 'function' || channels.length === 0) {
+      return null;
+    }
+    const ex = inst.exports;
+    const count = Math.min(1024, channels.length);
+    ex.spring_kin_reset_springs();
+    const pView = inst.f32View(ex.spring_kin_pos_ptr(), count);
+    const vView = inst.f32View(ex.spring_kin_vel_ptr(), count);
+    const tView = inst.f32View(ex.spring_kin_target_ptr(), count);
+    const kView = inst.f32View(ex.spring_kin_stiffness_ptr(), count);
+    const dView = inst.f32View(ex.spring_kin_damping_ptr(), count);
+    const aView = inst.u8View(ex.spring_kin_active_ptr(), count);
+    for (let i = 0; i < count; i++) {
+      const ch = channels[i];
+      pView[i] = ch.pos;
+      vView[i] = ch.vel;
+      tView[i] = ch.target;
+      kView[i] = ch.stiffness ?? 180.0;
+      dView[i] = ch.damping ?? 22.0;
+      aView[i] = 1;
+    }
+    const activeCount = ex.spring_kin_step_batch(count, dtSec);
+    return {
+      pos: Array.from(pView),
+      vel: Array.from(vView),
+      activeCount,
+    };
   }
 }
 

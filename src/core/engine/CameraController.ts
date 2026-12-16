@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
+import { WasmCoreBridge } from '../../wasm/WasmCoreBridge';
 
 export type OrthographicViewMode = 'top' | 'front' | 'side' | 'section' | 'plan';
 
@@ -1098,5 +1099,47 @@ export class CameraController {
       }
       this.savedPhotoCameraState = null;
     }
+  }
+
+  public static computePhotoOpticsViaWasm(params: {
+    focalMm: number;
+    fStop?: number;
+    focusDistM?: number;
+    viewportW?: number;
+    viewportH?: number;
+    exposureBiasEv?: number;
+    vignetteStrength?: number;
+  }): {
+    fovVerticalDeg: number;
+    fovHorizontalDeg: number;
+    hyperfocalDistM: number;
+    nearFocusM: number;
+    farFocusM: number;
+    exposureScale: number;
+    exportW: number;
+    exportH: number;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.photo_opt_compute !== 'function') return null;
+    const ex = inst.exports;
+    ex.photo_opt_compute(
+      params.focalMm,
+      params.fStop ?? 5.6,
+      params.focusDistM ?? 18.0,
+      params.viewportW ?? 1920,
+      params.viewportH ?? 1080,
+      params.exposureBiasEv ?? 0.0,
+      params.vignetteStrength ?? 0.2
+    );
+    return {
+      fovVerticalDeg: ex.photo_opt_fov_v(),
+      fovHorizontalDeg: ex.photo_opt_fov_h(),
+      hyperfocalDistM: ex.photo_opt_hyperfocal(),
+      nearFocusM: ex.photo_opt_near_focus(),
+      farFocusM: ex.photo_opt_far_focus(),
+      exposureScale: ex.photo_opt_exp_scale(),
+      exportW: ex.photo_opt_export_w(),
+      exportH: ex.photo_opt_export_h(),
+    };
   }
 }

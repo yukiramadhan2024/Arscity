@@ -3,6 +3,8 @@ import { InteriorLayout, InteriorWall, InteriorStair, RoomDefinition } from './I
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { BuildingInstance, StairZone } from './PrefabTypes';
 import { InteriorInteractiveSystem, InteractiveDoorType } from './InteriorInteractiveSystem';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
 
 export class InteriorMeshBuilder {
   private static getMaterial(type: string, color?: string): THREE.Material {
@@ -362,27 +364,76 @@ export class InteriorMeshBuilder {
       const skirtingH = 0.08;
 
       if (!wall.doorOpening) {
-        // Solid partition wall
-        const geo = new THREE.BoxGeometry(len, h, th);
-        MaterialLibrary.applyWorldScaleUVs(geo, 3.0);
-        const mesh = new THREE.Mesh(geo, wallMat);
-        mesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
-        const mid = new THREE.Vector2().addVectors(p1, p2).multiplyScalar(0.5);
-        mesh.position.set(mid.x, baseY + h * 0.5, mid.y);
-        mesh.rotation.y = -angle;
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
-        group.add(mesh);
+        const core = WasmCoreBridge.getShared();
+        let builtWasmSolidWall = false;
+        if (core && typeof core.exports.int_geo_build_partition_wall === 'function') {
+          const ex = core.exports;
+          const idxCount = ex.int_geo_build_partition_wall(len, 0, h, th, 0.5, 0, 0);
+          const vertCount = ex.int_geo_vert_count();
+          if (idxCount > 0 && vertCount > 0) {
+            const views: ArenaBufferViews = {
+              posPtr: ex.int_geo_positions_ptr(),
+              normPtr: ex.int_geo_normals_ptr(),
+              uvPtr: ex.int_geo_uvs_ptr(),
+              colPtr: ex.int_geo_colors_ptr(),
+              idxPtr: ex.int_geo_indices_ptr(),
+              vertCount,
+              indexCount: idxCount,
+            };
+            const wGeom = WasmGeometryBridge.extractSubRangeGeometry(
+              core, views, ex.int_geo_range_start(1), ex.int_geo_range_count(1),
+              { includeColor: false, includeUv: true }
+            );
+            const sGeom = WasmGeometryBridge.extractSubRangeGeometry(
+              core, views, ex.int_geo_range_start(3), ex.int_geo_range_count(3),
+              { includeColor: false, includeUv: true }
+            );
+            if (wGeom && sGeom) {
+              const subWallGroup = new THREE.Group();
+              subWallGroup.position.set(p1.x, baseY, p1.y);
+              subWallGroup.rotation.y = -angle;
+              const wMesh = new THREE.Mesh(wGeom, wallMat);
+              wMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+              wMesh.castShadow = true;
+              wMesh.receiveShadow = true;
+              subWallGroup.add(wMesh);
 
-        // 8cm Warm Teak Floor Skirting Baseboard
-        const skirtGeo = new THREE.BoxGeometry(len, skirtingH, th + 0.024);
-        MaterialLibrary.applyWorldScaleUVs(skirtGeo, 3.0);
-        const skirtMesh = new THREE.Mesh(skirtGeo, woodMat);
-        skirtMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
-        skirtMesh.position.set(mid.x, baseY + skirtingH * 0.5, mid.y);
-        skirtMesh.rotation.y = -angle;
-        skirtMesh.receiveShadow = true;
-        group.add(skirtMesh);
+              const sMesh = new THREE.Mesh(sGeom, woodMat);
+              sMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+              sMesh.receiveShadow = true;
+              subWallGroup.add(sMesh);
+
+              group.add(subWallGroup);
+              builtWasmSolidWall = true;
+            } else {
+              wGeom?.dispose();
+              sGeom?.dispose();
+            }
+          }
+        }
+        if (!builtWasmSolidWall) {
+          // Solid partition wall
+          const geo = new THREE.BoxGeometry(len, h, th);
+          MaterialLibrary.applyWorldScaleUVs(geo, 3.0);
+          const mesh = new THREE.Mesh(geo, wallMat);
+          mesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+          const mid = new THREE.Vector2().addVectors(p1, p2).multiplyScalar(0.5);
+          mesh.position.set(mid.x, baseY + h * 0.5, mid.y);
+          mesh.rotation.y = -angle;
+          mesh.castShadow = true;
+          mesh.receiveShadow = true;
+          group.add(mesh);
+
+          // 8cm Warm Teak Floor Skirting Baseboard
+          const skirtGeo = new THREE.BoxGeometry(len, skirtingH, th + 0.024);
+          MaterialLibrary.applyWorldScaleUVs(skirtGeo, 3.0);
+          const skirtMesh = new THREE.Mesh(skirtGeo, woodMat);
+          skirtMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+          skirtMesh.position.set(mid.x, baseY + skirtingH * 0.5, mid.y);
+          skirtMesh.rotation.y = -angle;
+          skirtMesh.receiveShadow = true;
+          group.add(skirtMesh);
+        }
       } else {
         // Wall with door opening (standard 2.2m height)
         const op = wall.doorOpening;

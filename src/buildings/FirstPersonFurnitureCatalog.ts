@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
 
 export type FurnitureSlotType = 'floor' | 'tabletop' | 'wall';
 
@@ -483,6 +485,57 @@ export class FirstPersonFurnitureBuilder {
     return this.matLib.getMaterial(type, { color });
   }
 
+  /**
+   * Builds a multi-material architectural studio furniture group via C++20/WASM FurnitureMeshKernel.
+   */
+  public static buildFurnitureFromWasm(
+    archetypeId: number,
+    w: number,
+    d: number,
+    h: number,
+    woodMat: THREE.Material,
+    fabricMat: THREE.Material,
+    accentMat: THREE.Material
+  ): THREE.Group | null {
+    const core = WasmCoreBridge.getShared();
+    if (!core || typeof core.exports.furn_geo_build_archetype !== 'function') return null;
+    const ex = core.exports;
+    const totalIdx = ex.furn_geo_build_archetype(archetypeId, w, d, h);
+    const vertCount = ex.furn_geo_vert_count();
+    if (totalIdx <= 0 || vertCount <= 0) return null;
+
+    const views: ArenaBufferViews = {
+      posPtr: ex.furn_geo_positions_ptr(),
+      normPtr: ex.furn_geo_normals_ptr(),
+      uvPtr: ex.furn_geo_uvs_ptr(),
+      colPtr: ex.furn_geo_colors_ptr(),
+      idxPtr: ex.furn_geo_indices_ptr(),
+      vertCount,
+      indexCount: totalIdx,
+    };
+
+    const g = new THREE.Group();
+    const mats = [woodMat, fabricMat, accentMat];
+    for (let r = 0; r < 3; r++) {
+      const rStart = ex.furn_geo_range_start(r);
+      const rCount = ex.furn_geo_range_count(r);
+      if (rCount <= 0) continue;
+      const geo = WasmGeometryBridge.extractSubRangeGeometry(core, views, rStart, rCount, {
+        includeColor: false,
+        includeUv: true,
+      });
+      if (geo) {
+        const mesh = new THREE.Mesh(geo, mats[r]);
+        mesh.castShadow = false;
+        mesh.receiveShadow = true;
+        g.add(mesh);
+      }
+    }
+    if (g.children.length === 0) return null;
+    this.enforceSolidOpaqueGroup(g);
+    return g;
+  }
+
   public static buildFurniture(type: string): THREE.Group {
     const group = new THREE.Group();
     group.name = `Furniture_${type}_${Date.now()}`;
@@ -574,6 +627,11 @@ export class FirstPersonFurnitureBuilder {
       }
 
       case 'sofa_3seater': {
+        const wasmSofa = this.buildFurnitureFromWasm(1, 2.1, 0.88, 0.85, darkWoodMat, fabricGray, brassMat);
+        if (wasmSofa) {
+          while (wasmSofa.children.length > 0) group.add(wasmSofa.children[0]);
+          break;
+        }
         const legGeom = this.getCachedGeometry('cyl_leg_0025_014_6', () => new THREE.CylinderGeometry(0.025, 0.025, 0.14, 6));
         const legCoords = [
           [-0.92, 0.07, -0.65], [0.92, 0.07, -0.65],

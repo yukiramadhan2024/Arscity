@@ -27,7 +27,8 @@ import {
   PackageOpen,
   HelpCircle,
   Eye,
-  Hand
+  Hand,
+  Car
 } from 'lucide-react';
 import {
   FIRST_PERSON_FURNITURE_CATALOG,
@@ -164,6 +165,15 @@ export const FirstPersonHUD: React.FC = () => {
   const isPlacementValid = fp?.isPlacementValid ?? false;
   const reticleActionLabel = fp?.reticleActionLabel ?? null;
   const hasHoveredFurniture = Boolean(fp?.hoveredFurniture);
+  const isDrivingMode = fp?.isDrivingMode ?? false;
+  const nearbyVehicle = fp?.nearbyVehicle ?? null;
+  const vehicleSpeedKmh = isDrivingMode ? (fp?.activeVehiclePhysics?.getSpeedKmh() ?? 0) : 0;
+  const vehicleGear = isDrivingMode ? (fp?.activeVehiclePhysics?.gear ?? 'P') : 'P';
+  const vehicleLabel = isDrivingMode ? (fp?.activeVehiclePhysics?.label ?? 'Kendaraan') : '';
+  const vehicleColorHex = isDrivingMode ? (fp?.activeVehiclePhysics?.colorHex ?? 0xe8ecef) : 0xe8ecef;
+  const vehicleCameraMode = fp?.vehicleCameraMode ?? 'chase';
+  const isVehicleHeadlightOn = fp?.isVehicleHeadlightOn ?? false;
+  const vehicleColorCss = `#${vehicleColorHex.toString(16).padStart(6, '0')}`;
 
   const hotbarItems: (FurnitureCatalogItem | ExteriorCatalogItem)[] = isInsideBuilding
     ? getIndoorHotbarItems()
@@ -227,7 +237,10 @@ export const FirstPersonHUD: React.FC = () => {
   };
 
   const hasInteractiveHover = Boolean(
-    fp?.hoveredDoor || fp?.hoveredLightTarget || (isHandsFree && (fp?.nearbySeat || isSeated))
+    fp?.hoveredDoor ||
+      fp?.hoveredLightTarget ||
+      nearbyVehicle ||
+      (isHandsFree && (fp?.nearbySeat || isSeated))
   );
   const reticleHighlighted =
     isPlacementValid || activeTool !== 'pointer' || hasHoveredFurniture || hasInteractiveHover;
@@ -438,8 +451,8 @@ export const FirstPersonHUD: React.FC = () => {
         </div>
       )}
 
-      {/* 2. Precision Interactive Aiming Reticle (Center Screen) */}
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && (
+      {/* 2. Precision Interactive Aiming Reticle (Center Screen — hidden in 3rd-person Chase Driving Cam) */}
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !(isDrivingMode && vehicleCameraMode === 'chase') && (
         <div
           style={{
             position: 'absolute',
@@ -791,14 +804,38 @@ export const FirstPersonHUD: React.FC = () => {
                     flexShrink: 0
                   }}
                 >
-                  <Footprints size={15} strokeWidth={2} />
+                  {isDrivingMode ? <Car size={15} strokeWidth={2} /> : <Footprints size={15} strokeWidth={2} />}
                 </div>
                 <div>
                   <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--label)' }}>
-                    Mode Pejalan Kaki
+                    {isDrivingMode ? 'Mode Berkendara' : 'Mode Pejalan Kaki'}
                   </div>
-                  <div style={{ fontSize: '10px', color: 'var(--label-secondary)' }}>
-                    {isSeated ? 'Duduk Ergonomis' : 'Skala Manusia 1:1'}
+                  <div
+                    style={{
+                      fontSize: '10px',
+                      color: 'var(--label-secondary)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '5px'
+                    }}
+                  >
+                    {isDrivingMode ? (
+                      <>
+                        <span
+                          style={{
+                            width: '7px',
+                            height: '7px',
+                            borderRadius: '50%',
+                            background: vehicleColorCss,
+                            border: '1px solid rgba(7, 45, 89, 0.45)',
+                            display: 'inline-block'
+                          }}
+                        />
+                        <span>{vehicleLabel}</span>
+                      </>
+                    ) : (
+                      <span>{isSeated ? 'Duduk Ergonomis' : 'Skala Manusia 1:1'}</span>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1422,8 +1459,227 @@ export const FirstPersonHUD: React.FC = () => {
         </div>
       )}
 
-      {/* 6. Matte Pastel Status Capsule (Hands-Free Default) vs Builder Hotbar (Mode Tata Perabot) */}
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && isSeated && (
+      {/* 6. Matte Pastel GTA Driving Bar / Boarding Pill / Hands-Free & Builder Hotbar */}
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && nearbyVehicle && (
+        <button
+          type="button"
+          onClick={() => {
+            if (fp) {
+              fp.enterNearestVehicle(7.5);
+              fp.lockPointer();
+              triggerRefresh();
+            }
+          }}
+          style={{
+            position: 'absolute',
+            bottom: '76px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            background: '#072D59',
+            border: '1.5px solid #FD6E8E',
+            color: '#DBF2FC',
+            borderRadius: '9999px',
+            padding: '6px 14px',
+            fontSize: '11px',
+            fontWeight: 700,
+            fontFamily: FONT_SANS,
+            boxShadow: '0 3px 0 rgba(7, 45, 89, 0.35)',
+            cursor: 'pointer',
+            zIndex: 55,
+            pointerEvents: 'auto',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px'
+          }}
+        >
+          <Car size={13} strokeWidth={2.2} color="#FD6E8E" />
+          <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[F]</span>
+          <span>Kendarai {nearbyVehicle.label}</span>
+        </button>
+      )}
+
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && isDrivingMode && (
+        <div
+          data-testid="driving-telemetry-bar"
+          style={{
+            position: 'absolute',
+            bottom: '20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '7px 14px',
+            borderRadius: '9999px',
+            background: '#072D59',
+            border: '1.5px solid #DBF2FC',
+            boxShadow: '0 4px 0 rgba(7, 45, 89, 0.35)',
+            color: '#DBF2FC',
+            fontSize: '11px',
+            fontWeight: 600,
+            fontFamily: FONT_SANS,
+            zIndex: 55,
+            pointerEvents: 'auto',
+            whiteSpace: 'nowrap'
+          }}
+        >
+          <span
+            style={{
+              padding: '3px 8px',
+              borderRadius: '9999px',
+              background: vehicleGear === 'R' ? '#FD6E8E' : '#DBF2FC',
+              color: '#072D59',
+              fontFamily: FONT_MONO,
+              fontWeight: 800,
+              fontSize: '11px'
+            }}
+          >
+            {vehicleGear}
+          </span>
+
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'baseline',
+              gap: '4px',
+              paddingRight: '4px'
+            }}
+          >
+            <span
+              style={{
+                fontFamily: FONT_MONO,
+                fontVariantNumeric: 'tabular-nums',
+                fontSize: '15px',
+                fontWeight: 800,
+                color: '#DBF2FC'
+              }}
+            >
+              {vehicleSpeedKmh}
+            </span>
+            <span style={{ fontFamily: FONT_MONO, fontSize: '10px', color: 'rgba(219, 242, 252, 0.78)' }}>
+              KM/H
+            </span>
+          </div>
+
+          <span
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '5px',
+              padding: '3px 9px',
+              borderRadius: '9999px',
+              background: 'rgba(219, 242, 252, 0.12)',
+              color: '#DBF2FC',
+              fontSize: '10.5px',
+              fontWeight: 700
+            }}
+          >
+            <span
+              style={{
+                width: '8px',
+                height: '8px',
+                borderRadius: '50%',
+                background: vehicleColorCss,
+                border: '1px solid rgba(255, 255, 255, 0.45)'
+              }}
+            />
+            <span>{vehicleLabel}</span>
+          </span>
+
+          <button
+            type="button"
+            onClick={() => {
+              fp?.toggleVehicleCameraMode();
+              fp?.lockPointer();
+              triggerRefresh();
+            }}
+            style={{
+              background: 'rgba(219, 242, 252, 0.14)',
+              color: '#DBF2FC',
+              border: '1px solid rgba(219, 242, 252, 0.35)',
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
+              fontWeight: 700,
+              fontFamily: FONT_SANS,
+              cursor: 'pointer'
+            }}
+          >
+            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E', marginRight: '4px' }}>[C]</span>
+            {vehicleCameraMode === 'chase' ? 'Kamera Kejar' : 'Kamera Kokpit'}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              fp?.toggleVehicleHeadlightManual();
+              fp?.lockPointer();
+              triggerRefresh();
+            }}
+            style={{
+              background: isVehicleHeadlightOn ? '#DBF2FC' : 'rgba(219, 242, 252, 0.14)',
+              color: isVehicleHeadlightOn ? '#072D59' : '#DBF2FC',
+              border: '1px solid rgba(219, 242, 252, 0.35)',
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
+              fontWeight: 700,
+              fontFamily: FONT_SANS,
+              cursor: 'pointer'
+            }}
+          >
+            <span style={{ fontFamily: FONT_MONO, marginRight: '4px' }}>[L]</span>
+            Lampu
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              fp?.honkVehicleHorn();
+              fp?.lockPointer();
+            }}
+            style={{
+              background: 'rgba(219, 242, 252, 0.14)',
+              color: '#DBF2FC',
+              border: '1px solid rgba(219, 242, 252, 0.35)',
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
+              fontWeight: 700,
+              fontFamily: FONT_SANS,
+              cursor: 'pointer'
+            }}
+          >
+            <span style={{ fontFamily: FONT_MONO, marginRight: '4px' }}>[E]</span>
+            Klakson
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              fp?.exitVehicle(true);
+              fp?.lockPointer();
+              triggerRefresh();
+            }}
+            style={{
+              background: '#FD6E8E',
+              color: '#072D59',
+              border: 'none',
+              borderRadius: '9999px',
+              padding: '4px 11px',
+              fontSize: '10.5px',
+              fontWeight: 800,
+              fontFamily: FONT_SANS,
+              cursor: 'pointer'
+            }}
+          >
+            <span style={{ fontFamily: FONT_MONO, marginRight: '4px' }}>[F]</span>
+            Keluar Mobil
+          </button>
+        </div>
+      )}
+
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && isSeated && (
         <button
           type="button"
           onClick={() => {
@@ -1457,7 +1713,7 @@ export const FirstPersonHUD: React.FC = () => {
         </button>
       )}
 
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && isHandsFree && (
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && isHandsFree && (
         <div
           style={{
             position: 'absolute',
@@ -1613,7 +1869,7 @@ export const FirstPersonHUD: React.FC = () => {
         </div>
       )}
 
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isHandsFree && (
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && !isHandsFree && (
         <div
           style={{
             position: 'absolute',
@@ -2250,6 +2506,22 @@ export const FirstPersonHUD: React.FC = () => {
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                   Kuas material, pita laser, lampu plafon, kamera DSLR
+                </div>
+              </div>
+              <div style={{ background: 'var(--surface-raised)', padding: '10px 12px', borderRadius: '12px' }}>
+                <div style={{ fontFamily: FONT_MONO, fontSize: '11px', fontWeight: 700, color: 'var(--accent)', marginBottom: '2px' }}>
+                  F / C / Spasi
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
+                  Ambil/keluar mobil mana saja ala GTA, pindah kamera, rem tangan
+                </div>
+              </div>
+              <div style={{ background: 'var(--surface-raised)', padding: '10px 12px', borderRadius: '12px' }}>
+                <div style={{ fontFamily: FONT_MONO, fontSize: '11px', fontWeight: 700, color: 'var(--accent)', marginBottom: '2px' }}>
+                  E / L (Di Mobil)
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
+                  Bunyikan klakson dan nyalakan/matikan lampu utama
                 </div>
               </div>
             </div>

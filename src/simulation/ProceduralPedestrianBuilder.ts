@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
 export type PedestrianVariant = 'short_hair' | 'hijab_bob' | 'casual_cap';
 
@@ -138,11 +140,33 @@ export class ProceduralPedestrianBuilder {
     return this.articulatedCache;
   }
 
+  private static buildPartViaWasm(partId: number): THREE.BufferGeometry | null {
+    const core = WasmCoreBridge.getShared();
+    if (!core || typeof core.exports.agent_mesh_build_pedestrian_part !== 'function') return null;
+    const ex = core.exports;
+    const idxCount = ex.agent_mesh_build_pedestrian_part(partId);
+    const vertCount = ex.agent_mesh_vert_count();
+    if (idxCount <= 0 || vertCount <= 0) return null;
+    return WasmGeometryBridge.extractIndexedGeometry(core, {
+      posPtr: ex.agent_mesh_positions_ptr(),
+      normPtr: ex.agent_mesh_normals_ptr(),
+      uvPtr: ex.agent_mesh_uvs_ptr(),
+      colPtr: ex.agent_mesh_colors_ptr(),
+      tintPtr: ex.agent_mesh_tint_ptr(),
+      idxPtr: ex.agent_mesh_indices_ptr(),
+      vertCount,
+      indexCount: idxCount,
+    }, { includeColor: true, includeUv: true, includeTintMask: true });
+  }
+
   /**
    * 1. Pelvis + waist-tapered organic torso + rounded shoulders + neck + smooth oval head (r=0.10m) + sculpted hair.
    * Local pivot: Hip center at Y = 0.0m, extending cleanly up to crown at Y = +0.82m.
    */
   public static buildTorsoHeadGeometry(): THREE.BufferGeometry {
+    const wasmGeo = this.buildPartViaWasm(0);
+    if (wasmGeo) return wasmGeo;
+
     const parts: TaggedPart[] = [];
 
     // Smooth tucked pelvis & shirt hem covering upper hip cleanly (zero dark waist gap)
@@ -203,6 +227,9 @@ export class ProceduralPedestrianBuilder {
    * 2. Tapered organic upper arm with sleeve (length 0.28m, shoulder pivot at Y = 0.0).
    */
   public static buildUpperArmGeometry(): THREE.BufferGeometry {
+    const wasmGeo = this.buildPartViaWasm(1);
+    if (wasmGeo) return wasmGeo;
+
     const parts: TaggedPart[] = [];
 
     // Rounded deltoid shoulder cap
@@ -227,6 +254,9 @@ export class ProceduralPedestrianBuilder {
    * 3. Tapered organic forearm + rounded natural skin hand (length 0.27m, elbow pivot at Y = 0.0).
    */
   public static buildForearmGeometry(): THREE.BufferGeometry {
+    const wasmGeo = this.buildPartViaWasm(2);
+    if (wasmGeo) return wasmGeo;
+
     const parts: TaggedPart[] = [];
 
     // Smooth elbow joint sphere so bent elbow has zero gap
@@ -252,6 +282,9 @@ export class ProceduralPedestrianBuilder {
    * at the elbow pivot Y = -0.28m so arms swing gracefully without stiffness.
    */
   public static buildRelaxedBentArmGeometry(): THREE.BufferGeometry {
+    const wasmGeo = this.buildPartViaWasm(3);
+    if (wasmGeo) return wasmGeo;
+
     const upper = this.buildUpperArmGeometry();
     const fore = this.buildForearmGeometry();
     // Negative X rotation bends downward forearm FORWARD (+Z) by 0.25 rad
@@ -273,6 +306,9 @@ export class ProceduralPedestrianBuilder {
    * 4. Tapered organic trouser thigh (length 0.42m, hip pivot at Y = 0.0).
    */
   public static buildThighGeometry(): THREE.BufferGeometry {
+    const wasmGeo = this.buildPartViaWasm(4);
+    if (wasmGeo) return wasmGeo;
+
     const parts: TaggedPart[] = [];
 
     // Rounded hip ball for clean pelvis transition
@@ -297,6 +333,9 @@ export class ProceduralPedestrianBuilder {
    * 5. Tapered trouser calf + sculpted rounded casual shoe (length 0.44m, knee pivot at Y = 0.0, sole at Y = -0.44m).
    */
   public static buildCalfShoeGeometry(): THREE.BufferGeometry {
+    const wasmGeo = this.buildPartViaWasm(5);
+    if (wasmGeo) return wasmGeo;
+
     const parts: TaggedPart[] = [];
 
     // Tapered trouser calf from knee (0.0) to ankle (-0.365m)
@@ -337,6 +376,12 @@ export class ProceduralPedestrianBuilder {
    */
   public static getUmbrellaGeometry(): THREE.BufferGeometry {
     if (this.umbrellaGeoCache) return this.umbrellaGeoCache;
+
+    const wasmGeo = this.buildPartViaWasm(6);
+    if (wasmGeo) {
+      this.umbrellaGeoCache = wasmGeo;
+      return this.umbrellaGeoCache;
+    }
 
     const parts: TaggedPart[] = [];
     // Held above shoulder clearance: handle at Y = 0.38..1.20 above hip (i.e. 1.24..2.06m world Y)

@@ -1,5 +1,6 @@
 import { ZoneType } from '../zones/ZoneTypes';
 import { RoofType, WallMaterialType, RoofMaterialType } from './PrefabTypes';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export type BuildingCategory =
   | 'hunian'
@@ -2939,6 +2940,49 @@ export class BuildingCatalogRegistry {
     }
 
     return counts;
+  }
+
+  public static matchCatalogForLotViaWasm(
+    lotW: number,
+    lotD: number,
+    zoneBitMask: number = 1,
+    maxKdbPct: number = 60,
+    maxKlb: number = 1.5,
+    maxFloors: number = 3,
+    maxResults: number = 6
+  ): {
+    matchIdx: number;
+    score: number;
+    recW: number;
+    recD: number;
+    recFloors: number;
+    estCapexIdrM: number;
+  }[] | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.cat_param_match !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.cat_param_load_canonical();
+    const n = ex.cat_param_match(lotW, lotD, zoneBitMask, maxKdbPct, maxKlb, maxFloors, maxResults);
+    const idxs = inst.i32View(ex.cat_param_out_idx_ptr(), n);
+    const scores = inst.f32View(ex.cat_param_out_score_ptr(), n);
+    const recW = inst.f32View(ex.cat_param_out_rec_w_ptr(), n);
+    const recD = inst.f32View(ex.cat_param_out_rec_d_ptr(), n);
+    const recFl = inst.i32View(ex.cat_param_out_rec_fl_ptr(), n);
+    const capex = inst.f32View(ex.cat_param_out_capex_ptr(), n);
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      out.push({
+        matchIdx: idxs[i],
+        score: scores[i],
+        recW: recW[i],
+        recD: recD[i],
+        recFloors: recFl[i],
+        estCapexIdrM: capex[i],
+      });
+    }
+    return out;
   }
 }
 

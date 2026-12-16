@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { applyFoliageSubsurfaceShader, applyWindShader } from '../materials/WindShader';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
 import type { LandscapeItem } from './LandscapeManager';
 
 /**
@@ -1926,106 +1928,140 @@ export class AestheticLandscapeBuilder {
     const rad = item.radius || 2.8;
     const s = rad / 2.8;
 
-    // 1. Slender organically curved trunk (leaning ~12 deg toward +Z local) with bark ring segments
-    // Root base extends to Y = -0.25m below pivot Y = 0.0m so it never floats on sandy beach slopes
-    const trunkGeoms: THREE.BufferGeometry[] = [];
-    const segCount = 8;
-    const baseRootY = -0.25;
-    const crownTopY = 5.85 * s;
-    const totalSpanY = crownTopY - baseRootY;
-    const segH = totalSpanY / segCount;
-    const maxCurveZ = 1.18 * s; // ~11.5 deg organic lean toward +Z local
+    let trunkGeom: THREE.BufferGeometry | null = null;
+    let canopyGeom: THREE.BufferGeometry | null = null;
 
-    for (let i = 0; i < segCount; i++) {
-      const t0 = i / segCount;
-      const t1 = (i + 1) / segCount;
-      const tMid = (t0 + t1) * 0.5;
-
-      const rBot = (0.22 - t0 * 0.09) * s;
-      const rTop = (0.22 - t1 * 0.09) * s;
-      const yMid = baseRootY + tMid * totalSpanY;
-      const zMid = Math.pow(tMid, 1.35) * maxCurveZ;
-      const tiltX = (0.14 + 0.11 * tMid); // 8 deg at bottom to ~14.5 deg at crown toward +Z
-
-      const seg = new THREE.CylinderGeometry(rTop, rBot, segH + 0.05 * s, 8);
-      seg.rotateX(tiltX);
-      seg.translate(0, yMid, zMid);
-      trunkGeoms.push(seg);
-
-      // Bark ring ridge at each segment node
-      if (i > 0) {
-        const yRing = baseRootY + t0 * totalSpanY;
-        const zRing = Math.pow(t0, 1.35) * maxCurveZ;
-        const ring = new THREE.TorusGeometry(rBot * 1.03, 0.018 * s, 5, 8);
-        ring.rotateX(Math.PI / 2 + tiltX);
-        ring.translate(0, yRing, zRing);
-        trunkGeoms.push(ring);
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.flora_geo_build_coconut_palm === 'function') {
+      const ex = core.exports;
+      const totalIdx = ex.flora_geo_build_coconut_palm(rad);
+      const vertCount = ex.flora_geo_vert_count();
+      if (totalIdx > 0 && vertCount > 0) {
+        const views: ArenaBufferViews = {
+          posPtr: ex.flora_geo_positions_ptr(),
+          normPtr: ex.flora_geo_normals_ptr(),
+          uvPtr: ex.flora_geo_uvs_ptr(),
+          colPtr: ex.flora_geo_colors_ptr(),
+          idxPtr: ex.flora_geo_indices_ptr(),
+          vertCount,
+          indexCount: totalIdx,
+        };
+        trunkGeom = WasmGeometryBridge.extractSubRangeGeometry(
+          core, views, ex.flora_geo_range_start(0), ex.flora_geo_range_count(0),
+          { includeColor: false, includeUv: true }
+        );
+        canopyGeom = WasmGeometryBridge.extractSubRangeGeometry(
+          core, views, ex.flora_geo_range_start(1), ex.flora_geo_range_count(1),
+          { includeColor: false, includeUv: true }
+        );
       }
     }
 
-    // Coconut cluster nestled right below the crown top (merged into trunk mesh to keep 2 draw calls)
-    const crownZ = maxCurveZ;
-    const coconutOffsets: Array<[number, number, number]> = [
-      [0.14 * s, crownTopY - 0.16 * s, crownZ + 0.10 * s],
-      [-0.14 * s, crownTopY - 0.16 * s, crownZ + 0.08 * s],
-      [0.0, crownTopY - 0.18 * s, crownZ - 0.14 * s],
-      [0.12 * s, crownTopY - 0.22 * s, crownZ - 0.08 * s],
-      [-0.12 * s, crownTopY - 0.22 * s, crownZ - 0.06 * s],
-    ];
-    for (const [cx, cy, cz] of coconutOffsets) {
-      const nut = new THREE.SphereGeometry(0.11 * s, 6, 6);
-      nut.scale(0.92, 1.15, 0.92);
-      nut.translate(cx, cy, cz);
-      trunkGeoms.push(nut);
-    }
+    if (!trunkGeom || !canopyGeom) {
+      trunkGeom?.dispose();
+      canopyGeom?.dispose();
 
-    const trunkGeom = this.safeMerge(trunkGeoms);
-    trunkGeom.computeBoundingBox();
-    const currentMinY = trunkGeom.boundingBox ? trunkGeom.boundingBox.min.y : baseRootY;
-    const deltaY = baseRootY - currentMinY;
-    if (Math.abs(deltaY) > 1e-4) {
-      trunkGeom.translate(0, deltaY, 0);
+      // 1. Slender organically curved trunk (leaning ~12 deg toward +Z local) with bark ring segments
+      // Root base extends to Y = -0.25m below pivot Y = 0.0m so it never floats on sandy beach slopes
+      const trunkGeoms: THREE.BufferGeometry[] = [];
+      const segCount = 8;
+      const baseRootY = -0.25;
+      const crownTopY = 5.85 * s;
+      const totalSpanY = crownTopY - baseRootY;
+      const segH = totalSpanY / segCount;
+      const maxCurveZ = 1.18 * s; // ~11.5 deg organic lean toward +Z local
+
+      for (let i = 0; i < segCount; i++) {
+        const t0 = i / segCount;
+        const t1 = (i + 1) / segCount;
+        const tMid = (t0 + t1) * 0.5;
+
+        const rBot = (0.22 - t0 * 0.09) * s;
+        const rTop = (0.22 - t1 * 0.09) * s;
+        const yMid = baseRootY + tMid * totalSpanY;
+        const zMid = Math.pow(tMid, 1.35) * maxCurveZ;
+        const tiltX = (0.14 + 0.11 * tMid); // 8 deg at bottom to ~14.5 deg at crown toward +Z
+
+        const seg = new THREE.CylinderGeometry(rTop, rBot, segH + 0.05 * s, 8);
+        seg.rotateX(tiltX);
+        seg.translate(0, yMid, zMid);
+        trunkGeoms.push(seg);
+
+        // Bark ring ridge at each segment node
+        if (i > 0) {
+          const yRing = baseRootY + t0 * totalSpanY;
+          const zRing = Math.pow(t0, 1.35) * maxCurveZ;
+          const ring = new THREE.TorusGeometry(rBot * 1.03, 0.018 * s, 5, 8);
+          ring.rotateX(Math.PI / 2 + tiltX);
+          ring.translate(0, yRing, zRing);
+          trunkGeoms.push(ring);
+        }
+      }
+
+      // Coconut cluster nestled right below the crown top (merged into trunk mesh to keep 2 draw calls)
+      const crownZ = maxCurveZ;
+      const coconutOffsets: Array<[number, number, number]> = [
+        [0.14 * s, crownTopY - 0.16 * s, crownZ + 0.10 * s],
+        [-0.14 * s, crownTopY - 0.16 * s, crownZ + 0.08 * s],
+        [0.0, crownTopY - 0.18 * s, crownZ - 0.14 * s],
+        [0.12 * s, crownTopY - 0.22 * s, crownZ - 0.08 * s],
+        [-0.12 * s, crownTopY - 0.22 * s, crownZ - 0.06 * s],
+      ];
+      for (const [cx, cy, cz] of coconutOffsets) {
+        const nut = new THREE.SphereGeometry(0.11 * s, 6, 6);
+        nut.scale(0.92, 1.15, 0.92);
+        nut.translate(cx, cy, cz);
+        trunkGeoms.push(nut);
+      }
+
+      trunkGeom = this.safeMerge(trunkGeoms);
       trunkGeom.computeBoundingBox();
+      const currentMinY = trunkGeom.boundingBox ? trunkGeom.boundingBox.min.y : baseRootY;
+      const deltaY = baseRootY - currentMinY;
+      if (Math.abs(deltaY) > 1e-4) {
+        trunkGeom.translate(0, deltaY, 0);
+        trunkGeom.computeBoundingBox();
+      }
+
+      // 2. Crown of 8 arching palm fronds (merged into 1 single canopy Mesh)
+      const frondGeoms: THREE.BufferGeometry[] = [];
+      const frondCount = 8;
+      const effectiveCrownY = crownTopY + deltaY;
+
+      for (let f = 0; f < frondCount; f++) {
+        const yaw = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.08;
+        const tierLift = (f % 2) * 0.10;
+
+        // 3-segment arching frond blade
+        const seg1 = new THREE.BoxGeometry(0.36 * s, 0.05 * s, 0.95 * s);
+        seg1.rotateX(-0.24 - tierLift);
+        seg1.translate(0, 0.12 * s, 0.46 * s);
+        seg1.rotateY(yaw);
+        seg1.translate(0, effectiveCrownY, crownZ);
+        frondGeoms.push(seg1);
+
+        const seg2 = new THREE.BoxGeometry(0.48 * s, 0.045 * s, 1.05 * s);
+        seg2.rotateX(0.16 - tierLift * 0.5);
+        seg2.translate(0, 0.16 * s, 1.38 * s);
+        seg2.rotateY(yaw);
+        seg2.translate(0, effectiveCrownY, crownZ);
+        frondGeoms.push(seg2);
+
+        const seg3 = new THREE.BoxGeometry(0.30 * s, 0.04 * s, 0.92 * s);
+        seg3.rotateX(0.56);
+        seg3.translate(0, -0.18 * s, 2.22 * s);
+        seg3.rotateY(yaw);
+        seg3.translate(0, effectiveCrownY, crownZ);
+        frondGeoms.push(seg3);
+      }
+
+      const crownHeart = new THREE.DodecahedronGeometry(0.28 * s, 0);
+      crownHeart.translate(0, effectiveCrownY + 0.06 * s, crownZ);
+      frondGeoms.push(crownHeart);
+
+      canopyGeom = this.safeMerge(frondGeoms);
+      canopyGeom.computeBoundingBox();
     }
-
-    // 2. Crown of 8 arching palm fronds (merged into 1 single canopy Mesh)
-    const frondGeoms: THREE.BufferGeometry[] = [];
-    const frondCount = 8;
-    const effectiveCrownY = crownTopY + deltaY;
-
-    for (let f = 0; f < frondCount; f++) {
-      const yaw = (f / frondCount) * Math.PI * 2 + (f % 2) * 0.08;
-      const tierLift = (f % 2) * 0.10;
-
-      // 3-segment arching frond blade
-      const seg1 = new THREE.BoxGeometry(0.36 * s, 0.05 * s, 0.95 * s);
-      seg1.rotateX(-0.24 - tierLift);
-      seg1.translate(0, 0.12 * s, 0.46 * s);
-      seg1.rotateY(yaw);
-      seg1.translate(0, effectiveCrownY, crownZ);
-      frondGeoms.push(seg1);
-
-      const seg2 = new THREE.BoxGeometry(0.48 * s, 0.045 * s, 1.05 * s);
-      seg2.rotateX(0.16 - tierLift * 0.5);
-      seg2.translate(0, 0.16 * s, 1.38 * s);
-      seg2.rotateY(yaw);
-      seg2.translate(0, effectiveCrownY, crownZ);
-      frondGeoms.push(seg2);
-
-      const seg3 = new THREE.BoxGeometry(0.30 * s, 0.04 * s, 0.92 * s);
-      seg3.rotateX(0.56);
-      seg3.translate(0, -0.18 * s, 2.22 * s);
-      seg3.rotateY(yaw);
-      seg3.translate(0, effectiveCrownY, crownZ);
-      frondGeoms.push(seg3);
-    }
-
-    const crownHeart = new THREE.DodecahedronGeometry(0.28 * s, 0);
-    crownHeart.translate(0, effectiveCrownY + 0.06 * s, crownZ);
-    frondGeoms.push(crownHeart);
-
-    const canopyGeom = this.safeMerge(frondGeoms);
-    canopyGeom.computeBoundingBox();
 
     const trunkMat = matLib.getPooledStandardMaterial('aesthetic_coconut_palm_trunk', () =>
       new THREE.MeshStandardMaterial({
@@ -2065,45 +2101,79 @@ export class AestheticLandscapeBuilder {
     const rad = item.radius || 2.4;
     const s = rad / 2.4;
 
-    // Straight dark reddish-brown trunk with bottom anchored to Y = -0.35m on mountain slopes
-    const rootMinY = extendSlopeRoot ? -0.35 : 0.0;
-    const trunkTopY = 6.6 * s;
-    const trunkH = trunkTopY - rootMinY;
-    const trunkGeom = new THREE.CylinderGeometry(0.14 * s, 0.28 * s, trunkH, 8);
-    trunkGeom.translate(0, rootMinY + trunkH * 0.5, 0);
-    trunkGeom.computeBoundingBox();
+    let trunkGeom: THREE.BufferGeometry | null = null;
+    let canopyGeom: THREE.BufferGeometry | null = null;
 
-    // 5 layered conical pine needle canopy tiers (#2D5A40 and #3A6B4E) from Y = 1.8m to Y = 8.5m
-    const tierSpecs: Array<{ r: number; h: number; baseY: number; hex: number }> = [
-      { r: rad * 1.00, h: 2.2 * s, baseY: 1.8 * s, hex: 0x2d5a40 },
-      { r: rad * 0.84, h: 2.0 * s, baseY: 3.0 * s, hex: 0x3a6b4e },
-      { r: rad * 0.68, h: 1.9 * s, baseY: 4.2 * s, hex: 0x2d5a40 },
-      { r: rad * 0.52, h: 1.7 * s, baseY: 5.5 * s, hex: 0x3a6b4e },
-      { r: rad * 0.35, h: 1.7 * s, baseY: 6.8 * s, hex: 0x3a6b4e }, // tip reaches 6.8 + 1.7 = 8.5m
-    ];
-
-    const tierGeoms: THREE.BufferGeometry[] = [];
-    const col = new THREE.Color();
-    for (let i = 0; i < tierSpecs.length; i++) {
-      const spec = tierSpecs[i];
-      const cone = new THREE.ConeGeometry(spec.r, spec.h, 8);
-      cone.rotateY(i * 0.4);
-      cone.translate(0, spec.baseY + spec.h * 0.5, 0);
-
-      col.setHex(spec.hex);
-      const count = cone.attributes.position.count;
-      const colors = new Float32Array(count * 3);
-      for (let v = 0; v < count; v++) {
-        colors[v * 3] = col.r;
-        colors[v * 3 + 1] = col.g;
-        colors[v * 3 + 2] = col.b;
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.flora_geo_build_highland_pine === 'function') {
+      const ex = core.exports;
+      const totalIdx = ex.flora_geo_build_highland_pine(rad, extendSlopeRoot ? 1 : 0);
+      const vertCount = ex.flora_geo_vert_count();
+      if (totalIdx > 0 && vertCount > 0) {
+        const views: ArenaBufferViews = {
+          posPtr: ex.flora_geo_positions_ptr(),
+          normPtr: ex.flora_geo_normals_ptr(),
+          uvPtr: ex.flora_geo_uvs_ptr(),
+          colPtr: ex.flora_geo_colors_ptr(),
+          idxPtr: ex.flora_geo_indices_ptr(),
+          vertCount,
+          indexCount: totalIdx,
+        };
+        trunkGeom = WasmGeometryBridge.extractSubRangeGeometry(
+          core, views, ex.flora_geo_range_start(0), ex.flora_geo_range_count(0),
+          { includeColor: false, includeUv: true }
+        );
+        canopyGeom = WasmGeometryBridge.extractSubRangeGeometry(
+          core, views, ex.flora_geo_range_start(1), ex.flora_geo_range_count(1),
+          { includeColor: true, includeUv: true }
+        );
       }
-      cone.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-      tierGeoms.push(cone);
     }
 
-    const canopyGeom = this.safeMerge(tierGeoms);
-    canopyGeom.computeBoundingBox();
+    if (!trunkGeom || !canopyGeom) {
+      trunkGeom?.dispose();
+      canopyGeom?.dispose();
+
+      // Straight dark reddish-brown trunk with bottom anchored to Y = -0.35m on mountain slopes
+      const rootMinY = extendSlopeRoot ? -0.35 : 0.0;
+      const trunkTopY = 6.6 * s;
+      const trunkH = trunkTopY - rootMinY;
+      trunkGeom = new THREE.CylinderGeometry(0.14 * s, 0.28 * s, trunkH, 8);
+      trunkGeom.translate(0, rootMinY + trunkH * 0.5, 0);
+      trunkGeom.computeBoundingBox();
+
+      // 5 layered conical pine needle canopy tiers (#2D5A40 and #3A6B4E) from Y = 1.8m to Y = 8.5m
+      const tierSpecs: Array<{ r: number; h: number; baseY: number; hex: number }> = [
+        { r: rad * 1.00, h: 2.2 * s, baseY: 1.8 * s, hex: 0x2d5a40 },
+        { r: rad * 0.84, h: 2.0 * s, baseY: 3.0 * s, hex: 0x3a6b4e },
+        { r: rad * 0.68, h: 1.9 * s, baseY: 4.2 * s, hex: 0x2d5a40 },
+        { r: rad * 0.52, h: 1.7 * s, baseY: 5.5 * s, hex: 0x3a6b4e },
+        { r: rad * 0.35, h: 1.7 * s, baseY: 6.8 * s, hex: 0x3a6b4e }, // tip reaches 6.8 + 1.7 = 8.5m
+      ];
+
+      const tierGeoms: THREE.BufferGeometry[] = [];
+      const col = new THREE.Color();
+      for (let i = 0; i < tierSpecs.length; i++) {
+        const spec = tierSpecs[i];
+        const cone = new THREE.ConeGeometry(spec.r, spec.h, 8);
+        cone.rotateY(i * 0.4);
+        cone.translate(0, spec.baseY + spec.h * 0.5, 0);
+
+        col.setHex(spec.hex);
+        const count = cone.attributes.position.count;
+        const colors = new Float32Array(count * 3);
+        for (let v = 0; v < count; v++) {
+          colors[v * 3] = col.r;
+          colors[v * 3 + 1] = col.g;
+          colors[v * 3 + 2] = col.b;
+        }
+        cone.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        tierGeoms.push(cone);
+      }
+
+      canopyGeom = this.safeMerge(tierGeoms);
+      canopyGeom.computeBoundingBox();
+    }
 
     const trunkMat = matLib.getPooledStandardMaterial('aesthetic_highland_pine_trunk', () =>
       new THREE.MeshStandardMaterial({
@@ -2165,5 +2235,53 @@ export class AestheticLandscapeBuilder {
     bushMesh.castShadow = true;
     bushMesh.receiveShadow = true;
     group.add(bushMesh);
+  }
+
+  /**
+   * Builds a grounded Nusantara placemaking landmark (0..9: Pendopo, Fountain, Bridge, Pergola,
+   * Candi Bentar, Tugu Monument, Amphitheater, Bamboo, Banyan, Plaza Lantern) via C++20/WASM PlacemakingPropKernel.
+   */
+  public static buildPlacemakingViaWasm(
+    propCode: number,
+    scale: number = 1.0,
+    matLib: MaterialLibrary = MaterialLibrary.getInstance()
+  ): THREE.Group | null {
+    const core = WasmCoreBridge.getShared();
+    if (!core || typeof core.exports.place_prop_build !== 'function') return null;
+    const ex = core.exports;
+    const idxCount = ex.place_prop_build(propCode, scale);
+    const vertCount = ex.place_prop_vert_count();
+    if (idxCount <= 0 || vertCount <= 0) return null;
+
+    const views: ArenaBufferViews = {
+      posPtr: ex.place_prop_positions_ptr(),
+      normPtr: ex.place_prop_normals_ptr(),
+      uvPtr: ex.place_prop_uvs_ptr(),
+      colPtr: ex.place_prop_colors_ptr(),
+      idxPtr: ex.place_prop_indices_ptr(),
+      vertCount,
+      indexCount: idxCount,
+    };
+
+    const mats = [
+      matLib.getPooledStandardMaterial('place_stone_wasm', () => new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.90, metalness: 0.0 })),
+      matLib.getPooledStandardMaterial('place_wood_wasm', () => new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.88, metalness: 0.0 })),
+      matLib.getPooledStandardMaterial('place_accent_wasm', () => new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.72, metalness: 0.05 })),
+    ];
+    const group = new THREE.Group();
+    group.name = `PlacemakingLandmarkWasm_${propCode}`;
+    for (let r = 0; r < 3; r++) {
+      const s = ex.place_prop_range_start(r);
+      const c = ex.place_prop_range_count(r);
+      if (c <= 0) continue;
+      const geom = WasmGeometryBridge.extractSubRangeGeometry(core, views, s, c, { includeColor: true, includeUv: true });
+      if (geom) {
+        const mesh = new THREE.Mesh(geom, mats[r]);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+      }
+    }
+    return group.children.length > 0 ? group : null;
   }
 }

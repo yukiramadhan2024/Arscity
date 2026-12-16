@@ -8,6 +8,7 @@ import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
 import { InstancedWorldBatcher } from '../world/InstancedWorldBatcher';
 import { runoffSimulator } from '../simulation/RunoffSimulator';
 import { WasmPhase2Batch, WasmLotSpatialResult } from '../wasm/WasmPhase2Batch';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import type { RoadManager } from '../roads/RoadManager';
 import type { LandscapeManager } from '../world/LandscapeManager';
 import type { Terrain } from '../world/Terrain';
@@ -2456,5 +2457,83 @@ export class LotManager {
     this.districtMergedGroups.clear();
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.scene.remove(this.masterGroup);
+  }
+
+  public static evaluateLotsBatchViaWasm(
+    lots: ReadonlyArray<{
+      cx: number; cz: number; w: number; d: number; yaw?: number;
+      maxKdb?: number; maxKlb?: number; minKdh?: number;
+      minGsbFront?: number; minGsbSide?: number; maxFloors?: number;
+      reqParking?: number; hasParking?: number; pavedArea?: number;
+    }>,
+    buildings: ReadonlyArray<{ cx: number; cz: number; w: number; d: number; floors: number }>
+  ): {
+    compliantCount: number;
+    meanScore: number;
+    results: { kdbPct: number; klb: number; kdhPct: number; runoffCoeff: number; score: number; violationMask: number }[];
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.lot_eval_run !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.lot_eval_reset();
+    const nl = Math.min(512, lots.length);
+    const nb = Math.min(512, buildings.length);
+    ex.lot_eval_set_counts(nl, nb);
+
+    const lcx = inst.f32View(ex.lot_eval_lot_cx_ptr(), nl);
+    const lcz = inst.f32View(ex.lot_eval_lot_cz_ptr(), nl);
+    const lw = inst.f32View(ex.lot_eval_lot_w_ptr(), nl);
+    const ld = inst.f32View(ex.lot_eval_lot_d_ptr(), nl);
+    const lyaw = inst.f32View(ex.lot_eval_lot_yaw_ptr(), nl);
+    const lkdb = inst.f32View(ex.lot_eval_lot_max_kdb_ptr(), nl);
+    const lklb = inst.f32View(ex.lot_eval_lot_max_klb_ptr(), nl);
+    const lkdh = inst.f32View(ex.lot_eval_lot_min_kdh_ptr(), nl);
+    const lgsbf = inst.f32View(ex.lot_eval_lot_gsb_front_ptr(), nl);
+    const lgsbs = inst.f32View(ex.lot_eval_lot_gsb_side_ptr(), nl);
+    const lfl = inst.i32View(ex.lot_eval_lot_max_fl_ptr(), nl);
+    const lrp = inst.i32View(ex.lot_eval_lot_req_park_ptr(), nl);
+    const lhp = inst.i32View(ex.lot_eval_lot_has_park_ptr(), nl);
+    const lpav = inst.f32View(ex.lot_eval_lot_paved_ptr(), nl);
+
+    for (let i = 0; i < nl; i++) {
+      const l = lots[i];
+      lcx[i] = l.cx; lcz[i] = l.cz; lw[i] = l.w; ld[i] = l.d; lyaw[i] = l.yaw ?? 0;
+      lkdb[i] = l.maxKdb ?? 60; lklb[i] = l.maxKlb ?? 1.5; lkdh[i] = l.minKdh ?? 25;
+      lgsbf[i] = l.minGsbFront ?? 3.0; lgsbs[i] = l.minGsbSide ?? 1.5;
+      lfl[i] = l.maxFloors ?? 3; lrp[i] = l.reqParking ?? 0; lhp[i] = l.hasParking ?? 0;
+      lpav[i] = l.pavedArea ?? 0;
+    }
+
+    const bcx = inst.f32View(ex.lot_eval_bld_cx_ptr(), nb);
+    const bcz = inst.f32View(ex.lot_eval_bld_cz_ptr(), nb);
+    const bw = inst.f32View(ex.lot_eval_bld_w_ptr(), nb);
+    const bd = inst.f32View(ex.lot_eval_bld_d_ptr(), nb);
+    const bfl = inst.i32View(ex.lot_eval_bld_floors_ptr(), nb);
+    for (let i = 0; i < nb; i++) {
+      const b = buildings[i];
+      bcx[i] = b.cx; bcz[i] = b.cz; bw[i] = b.w; bd[i] = b.d; bfl[i] = b.floors;
+    }
+
+    const compliantCount = ex.lot_eval_run();
+    const outKdb = inst.f32View(ex.lot_eval_out_kdb_ptr(), nl);
+    const outKlb = inst.f32View(ex.lot_eval_out_klb_ptr(), nl);
+    const outKdh = inst.f32View(ex.lot_eval_out_kdh_ptr(), nl);
+    const outRun = inst.f32View(ex.lot_eval_out_runoff_ptr(), nl);
+    const outScr = inst.f32View(ex.lot_eval_out_score_ptr(), nl);
+    const outMask = inst.u32View(ex.lot_eval_out_v_mask_ptr(), nl);
+    const results = [];
+    for (let i = 0; i < nl; i++) {
+      results.push({
+        kdbPct: outKdb[i],
+        klb: outKlb[i],
+        kdhPct: outKdh[i],
+        runoffCoeff: outRun[i],
+        score: outScr[i],
+        violationMask: outMask[i],
+      });
+    }
+    return { compliantCount, meanScore: ex.lot_eval_mean_score(), results };
   }
 }

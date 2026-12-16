@@ -15,6 +15,8 @@ import { BuildingVariantGenerator } from './BuildingVariantGenerator';
 import { FirstPersonFurnitureBuilder, FIRST_PERSON_FURNITURE_CATALOG } from './FirstPersonFurnitureCatalog';
 import { InteriorInteractiveSystem } from './InteriorInteractiveSystem';
 import { WasmMeshOps } from '../wasm/WasmMeshOps';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
 import type { RoadManager } from '../roads/RoadManager';
 
 export interface CachedMeshTemplate {
@@ -5026,5 +5028,62 @@ export class PrefabMeshBuilder {
     mesh.receiveShadow = true;
     group.add(mesh);
     return mesh;
+  }
+
+  /**
+   * Builds one of the 10 Nusantara & modern multi-part architectural shells (0..9)
+   * directly inside C++20/WASM PrefabArchetypeKernel with baked Contact AO.
+   */
+  public static buildArchetypeShellViaWasm(
+    archetypeCode: number,
+    width: number,
+    depth: number,
+    floors: number,
+    floorH: number,
+    materials?: { wall?: THREE.Material; roof?: THREE.Material; accent?: THREE.Material; glass?: THREE.Material }
+  ): THREE.Group | null {
+    const core = WasmCoreBridge.getShared();
+    if (!core || typeof core.exports.prefab_arch_build !== 'function') return null;
+    const ex = core.exports;
+    const totalIdx = ex.prefab_arch_build(archetypeCode, width, depth, floors, floorH);
+    const vertCount = ex.prefab_arch_vert_count();
+    if (totalIdx <= 0 || vertCount <= 0) return null;
+
+    const views: ArenaBufferViews = {
+      posPtr: ex.prefab_arch_positions_ptr(),
+      normPtr: ex.prefab_arch_normals_ptr(),
+      uvPtr: ex.prefab_arch_uvs_ptr(),
+      colPtr: ex.prefab_arch_colors_ptr(),
+      idxPtr: ex.prefab_arch_indices_ptr(),
+      vertCount,
+      indexCount: totalIdx,
+    };
+
+    const matLib = MaterialLibrary.getInstance();
+    const mats: THREE.Material[] = [
+      materials?.wall || matLib.getMaterial('plaster', { color: '#f4f1ea' }),
+      materials?.roof || matLib.getMaterial('roof_tile', { color: '#9a3412' }),
+      materials?.accent || matLib.getMaterial('wood_slat', { color: '#78350f' }),
+      materials?.glass || matLib.getMaterial('glass_window', { color: '#93c5fd' }),
+    ];
+
+    const group = new THREE.Group();
+    group.name = `PrefabArchetypeWasm_${archetypeCode}`;
+    for (let r = 0; r < 4; r++) {
+      const start = ex.prefab_arch_range_start(r);
+      const count = ex.prefab_arch_range_count(r);
+      if (count <= 0) continue;
+      const geom = WasmGeometryBridge.extractSubRangeGeometry(core, views, start, count, {
+        includeColor: r < 3,
+        includeUv: true,
+      });
+      if (geom) {
+        const mesh = new THREE.Mesh(geom, mats[r]);
+        mesh.castShadow = r < 3;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+      }
+    }
+    return group.children.length > 0 ? group : null;
   }
 }

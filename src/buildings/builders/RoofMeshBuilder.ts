@@ -1,6 +1,8 @@
 import { RoofEquipmentBuilder } from './RoofEquipmentBuilder';
 import * as THREE from 'three';
 import { MaterialLibrary } from '../../materials/MaterialLibrary';
+import { WasmCoreBridge } from '../../wasm/WasmCoreBridge';
+import { WasmGeometryBridge } from '../../wasm/WasmGeometryBridge';
 
 /**
  * RoofMeshBuilder - Modular builder for all architectural roof typologies:
@@ -56,6 +58,27 @@ export class RoofMeshBuilder {
     darkening: number = 0.19
   ): THREE.Mesh {
     const safeDarkening = THREE.MathUtils.clamp(darkening, 0.15, 0.22);
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.bld_build_roof_typology === 'function') {
+      core.exports.bld_build_roof_typology(7, rw, rl, baseY, 0, 0, safeDarkening);
+      const geom = WasmGeometryBridge.extractFromBuildingArena(core, 0, { includeColor: true, includeUv: false });
+      if (geom) {
+        const aoMat = MaterialLibrary.getInstance().getContactAOSkirtMaterial(safeDarkening);
+        const mesh = new THREE.Mesh(geom, aoMat);
+        mesh.name = 'OverhangContactAO';
+        mesh.castShadow = false;
+        mesh.receiveShadow = false;
+        mesh.renderOrder = 1;
+        mesh.userData = {
+          isContactAOSkirt: true,
+          contactAOZone: 'roof_overhang',
+          aoDarkening: safeDarkening,
+        };
+        group.add(mesh);
+        return mesh;
+      }
+    }
+
     const hwOuter = Math.max(0.8, rw * 0.5 - 0.06);
     const hlOuter = Math.max(0.8, rl * 0.5 - 0.06);
     const bandInset = Math.min(0.45, Math.min(hwOuter, hlOuter) * 0.22);
@@ -138,6 +161,18 @@ export class RoofMeshBuilder {
       y0: number,
       h: number
     ): THREE.Mesh => {
+      const core = WasmCoreBridge.getShared();
+      if (core && typeof core.exports.bld_build_frustum_tier === 'function') {
+        core.exports.bld_build_frustum_tier(bw, bl, tw, tl, y0, h, 1, 0.18);
+        const wGeom = WasmGeometryBridge.extractFromBuildingArena(core, 0, { includeColor: true, includeUv: true });
+        if (wGeom) {
+          const wMesh = new THREE.Mesh(wGeom, roofTileMat);
+          wMesh.castShadow = true;
+          wMesh.receiveShadow = true;
+          return wMesh;
+        }
+      }
+
       const bx = bw * 0.5;
       const bz = bl * 0.5;
       const tx = tw * 0.5;
@@ -357,70 +392,85 @@ export class RoofMeshBuilder {
     const halfL = rl * 0.5;
     const ridgeLen = Math.max(0.5, rl - rw * 0.75);
     const halfR = ridgeLen * 0.5;
-    const slopeLenSide = Math.hypot(halfW, roofH);
-    const slopeLenEnd = Math.hypot(halfL - halfR, roofH);
+    const core = WasmCoreBridge.getShared();
+    let mesh: THREE.Mesh;
+    if (core && typeof core.exports.bld_build_roof_typology === 'function') {
+      core.exports.bld_build_roof_typology(1, rw, rl, baseY, roofH, 0, 0.18);
+      const wGeom = WasmGeometryBridge.extractFromBuildingArena(core, 0, { includeColor: true, includeUv: true });
+      if (wGeom) {
+        mesh = new THREE.Mesh(wGeom, roofMat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+      } else {
+        mesh = new THREE.Mesh(new THREE.BufferGeometry(), roofMat);
+      }
+    } else {
+      const slopeLenSide = Math.hypot(halfW, roofH);
+      const slopeLenEnd = Math.hypot(halfL - halfR, roofH);
 
-    const geom = new THREE.BufferGeometry();
-    const verts = new Float32Array([
-      // Left slope
-      -halfW, baseY, -halfL,
-      -halfW, baseY, halfL,
-      0, baseY + roofH, halfR,
+      const geom = new THREE.BufferGeometry();
+      const verts = new Float32Array([
+        // Left slope
+        -halfW, baseY, -halfL,
+        -halfW, baseY, halfL,
+        0, baseY + roofH, halfR,
 
-      -halfW, baseY, -halfL,
-      0, baseY + roofH, halfR,
-      0, baseY + roofH, -halfR,
+        -halfW, baseY, -halfL,
+        0, baseY + roofH, halfR,
+        0, baseY + roofH, -halfR,
 
-      // Right slope
-      halfW, baseY, -halfL,
-      0, baseY + roofH, -halfR,
-      0, baseY + roofH, halfR,
+        // Right slope
+        halfW, baseY, -halfL,
+        0, baseY + roofH, -halfR,
+        0, baseY + roofH, halfR,
 
-      halfW, baseY, -halfL,
-      0, baseY + roofH, halfR,
-      halfW, baseY, halfL,
+        halfW, baseY, -halfL,
+        0, baseY + roofH, halfR,
+        halfW, baseY, halfL,
 
-      // Front slope
-      -halfW, baseY, halfL,
-      halfW, baseY, halfL,
-      0, baseY + roofH, halfR,
+        // Front slope
+        -halfW, baseY, halfL,
+        halfW, baseY, halfL,
+        0, baseY + roofH, halfR,
 
-      // Back slope
-      -halfW, baseY, -halfL,
-      halfW, baseY, -halfL,
-      0, baseY + roofH, -halfR
-    ]);
+        // Back slope
+        -halfW, baseY, -halfL,
+        halfW, baseY, -halfL,
+        0, baseY + roofH, -halfR
+      ]);
 
-    const uScaleL = rl / 1.6;
-    const vScaleS = slopeLenSide / 1.6;
-    const uScaleW = rw / 1.6;
-    const vScaleE = slopeLenEnd / 1.6;
+      const uScaleL = rl / 1.6;
+      const vScaleS = slopeLenSide / 1.6;
+      const uScaleW = rw / 1.6;
+      const vScaleE = slopeLenEnd / 1.6;
 
-    const uvs = new Float32Array([
-      // Left slope
-      0, 0,  uScaleL, 0,  uScaleL, vScaleS,
-      0, 0,  uScaleL, vScaleS,  0, vScaleS,
+      const uvs = new Float32Array([
+        // Left slope
+        0, 0,  uScaleL, 0,  uScaleL, vScaleS,
+        0, 0,  uScaleL, vScaleS,  0, vScaleS,
 
-      // Right slope
-      0, vScaleS,  uScaleL, vScaleS,  uScaleL, 0,
-      0, vScaleS,  uScaleL, 0,  0, 0,
+        // Right slope
+        0, vScaleS,  uScaleL, vScaleS,  uScaleL, 0,
+        0, vScaleS,  uScaleL, 0,  0, 0,
 
-      // Front slope
-      0, 0,  uScaleW, 0,  uScaleW * 0.5, vScaleE,
+        // Front slope
+        0, 0,  uScaleW, 0,  uScaleW * 0.5, vScaleE,
 
-      // Back slope
-      0, 0,  uScaleW, 0,  uScaleW * 0.5, vScaleE
-    ]);
+        // Back slope
+        0, 0,  uScaleW, 0,  uScaleW * 0.5, vScaleE
+      ]);
 
-    geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geom.computeVertexNormals();
-    MaterialLibrary.applyContactAOVertexColors(geom, { minY: baseY, fadeHeight: 0.35, darkening: 0.18 });
+      geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geom.computeVertexNormals();
+      MaterialLibrary.applyContactAOVertexColors(geom, { minY: baseY, fadeHeight: 0.35, darkening: 0.18 });
 
-    const mesh = new THREE.Mesh(geom, roofMat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
+      mesh = new THREE.Mesh(geom, roofMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
 
     // 3D Stepped Tile Courses (Rusuk Baris Genteng 3D)
     const courses = 4;
@@ -467,60 +517,75 @@ export class RoofMeshBuilder {
     const halfL = rl * 0.5;
     const slopeLen = Math.hypot(halfW, roofH);
 
-    const geom = new THREE.BufferGeometry();
-    const verts = new Float32Array([
-      // Left slope
-      -halfW, baseY, -halfL,
-      -halfW, baseY, halfL,
-      0, baseY + roofH, halfL,
+    const core = WasmCoreBridge.getShared();
+    let mesh: THREE.Mesh;
+    if (core && typeof core.exports.bld_build_roof_typology === 'function') {
+      core.exports.bld_build_roof_typology(2, rw, rl, baseY, roofH, 0, 0.18);
+      const wGeom = WasmGeometryBridge.extractFromBuildingArena(core, 0, { includeColor: true, includeUv: true });
+      if (wGeom) {
+        mesh = new THREE.Mesh(wGeom, roofMat);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+      } else {
+        mesh = new THREE.Mesh(new THREE.BufferGeometry(), roofMat);
+      }
+    } else {
+      const geom = new THREE.BufferGeometry();
+      const verts = new Float32Array([
+        // Left slope
+        -halfW, baseY, -halfL,
+        -halfW, baseY, halfL,
+        0, baseY + roofH, halfL,
 
-      -halfW, baseY, -halfL,
-      0, baseY + roofH, halfL,
-      0, baseY + roofH, -halfL,
+        -halfW, baseY, -halfL,
+        0, baseY + roofH, halfL,
+        0, baseY + roofH, -halfL,
 
-      // Right slope
-      0, baseY + roofH, -halfL,
-      0, baseY + roofH, halfL,
-      halfW, baseY, halfL,
+        // Right slope
+        0, baseY + roofH, -halfL,
+        0, baseY + roofH, halfL,
+        halfW, baseY, halfL,
 
-      0, baseY + roofH, -halfL,
-      halfW, baseY, halfL,
-      halfW, baseY, -halfL,
+        0, baseY + roofH, -halfL,
+        halfW, baseY, halfL,
+        halfW, baseY, -halfL,
 
-      // Front gable
-      -halfW, baseY, halfL,
-      halfW, baseY, halfL,
-      0, baseY + roofH, halfL,
+        // Front gable
+        -halfW, baseY, halfL,
+        halfW, baseY, halfL,
+        0, baseY + roofH, halfL,
 
-      // Back gable
-      -halfW, baseY, -halfL,
-      0, baseY + roofH, -halfL,
-      halfW, baseY, -halfL
-    ]);
+        // Back gable
+        -halfW, baseY, -halfL,
+        0, baseY + roofH, -halfL,
+        halfW, baseY, -halfL
+      ]);
 
-    const uScaleL = rl / 1.6;
-    const vScaleS = slopeLen / 1.6;
-    const uScaleW = rw / 1.6;
-    const vScaleH = roofH / 1.6;
+      const uScaleL = rl / 1.6;
+      const vScaleS = slopeLen / 1.6;
+      const uScaleW = rw / 1.6;
+      const vScaleH = roofH / 1.6;
 
-    const uvs = new Float32Array([
-      0, 0,  uScaleL, 0,  uScaleL, vScaleS,
-      0, 0,  uScaleL, vScaleS,  0, vScaleS,
-      0, vScaleS,  uScaleL, vScaleS,  uScaleL, 0,
-      0, vScaleS,  uScaleL, 0,  0, 0,
-      0, 0,  uScaleW, 0,  uScaleW * 0.5, vScaleH,
-      0, 0,  uScaleW * 0.5, vScaleH,  uScaleW, 0
-    ]);
+      const uvs = new Float32Array([
+        0, 0,  uScaleL, 0,  uScaleL, vScaleS,
+        0, 0,  uScaleL, vScaleS,  0, vScaleS,
+        0, vScaleS,  uScaleL, vScaleS,  uScaleL, 0,
+        0, vScaleS,  uScaleL, 0,  0, 0,
+        0, 0,  uScaleW, 0,  uScaleW * 0.5, vScaleH,
+        0, 0,  uScaleW * 0.5, vScaleH,  uScaleW, 0
+      ]);
 
-    geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
-    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geom.computeVertexNormals();
-    MaterialLibrary.applyContactAOVertexColors(geom, { minY: baseY, fadeHeight: 0.35, darkening: 0.18 });
+      geom.setAttribute('position', new THREE.BufferAttribute(verts, 3));
+      geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+      geom.computeVertexNormals();
+      MaterialLibrary.applyContactAOVertexColors(geom, { minY: baseY, fadeHeight: 0.35, darkening: 0.18 });
 
-    const mesh = new THREE.Mesh(geom, roofMat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    group.add(mesh);
+      mesh = new THREE.Mesh(geom, roofMat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
 
     // 3D Stepped Tile Courses along Left & Right Slopes
     const courses = 4;
@@ -681,6 +746,14 @@ export class RoofMeshBuilder {
     roofH: number,
     roofType: string
   ): THREE.BufferGeometry {
+    const isGable = roofType === 'gable' || roofType === 'pelana';
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.bld_build_roof_typology === 'function') {
+      core.exports.bld_build_roof_typology(8, w, l, 0, roofH, isGable ? 1 : 0, 0);
+      const wGeom = WasmGeometryBridge.extractFromBuildingArena(core, 0, { includeUv: true });
+      if (wGeom) return wGeom;
+    }
+
     const hw = w * 0.5 + 0.15;
     const hl = l * 0.5 + 0.15;
     const ridgeH = Math.max(0.8, roofH);
@@ -735,5 +808,38 @@ export class RoofMeshBuilder {
     geom.setIndex(indices);
     geom.computeVertexNormals();
     return geom;
+  }
+
+  public static buildRoofGeometryViaWasm(
+    roofStyleCode: number,
+    width: number,
+    depth: number,
+    baseY: number = 0.0,
+    overhang: number = 0.85,
+    pitchDeg: number = 30.0,
+    ridgeHeight: number = 0.0
+  ): { geometry: THREE.BufferGeometry; peakY: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.roof_super_build !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    const totalIdx = ex.roof_super_build(roofStyleCode, width, depth, baseY, overhang, pitchDeg, ridgeHeight);
+    const vCount = ex.roof_super_vert_count();
+    if (totalIdx <= 0 || vCount <= 0) return null;
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.roof_super_positions_ptr(), vCount * 3)), 3));
+    geom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.roof_super_normals_ptr(), vCount * 3)), 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.roof_super_uvs_ptr(), vCount * 2)), 2));
+    geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.roof_super_colors_ptr(), vCount * 3)), 3));
+    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(inst.u32View(ex.roof_super_indices_ptr(), totalIdx)), 1));
+    for (let r = 0; r < 4; r++) {
+      const start = ex.roof_super_range_start(r);
+      const count = ex.roof_super_range_count(r);
+      if (count > 0) geom.addGroup(start, count, r);
+    }
+    geom.computeBoundingSphere();
+    return { geometry: geom, peakY: ex.roof_super_peak_y() };
   }
 }

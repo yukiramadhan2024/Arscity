@@ -3,6 +3,7 @@ import { InteriorLayout, InteriorWall, InteriorStair, FloorVoid, RoomDefinition 
 import { roomStandardsRegistry } from './RoomStandards';
 import { PolygonMath } from '../core/math/PolygonMath';
 import { BuildingCatalogRegistry, BuildingCatalogItem } from './BuildingCatalogRegistry';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export class InteriorLayoutFactory {
   /**
@@ -1532,6 +1533,72 @@ export class InteriorLayoutFactory {
     });
 
     return { floorIndex, walls, rooms };
+  }
+
+  public static solveFloorplanViaWasm(
+    buildingTypeCode: number,
+    width: number,
+    depth: number,
+    floorIndex: number = 0,
+    floorH: number = 3.2,
+    doorSideAngle: number = 0,
+    seed: number = 42
+  ): {
+    rooms: { roomType: number; x0: number; z0: number; x1: number; z1: number; doorX: number; doorZ: number }[];
+    items: { itemCode: number; roomId: number; x: number; y: number; z: number; yaw: number; halfW: number; halfD: number }[];
+    usableAreaM2: number;
+    circulationPct: number;
+    minCorridorWidth: number;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.int_layout_solve !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.int_layout_solve(buildingTypeCode, width, depth, floorIndex, floorH, doorSideAngle, seed);
+
+    const rCount = ex.int_layout_room_count();
+    const rt = inst.i32View(ex.int_layout_room_type_ptr(), rCount);
+    const rx0 = inst.f32View(ex.int_layout_room_x0_ptr(), rCount);
+    const rz0 = inst.f32View(ex.int_layout_room_z0_ptr(), rCount);
+    const rx1 = inst.f32View(ex.int_layout_room_x1_ptr(), rCount);
+    const rz1 = inst.f32View(ex.int_layout_room_z1_ptr(), rCount);
+    const rdx = inst.f32View(ex.int_layout_room_door_x_ptr(), rCount);
+    const rdz = inst.f32View(ex.int_layout_room_door_z_ptr(), rCount);
+    const rooms: { roomType: number; x0: number; z0: number; x1: number; z1: number; doorX: number; doorZ: number }[] = [];
+    for (let i = 0; i < rCount; i++) {
+      rooms.push({
+        roomType: rt[i],
+        x0: rx0[i], z0: rz0[i], x1: rx1[i], z1: rz1[i],
+        doorX: rdx[i], doorZ: rdz[i],
+      });
+    }
+
+    const iCount = ex.int_layout_item_count();
+    const ic = inst.i32View(ex.int_layout_item_code_ptr(), iCount);
+    const ir = inst.i32View(ex.int_layout_item_room_ptr(), iCount);
+    const ix = inst.f32View(ex.int_layout_item_x_ptr(), iCount);
+    const iy = inst.f32View(ex.int_layout_item_y_ptr(), iCount);
+    const iz = inst.f32View(ex.int_layout_item_z_ptr(), iCount);
+    const iyaw = inst.f32View(ex.int_layout_item_yaw_ptr(), iCount);
+    const ihw = inst.f32View(ex.int_layout_item_hw_ptr(), iCount);
+    const ihd = inst.f32View(ex.int_layout_item_hd_ptr(), iCount);
+    const items: { itemCode: number; roomId: number; x: number; y: number; z: number; yaw: number; halfW: number; halfD: number }[] = [];
+    for (let i = 0; i < iCount; i++) {
+      items.push({
+        itemCode: ic[i], roomId: ir[i],
+        x: ix[i], y: iy[i], z: iz[i], yaw: iyaw[i],
+        halfW: ihw[i], halfD: ihd[i],
+      });
+    }
+
+    return {
+      rooms,
+      items,
+      usableAreaM2: ex.int_layout_usable_area(),
+      circulationPct: ex.int_layout_circulation_pct(),
+      minCorridorWidth: ex.int_layout_min_corridor_w(),
+    };
   }
 }
 

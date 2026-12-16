@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { BuildingInstance } from '../buildings/PrefabTypes';
 import { proceduralAudio } from '../audio/ProceduralAudio';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface StructuralIssue {
   type: 'excessive_span' | 'irregular_plan' | 'soft_story' | 'extreme_slenderness' | 'excessive_cantilever' | 'inadequate_foundation_depth' | 'groundwater_saturation_risk';
@@ -58,6 +59,49 @@ export class StructuralChecker {
       this.instance = new StructuralChecker();
     }
     return this.instance;
+  }
+
+  /**
+   * Batch SNI 2847-2019 & SNI 1726-2019 city structural & RAB cost evaluation in C++20/WASM.
+   */
+  public evaluateCityBatchViaWasm(
+    buildings: BuildingInstance[]
+  ): Array<{ buildingId: string; score: number; flags: number; foundationDepthM: number; costMillionsIdr: number }> | null {
+    const core = WasmCoreBridge.getShared();
+    if (!core || typeof core.exports.runoff_struct_eval_structural !== 'function' || buildings.length === 0 || buildings.length > 1024) {
+      return null;
+    }
+    const ex = core.exports;
+    ex.runoff_struct_reset_structural();
+    for (const bld of buildings) {
+      const isMod = bld.presetKey === 'joglo' || bld.presetKey === 'rumah_modular' ? 1 : 0;
+      const isSoft = bld.presetKey === 'ruko_3fl' || (bld.floorCount >= 3 && bld.presetKey === 'office_tower') ? 1 : 0;
+      const isWet = (bld as any).isWaterlogged ? 1 : 0;
+      ex.runoff_struct_add_building(bld.width, bld.length, bld.floorCount || 1, bld.floorHeight || 3.2, bld.roofOverhang || 1.2, isMod, isSoft, isWet);
+    }
+    ex.runoff_struct_eval_structural(
+      this.config.maxAllowableSpanM,
+      this.config.maxPlanAspectRatio,
+      this.config.maxSlendernessRatio,
+      this.config.maxCantileverOverhangM
+    );
+    const n = buildings.length;
+    const scores = core.i32View(ex.runoff_struct_out_score_ptr(), n);
+    const flags = core.u32View(ex.runoff_struct_out_flags_ptr(), n);
+    const fDepth = core.f32View(ex.runoff_struct_out_found_depth_ptr(), n);
+    const costs = core.f32View(ex.runoff_struct_out_cost_idr_ptr(), n);
+
+    const out: Array<{ buildingId: string; score: number; flags: number; foundationDepthM: number; costMillionsIdr: number }> = [];
+    for (let i = 0; i < n; i++) {
+      out.push({
+        buildingId: buildings[i].id,
+        score: scores[i],
+        flags: flags[i],
+        foundationDepthM: fDepth[i],
+        costMillionsIdr: costs[i],
+      });
+    }
+    return out;
   }
 
   /**

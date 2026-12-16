@@ -6,6 +6,8 @@ import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { PrefabMeshBuilder } from './PrefabMeshBuilder';
 import { InteriorMeshBuilder } from './InteriorMeshBuilder';
 import { FirstPersonFurnitureBuilder } from './FirstPersonFurnitureCatalog';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
 
 export class CustomBuildingMeshBuilder {
   private static stdMatCache: Map<string, THREE.MeshStandardMaterial> = new Map();
@@ -1747,5 +1749,64 @@ export class CustomBuildingMeshBuilder {
     }
 
     return group;
+  }
+
+  /**
+   * Extrudes arbitrary concave/convex polygon CAD floor volumes (walls, inset slabs, corner columns, glazing)
+   * directly inside C++20/WASM CustomCadGeometryKernel.
+   */
+  public static buildCustomVolumeViaWasm(
+    polygonXZ: Array<{ x: number; z: number }>,
+    baseY: number,
+    height: number,
+    wallThick: number = 0.18,
+    includeOpenings: boolean = true
+  ): THREE.Group | null {
+    const core = WasmCoreBridge.getShared();
+    if (!core || typeof core.exports.cad_geo_build_floor !== 'function' || polygonXZ.length < 3 || polygonXZ.length > 64) {
+      return null;
+    }
+    const ex = core.exports;
+    const px = core.f32View(ex.cad_geo_poly_x_ptr(), polygonXZ.length);
+    const pz = core.f32View(ex.cad_geo_poly_z_ptr(), polygonXZ.length);
+    for (let i = 0; i < polygonXZ.length; i++) {
+      px[i] = polygonXZ[i].x;
+      pz[i] = polygonXZ[i].z;
+    }
+    const idxCount = ex.cad_geo_build_floor(polygonXZ.length, baseY, height, wallThick, includeOpenings ? 1 : 0);
+    const vertCount = ex.cad_geo_vert_count();
+    if (idxCount <= 0 || vertCount <= 0) return null;
+
+    const views: ArenaBufferViews = {
+      posPtr: ex.cad_geo_positions_ptr(),
+      normPtr: ex.cad_geo_normals_ptr(),
+      uvPtr: ex.cad_geo_uvs_ptr(),
+      colPtr: ex.cad_geo_colors_ptr(),
+      idxPtr: ex.cad_geo_indices_ptr(),
+      vertCount,
+      indexCount: idxCount,
+    };
+
+    const mats = [
+      this.getMaterial('plaster', '#f4f1ea'),
+      this.getMaterial('roof_tile', '#9a3412'),
+      this.getMaterial('stone', '#64748b'),
+      this.getMaterial('glass', '#93c5fd'),
+    ];
+    const group = new THREE.Group();
+    group.name = 'CustomCadVolumeWasm';
+    for (let r = 0; r < 4; r++) {
+      const s = ex.cad_geo_range_start(r);
+      const c = ex.cad_geo_range_count(r);
+      if (c <= 0) continue;
+      const geom = WasmGeometryBridge.extractSubRangeGeometry(core, views, s, c, { includeColor: r < 3, includeUv: true });
+      if (geom) {
+        const mesh = new THREE.Mesh(geom, mats[r]);
+        mesh.castShadow = r !== 3;
+        mesh.receiveShadow = true;
+        group.add(mesh);
+      }
+    }
+    return group.children.length > 0 ? group : null;
   }
 }

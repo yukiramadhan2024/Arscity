@@ -2726,4 +2726,37 @@ export class BuildingManager {
     this.scene.remove(this.masterGroup);
     PrefabMeshBuilder.clearCache();
   }
+
+  public static buildCurtainWallViaWasm(
+    width: number,
+    depth: number,
+    floors: number,
+    floorH: number = 3.4,
+    nightLitRatio: number = 0.35,
+    includeBalconies: boolean = true,
+    seed: number = 101
+  ): { geometry: THREE.BufferGeometry; vertCount: number; indexCount: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.curtain_wall_build !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    const totalIdx = ex.curtain_wall_build(width, depth, floors, floorH, nightLitRatio, includeBalconies ? 1 : 0, seed);
+    const vCount = ex.curtain_wall_vert_count();
+    if (totalIdx <= 0 || vCount <= 0) return null;
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.curtain_wall_positions_ptr(), vCount * 3)), 3));
+    geom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.curtain_wall_normals_ptr(), vCount * 3)), 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.curtain_wall_uvs_ptr(), vCount * 2)), 2));
+    geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(inst.f32View(ex.curtain_wall_colors_ptr(), vCount * 3)), 3));
+    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(inst.u32View(ex.curtain_wall_indices_ptr(), totalIdx)), 1));
+    for (let r = 0; r < 4; r++) {
+      const start = ex.curtain_wall_range_start(r);
+      const count = ex.curtain_wall_range_count(r);
+      if (count > 0) geom.addGroup(start, count, r);
+    }
+    geom.computeBoundingSphere();
+    return { geometry: geom, vertCount: vCount, indexCount: totalIdx };
+  }
 }

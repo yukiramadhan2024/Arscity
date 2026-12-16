@@ -68,6 +68,10 @@ public:
     float timeOfDay = 12.0f;
     float signalClock = 0.0f;
     int32_t signalsEnabled = 1;
+    int32_t hasPlayerObstacle = 0;
+    float playerObsX = 0.0f;
+    float playerObsY = 0.0f;
+    float playerObsZ = 0.0f;
     uint8_t nodeSignalPhase[MAX_ROAD_NODES]; // 0 = EW green / NS red, 1 = NS green / EW red
 
     TrafficRoadNode nodes[MAX_ROAD_NODES];
@@ -125,6 +129,8 @@ public:
     ) noexcept;
 
     int32_t rebuildAgents(int32_t targetCount, const terrain::TerrainKernel* terrain) noexcept;
+    bool removeAgent(int32_t idx) noexcept;
+    void setPlayerObstacle(int32_t active, float x, float y, float z) noexcept;
     void setTimeOfDay(float hour) noexcept { timeOfDay = hour; }
     void setSignalsEnabled(int32_t enabled) noexcept { signalsEnabled = enabled ? 1 : 0; }
     void step(float deltaTime, const terrain::TerrainKernel* terrain, bool buildHeadlightBeams) noexcept;

@@ -27,6 +27,7 @@ import {
 import { ROAD_PROFILES, RoadEdge, RoadType } from '../roads/RoadTypes';
 import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
 import { DISTRICT_GRASS_PALETTE } from './LotManager';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface AutoZoningResult {
   building: BuildingInstance;
@@ -2408,5 +2409,94 @@ export class AutoZoningService {
   ): [number, number] | null {
     const intervals = this.clipVerticalRayToPolygonIntervals(x, poly);
     return intervals.length > 0 ? intervals[0] : null;
+  }
+
+  public static subdivideBlockViaWasm(
+    polygonXZ: ReadonlyArray<{ x: number; z: number }>,
+    topology: DistrictTopology = 'grid',
+    density: LotDensityMode = 'roomy',
+    parking: ParkingPolicyMode = 'standard',
+    roadWidth: number = 8.0
+  ): {
+    roads: { ax: number; az: number; bx: number; bz: number; isPedestrian: boolean }[];
+    lots: { cx: number; cz: number; width: number; depth: number; yaw: number; kdbPct: number; kdhPct: number; parkAreaM2: number }[];
+    fences: { ax: number; az: number; bx: number; bz: number }[];
+    culDeSacCount: number;
+    culDeSacCenter: { x: number; z: number } | null;
+    parkCenter: { x: number; z: number; radius: number } | null;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.subdiv_run !== 'function' || polygonXZ.length < 3) {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.subdiv_reset();
+    const n = Math.min(64, polygonXZ.length);
+    const px = inst.f32View(ex.subdiv_poly_x_ptr(), n);
+    const pz = inst.f32View(ex.subdiv_poly_z_ptr(), n);
+    for (let i = 0; i < n; i++) {
+      px[i] = polygonXZ[i].x;
+      pz[i] = polygonXZ[i].z;
+    }
+    const patternCode = topology === 'curvy' ? 1 : topology === 'cul_de_sac' ? 2 : topology === 'superblock' ? 3 : 0;
+    const densityCode = density === 'compact' ? 0 : density === 'spacious' ? 2 : 1;
+    const parkingCode = parking === 'none' ? 0 : parking === 'generous' ? 2 : 1;
+
+    ex.subdiv_run(n, patternCode, densityCode, parkingCode, roadWidth);
+
+    const roadCount = ex.subdiv_road_count();
+    const rAx = inst.f32View(ex.subdiv_road_ax_ptr(), roadCount);
+    const rAz = inst.f32View(ex.subdiv_road_az_ptr(), roadCount);
+    const rBx = inst.f32View(ex.subdiv_road_bx_ptr(), roadCount);
+    const rBz = inst.f32View(ex.subdiv_road_bz_ptr(), roadCount);
+    const rPed = inst.u8View(ex.subdiv_road_ped_ptr(), roadCount);
+    const roads: { ax: number; az: number; bx: number; bz: number; isPedestrian: boolean }[] = [];
+    for (let i = 0; i < roadCount; i++) {
+      roads.push({ ax: rAx[i], az: rAz[i], bx: rBx[i], bz: rBz[i], isPedestrian: rPed[i] !== 0 });
+    }
+
+    const lotCount = ex.subdiv_lot_count();
+    const lCx = inst.f32View(ex.subdiv_lot_cx_ptr(), lotCount);
+    const lCz = inst.f32View(ex.subdiv_lot_cz_ptr(), lotCount);
+    const lW = inst.f32View(ex.subdiv_lot_w_ptr(), lotCount);
+    const lD = inst.f32View(ex.subdiv_lot_d_ptr(), lotCount);
+    const lYaw = inst.f32View(ex.subdiv_lot_yaw_ptr(), lotCount);
+    const lKdb = inst.f32View(ex.subdiv_lot_kdb_ptr(), lotCount);
+    const lKdh = inst.f32View(ex.subdiv_lot_kdh_ptr(), lotCount);
+    const lPark = inst.f32View(ex.subdiv_lot_park_ptr(), lotCount);
+    const lots: { cx: number; cz: number; width: number; depth: number; yaw: number; kdbPct: number; kdhPct: number; parkAreaM2: number }[] = [];
+    for (let i = 0; i < lotCount; i++) {
+      lots.push({
+        cx: lCx[i],
+        cz: lCz[i],
+        width: lW[i],
+        depth: lD[i],
+        yaw: lYaw[i],
+        kdbPct: lKdb[i],
+        kdhPct: lKdh[i],
+        parkAreaM2: lPark[i],
+      });
+    }
+
+    const fenceCount = ex.subdiv_fence_count();
+    const fAx = inst.f32View(ex.subdiv_fence_ax_ptr(), fenceCount);
+    const fAz = inst.f32View(ex.subdiv_fence_az_ptr(), fenceCount);
+    const fBx = inst.f32View(ex.subdiv_fence_bx_ptr(), fenceCount);
+    const fBz = inst.f32View(ex.subdiv_fence_bz_ptr(), fenceCount);
+    const fences: { ax: number; az: number; bx: number; bz: number }[] = [];
+    for (let i = 0; i < fenceCount; i++) {
+      fences.push({ ax: fAx[i], az: fAz[i], bx: fBx[i], bz: fBz[i] });
+    }
+
+    const culDeSacCount = ex.subdiv_cul_de_sac_count();
+    const parkRadius = ex.subdiv_park_radius();
+    return {
+      roads,
+      lots,
+      fences,
+      culDeSacCount,
+      culDeSacCenter: culDeSacCount > 0 ? { x: ex.subdiv_cul_de_sac_x(), z: ex.subdiv_cul_de_sac_z() } : null,
+      parkCenter: parkRadius > 0 ? { x: ex.subdiv_park_cx(), z: ex.subdiv_park_cz(), radius: parkRadius } : null,
+    };
   }
 }

@@ -4,6 +4,7 @@ import { LandscapeManager } from './LandscapeManager';
 import { RiverManager } from './RiverManager';
 import { LotManager } from '../zones/LotManager';
 import type { LotParcel } from '../zones/ZoneTypes';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 /**
  * T5.5: Konstanta simulasi kenyamanan termal & mikroklimat tropis.
@@ -383,8 +384,67 @@ export class ThermalComfortEngine {
     this.rebuildSpatialIndex();
 
     if (this.lotManager) {
-      for (const lot of this.lotManager.lots.values()) {
-        this.evaluateAndApplyLot(lot);
+      const core = WasmCoreBridge.getShared();
+      const lotsArr = Array.from(this.lotManager.lots.values());
+      if (
+        core &&
+        typeof core.exports.micro_env_eval_thermal === 'function' &&
+        lotsArr.length > 0 &&
+        lotsArr.length <= 2048
+      ) {
+        const ex = core.exports;
+        ex.micro_env_reset();
+        if (this.buildingManager) {
+          for (const bld of this.buildingManager.buildings.values()) {
+            ex.micro_env_add_building(bld.position.x, bld.position.z, (bld.width || 8) * 0.5, (bld.length || 8) * 0.5, 6, Math.max(1, bld.floorCount || 1), 0, 3, 0);
+          }
+        }
+        if (this.landscapeManager) {
+          for (const item of this.landscapeManager.items.values()) {
+            if (item.type === 'tree' || item.type === 'shade_tree' || item.type.startsWith('tree_')) {
+              ex.micro_env_add_tree(item.position.x, item.position.z, 0);
+            }
+          }
+        }
+        if (this.riverManager) {
+          for (const seg of this.riverManager.segments.values()) {
+            if (!seg.controlPoints || seg.controlPoints.length === 0) continue;
+            const sampleCount = Math.max(2, Math.ceil((seg.length || 20) / 10));
+            for (let s = 0; s <= sampleCount; s++) {
+              const pt = this.riverManager.sampleBezier(seg.controlPoints, s / sampleCount);
+              ex.micro_env_add_river_pt(pt.x, pt.z);
+            }
+          }
+        }
+        const qx = core.f32View(ex.micro_env_query_x_ptr(), lotsArr.length);
+        const qz = core.f32View(ex.micro_env_query_z_ptr(), lotsArr.length);
+        for (let i = 0; i < lotsArr.length; i++) {
+          qx[i] = lotsArr[i].position.x;
+          qz[i] = lotsArr[i].position.z;
+        }
+        ex.micro_env_eval_thermal(
+          lotsArr.length,
+          this.constants.baselineTempC,
+          this.constants.tempIncreasePerFloor,
+          this.constants.coolingPerTree,
+          this.constants.coolingPerRiver,
+          this.constants.buildingInfluenceRadius,
+          this.constants.treeInfluenceRadius,
+          this.constants.riverInfluenceRadius
+        );
+        const outT = core.f32View(ex.micro_env_out_temp_ptr(), lotsArr.length);
+        const outHex = core.u32View(ex.micro_env_out_grass_hex_ptr(), lotsArr.length);
+        for (let i = 0; i < lotsArr.length; i++) {
+          const lot = lotsArr[i];
+          if (!lot.userData) lot.userData = {};
+          lot.userData.microclimateTempC = Math.round(outT[i] * 100) / 100;
+          lot.userData.grassColorHexInt = outHex[i];
+          this.lotManager.rebuildLotMesh(lot);
+        }
+      } else {
+        for (const lot of lotsArr) {
+          this.evaluateAndApplyLot(lot);
+        }
       }
     }
 

@@ -6,6 +6,7 @@ import { MaterialLibrary } from '../../materials/MaterialLibrary';
 import { ProceduralTextureGen } from '../../materials/ProceduralTextureGen';
 import { RoadPropPlacer } from '../../roads/RoadPropPlacer';
 import { LandscapeManager } from '../../world/LandscapeManager';
+import { WasmCoreBridge } from '../../wasm/WasmCoreBridge';
 
 export type EnvMapPhase = 'day' | 'golden_hour' | 'night' | 'overcast';
 
@@ -1237,5 +1238,44 @@ export class LightingSystem {
     }
     this.streetPointLights = [];
     this.attachedRoadManager = null;
+  }
+
+  public static evaluateSkyLightingViaWasm(
+    hourWib: number,
+    isFoggyOrRainy: boolean = false,
+    exposureBiasEv: number = 0.0,
+    starCount: number = 128
+  ): {
+    zenithRgb: [number, number, number];
+    horizonRgb: [number, number, number];
+    sunIntensity: number;
+    hemiIntensity: number;
+    starVisibility: number;
+    windowGlowFactor: number;
+    starsYMin: number;
+  } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.sky_light_eval !== 'function') {
+      return null;
+    }
+    const ex = inst.exports;
+    ex.sky_light_eval(hourWib, isFoggyOrRainy ? 1 : 0, exposureBiasEv);
+    const zen = inst.f32View(ex.sky_light_zenith_ptr(), 3);
+    const hor = inst.f32View(ex.sky_light_horizon_ptr(), 3);
+    const sc = ex.sky_light_build_stars(starCount, 1200, 42);
+    const sy = inst.f32View(ex.sky_light_star_y_ptr(), sc);
+    let minY = 1e9;
+    for (let i = 0; i < sc; i++) {
+      if (sy[i] < minY) minY = sy[i];
+    }
+    return {
+      zenithRgb: [zen[0], zen[1], zen[2]],
+      horizonRgb: [hor[0], hor[1], hor[2]],
+      sunIntensity: ex.sky_light_sun_intensity(),
+      hemiIntensity: ex.sky_light_hemi_intensity(),
+      starVisibility: ex.sky_light_star_vis(),
+      windowGlowFactor: ex.sky_light_window_glow(),
+      starsYMin: sc > 0 ? minY : 0,
+    };
   }
 }

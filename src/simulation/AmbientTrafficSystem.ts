@@ -11,7 +11,13 @@ import {
   VEHICLE_PAINT_PALETTE,
   VehicleArchetype,
 } from './ProceduralVehicleBuilder';
-import type { WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import {
+  createStandaloneVehicleVisual,
+  getVehicleArchetypeLabel,
+  type EnterableVehicleCandidate,
+  type VehicleVisualHandle,
+} from './DrivableVehicleController';
+import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
 
 export type UrbanLifeDensity = 'low' | 'normal' | 'high';
 export type VehicleKind = VehicleArchetype;
@@ -38,6 +44,16 @@ export interface VehicleAgentState {
   turnProgress: number; // 0..1 (0..PI arc)
   turnRadius: number;
   color: THREE.Color;
+}
+
+export interface ParkedVehicleState {
+  id: number;
+  kind: VehicleArchetype;
+  colorHex: number;
+  position: THREE.Vector3;
+  headingYaw: number;
+  pitch: number;
+  visual: VehicleVisualHandle;
 }
 
 export interface ArchetypeInstancedSet {
@@ -122,6 +138,10 @@ export class AmbientTrafficSystem {
   private wasmSynced: boolean = false;
 
   public agents: VehicleAgentState[] = [];
+  public parkedVehicles: ParkedVehicleState[] = [];
+  public readonly parkedGroup: THREE.Group;
+  private nextParkedVehicleId: number = 100001;
+  private playerVehicleObstacle: THREE.Vector3 | null = null;
   public readonly intersectionLocks: Map<string, number> = new Map();
   public enabled: boolean = true;
   public signalsEnabled: boolean = true;
@@ -169,6 +189,10 @@ export class AmbientTrafficSystem {
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'AmbientTrafficGroup';
     this.scene.add(this.rootGroup);
+
+    this.parkedGroup = new THREE.Group();
+    this.parkedGroup.name = 'ParkedPlayerVehiclesGroup';
+    this.scene.add(this.parkedGroup);
 
     this.trafficSignalGroup = new THREE.Group();
     this.trafficSignalGroup.name = 'IntersectionTrafficSignalsGroup';
@@ -429,14 +453,26 @@ export class AmbientTrafficSystem {
     const pitch = core.f32View(ex.traffic_pitch_ptr(), count);
     const dir = core.i32View(ex.traffic_dir_ptr(), count);
     const kindArr = core.i32View(ex.traffic_kind_ptr(), count);
+    const yawArr = typeof ex.traffic_yaw_ptr === 'function'
+      ? core.f32View(ex.traffic_yaw_ptr(), count)
+      : null;
+    const colorIdxArr = typeof ex.traffic_color_idx_ptr === 'function'
+      ? core.i32View(ex.traffic_color_idx_ptr(), count)
+      : null;
+    const idArr = typeof ex.traffic_id_ptr === 'function'
+      ? core.i32View(ex.traffic_id_ptr(), count)
+      : null;
     const archetypes = ProceduralVehicleBuilder.getAllArchetypes();
 
     if (this.agents.length !== count) {
       this.agents = new Array(count);
       for (let i = 0; i < count; i++) {
         const k = archetypes[Math.max(0, Math.min(3, kindArr[i]))];
+        const colHex = VEHICLE_PAINT_PALETTE[
+          Math.abs(colorIdxArr ? colorIdxArr[i] : i) % VEHICLE_PAINT_PALETTE.length
+        ];
         this.agents[i] = {
-          id: i + 1,
+          id: idArr ? idArr[i] : i + 1,
           kind: k,
           edgeId: 'wasm',
           t: 0.5,
@@ -445,7 +481,7 @@ export class AmbientTrafficSystem {
           currentSpeed: 8.0,
           laneOffset: 2.0,
           position: new THREE.Vector3(posX[i], posY[i], posZ[i]),
-          headingYaw: 0,
+          headingYaw: yawArr ? yawArr[i] : 0,
           pitch: pitch[i],
           orientation: new THREE.Quaternion(),
           isBraking: false,
@@ -456,15 +492,23 @@ export class AmbientTrafficSystem {
           turnStartAngle: 0,
           turnProgress: 0,
           turnRadius: 3.0,
-          color: new THREE.Color(VEHICLE_PAINT_PALETTE[i % VEHICLE_PAINT_PALETTE.length]),
+          color: new THREE.Color(colHex),
         };
       }
     } else {
       for (let i = 0; i < count; i++) {
         const a = this.agents[i];
+        if (idArr) a.id = idArr[i];
+        a.kind = archetypes[Math.max(0, Math.min(3, kindArr[i]))];
         a.position.set(posX[i], posY[i], posZ[i]);
+        if (yawArr) a.headingYaw = yawArr[i];
         a.pitch = pitch[i];
         a.direction = dir[i] >= 0 ? 1 : -1;
+        if (colorIdxArr) {
+          a.color.setHex(
+            VEHICLE_PAINT_PALETTE[Math.abs(colorIdxArr[i]) % VEHICLE_PAINT_PALETTE.length]
+          );
+        }
       }
     }
 
@@ -1165,6 +1209,32 @@ export class AmbientTrafficSystem {
       }
     }
 
+    if (!hardHold && this.playerVehicleObstacle) {
+      this._tmpDelta.subVectors(this.playerVehicleObstacle, agent.position);
+      const dist = this._tmpDelta.length();
+      if (dist < detectR + 1.0) {
+        const invDist = dist > 1e-4 ? 1 / dist : 0;
+        const forwardDot =
+          (this._tmpDelta.x * this._tmpFwd.x +
+            this._tmpDelta.y * this._tmpFwd.y +
+            this._tmpDelta.z * this._tmpFwd.z) *
+          invDist;
+        if (dist < hardR + 0.6 && forwardDot > 0.05) {
+          hardHold = true;
+          speedLimit = 0;
+          braking = true;
+        } else if (forwardDot > 0.45) {
+          braking = true;
+          if (dist <= stopR + 0.6) {
+            speedLimit = 0;
+          } else {
+            const factor = (dist - (stopR + 0.6)) / (detectR - stopR);
+            speedLimit = Math.min(speedLimit, agent.maxSpeed * THREE.MathUtils.clamp(factor, 0, 1));
+          }
+        }
+      }
+    }
+
     return { speedLimit, hardHold, braking };
   }
 
@@ -1182,6 +1252,16 @@ export class AmbientTrafficSystem {
       if (nextDistSq < barrierSq) {
         const curDistSq = agent.position.distanceToSquared(other.position);
         // Reject any step that moves closer or stays trapped inside the 4.0m hard barrier
+        if (nextDistSq <= curDistSq + 1e-4) {
+          return true;
+        }
+      }
+    }
+    if (this.playerVehicleObstacle) {
+      const pSq = (barrierR + 0.5) * (barrierR + 0.5);
+      const nextDistSq = candidatePos.distanceToSquared(this.playerVehicleObstacle);
+      if (nextDistSq < pSq) {
+        const curDistSq = agent.position.distanceToSquared(this.playerVehicleObstacle);
         if (nextDistSq <= curDistSq + 1e-4) {
           return true;
         }
@@ -1526,8 +1606,224 @@ export class AmbientTrafficSystem {
     }
   }
 
+  public setPlayerVehicleObstacle(pos: THREE.Vector3 | null): void {
+    if (pos) {
+      if (!this.playerVehicleObstacle) {
+        this.playerVehicleObstacle = pos.clone();
+      } else {
+        this.playerVehicleObstacle.copy(pos);
+      }
+    } else {
+      this.playerVehicleObstacle = null;
+    }
+    if (this.isUsingWasm() && this.wasmCore && typeof this.wasmCore.exports.traffic_set_player_obstacle === 'function') {
+      this.wasmCore.exports.traffic_set_player_obstacle(
+        pos ? 1 : 0,
+        pos ? pos.x : 0,
+        pos ? pos.y : 0,
+        pos ? pos.z : 0
+      );
+    }
+  }
+
+  /**
+   * Finds the nearest enterable vehicle (moving AI traffic OR previously parked car) within maxRadiusM.
+   */
+  public findNearestEnterableVehicle(
+    worldPos: THREE.Vector3,
+    maxRadiusM: number = 6.5,
+    aimDir?: THREE.Vector3 | null
+  ): EnterableVehicleCandidate | null {
+    let best: EnterableVehicleCandidate | null = null;
+    let bestScore = Infinity;
+
+    const consider = (
+      source: 'traffic' | 'parked',
+      id: number,
+      kind: VehicleArchetype,
+      colorHex: number,
+      pos: THREE.Vector3,
+      headingYaw: number,
+      pitch: number
+    ): void => {
+      const dx = pos.x - worldPos.x;
+      const dy = pos.y - worldPos.y;
+      const dz = pos.z - worldPos.z;
+      const dist = Math.hypot(dx, dy * 0.45, dz);
+      if (dist > maxRadiusM) return;
+
+      let score = dist;
+      if (aimDir && dist > 0.25) {
+        const inv = 1 / dist;
+        const dot = (dx * aimDir.x + dz * aimDir.z) * inv;
+        if (dot > 0.72) {
+          score -= 1.4;
+        }
+      }
+      if (score < bestScore) {
+        bestScore = score;
+        best = {
+          source,
+          id,
+          kind,
+          label: getVehicleArchetypeLabel(kind),
+          colorHex,
+          position: pos.clone(),
+          headingYaw,
+          pitch,
+          distance: dist,
+        };
+      }
+    };
+
+    for (let i = 0; i < this.parkedVehicles.length; i++) {
+      const p = this.parkedVehicles[i];
+      consider('parked', p.id, p.kind, p.colorHex, p.position, p.headingYaw, p.pitch);
+    }
+
+    if (this.enabled) {
+      for (let i = 0; i < this.agents.length; i++) {
+        const a = this.agents[i];
+        consider('traffic', a.id, a.kind, a.color.getHex(), a.position, a.headingYaw, a.pitch);
+      }
+    }
+
+    return best;
+  }
+
+  /**
+   * Hijacks a moving traffic car OR boards a parked player car, returning its exact appearance and pose.
+   */
+  public hijackVehicle(
+    source: 'traffic' | 'parked',
+    id: number
+  ): {
+    kind: VehicleArchetype;
+    colorHex: number;
+    position: THREE.Vector3;
+    headingYaw: number;
+    pitch: number;
+  } | null {
+    if (source === 'parked') {
+      const idx = this.parkedVehicles.findIndex((p) => p.id === id);
+      if (idx < 0) return null;
+      const [removed] = this.parkedVehicles.splice(idx, 1);
+      removed.visual.dispose();
+      return {
+        kind: removed.kind,
+        colorHex: removed.colorHex,
+        position: removed.position.clone(),
+        headingYaw: removed.headingYaw,
+        pitch: removed.pitch,
+      };
+    }
+
+    const idx = this.agents.findIndex((a) => a.id === id);
+    if (idx < 0) return null;
+    const a = this.agents[idx];
+    const snapshot = {
+      kind: a.kind,
+      colorHex: a.color.getHex(),
+      position: a.position.clone(),
+      headingYaw: a.headingYaw,
+      pitch: a.pitch,
+    };
+
+    if (
+      this.isUsingWasm() &&
+      this.wasmCore &&
+      typeof this.wasmCore.exports.traffic_remove_agent === 'function'
+    ) {
+      this.wasmCore.exports.traffic_remove_agent(idx, this.isNightLightsActive ? 1 : 0);
+      this.pullWasmStateAndMatrices(true);
+    } else {
+      this.releaseAgentNodeLock(a);
+      this.agents.splice(idx, 1);
+      this.syncInstanceMatrices(true);
+    }
+
+    return snapshot;
+  }
+
+  /**
+   * Leaves an exited player car physically parked in the world so it can be walked around or re-entered later.
+   */
+  public parkVehicle(spec: {
+    kind: VehicleArchetype;
+    colorHex: number;
+    position: THREE.Vector3;
+    headingYaw: number;
+    pitch?: number;
+  }): ParkedVehicleState {
+    while (this.parkedVehicles.length >= 12) {
+      const oldest = this.parkedVehicles.shift();
+      oldest?.visual.dispose();
+    }
+
+    const visual = createStandaloneVehicleVisual(spec.kind, spec.colorHex);
+    visual.root.position.copy(spec.position);
+    visual.root.rotation.order = 'YXZ';
+    visual.root.rotation.set(-(spec.pitch ?? 0), spec.headingYaw, 0);
+    visual.setLightingState(false, false);
+    this.parkedGroup.add(visual.root);
+
+    const parked: ParkedVehicleState = {
+      id: this.nextParkedVehicleId++,
+      kind: spec.kind,
+      colorHex: spec.colorHex,
+      position: spec.position.clone(),
+      headingYaw: spec.headingYaw,
+      pitch: spec.pitch ?? 0,
+      visual,
+    };
+    this.parkedVehicles.push(parked);
+    return parked;
+  }
+
+  /**
+   * Checks horizontal proximity of player's car against active traffic and parked cars for soft anti-clipping.
+   */
+  public checkCollisionWithVehicles(worldPos: THREE.Vector3, minDistM: number = 3.4): THREE.Vector3 | null {
+    const minSq = minDistM * minDistM;
+    if (this.enabled) {
+      for (let i = 0; i < this.agents.length; i++) {
+        const p = this.agents[i].position;
+        if (Math.abs(p.y - worldPos.y) > 2.6) continue;
+        const dx = worldPos.x - p.x;
+        const dz = worldPos.z - p.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minSq && dSq > 1e-6) {
+          const d = Math.sqrt(dSq);
+          const overlap = minDistM - d;
+          return new THREE.Vector3((dx / d) * overlap, 0, (dz / d) * overlap);
+        }
+      }
+    }
+    for (let i = 0; i < this.parkedVehicles.length; i++) {
+      const p = this.parkedVehicles[i].position;
+      if (Math.abs(p.y - worldPos.y) > 2.6) continue;
+      const dx = worldPos.x - p.x;
+      const dz = worldPos.z - p.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minSq && dSq > 1e-6) {
+        const d = Math.sqrt(dSq);
+        const overlap = minDistM - d;
+        return new THREE.Vector3((dx / d) * overlap, 0, (dz / d) * overlap);
+      }
+    }
+    return null;
+  }
+
   public clearAll(): void {
     this.agents = [];
+    for (const p of this.parkedVehicles) {
+      p.visual.dispose();
+    }
+    this.parkedVehicles = [];
+    this.playerVehicleObstacle = null;
+    if (this.isUsingWasm() && this.wasmCore && typeof this.wasmCore.exports.traffic_set_player_obstacle === 'function') {
+      this.wasmCore.exports.traffic_set_player_obstacle(0, 0, 0, 0);
+    }
     this.intersectionLocks.clear();
     this.zeroAllMeshCounts();
     for (const type of ProceduralVehicleBuilder.getAllArchetypes()) {
@@ -1568,6 +1864,30 @@ export class AmbientTrafficSystem {
     this.rimMat.dispose();
     this.lightsMat.dispose();
     this.headlightBeamMat.dispose();
+    this.scene.remove(this.parkedGroup);
     this.scene.remove(this.rootGroup);
+  }
+
+  public static stepTrafficSignalsViaWasm(
+    junctions: ReadonlyArray<{ x: number; z: number; nsDur?: number; ewDur?: number; queueNs?: number; queueEw?: number; queuePed?: number }>,
+    dtSec: number,
+    emergencyMult: number = 1.0
+  ): { phases: number[]; activeNsGreen: number; activeEwGreen: number } | null {
+    const inst = WasmCoreBridge.getShared();
+    if (!inst || typeof inst.exports.sig_phase_step !== 'function') return null;
+    const ex = inst.exports;
+    ex.sig_phase_reset();
+    const n = Math.min(128, junctions.length);
+    for (let i = 0; i < n; i++) {
+      const j = junctions[i];
+      ex.sig_phase_add_junction(j.x, j.z, j.nsDur ?? 18, j.ewDur ?? 16, 0);
+      ex.sig_phase_set_queues(i, j.queueNs ?? 0, j.queueEw ?? 0, j.queuePed ?? 0);
+    }
+    const count = ex.sig_phase_step(dtSec, emergencyMult);
+    return {
+      phases: Array.from(inst.i32View(ex.sig_phase_state_ptr(), count)),
+      activeNsGreen: ex.sig_phase_active_ns(),
+      activeEwGreen: ex.sig_phase_active_ew(),
+    };
   }
 }

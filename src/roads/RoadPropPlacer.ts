@@ -7,6 +7,8 @@ import type { RoadGraph } from './RoadGraph';
 import type { RoadManager } from './RoadManager';
 import type { Terrain } from '../world/Terrain';
 import type { InstancedWorldBatcher } from '../world/InstancedWorldBatcher';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
 
 export interface RoadPropPlacementContext {
   edge: RoadEdge;
@@ -439,46 +441,80 @@ export class RoadPropPlacer {
   private static initMaterials(): void {
     if (this.lightPoleGeom) return;
 
-    // 1. Classical Yogyakarta Heritage Street Light Pole (Lampu Antik Malioboro)
-    // Deep heritage forest green cast-iron with stepped pedestal and arched arm
-    const basePedestal = new THREE.CylinderGeometry(0.24, 0.32, 0.6, 8);
-    basePedestal.translate(0, 0.3, 0);
+    // Try fast single-call C++20/WASM StreetscapePropKernel for streetlight pole + LED panel
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.prop_geo_build === 'function') {
+      const ex = core.exports;
+      const idxCount = ex.prop_geo_build(0);
+      const vertCount = ex.prop_geo_vert_count();
+      if (idxCount > 0 && vertCount > 0) {
+        const views: ArenaBufferViews = {
+          posPtr: ex.prop_geo_positions_ptr(),
+          normPtr: ex.prop_geo_normals_ptr(),
+          uvPtr: ex.prop_geo_uvs_ptr(),
+          colPtr: null,
+          idxPtr: ex.prop_geo_indices_ptr(),
+          vertCount,
+          indexCount: idxCount,
+        };
+        const pGeom = WasmGeometryBridge.extractSubRangeGeometry(
+          core, views, ex.prop_geo_range_start(0), ex.prop_geo_range_count(0), { includeUv: true }
+        );
+        const bGeom = WasmGeometryBridge.extractSubRangeGeometry(
+          core, views, ex.prop_geo_range_start(1), ex.prop_geo_range_count(1), { includeUv: true }
+        );
+        if (pGeom && bGeom) {
+          this.lightPoleGeom = pGeom;
+          this.bulbGeom = bGeom;
+        } else {
+          pGeom?.dispose();
+          bGeom?.dispose();
+        }
+      }
+    }
 
-    const baseCollar = new THREE.CylinderGeometry(0.26, 0.26, 0.1, 8);
-    baseCollar.translate(0, 0.65, 0);
+    if (!this.lightPoleGeom || !this.bulbGeom) {
+      // 1. Classical Yogyakarta Heritage Street Light Pole (Lampu Antik Malioboro)
+      // Deep heritage forest green cast-iron with stepped pedestal and arched arm
+      const basePedestal = new THREE.CylinderGeometry(0.24, 0.32, 0.6, 8);
+      basePedestal.translate(0, 0.3, 0);
 
-    const flutedShaft = new THREE.CylinderGeometry(0.09, 0.15, 4.4, 8);
-    flutedShaft.translate(0, 2.85, 0);
+      const baseCollar = new THREE.CylinderGeometry(0.26, 0.26, 0.1, 8);
+      baseCollar.translate(0, 0.65, 0);
 
-    const capitalCollar = new THREE.CylinderGeometry(0.18, 0.10, 0.2, 8);
-    capitalCollar.translate(0, 5.05, 0);
+      const flutedShaft = new THREE.CylinderGeometry(0.09, 0.15, 4.4, 8);
+      flutedShaft.translate(0, 2.85, 0);
 
-    const archedArm = new THREE.BoxGeometry(0.08, 0.08, 1.05);
-    archedArm.translate(0, 5.20, 0.50);
+      const capitalCollar = new THREE.CylinderGeometry(0.18, 0.10, 0.2, 8);
+      capitalCollar.translate(0, 5.05, 0);
 
-    // Architectural stepped flat luminaire housing & hood (replaces paper-cone cap)
-    const luminaireCap = new THREE.CylinderGeometry(0.16, 0.28, 0.08, 8);
-    luminaireCap.translate(0, 5.24, 1.0);
+      const archedArm = new THREE.BoxGeometry(0.08, 0.08, 1.05);
+      archedArm.translate(0, 5.20, 0.50);
 
-    const luminaireHousing = new THREE.BoxGeometry(0.46, 0.14, 0.62);
-    luminaireHousing.translate(0, 5.13, 1.0);
+      // Architectural stepped flat luminaire housing & hood (replaces paper-cone cap)
+      const luminaireCap = new THREE.CylinderGeometry(0.16, 0.28, 0.08, 8);
+      luminaireCap.translate(0, 5.24, 1.0);
 
-    const mergedPole = mergeGeometries([
-      basePedestal,
-      baseCollar,
-      flutedShaft,
-      capitalCollar,
-      archedArm,
-      luminaireCap,
-      luminaireHousing
-    ], false);
+      const luminaireHousing = new THREE.BoxGeometry(0.46, 0.14, 0.62);
+      luminaireHousing.translate(0, 5.13, 1.0);
 
-    this.lightPoleGeom = mergedPole || flutedShaft;
+      const mergedPole = mergeGeometries([
+        basePedestal,
+        baseCollar,
+        flutedShaft,
+        capitalCollar,
+        archedArm,
+        luminaireCap,
+        luminaireHousing
+      ], false);
 
-    // Flat bottom architectural LED lens panel (flush beneath luminaire housing at y = poleTopY - 0.2m)
-    const bulb = new THREE.BoxGeometry(0.38, 0.04, 0.52);
-    bulb.translate(0, 5.04, 1.0);
-    this.bulbGeom = bulb;
+      this.lightPoleGeom = mergedPole || flutedShaft;
+
+      // Flat bottom architectural LED lens panel (flush beneath luminaire housing at y = poleTopY - 0.2m)
+      const bulb = new THREE.BoxGeometry(0.38, 0.04, 0.52);
+      bulb.translate(0, 5.04, 1.0);
+      this.bulbGeom = bulb;
+    }
 
     // Small soft optical halo wrapping only the LED lens (radius 0.55m -> 1.10m diameter)
     const haloP1 = new THREE.PlaneGeometry(1.10, 1.10);

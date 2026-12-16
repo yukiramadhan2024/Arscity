@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
 export type VehicleArchetype = 'hatchback' | 'mpv' | 'sedan' | 'shuttle';
 
@@ -420,6 +422,65 @@ export class ProceduralVehicleBuilder {
 
   public static buildArchetype(type: VehicleArchetype): VehicleGeometryBundle {
     const spec = VEHICLE_ARCHETYPE_SPECS[type];
+
+    const core = WasmCoreBridge.getShared();
+    if (core && typeof core.exports.agent_mesh_build_vehicle_part === 'function') {
+      const ex = core.exports;
+      const archMap: Record<VehicleArchetype, number> = {
+        hatchback: 0,
+        mpv: 1,
+        sedan: 2,
+        shuttle: 3,
+      };
+      const archId = archMap[type];
+      const extractPart = (partId: number, includeColor: boolean): THREE.BufferGeometry | null => {
+        const idxCount = ex.agent_mesh_build_vehicle_part(archId, partId);
+        const vertCount = ex.agent_mesh_vert_count();
+        if (idxCount <= 0 || vertCount <= 0) return null;
+        return WasmGeometryBridge.extractIndexedGeometry(core, {
+          posPtr: ex.agent_mesh_positions_ptr(),
+          normPtr: ex.agent_mesh_normals_ptr(),
+          uvPtr: ex.agent_mesh_uvs_ptr(),
+          colPtr: includeColor ? ex.agent_mesh_colors_ptr() : null,
+          idxPtr: ex.agent_mesh_indices_ptr(),
+          vertCount,
+          indexCount: idxCount,
+        }, { includeColor, includeUv: true });
+      };
+
+      const bodyGeo = extractPart(0, false);
+      const glassGeo = extractPart(1, false);
+      const trimWheelGeo = extractPart(2, true);
+      const rimGeo = extractPart(3, true);
+      const lightsGeo = extractPart(4, true);
+      const shadowGeo = extractPart(5, false);
+
+      if (bodyGeo && glassGeo && trimWheelGeo && rimGeo && lightsGeo && shadowGeo) {
+        trimWheelGeo.computeBoundingBox();
+        const minY = trimWheelGeo.boundingBox ? trimWheelGeo.boundingBox.min.y : 0;
+        if (Math.abs(minY) > 1e-5) {
+          const liftY = -minY;
+          bodyGeo.translate(0, liftY, 0);
+          glassGeo.translate(0, liftY, 0);
+          trimWheelGeo.translate(0, liftY, 0);
+          rimGeo.translate(0, liftY, 0);
+          lightsGeo.translate(0, liftY, 0);
+          bodyGeo.computeBoundingBox();
+          glassGeo.computeBoundingBox();
+          trimWheelGeo.computeBoundingBox();
+          rimGeo.computeBoundingBox();
+          lightsGeo.computeBoundingBox();
+        }
+        return { spec, bodyGeo, glassGeo, trimWheelGeo, rimGeo, lightsGeo, shadowGeo };
+      }
+      bodyGeo?.dispose();
+      glassGeo?.dispose();
+      trimWheelGeo?.dispose();
+      rimGeo?.dispose();
+      lightsGeo?.dispose();
+      shadowGeo?.dispose();
+    }
+
     const halfL = spec.length * 0.5;
     const halfW = spec.width * 0.5;
     const gc = spec.groundClearance;

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 /**
  * Procedural Wind Vertex Shader for Tropical Vegetation (Trembesi trees & plants).
@@ -105,6 +106,43 @@ export function applyFoliageSubsurfaceShader(material: THREE.MeshStandardMateria
       gl_FragColor.rgb = mix(gl_FragColor.rgb, gl_FragColor.rgb + sssWarmGreen * 0.24, sssBacklight * 0.38);
       `
     );
+  };
+}
+
+export function evaluateWindFieldViaWasm(params: {
+  trees: ReadonlyArray<{ x: number; z: number; h: number; species: number }>;
+  buildings?: ReadonlyArray<{ cx: number; cz: number; w: number; d: number; h: number }>;
+  timeSec: number;
+  baseWindMs?: number;
+  windDirRad?: number;
+  gustMult?: number;
+}): { bendX: number[]; bendZ: number[]; meanSpeedMs: number; rustleDb: number } | null {
+  const inst = WasmCoreBridge.getShared();
+  if (!inst || typeof inst.exports.wind_sway_eval !== 'function') return null;
+  const ex = inst.exports;
+  ex.wind_sway_reset();
+  if (params.buildings) {
+    for (let i = 0; i < Math.min(256, params.buildings.length); i++) {
+      const b = params.buildings[i];
+      ex.wind_sway_add_bld(b.cx, b.cz, b.w, b.d, b.h);
+    }
+  }
+  const n = Math.min(512, params.trees.length);
+  for (let i = 0; i < n; i++) {
+    const t = params.trees[i];
+    ex.wind_sway_add_tree(t.x, t.z, t.h, t.species);
+  }
+  const count = ex.wind_sway_eval(
+    params.timeSec,
+    params.baseWindMs ?? 4.2,
+    params.windDirRad ?? 0.6,
+    params.gustMult ?? 1.0
+  );
+  return {
+    bendX: Array.from(inst.f32View(ex.wind_sway_bend_x_ptr(), count)),
+    bendZ: Array.from(inst.f32View(ex.wind_sway_bend_z_ptr(), count)),
+    meanSpeedMs: ex.wind_sway_mean_speed(),
+    rustleDb: ex.wind_sway_rustle_db(),
   };
 }
 

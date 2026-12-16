@@ -3,6 +3,7 @@ import type { RoadManager } from '../roads/RoadManager';
 import type { BuildingManager } from '../buildings/BuildingManager';
 import type { LotManager } from '../zones/LotManager';
 import type { Terrain } from '../world/Terrain';
+import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export interface TransitStopInfo {
   id: string;
@@ -220,6 +221,101 @@ export class TransitWalkabilitySystem {
       return this.lastReport;
     }
 
+    // Accelerated C++20/WASM TransitGraphKernel pathfinding + 15-min walkability
+    const core = WasmCoreBridge.getShared();
+    if (
+      core &&
+      typeof core.exports.transit_build_brt_and_walkability === 'function' &&
+      graph.nodes.size <= 2048 &&
+      graph.edges.size <= 8192 &&
+      (!buildingManager || buildingManager.buildings.size <= 4096)
+    ) {
+      const ex = core.exports;
+      ex.transit_reset();
+      const nodeIdxById = new Map<string, number>();
+      const nodeByIdx: Array<{ id: string; position: THREE.Vector3 }> = [];
+      for (const n of graph.nodes.values()) {
+        const idx = ex.transit_add_node(n.position.x, n.position.y, n.position.z);
+        if (idx >= 0) {
+          nodeIdxById.set(n.id, idx);
+          nodeByIdx.push(n);
+        }
+      }
+      for (const e of graph.edges.values()) {
+        const aIdx = nodeIdxById.get(e.startNodeId);
+        const bIdx = nodeIdxById.get(e.endNodeId);
+        if (aIdx !== undefined && bIdx !== undefined) {
+          ex.transit_add_edge(aIdx, bIdx, e.length || 0, e.type === 'pedestrian' ? 1 : 0);
+        }
+      }
+      const bldIds: string[] = [];
+      if (buildingManager) {
+        for (const b of buildingManager.buildings.values()) {
+          const isRes = b.category === 'residential' ? 1 : 0;
+          if (ex.transit_add_building(b.position.x, b.position.z, isRes) >= 0) {
+            bldIds.push(b.id);
+          }
+        }
+      }
+      const terrainSynced = terrain?.syncHeightsToWasm?.() ? 1 : 0;
+      const stopCountW = ex.transit_build_brt_and_walkability(terrainSynced, 8, 300.0);
+
+      const pLen = ex.transit_out_path_len();
+      const pPtr = core.i32View(ex.transit_out_path_ptr(), Math.max(0, pLen));
+      const pathPoints: THREE.Vector3[] = [];
+      for (let i = 0; i < pLen; i++) {
+        const nObj = nodeByIdx[pPtr[i]];
+        if (!nObj) continue;
+        const y = terrain ? Math.max(0.08, terrain.getHeightAt(nObj.position.x, nObj.position.z) + 0.16) : 0.16;
+        pathPoints.push(new THREE.Vector3(nObj.position.x, y, nObj.position.z));
+      }
+
+      if (pathPoints.length >= 2) {
+        const curve = new THREE.CatmullRomCurve3(pathPoints);
+        const ribbonGeo = new THREE.TubeGeometry(curve, Math.max(12, pathPoints.length * 6), 0.35, 6, false);
+        const ribbonMat = new THREE.MeshStandardMaterial({ color: 0xfc8296, roughness: 0.75, metalness: 0.0 });
+        const routeRibbon = new THREE.Mesh(ribbonGeo, ribbonMat);
+        routeRibbon.name = 'BrtRouteCorridorTube';
+        this.rootGroup.add(routeRibbon);
+      }
+
+      const sx = core.f32View(ex.transit_stop_x_ptr(), Math.max(0, stopCountW));
+      const sy = core.f32View(ex.transit_stop_y_ptr(), Math.max(0, stopCountW));
+      const sz = core.f32View(ex.transit_stop_z_ptr(), Math.max(0, stopCountW));
+      const syaw = core.f32View(ex.transit_stop_yaw_ptr(), Math.max(0, stopCountW));
+      const stops: TransitStopInfo[] = [];
+      for (let s = 0; s < stopCountW; s++) {
+        const wy = terrain ? Math.max(0.05, terrain.getHeightAt(sx[s], sz[s]) + 0.12) : sy[s];
+        const stopInfo: TransitStopInfo = {
+          id: `halte_${s + 1}`,
+          name: `Halte BRT ${s + 1}`,
+          position: new THREE.Vector3(sx[s], wy, sz[s]),
+          yaw: syaw[s],
+        };
+        stops.push(stopInfo);
+        this.rootGroup.add(this.buildShelterMesh(stopInfo));
+      }
+
+      const covMask = core.u8View(ex.transit_out_bld_covered_ptr(), bldIds.length);
+      const coveredIds: string[] = [];
+      for (let i = 0; i < bldIds.length; i++) {
+        if (covMask[i]) coveredIds.push(bldIds[i]);
+      }
+
+      this.lastReport = {
+        stopCount: stops.length,
+        routeLengthM: Math.round(ex.transit_out_route_length_m()),
+        transitCoveragePct: ex.transit_out_coverage_pct(),
+        walkabilityScore: ex.transit_out_walkability_score(),
+        avgDistanceToStopM: ex.transit_out_avg_distance_m(),
+        coveredBuildingIds: coveredIds,
+        stops,
+      };
+      this.rootGroup.visible = this.isVisible;
+      return this.lastReport;
+    }
+
+    // Pure TS fallback (pre-WASM or massive graphs > 2048 nodes)
     // Pick origin & destination pair spanning largest residential <-> commercial/public or farthest pair
     let startNode = vehicularNodes[0];
     let endNode = vehicularNodes[vehicularNodes.length - 1];

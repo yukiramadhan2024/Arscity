@@ -34,6 +34,10 @@ void TrafficKernel::resetRoadNetwork() noexcept {
     agentCount = 0;
     simTick = 0;
     signalClock = 0.0f;
+    hasPlayerObstacle = 0;
+    playerObsX = 0.0f;
+    playerObsY = 0.0f;
+    playerObsZ = 0.0f;
     for (int32_t n = 0; n < MAX_ROAD_NODES; ++n) {
         nodeSignalPhase[n] = 0;
     }
@@ -235,7 +239,63 @@ bool TrafficKernel::wouldMoveClipAny(int32_t idx, const Vec3& candPos) const noe
         }
         return true;
     });
+    if (!clips && hasPlayerObstacle != 0) {
+        const Vec3 pPos{playerObsX, playerObsY, playerObsZ};
+        const float barrierObsSq = (COMMIT_BARRIER_M + 0.5f) * (COMMIT_BARRIER_M + 0.5f);
+        const float nextDistSq = Vec3::distSq(candPos, pPos);
+        if (nextDistSq < barrierObsSq) {
+            const float curDistSq = Vec3::distSq(curPos, pPos);
+            if (nextDistSq <= curDistSq + 1e-4f) {
+                clips = true;
+            }
+        }
+    }
     return clips;
+}
+
+void TrafficKernel::setPlayerObstacle(int32_t active, float x, float y, float z) noexcept {
+    hasPlayerObstacle = active ? 1 : 0;
+    playerObsX = x;
+    playerObsY = y;
+    playerObsZ = z;
+}
+
+bool TrafficKernel::removeAgent(int32_t idx) noexcept {
+    if (idx < 0 || idx >= agentCount) return false;
+    releaseNodeLock(idx);
+    const int32_t last = agentCount - 1;
+    if (idx != last) {
+        const int32_t lastLockNode = agentLockedNodeIdx[last];
+        if (lastLockNode >= 0 && lastLockNode < nodeCount && nodes[lastLockNode].lockOwnerAgentIdx == last) {
+            nodes[lastLockNode].lockOwnerAgentIdx = idx;
+        }
+        agentId[idx] = agentId[last];
+        agentKind[idx] = agentKind[last];
+        agentEdgeIdx[idx] = agentEdgeIdx[last];
+        agentT[idx] = agentT[last];
+        agentDir[idx] = agentDir[last];
+        agentMaxSpeed[idx] = agentMaxSpeed[last];
+        agentCurSpeed[idx] = agentCurSpeed[last];
+        agentLaneOffset[idx] = agentLaneOffset[last];
+        agentPosX[idx] = agentPosX[last];
+        agentPosY[idx] = agentPosY[last];
+        agentPosZ[idx] = agentPosZ[last];
+        agentYaw[idx] = agentYaw[last];
+        agentPitch[idx] = agentPitch[last];
+        agentQuat[idx] = agentQuat[last];
+        agentBraking[idx] = agentBraking[last];
+        agentStuckTimer[idx] = agentStuckTimer[last];
+        agentLockedNodeIdx[idx] = agentLockedNodeIdx[last];
+        agentTurning[idx] = agentTurning[last];
+        agentTurnCenter[idx] = agentTurnCenter[last];
+        agentTurnStartAng[idx] = agentTurnStartAng[last];
+        agentTurnProgress[idx] = agentTurnProgress[last];
+        agentTurnRadius[idx] = agentTurnRadius[last];
+        agentColorIndex[idx] = agentColorIndex[last];
+    }
+    agentCount--;
+    rebuildSpatialIndex();
+    return true;
 }
 
 void TrafficKernel::releaseNodeLock(int32_t idx) noexcept {
@@ -463,6 +523,28 @@ void TrafficKernel::step(float deltaTime, const terrain::TerrainKernel* terrain,
             }
             return true;
         });
+
+        if (hasPlayerObstacle != 0 && !hardHold) {
+            const Vec3 pDelta{playerObsX - posA.x, playerObsY - posA.y, playerObsZ - posA.z};
+            const float pDist = pDelta.length();
+            if (pDist < CONE_DETECT_M + 1.0f) {
+                const float invD = pDist > 1e-4f ? (1.0f / pDist) : 0.0f;
+                const float forwardDot = Vec3::dot(pDelta, fwdA) * invD;
+                if (pDist < HARD_SEPARATION_M + 0.6f && forwardDot > 0.05f) {
+                    hardHold = true;
+                    speedLimit = 0.0f;
+                    braking = true;
+                } else if (forwardDot > 0.45f) {
+                    braking = true;
+                    if (pDist <= STOP_DISTANCE_M + 0.6f) {
+                        speedLimit = 0.0f;
+                    } else {
+                        const float factor = (pDist - (STOP_DISTANCE_M + 0.6f)) / (CONE_DETECT_M - STOP_DISTANCE_M);
+                        speedLimit = minf(speedLimit, agentMaxSpeed[i] * clampf(factor, 0.0f, 1.0f));
+                    }
+                }
+            }
+        }
 
         // Cul-de-sac smooth 180-deg turnaround
         if (agentTurning[i]) {
