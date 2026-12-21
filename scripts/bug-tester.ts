@@ -253,9 +253,11 @@ function testReadmeCompliance(): void {
     name: 'Kepatuhan Repositori (Link Relatif, Berkas LICENSE, & Service Worker PWA)',
     category: 'Dokumentasi & Standar',
     status: hasFailures ? 'FAIL' : 'PASS',
-    summary: 'Tautan CREDITS.md rusak di luar mesin lokal, file LICENSE tidak ada, dan klaim Offline-Ready belum didukung Service Worker.',
+    summary: hasFailures
+      ? 'Tautan CREDITS.md rusak di luar mesin lokal, file LICENSE tidak ada, atau klaim Offline-Ready belum didukung Service Worker.'
+      : 'README.md menggunakan tautan relatif, berkas LICENSE tersedia, dan Service Worker PWA (sw.js) terdaftar aktif.',
     details,
-    recommendation: 'Ganti tautan CREDITS.md ke ./CREDITS.md, buat berkas LICENSE resmi bertuliskan lisensi MIT, dan tambahkan pwa/service-worker sederhana.'
+    recommendation: 'Pertahankan tautan relatif, berkas lisensi, dan registrasi Service Worker PWA.'
   });
 }
 
@@ -267,30 +269,31 @@ function testStorageAndSchema(): void {
   let hasPotentialBug = false;
 
   const localStorageFile = path.join(ROOT_DIR, 'src', 'io', 'LocalStorageManager.ts');
+  const indexedDbFile = path.join(ROOT_DIR, 'src', 'io', 'IndexedDBStorage.ts');
   const citySerializerFile = path.join(ROOT_DIR, 'src', 'io', 'CitySerializer.ts');
 
-  // Check 1: Storage mechanism
+  // Check 1: Storage mechanism (IndexedDB primary + localStorage fallback)
+  const usesIndexedDb =
+    fs.existsSync(indexedDbFile) && fs.readFileSync(indexedDbFile, 'utf8').includes('indexedDB');
   if (fs.existsSync(localStorageFile)) {
     const code = fs.readFileSync(localStorageFile, 'utf8');
     const usesLocalStorage = code.includes('localStorage.setItem');
-    const usesIndexedDb = code.includes('indexedDB') || code.includes('idb');
-
-    details.push(`Penyimpanan menggunakan localStorage (kuota ~5 MB): ${usesLocalStorage ? 'YA' : 'TIDAK'}`);
-    details.push(`Penyimpanan menggunakan IndexedDB (kuota ratusan MB/GB): ${usesIndexedDb ? 'YA' : 'BELUM'}`);
+    details.push(`Penyimpanan menggunakan localStorage (fallback ~5 MB): ${usesLocalStorage ? 'YA' : 'TIDAK'}`);
+    details.push(`Penyimpanan utama menggunakan IndexedDB (kuota ratusan MB/GB): ${usesIndexedDb ? 'YA' : 'BELUM'}`);
 
     if (usesLocalStorage && !usesIndexedDb) {
       hasPotentialBug = true;
-      details.push('-> Potensi Bug QuotaExceededError: Kota berukuran sedang/besar dengan ratusan jalan dan bangunan dapat melampaui 5 MB dan gagal disimpan.');
+      details.push('-> Potensi Bug QuotaExceededError: Kota berukuran sedang/besar dapat melampaui 5 MB jika hanya memakai localStorage.');
     }
   }
 
   // Check 2: Schema versioning & migration in CitySerializer
   if (fs.existsSync(citySerializerFile)) {
     const code = fs.readFileSync(citySerializerFile, 'utf8');
-    const writesVersion = code.includes("version: '1.0.0'");
+    const writesVersion = /version\s*:/.test(code);
     const hasMigrationLogic = code.includes('migrate') || code.includes('upgrade') || code.includes('data.version <');
 
-    details.push(`Serializer menyertakan nomor versi: ${writesVersion ? 'YA (v1.0.0)' : 'TIDAK'}`);
+    details.push(`Serializer menyertakan nomor versi: ${writesVersion ? 'YA' : 'TIDAK'}`);
     details.push(`Deserializer memiliki fungsi migrasi skema JSON: ${hasMigrationLogic ? 'ADA' : 'TIDAK ADA'}`);
 
     if (!hasMigrationLogic) {
@@ -352,9 +355,11 @@ function testStorageAndSchema(): void {
     name: 'Evaluasi Kapasitas Penyimpanan (localStorage vs IndexedDB) & Migrasi Skema',
     category: 'Penyimpanan & I/O',
     status: hasPotentialBug ? 'WARN' : 'PASS',
-    summary: 'localStorage rentan kehabisan kuota 5 MB pada kota besar, dan CitySerializer belum memiliki adaptor migrasi skema bertahap.',
+    summary: hasPotentialBug
+      ? 'localStorage rentan kehabisan kuota 5 MB pada kota besar, atau CitySerializer belum memiliki adaptor migrasi skema.'
+      : 'IndexedDBStorage aktif sebagai backend penyimpanan utama dengan migrasi skema versi di CitySerializer.',
     details,
-    recommendation: 'Gunakan IndexedDB sebagai backend utama dengan fallback ke localStorage, serta terapkan fungsi migrateSchema(data) dengan nomor versi integer (1, 2, ...).'
+    recommendation: 'Pertahankan IndexedDB sebagai backend utama dan jalankan uji migrasi skema setiap ada perubahan format JSON.'
   });
 }
 
@@ -444,9 +449,11 @@ function testSolarAstrodynamics(): void {
     name: 'Akurasi Posisi Matahari & Bayangan (Bujur 110,37° BT vs Meridian WIB 105° + EoT)',
     category: 'Matematika & Simulasi Iklim',
     status: hasBug ? 'FAIL' : 'PASS',
-    summary: `Jam bayangan meleset sekitar 20 sampai 38 menit karena mengabaikan selisih bujur (+21,48 menit) dan Equation of Time.`,
+    summary: hasBug
+      ? 'Jam bayangan meleset sekitar 20 sampai 38 menit karena mengabaikan selisih bujur (+21,48 menit) dan Equation of Time.'
+      : 'calculateSolarPosition() telah menerapkan koreksi bujur Yogyakarta (110,37° BT vs 105° WIB) dan Equation of Time secara akurat.',
     details,
-    recommendation: 'Perbarui calculateSolarPosition() untuk menghitung Local Solar Time = WIB + (Longitude - 105)*4/60 + EoT/60 sehingga solar noon tepat di ~11:38-11:40 WIB.'
+    recommendation: 'Pertahankan perhitungan Local Solar Time dengan koreksi bujur + Equation of Time.'
   });
 }
 

@@ -3,7 +3,17 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
-export type VehicleArchetype = 'hatchback' | 'mpv' | 'sedan' | 'shuttle';
+export type VehicleArchetype =
+  | 'hatchback'
+  | 'mpv'
+  | 'sedan'
+  | 'shuttle'
+  | 'compact_scooter'
+  | 'maxi_scooter';
+
+export function isScooterArchetype(type: VehicleArchetype): type is 'compact_scooter' | 'maxi_scooter' {
+  return type === 'compact_scooter' || type === 'maxi_scooter';
+}
 
 export interface VehicleArchetypeSpec {
   type: VehicleArchetype;
@@ -24,6 +34,7 @@ export interface VehicleGeometryBundle {
   rimGeo: THREE.BufferGeometry;
   lightsGeo: THREE.BufferGeometry;
   shadowGeo: THREE.BufferGeometry;
+  riderGeo?: THREE.BufferGeometry;
 }
 
 /**
@@ -84,6 +95,26 @@ export const VEHICLE_ARCHETYPE_SPECS: Record<VehicleArchetype, VehicleArchetypeS
     tireRadius: 0.40,
     tireWidth: 0.25,
     groundClearance: 0.28,
+  },
+  compact_scooter: {
+    type: 'compact_scooter',
+    length: 1.85,
+    width: 0.70,
+    height: 1.10,
+    wheelbase: 1.26,
+    tireRadius: 0.24,
+    tireWidth: 0.11,
+    groundClearance: 0.15,
+  },
+  maxi_scooter: {
+    type: 'maxi_scooter',
+    length: 1.98,
+    width: 0.76,
+    height: 1.16,
+    wheelbase: 1.35,
+    tireRadius: 0.26,
+    tireWidth: 0.125,
+    groundClearance: 0.16,
   },
 };
 
@@ -399,6 +430,7 @@ function createContactShadowTexture(): THREE.Texture {
 export class ProceduralVehicleBuilder {
   private static cache: Map<VehicleArchetype, VehicleGeometryBundle> = new Map();
   private static shadowTextureCache: THREE.Texture | null = null;
+  private static headlightBeamTex: THREE.Texture | null = null;
 
   public static getArchetype(type: VehicleArchetype): VehicleGeometryBundle {
     const existing = this.cache.get(type);
@@ -410,7 +442,7 @@ export class ProceduralVehicleBuilder {
   }
 
   public static getAllArchetypes(): VehicleArchetype[] {
-    return ['hatchback', 'mpv', 'sedan', 'shuttle'];
+    return ['hatchback', 'mpv', 'sedan', 'shuttle', 'compact_scooter', 'maxi_scooter'];
   }
 
   public static getContactShadowTexture(): THREE.Texture {
@@ -420,19 +452,65 @@ export class ProceduralVehicleBuilder {
     return this.shadowTextureCache;
   }
 
+  public static getHeadlightBeamTexture(): THREE.Texture {
+    if (this.headlightBeamTex) return this.headlightBeamTex;
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 256;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.clearRect(0, 0, 256, 256);
+        for (const cx of [88, 168]) {
+          ctx.save();
+          ctx.translate(cx, 128);
+          ctx.scale(0.55, 1.0);
+          const g = ctx.createRadialGradient(0, 68, 4, 0, 8, 120);
+          g.addColorStop(0.0, 'rgba(255, 244, 210, 0.92)');
+          g.addColorStop(0.28, 'rgba(255, 240, 195, 0.48)');
+          g.addColorStop(0.65, 'rgba(255, 232, 175, 0.14)');
+          g.addColorStop(1.0, 'rgba(255, 232, 175, 0.0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(-130, -128, 260, 256);
+          ctx.restore();
+        }
+        // Soft edge fade mask to eliminate any box clipping at all 4 sides
+        ctx.globalCompositeOperation = 'destination-in';
+        const fadeY = ctx.createLinearGradient(0, 256, 0, 0);
+        fadeY.addColorStop(0.0, 'rgba(255,255,255,0.0)');
+        fadeY.addColorStop(0.10, 'rgba(255,255,255,1.0)');
+        fadeY.addColorStop(0.60, 'rgba(255,255,255,0.55)');
+        fadeY.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+        ctx.fillStyle = fadeY;
+        ctx.fillRect(0, 0, 256, 256);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.needsUpdate = true;
+      this.headlightBeamTex = tex;
+      return tex;
+    }
+    const data = new Uint8Array([255, 244, 210, 128, 255, 244, 210, 128, 0, 0, 0, 0, 0, 0, 0, 0]);
+    const tex = new THREE.DataTexture(data, 2, 2, THREE.RGBAFormat);
+    tex.needsUpdate = true;
+    this.headlightBeamTex = tex;
+    return tex;
+  }
+
   public static buildArchetype(type: VehicleArchetype): VehicleGeometryBundle {
     const spec = VEHICLE_ARCHETYPE_SPECS[type];
 
-    const core = WasmCoreBridge.getShared();
+    // Bypass WASM for scooter archetypes because arscity_core.wasm (ABI 540) only packs car IDs 0..3
+    const core = isScooterArchetype(type) ? null : WasmCoreBridge.getShared();
     if (core && typeof core.exports.agent_mesh_build_vehicle_part === 'function') {
       const ex = core.exports;
-      const archMap: Record<VehicleArchetype, number> = {
+      const archMap: Partial<Record<VehicleArchetype, number>> = {
         hatchback: 0,
         mpv: 1,
         sedan: 2,
         shuttle: 3,
       };
-      const archId = archMap[type];
+      const archId = archMap[type] ?? 0;
       const extractPart = (partId: number, includeColor: boolean): THREE.BufferGeometry | null => {
         const idxCount = ex.agent_mesh_build_vehicle_part(archId, partId);
         const vertCount = ex.agent_mesh_vert_count();
@@ -479,6 +557,10 @@ export class ProceduralVehicleBuilder {
       rimGeo?.dispose();
       lightsGeo?.dispose();
       shadowGeo?.dispose();
+    }
+
+    if (isScooterArchetype(type)) {
+      return this.buildScooterArchetype(type, spec);
     }
 
     const halfL = spec.length * 0.5;
@@ -976,13 +1058,272 @@ export class ProceduralVehicleBuilder {
       0, 0, 0,
     ]);
 
+    const uvs = new Float32Array([
+      0, 0,
+      1, 0,
+      1, 1,
+
+      0, 0,
+      1, 1,
+      0, 1,
+    ]);
+
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geom.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+    geom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geom.computeBoundingBox();
     geom.computeBoundingSphere();
     return geom;
+  }
+
+  /**
+   * Builds a sculpted Nusantara scooter ('compact_scooter' or 'maxi_scooter') with
+   * matte charcoal tires, muted alloy wheel hubs (#7D8A99), fairing + dark windshield,
+   * flat/two-tier saddle, muffler, mirrors, LED headlight/taillight, and a seated
+   * organic helmeted rider (`riderGeo`, vertex-colored).
+   */
+  private static buildScooterArchetype(
+    type: 'compact_scooter' | 'maxi_scooter',
+    spec: VehicleArchetypeSpec
+  ): VehicleGeometryBundle {
+    const isMaxi = type === 'maxi_scooter';
+    const bodyParts: THREE.BufferGeometry[] = [];
+    const glassParts: THREE.BufferGeometry[] = [];
+    const trimWheelParts: THREE.BufferGeometry[] = [];
+    const rimParts: THREE.BufferGeometry[] = [];
+    const lightsParts: THREE.BufferGeometry[] = [];
+    const riderParts: THREE.BufferGeometry[] = [];
+
+    const wheelR = spec.tireRadius;
+    const wheelW = spec.tireWidth;
+    const frontAxleZ = spec.wheelbase * 0.5;
+    const rearAxleZ = -spec.wheelbase * 0.5;
+    const bodyW = isMaxi ? 0.52 : 0.44;
+    const deckY = isMaxi ? 0.34 : 0.31;
+
+    // 1. Two centered matte charcoal tires + muted alloy wheel rims (never pure #FFFFFF)
+    for (const wz of [frontAxleZ, rearAxleZ]) {
+      const tire = new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 16);
+      tire.rotateZ(Math.PI / 2);
+      tire.translate(0, wheelR, wz);
+      trimWheelParts.push(normalizeGeo(tire, VEHICLE_TIRE_RUBBER_HEX));
+      tire.dispose();
+
+      const rimR = wheelR * 0.62;
+      const rim = new THREE.CylinderGeometry(rimR, rimR, wheelW + 0.014, 14);
+      rim.rotateZ(Math.PI / 2);
+      rim.translate(0, wheelR, wz);
+      rimParts.push(normalizeGeo(rim, VEHICLE_RIM_ALLOY_HEX));
+      rim.dispose();
+
+      const hub = new THREE.CylinderGeometry(wheelR * 0.24, wheelR * 0.24, wheelW + 0.026, 10);
+      hub.rotateZ(Math.PI / 2);
+      hub.translate(0, wheelR, wz);
+      rimParts.push(normalizeGeo(hub, VEHICLE_HUB_CAP_HEX));
+      hub.dispose();
+
+      // Fork / swingarm braces
+      for (const side of [-1, 1]) {
+        if (wz === frontAxleZ) {
+          trimWheelParts.push(
+            makeBox(0.036, wheelR * 1.9, 0.045, side * (wheelW * 0.68), wheelR + 0.19, wz - 0.05, 0x2a313b, 0.22)
+          );
+        } else {
+          trimWheelParts.push(
+            makeBox(0.042, 0.065, 0.46, side * (wheelW * 0.72), wheelR + 0.02, wz + 0.22, 0x2a313b)
+          );
+        }
+      }
+    }
+
+    // 2. Front fender, swept front apron/fairing, side panels, rear tail cowl (painted bodyGeo)
+    bodyParts.push(makeBox(wheelW * 1.38, 0.08, wheelR * 1.65, 0, wheelR * 1.88, frontAxleZ + 0.03, undefined, -0.18));
+    // Sculpted side-profile chassis (extruded thin bevel for smooth scooter silhouette)
+    const lowerShape = new THREE.Shape();
+    lowerShape.moveTo(rearAxleZ - 0.24, deckY + 0.06);
+    lowerShape.lineTo(rearAxleZ + 0.34, deckY);
+    lowerShape.lineTo(frontAxleZ - 0.24, deckY);
+    lowerShape.lineTo(frontAxleZ - 0.06, isMaxi ? 0.94 : 0.86);
+    lowerShape.lineTo(frontAxleZ + 0.16, isMaxi ? 0.92 : 0.82);
+    lowerShape.lineTo(frontAxleZ + 0.22, isMaxi ? 0.62 : 0.58);
+    lowerShape.lineTo(frontAxleZ - 0.08, deckY - 0.02);
+    lowerShape.lineTo(rearAxleZ + 0.26, deckY - 0.03);
+    lowerShape.lineTo(rearAxleZ - 0.22, isMaxi ? 0.64 : 0.60);
+    lowerShape.closePath();
+
+    // Extrude in XY (shape X = local Z, shape Y = local Y), then rotate so +shapeX faces +Z
+    const chassisExtrude = new THREE.ExtrudeGeometry(lowerShape, {
+      depth: bodyW * 0.82,
+      bevelEnabled: true,
+      bevelThickness: 0.045,
+      bevelSize: 0.03,
+      bevelSegments: 2,
+    });
+    chassisExtrude.translate(0, 0, -(bodyW * 0.82) * 0.5);
+    chassisExtrude.rotateY(-Math.PI / 2);
+    bodyParts.push(normalizeGeo(chassisExtrude));
+    chassisExtrude.dispose();
+
+    // Rear side fairings wider for maxi scooter
+    const rearW = isMaxi ? bodyW * 0.98 : bodyW * 0.88;
+    bodyParts.push(makeBox(rearW, isMaxi ? 0.28 : 0.24, isMaxi ? 0.78 : 0.68, 0, isMaxi ? 0.66 : 0.62, rearAxleZ + 0.18, undefined, -0.09));
+    // Front nose fairing & handlebar cowling
+    bodyParts.push(makeBox(isMaxi ? 0.50 : 0.42, isMaxi ? 0.34 : 0.28, 0.34, 0, isMaxi ? 0.84 : 0.78, frontAxleZ - 0.04, undefined, 0.22));
+    bodyParts.push(makeBox(0.30, 0.14, 0.18, 0, isMaxi ? 1.03 : 0.99, frontAxleZ - 0.15, undefined, 0.08));
+
+    // Floorboard deck (matte charcoal)
+    trimWheelParts.push(makeBox(bodyW * 0.94, 0.055, isMaxi ? 0.60 : 0.52, 0, deckY + 0.02, 0.06, 0x1e242b));
+    if (isMaxi) {
+      // Center fuel tunnel typical of maxi scooters
+      trimWheelParts.push(makeBox(0.18, 0.20, 0.50, 0, deckY + 0.12, 0.08, 0x20262e));
+    }
+
+    // Saddle (flat bench on compact, stepped two-tier touring saddle on maxi)
+    if (isMaxi) {
+      trimWheelParts.push(makeBox(0.36, 0.12, 0.44, 0, 0.75, -0.02, 0x22262c, 0.03));
+      trimWheelParts.push(makeBox(0.34, 0.11, 0.40, 0, 0.83, -0.44, 0x22262c, -0.05));
+    } else {
+      trimWheelParts.push(makeBox(0.31, 0.10, 0.72, 0, 0.74, -0.22, 0x22262c, -0.04));
+    }
+
+    // Handlebars, grips & twin mirrors
+    const hbY = isMaxi ? 1.02 : 0.99;
+    const hbZ = frontAxleZ - 0.18;
+    const hbSpan = isMaxi ? 0.72 : 0.66;
+    trimWheelParts.push(makeBox(hbSpan, 0.035, 0.035, 0, hbY, hbZ, 0x2c343f));
+    for (const side of [-1, 1]) {
+      trimWheelParts.push(makeBox(0.11, 0.042, 0.042, side * (hbSpan * 0.46), hbY, hbZ - 0.02, 0x15181d));
+      trimWheelParts.push(makeBox(0.018, 0.18, 0.018, side * (hbSpan * 0.34), hbY + 0.10, hbZ + 0.01, 0x252b34, 0, 0, side * -0.18));
+      trimWheelParts.push(makeBox(0.095, 0.06, 0.028, side * (hbSpan * 0.41), hbY + 0.19, hbZ + 0.01, 0x1e242b));
+    }
+
+    // Exhaust muffler on the right side (-X when facing +Z)
+    const muffler = new THREE.CylinderGeometry(0.052, 0.044, 0.56, 10);
+    muffler.rotateX(Math.PI / 2 - 0.16);
+    muffler.translate(-(wheelW * 0.62 + 0.09), wheelR + 0.12, rearAxleZ + 0.12);
+    trimWheelParts.push(normalizeGeo(muffler, 0x374151));
+    muffler.dispose();
+
+    // License plate & rear mudguard
+    trimWheelParts.push(makeBox(0.17, 0.24, 0.03, 0, wheelR + 0.22, rearAxleZ - 0.22, 0x1b2028, -0.35));
+
+    // 3. Windshield / visor (dark sleek glass)
+    if (isMaxi) {
+      const wind = makeBox(0.36, 0.40, 0.026, 0, 1.18, frontAxleZ - 0.04, undefined, -0.44);
+      glassParts.push(wind);
+    } else {
+      const visor = makeBox(0.26, 0.16, 0.024, 0, 1.07, frontAxleZ - 0.10, undefined, -0.40);
+      glassParts.push(visor);
+    }
+
+    // 4. Headlight (warm LED) & Taillight (crimson)
+    lightsParts.push(makeBox(isMaxi ? 0.30 : 0.20, isMaxi ? 0.09 : 0.10, 0.05, 0, isMaxi ? 0.80 : 0.77, frontAxleZ + 0.14, 0xfff3d1));
+    lightsParts.push(makeBox(isMaxi ? 0.24 : 0.16, 0.065, 0.05, 0, isMaxi ? 0.74 : 0.68, rearAxleZ - 0.18, 0xdc3545));
+
+    // 5. Seated organic helmeted rider (`riderGeo`, vertex-colored so shirt/jacket/helmet look natural)
+    const jacketColor = isMaxi ? 0x334155 : 0x3b5b7c;
+    const pantsColor = 0x263140;
+    const shoeColor = 0x1b2028;
+    const skinColor = 0xd8b094;
+    const helmetColor = isMaxi ? 0x1e293b : 0xdbeafe;
+    const visorColor = 0x111827;
+
+    const addCapsulePart = (
+      r: number,
+      len: number,
+      x: number,
+      y: number,
+      z: number,
+      col: number,
+      rotX = 0,
+      rotZ = 0
+    ) => {
+      const g = new THREE.CapsuleGeometry(r, len, 4, 10);
+      if (rotX) g.rotateX(rotX);
+      if (rotZ) g.rotateZ(rotZ);
+      g.translate(x, y, z);
+      riderParts.push(normalizeGeo(g, col));
+      g.dispose();
+    };
+
+    const seatHipY = isMaxi ? 0.84 : 0.81;
+    const seatHipZ = isMaxi ? -0.10 : -0.14;
+    // Pelvis & torso leaning slightly forward toward handlebars
+    addCapsulePart(0.115, 0.28, 0, seatHipY + 0.24, seatHipZ + 0.05, jacketColor, 0.18);
+    // Shoulders
+    const sh = new THREE.SphereGeometry(0.14, 10, 8);
+    sh.scale(1.38, 0.72, 0.85);
+    sh.translate(0, seatHipY + 0.42, seatHipZ + 0.10);
+    riderParts.push(normalizeGeo(sh, jacketColor));
+    sh.dispose();
+    // Neck & Helmeted Head (clean rounded helmet + dark visor)
+    const helmet = new THREE.SphereGeometry(0.125, 12, 10);
+    helmet.scale(0.96, 1.05, 1.12);
+    helmet.translate(0, seatHipY + 0.64, seatHipZ + 0.14);
+    riderParts.push(normalizeGeo(helmet, helmetColor));
+    helmet.dispose();
+    const hVisor = new THREE.SphereGeometry(0.108, 10, 6, -Math.PI * 0.38, Math.PI * 0.76, Math.PI * 0.32, Math.PI * 0.34);
+    hVisor.rotateY(Math.PI * 0.5);
+    hVisor.translate(0, seatHipY + 0.64, seatHipZ + 0.18);
+    riderParts.push(normalizeGeo(hVisor, visorColor));
+    hVisor.dispose();
+    // Slight chin/neck skin reveal
+    const neck = new THREE.CylinderGeometry(0.048, 0.054, 0.08, 8);
+    neck.translate(0, seatHipY + 0.50, seatHipZ + 0.12);
+    riderParts.push(normalizeGeo(neck, skinColor));
+    neck.dispose();
+
+    // Arms reaching grips & legs resting on floorboards
+    for (const side of [-1, 1]) {
+      // Upper arm + forearm reaching toward handlebar grip
+      addCapsulePart(0.048, 0.24, side * 0.19, seatHipY + 0.33, seatHipZ + 0.18, jacketColor, 0.78, side * 0.14);
+      addCapsulePart(0.040, 0.22, side * 0.27, hbY + 0.01, hbZ - 0.11, jacketColor, 1.32, side * -0.18);
+      const hand = new THREE.SphereGeometry(0.036, 6, 6);
+      hand.translate(side * (hbSpan * 0.44), hbY, hbZ - 0.02);
+      riderParts.push(normalizeGeo(hand, skinColor));
+      hand.dispose();
+
+      // Thighs forward + calves down to footboard deck + shoes
+      addCapsulePart(0.068, 0.26, side * 0.135, seatHipY - 0.02, seatHipZ + 0.18, pantsColor, 1.32, side * -0.06);
+      addCapsulePart(0.055, 0.28, side * 0.155, deckY + 0.24, seatHipZ + 0.32, pantsColor, 0.12);
+      riderParts.push(makeBox(0.09, 0.065, 0.21, side * 0.155, deckY + 0.075, seatHipZ + 0.37, shoeColor));
+    }
+
+    const bodyGeo = safeMerge(bodyParts, false);
+    const glassGeo = safeMerge(glassParts, false);
+    const trimWheelGeo = safeMerge(trimWheelParts, true);
+    const rimGeo = safeMerge(rimParts, true);
+    const lightsGeo = safeMerge(lightsParts, true);
+    const riderGeo = safeMerge(riderParts, true);
+
+    // Ground calibration so lowest tire contact sits exactly at Y = 0.000m
+    trimWheelGeo.computeBoundingBox();
+    const minY = trimWheelGeo.boundingBox ? trimWheelGeo.boundingBox.min.y : 0;
+    if (Math.abs(minY) > 1e-5) {
+      const liftY = -minY;
+      bodyGeo.translate(0, liftY, 0);
+      glassGeo.translate(0, liftY, 0);
+      trimWheelGeo.translate(0, liftY, 0);
+      rimGeo.translate(0, liftY, 0);
+      lightsGeo.translate(0, liftY, 0);
+      riderGeo.translate(0, liftY, 0);
+    }
+    bodyGeo.computeBoundingBox();
+    glassGeo.computeBoundingBox();
+    trimWheelGeo.computeBoundingBox();
+    rimGeo.computeBoundingBox();
+    lightsGeo.computeBoundingBox();
+    riderGeo.computeBoundingBox();
+
+    const shadowGeo = new THREE.PlaneGeometry(spec.width * 1.25, spec.length * 1.08);
+    shadowGeo.rotateX(-Math.PI / 2);
+    shadowGeo.translate(0, 0.025, 0);
+    shadowGeo.computeBoundingBox();
+    shadowGeo.computeBoundingSphere();
+
+    return { spec, bodyGeo, glassGeo, trimWheelGeo, rimGeo, lightsGeo, shadowGeo, riderGeo };
   }
 
   public static disposeCache(): void {
@@ -993,11 +1334,16 @@ export class ProceduralVehicleBuilder {
       bundle.rimGeo.dispose();
       bundle.lightsGeo.dispose();
       bundle.shadowGeo.dispose();
+      bundle.riderGeo?.dispose();
     }
     this.cache.clear();
     if (this.shadowTextureCache) {
       this.shadowTextureCache.dispose();
       this.shadowTextureCache = null;
+    }
+    if (this.headlightBeamTex) {
+      this.headlightBeamTex.dispose();
+      this.headlightBeamTex = null;
     }
   }
 }

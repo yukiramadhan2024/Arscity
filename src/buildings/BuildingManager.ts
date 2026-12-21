@@ -21,6 +21,7 @@ import type { PlacedFurnitureData } from '../core/commands/CityCommands';
 import type { Terrain } from '../world/Terrain';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmPhase3Batch, WasmLodBuildingInput } from '../wasm/WasmPhase3Batch';
+import { blenderAssetManager } from '../assets/BlenderAssetManager';
 
 export class BuildingManager {
   public buildings: Map<string, BuildingInstance> = new Map();
@@ -486,9 +487,66 @@ export class BuildingManager {
       grp.name = `Building_${building.id}`;
       return grp;
     }
+    const blenderClone = blenderAssetManager.buildCalibratedSceneClone('buildings', building.presetKey);
+    if (blenderClone) {
+      const grp = new THREE.Group();
+      grp.name = `Building_${building.id}`;
+      grp.position.copy(building.position);
+      grp.rotation.y = building.rotationY || 0;
+      grp.userData = { buildingId: building.id, type: 'building', isBlenderOverride: true };
+      blenderClone.traverse((c) => {
+        if ((c as THREE.Mesh).isMesh) {
+          c.castShadow = true;
+          c.receiveShadow = true;
+          c.userData = { ...c.userData, buildingId: building.id, type: 'building' };
+        }
+      });
+      grp.add(blenderClone);
+      return grp;
+    }
+
     return PrefabMeshBuilder.buildBuildingGroup(building, {
       roadManager: this.roadManager,
     });
+  }
+
+  /**
+   * Optional drop-in Blender 3D (.glb) override hook for buildings.
+   * Loads configured building slots and rebuilds matching buildings in-place while preserving colliders.
+   */
+  public async tryApplyBlenderBuildingOverrides(): Promise<number> {
+    const keys = ['house_36', 'house_54', 'house_2fl', 'ruko_3fl', 'cafe_joglo_kopi', 'office_tower'];
+    let applied = 0;
+    const activeTypes = new Set<string>();
+    for (const key of keys) {
+      const gltf = await blenderAssetManager.loadSlot('buildings', key);
+      if (gltf) {
+        activeTypes.add(key);
+        applied++;
+      }
+    }
+
+    for (const [id, bld] of this.buildings.entries()) {
+      const oldGrp = this.buildingGroups.get(id);
+      const wasOverride = Boolean(oldGrp?.userData?.isBlenderOverride);
+      const shouldOverride = activeTypes.has(bld.presetKey);
+      if (wasOverride !== shouldOverride || shouldOverride) {
+        if (oldGrp) {
+          this.masterGroup.remove(oldGrp);
+          this.disposeGroup(oldGrp);
+        }
+        const nextGrp = this.buildMeshForInstance(bld);
+        freezeStaticHierarchy(nextGrp);
+        this.masterGroup.add(nextGrp);
+        this.buildingGroups.set(id, nextGrp);
+        if (this.raycastManager) {
+          this.raycastManager.registerSpatialObject(id, this.computeAABB(bld), nextGrp);
+        }
+        this.dirtyChunks.add(BuildingManager.getChunkKey(bld.position));
+      }
+    }
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
+    return applied;
   }
 
   public addBuilding(

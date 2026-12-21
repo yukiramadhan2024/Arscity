@@ -57,8 +57,15 @@ describe('Arscity v5.1 Traffic AI Anti-Pileup, Studio Vehicles, Articulated NPCs
     return graph;
   }
 
-  it('builds all 4 tumblehome studio vehicle archetypes with 0 NaN, grounded tires, non-white alloy rims, and contact shadows', () => {
-    const archetypes: VehicleArchetype[] = ['hatchback', 'mpv', 'sedan', 'shuttle'];
+  it('builds all 6 studio vehicle archetypes (4 cars + 2 scooters) with 0 NaN, grounded tires, non-white alloy rims, and contact shadows', () => {
+    const archetypes: VehicleArchetype[] = [
+      'hatchback',
+      'mpv',
+      'sedan',
+      'shuttle',
+      'compact_scooter',
+      'maxi_scooter',
+    ];
     expect(ProceduralVehicleBuilder.getAllArchetypes()).toEqual(archetypes);
     expect(VEHICLE_PAINT_PALETTE.length).toBe(8);
     expect(VEHICLE_RIM_ALLOY_HEX).toBe(0x7d8a99);
@@ -354,12 +361,13 @@ describe('Arscity v5.1 Traffic AI Anti-Pileup, Studio Vehicles, Articulated NPCs
     bm.dispose();
   });
 
-  it('calibrates daytime road_asphalt to natural contrast grey #38414D (matte roughness 0.90) and scales urban density cleanly', () => {
+  it('calibrates daytime road_asphalt with neutral photographic multiplier #8C939C (matte roughness 0.88) and scales urban density cleanly', () => {
     const matLib = MaterialLibrary.getInstance();
     matLib.setWetness(0);
     const asphalt = matLib.getMaterial('road_asphalt');
-    expect(asphalt.color.getHex()).toBe(0x38414d);
-    expect(asphalt.roughness).toBeCloseTo(0.90, 2);
+    expect(asphalt.color.getHex()).toBe(0x8c939c);
+    expect(asphalt.map).not.toBeNull();
+    expect(asphalt.roughness).toBeCloseTo(0.88, 2);
 
     const scene = new THREE.Scene();
     const graph = new RoadGraph();

@@ -28,11 +28,12 @@ export class RoadGeometryBuilder {
       return this.roadTextMaterials.get(key)!;
     }
     const tex = ProceduralTextureGen.getRoadSurfaceNameTexture(key);
+    tex.anisotropy = 16;
     const mat = new THREE.MeshStandardMaterial({
       map: tex,
-      color: 0xcbd5e1,
+      color: 0xe2e8f0,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       roughness: 0.88,
       metalness: 0.0,
       emissive: new THREE.Color(0x000000),
@@ -111,7 +112,7 @@ export class RoadGeometryBuilder {
     this.sidewalkMaterial = MaterialLibrary.getInstance().getMaterial('paving', {
       roughness: 0.90,
       metalness: 0.0,
-      color: 0x475569
+      color: 0xd8d5ce
     });
     this.sidewalkMaterial.side = THREE.DoubleSide;
     this.sidewalkMaterial.polygonOffset = true;
@@ -151,11 +152,12 @@ export class RoadGeometryBuilder {
     this.markingMaterial = RoadMaterialHelper.getWhiteMarkingMaterial();
 
     const roadTextTex = ProceduralTextureGen.getMalioboroRoadMarkingTexture();
+    roadTextTex.anisotropy = 16;
     this.roadTextMaterial = new THREE.MeshStandardMaterial({
       map: roadTextTex,
-      color: 0xcbd5e1,
+      color: 0xe2e8f0,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       roughness: 0.88,
       metalness: 0.0,
       emissive: new THREE.Color(0x000000),
@@ -523,7 +525,8 @@ export class RoadGeometryBuilder {
     const roadGeom = new THREE.BufferGeometry();
     const posCount = (segments + 1) * 2;
     const positions = wasmPositions ?? new Float32Array(posCount * 3);
-    const uvs = wasmUvs ?? new Float32Array(posCount * 2);
+    const uvs = wasmUvs ? new Float32Array(wasmUvs) : new Float32Array(posCount * 2);
+    const uWidthTiles = Math.max(1.0, profile.width / 4.0);
     const indices: number[] = [];
 
     const sampleAtDistance = (targetDist: number): {
@@ -568,6 +571,11 @@ export class RoadGeometryBuilder {
     };
 
     if (usedWasmRibbon) {
+      if (wasmUvs) {
+        for (let k = 0; k < posCount; k++) {
+          uvs[k * 2] *= uWidthTiles;
+        }
+      }
       for (let i = 0; i < segments; i++) {
         const baseIdx = i * 2;
         indices.push(baseIdx, baseIdx + 1, baseIdx + 2);
@@ -594,7 +602,7 @@ export class RoadGeometryBuilder {
         positions[(baseIdx + 1) * 3] = rightPt.x;
         positions[(baseIdx + 1) * 3 + 1] = sectionAsphaltY;
         positions[(baseIdx + 1) * 3 + 2] = rightPt.z;
-        uvs[(baseIdx + 1) * 2] = 1.0;
+        uvs[(baseIdx + 1) * 2] = uWidthTiles;
         uvs[(baseIdx + 1) * 2 + 1] = dist / 4.0;
 
         if (i < segments) {
@@ -970,7 +978,8 @@ export class RoadGeometryBuilder {
         const tacIndices: number[] = [];
         let vertIdx = 0;
         const tacWidth = 0.45;
-        const tacOffset = sideMultiplier * (halfWidth + swWidth * 0.42);
+        const innerWalkRatio = swWidth >= 2.2 ? 0.60 : 0.46;
+        const tacOffset = sideMultiplier * (halfWidth + swWidth * innerWalkRatio);
 
         for (let i = 0; i < segments; i++) {
           const ca = Math.max(distances[i], swTrimStart);

@@ -107,7 +107,7 @@ export const GEOGRAPHIC_ATMOSPHERE_PRESETS: Record<GeographicAtmospherePreset, G
     isRain: false,
     zenithColor: 0x0a2e5b,
     midSkyColor: 0x475569,
-    horizonColor: 0xfc8296,
+    horizonColor: 0xe5a47d,
     sunGlowColor: 0xfdba74,
     sunGlowStrength: 0.85,
     sunColor: 0xf5a265,
@@ -117,7 +117,7 @@ export const GEOGRAPHIC_ATMOSPHERE_PRESETS: Record<GeographicAtmospherePreset, G
     hemiIntensity: 0.78,
     ambientColor: 0x4f4844,
     ambientIntensity: 0.34,
-    fogColor: 0xfc8296,
+    fogColor: 0xe5a47d,
     fogDensity: 0.00068,
   },
   caldera_serenity: {
@@ -267,7 +267,7 @@ export function computeSkyDomePalette(hour: number, isOvercast: boolean = false)
   const P_SENJA_LATE: SkyDomePalette = {
     zenithColor: new THREE.Color(0x334155),
     midSkyColor: new THREE.Color(0x475569),
-    horizonColor: new THREE.Color(0xfda4af),
+    horizonColor: new THREE.Color(0xd4947a),
     sunGlowColor: new THREE.Color(0xf97316),
     sunGlowStrength: 0.80,
     horizonBandDeg: 23.0,
@@ -873,12 +873,12 @@ export class LightingSystem {
     const C_NIGHT = {
       sun: new THREE.Color(0x93c5fd),
       sunIntensity: 0.0,
-      moonIntensity: 0.32,
+      moonIntensity: 0.28,
       ambient: new THREE.Color(0x1e293b),
-      ambientIntensity: 0.08,
-      hemiSky: new THREE.Color(0x93c5fd),    // Soft silver-blue night hemisphere sky
-      hemiGround: new THREE.Color(0x334155), // Cool slate urban ground bounce
-      hemiIntensity: 0.32,
+      ambientIntensity: 0.07,
+      hemiSky: new THREE.Color(0x36527a),    // Crisp deep-blue night sky fill keeping warm streetlight pools vivid
+      hemiGround: new THREE.Color(0x162030), // Deep charcoal urban ground bounce
+      hemiIntensity: 0.16,
       fog: new THREE.Color(0x112240),
       fogDensity: 0.00075
     };

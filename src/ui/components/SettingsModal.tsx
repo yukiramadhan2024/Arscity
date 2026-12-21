@@ -1,9 +1,14 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { useUIStore, GraphicsQuality, UrbanLifeDensity } from '../state/useUIStore';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
-import { X, Settings, ChevronDown } from 'lucide-react';
+import { X, Settings, ChevronDown, RefreshCw, Box } from 'lucide-react';
+import { blenderAssetManager, type BlenderAssetStatusSummary } from '../../assets/BlenderAssetManager';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { SegmentedControl } from '../primitives/SegmentedControl';
+
+const BlenderAssetStudioModal = lazy(() =>
+  import('./BlenderAssetStudioModal').then((m) => ({ default: m.BlenderAssetStudioModal }))
+);
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -40,6 +45,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const [bloomSSAO, setBloomSSAO] = useState<boolean>(graphicsQuality === 'ultra');
   const [ambientSound, setAmbientSound] = useState<boolean>(true);
   const [devSectionOpen, setDevSectionOpen] = useState<boolean>(false);
+  const [blenderStatus, setBlenderStatus] = useState<BlenderAssetStatusSummary>(() =>
+    blenderAssetManager.getStatusSummary()
+  );
+  const [reloadingBlender, setReloadingBlender] = useState<boolean>(false);
+  const [studioOpen, setStudioOpen] = useState<boolean>(false);
+
+  const handleReloadBlenderAssets = async () => {
+    setReloadingBlender(true);
+    try {
+      const next = engine?.reloadBlenderAssets
+        ? await engine.reloadBlenderAssets()
+        : await blenderAssetManager.reloadAll();
+      setBlenderStatus(next);
+      proceduralAudio.playClick();
+    } finally {
+      setReloadingBlender(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -857,6 +880,80 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     <span className="ios-switch-slider" />
                   </label>
                 </div>
+
+                {/* Status Aset Blender 3D (GLB) */}
+                <div
+                  className="inset-row"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    padding: '12px 16px',
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                      Status Aset Blender 3D (GLB)
+                    </div>
+                    <div
+                      style={{
+                        fontSize: '11px',
+                        color: 'var(--label-secondary)',
+                        marginTop: '2px',
+                        fontWeight: 500,
+                        fontFamily: "'JetBrains Mono', monospace",
+                      }}
+                    >
+                      {blenderStatus.customLoadedCount} kustom / {blenderStatus.fallbackCount} prosedural (total {blenderStatus.totalSlots} slot)
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      onClick={() => setStudioOpen(true)}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '6px 12px',
+                        borderRadius: '10px',
+                        border: 'none',
+                        background: '#FD6E8E',
+                        color: '#072D59',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <Box size={12} />
+                      Buka Blender 3D Asset Studio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleReloadBlenderAssets}
+                      disabled={reloadingBlender}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        padding: '6px 12px',
+                        borderRadius: '10px',
+                        border: '1px solid rgba(7, 45, 89, 0.18)',
+                        background: '#DBF2FC',
+                        color: '#072D59',
+                        fontSize: '11px',
+                        fontWeight: 700,
+                        cursor: reloadingBlender ? 'wait' : 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      <RefreshCw size={12} />
+                      {reloadingBlender ? 'Memuat...' : 'Muat Ulang Aset GLB'}
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
@@ -879,6 +976,23 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
           </div>
         </div>
       </div>
+      {studioOpen && (
+        <Suspense fallback={null}>
+          <BlenderAssetStudioModal
+            isOpen={studioOpen}
+            onClose={() => {
+              setStudioOpen(false);
+              setBlenderStatus(blenderAssetManager.getStatusSummary());
+            }}
+            onReloadWorld={async () => {
+              const next = engine?.reloadBlenderAssets
+                ? await engine.reloadBlenderAssets()
+                : await blenderAssetManager.reloadAll();
+              setBlenderStatus(next);
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

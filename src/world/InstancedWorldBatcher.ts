@@ -133,6 +133,77 @@ export class InstancedWorldBatcher {
     });
   }
 
+  /**
+   * Swaps a registered species bucket's geometries & materials live (e.g. Blender `.glb` override
+   * or reset back to procedural) while preserving every existing instance transform in place.
+   */
+  public replaceSpecies(bucketKey: string, newParts: InstancedPartSpec[]): boolean {
+    if (!newParts || newParts.length === 0) return false;
+    const existing = this.buckets.get(bucketKey);
+    if (!existing) {
+      this.registerSpecies(bucketKey, newParts, 64);
+      return true;
+    }
+
+    // Remove & dispose old InstancedMesh buffers while keeping slotIds and records intact
+    for (const oldMesh of existing.meshes) {
+      this.rootGroup.remove(oldMesh);
+      oldMesh.dispose();
+    }
+
+    const capacity = Math.max(8, existing.capacity);
+    const meshes: THREE.InstancedMesh[] = [];
+    const partMap = new Map<string, THREE.InstancedMesh>();
+    const localBounds = new THREE.Box3();
+
+    for (const part of newParts) {
+      if (!part.geometry.boundingBox) {
+        part.geometry.computeBoundingBox();
+      }
+      if (part.geometry.boundingBox) {
+        localBounds.union(part.geometry.boundingBox);
+      }
+      const instMesh = this.createInstancedMesh(bucketKey, part, capacity);
+      meshes.push(instMesh);
+      partMap.set(part.name, instMesh);
+      this.rootGroup.add(instMesh);
+    }
+
+    if (localBounds.isEmpty()) {
+      localBounds.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, 3, 1));
+    }
+
+    existing.parts = [...newParts];
+    existing.meshes = meshes;
+    existing.partMap = partMap;
+    existing.localBounds = localBounds;
+
+    // Re-upload all existing instance transforms onto the new sub-meshes
+    for (let slot = 0; slot < existing.slotIds.length; slot++) {
+      const rec = this.records.get(existing.slotIds[slot]);
+      if (!rec) continue;
+      for (const part of newParts) {
+        const m = partMap.get(part.name);
+        if (!m) continue;
+        const mat = rec.partMatrices?.[part.name] ?? rec.matrix;
+        m.setMatrixAt(slot, mat);
+        if (rec.color) {
+          m.setColorAt(slot, rec.color);
+        }
+      }
+    }
+
+    for (const m of meshes) {
+      m.count = existing.count;
+      m.instanceMatrix.needsUpdate = true;
+      if (m.instanceColor) m.instanceColor.needsUpdate = true;
+    }
+
+    this.syncRootAttachment();
+    this.invalidateRootBounds();
+    return true;
+  }
+
   private createInstancedMesh(
     bucketKey: string,
     part: InstancedPartSpec,
@@ -383,6 +454,28 @@ export class InstancedWorldBatcher {
       this.removeInstance(matchingIds[i]);
     }
     return matchingIds.length;
+  }
+
+  public removeInstancesInBucketNear2D(bucketKey: string, x: number, z: number, radius: number): string[] {
+    const bucket = this.buckets.get(bucketKey);
+    if (!bucket || bucket.count === 0) return [];
+    const rSq = radius * radius;
+    const removedIds: string[] = [];
+    const snapshot = [...bucket.slotIds];
+    for (let i = 0; i < snapshot.length; i++) {
+      const id = snapshot[i];
+      const rec = this.records.get(id);
+      if (!rec) continue;
+      const e = rec.matrix.elements;
+      const dx = e[12] - x;
+      const dz = e[14] - z;
+      if (dx * dx + dz * dz <= rSq) {
+        if (this.removeInstance(id)) {
+          removedIds.push(id);
+        }
+      }
+    }
+    return removedIds;
   }
 
   public hasInstance(id: string): boolean {

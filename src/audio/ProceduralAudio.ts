@@ -1,4 +1,22 @@
 export type FootstepMaterial = 'grass' | 'asphalt' | 'paving' | 'wood' | 'ceramic' | 'dirt';
+export interface BiomeSoundscapeParams {
+  cameraY: number;
+  geographyPreset: string;
+  atmospherePreset: string;
+  wetnessFactor: number;
+  isDriving: boolean;
+  vehicleSpeedMs: number;
+  isScooter: boolean;
+  distanceToWaterM?: number;
+}
+export interface BiomeSoundscapeState {
+  engineGain: number;
+  engineFreqHz: number;
+  surfGain: number;
+  windGain: number;
+  rainGain: number;
+  muted: boolean;
+}
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export class ProceduralAudio {
@@ -19,16 +37,22 @@ export class ProceduralAudio {
 
   public toggleMute(): boolean {
     this.enabled = !this.enabled;
-    if (!this.enabled && this.isRainPlaying) {
-      this.stopRainAmbience();
+    if (!this.enabled) {
+      if (this.isRainPlaying) {
+        this.stopRainAmbience();
+      }
+      this.silenceBiomeSoundscape();
     }
     return !this.enabled;
   }
 
   public setMuted(muted: boolean): void {
     this.enabled = !muted;
-    if (!this.enabled && this.isRainPlaying) {
-      this.stopRainAmbience();
+    if (!this.enabled) {
+      if (this.isRainPlaying) {
+        this.stopRainAmbience();
+      }
+      this.silenceBiomeSoundscape();
     }
   }
 
@@ -1093,7 +1117,7 @@ export class ProceduralAudio {
     } catch { }
   }
 
-  public playCarHorn(): void {
+  public playVehicleHorn(isScooter: boolean = false): void {
     const ctx = this.initContext();
     if (!ctx) return;
 
@@ -1101,24 +1125,295 @@ export class ProceduralAudio {
       const now = ctx.currentTime;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(1400, now);
+      filter.frequency.setValueAtTime(isScooter ? 2200 : 1400, now);
 
+      const duration = isScooter ? 0.15 : 0.24;
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.001, now);
-      master.gain.linearRampToValueAtTime(0.16 * this.volume, now + 0.015);
-      master.gain.setValueAtTime(0.15 * this.volume, now + 0.17);
-      master.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+      master.gain.linearRampToValueAtTime((isScooter ? 0.13 : 0.16) * this.volume, now + 0.012);
+      master.gain.setValueAtTime((isScooter ? 0.11 : 0.15) * this.volume, now + duration * 0.72);
+      master.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
       filter.connect(master);
       master.connect(ctx.destination);
 
-      for (const freq of [415, 523]) {
+      const freqs = isScooter ? [660, 880] : [415, 523];
+      for (const freq of freqs) {
         const osc = ctx.createOscillator();
-        osc.type = 'triangle';
+        osc.type = isScooter ? 'square' : 'triangle';
         osc.frequency.setValueAtTime(freq, now);
         osc.connect(filter);
         osc.start(now);
+        osc.stop(now + duration + 0.01);
+      }
+    } catch { }
+  }
+
+  public playCarHorn(): void {
+    this.playVehicleHorn(false);
+  }
+
+  // --- Dynamic Biome & Weather Soundscape (100% Procedural Web Audio API, 0 MP3 files) ---
+  private soundscapeState: BiomeSoundscapeState = {
+    engineGain: 0,
+    engineFreqHz: 62,
+    surfGain: 0,
+    windGain: 0,
+    rainGain: 0,
+    muted: false,
+  };
+  private ssEngineOsc: OscillatorNode | null = null;
+  private ssEngineGain: GainNode | null = null;
+  private ssSurfGain: GainNode | null = null;
+  private ssWindGain: GainNode | null = null;
+  private ssRainGain: GainNode | null = null;
+  private ssInitialized: boolean = false;
+
+  private ensureBiomeSoundscapeNodes(): void {
+    if (this.ssInitialized || !this.enabled) return;
+    const ctx = this.initContext();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+
+      // 1. Soft engine oscillator (car/scooter hum)
+      const engOsc = ctx.createOscillator();
+      const engFilter = ctx.createBiquadFilter();
+      const engGain = ctx.createGain();
+      engOsc.type = 'sawtooth';
+      engOsc.frequency.setValueAtTime(62, now);
+      engFilter.type = 'lowpass';
+      engFilter.frequency.setValueAtTime(240, now);
+      engGain.gain.setValueAtTime(0.0, now);
+      engOsc.connect(engFilter);
+      engFilter.connect(engGain);
+      engGain.connect(ctx.destination);
+      engOsc.start(now);
+      this.ssEngineOsc = engOsc;
+      this.ssEngineGain = engGain;
+
+      // Reusable 2s pink noise buffer for surf, wind, and rain patter
+      const bufferSize = ctx.sampleRate * 2;
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      let b0 = 0, b1 = 0, b2 = 0;
+      for (let i = 0; i < bufferSize; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        data[i] = (b0 + b1 + b2 + white * 0.5362) * 0.11;
+      }
+
+      const makeNoiseLayer = (
+        type: BiquadFilterType,
+        freq: number,
+        q: number
+      ): GainNode => {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.loop = true;
+        const flt = ctx.createBiquadFilter();
+        flt.type = type;
+        flt.frequency.setValueAtTime(freq, now);
+        flt.Q.setValueAtTime(q, now);
+        const gn = ctx.createGain();
+        gn.gain.setValueAtTime(0.0, now);
+        src.connect(flt);
+        flt.connect(gn);
+        gn.connect(ctx.destination);
+        src.start(now);
+        return gn;
+      };
+
+      this.ssSurfGain = makeNoiseLayer('lowpass', 420, 0.7);
+      this.ssWindGain = makeNoiseLayer('bandpass', 620, 1.4);
+      this.ssRainGain = makeNoiseLayer('highpass', 1800, 0.6);
+      this.ssInitialized = true;
+    } catch {
+      this.ssInitialized = false;
+    }
+  }
+
+  private silenceBiomeSoundscape(): void {
+    this.soundscapeState.engineGain = 0;
+    this.soundscapeState.surfGain = 0;
+    this.soundscapeState.windGain = 0;
+    this.soundscapeState.rainGain = 0;
+    this.soundscapeState.muted = true;
+    if (!this.ctx) return;
+    try {
+      const now = this.ctx.currentTime;
+      for (const g of [this.ssEngineGain, this.ssSurfGain, this.ssWindGain, this.ssRainGain]) {
+        if (g) {
+          g.gain.cancelScheduledValues(now);
+          g.gain.setValueAtTime(0.0, now);
+        }
+      }
+    } catch { }
+  }
+
+  public updateBiomeSoundscape(params: BiomeSoundscapeParams): BiomeSoundscapeState {
+    if (!this.enabled) {
+      this.silenceBiomeSoundscape();
+      return { ...this.soundscapeState };
+    }
+
+    const absSpeed = Math.abs(Number.isFinite(params.vehicleSpeedMs) ? params.vehicleSpeedMs : 0);
+    const wetness = Math.max(0, Math.min(1, Number.isFinite(params.wetnessFactor) ? params.wetnessFactor : 0));
+    const camY = Number.isFinite(params.cameraY) ? params.cameraY : 0;
+
+    const baseFreq = params.isScooter ? 118 : 62;
+    const maxFreq = params.isScooter ? 320 : 185;
+    const speedRatio = Math.max(0, Math.min(1, absSpeed / 26));
+    const engineFreqHz = baseFreq + (maxFreq - baseFreq) * speedRatio;
+    const engineGain = params.isDriving ? (0.045 + 0.065 * speedRatio) * this.volume : 0;
+
+    const isCoastal =
+      params.geographyPreset === 'coastal_beach' ||
+      params.geographyPreset === 'island' ||
+      params.geographyPreset === 'archipelago' ||
+      params.atmospherePreset === 'coastal_breeze' ||
+      (params.distanceToWaterM !== undefined && params.distanceToWaterM < 45);
+    const surfElevFactor = camY < 30 ? Math.max(0.2, 1.0 - Math.max(0, camY) / 35) : 0;
+    const surfDistFactor =
+      params.distanceToWaterM !== undefined && params.distanceToWaterM < 45
+        ? Math.max(0.25, 1.0 - params.distanceToWaterM / 45)
+        : 1.0;
+    const surfGain = isCoastal ? 0.14 * surfElevFactor * surfDistFactor * this.volume : 0;
+
+    const isHighland =
+      camY > 16 ||
+      params.atmospherePreset === 'highland_mist' ||
+      params.geographyPreset === 'mountain_valley';
+    const windAltFactor = camY > 16 ? Math.min(1.0, (camY - 16) / 32) : 0.45;
+    const windGain = isHighland ? 0.13 * Math.max(0.35, windAltFactor) * this.volume : 0;
+
+    const rainGain = wetness > 0.02 ? 0.18 * wetness * this.volume : 0;
+
+    this.soundscapeState = {
+      engineGain,
+      engineFreqHz,
+      surfGain,
+      windGain,
+      rainGain,
+      muted: false,
+    };
+
+    if (this.ssInitialized || typeof window !== 'undefined') {
+      this.ensureBiomeSoundscapeNodes();
+      if (this.ctx) {
+        try {
+          const now = this.ctx.currentTime;
+          const ramp = now + 0.12;
+          if (this.ssEngineOsc) {
+            this.ssEngineOsc.frequency.linearRampToValueAtTime(engineFreqHz, ramp);
+          }
+          if (this.ssEngineGain) {
+            this.ssEngineGain.gain.linearRampToValueAtTime(engineGain, ramp);
+          }
+          if (this.ssSurfGain) {
+            this.ssSurfGain.gain.linearRampToValueAtTime(surfGain, ramp);
+          }
+          if (this.ssWindGain) {
+            this.ssWindGain.gain.linearRampToValueAtTime(windGain, ramp);
+          }
+          if (this.ssRainGain) {
+            this.ssRainGain.gain.linearRampToValueAtTime(rainGain, ramp);
+          }
+        } catch { }
+      }
+    }
+
+    return { ...this.soundscapeState };
+  }
+
+  public getSoundscapeState(): BiomeSoundscapeState {
+    return { ...this.soundscapeState };
+  }
+
+  /**
+   * Layered tactile Web Audio foley for building, wood, foliage, earth sculpting & demolition.
+   * Respects global mute state (`!this.enabled`) and never loads external audio files.
+   */
+  public playFoleyAction(kind: 'concrete' | 'wood' | 'foliage' | 'earth' | 'demolish'): void {
+    if (!this.enabled) return;
+    const ctx = this.initContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const playNoiseBurst = (durSec: number, freqHz: number, qVal: number, amp: number, delaySec: number = 0) => {
+      try {
+        const len = Math.max(256, Math.floor(ctx.sampleRate * durSec));
+        const buf = ctx.createBuffer(1, len, ctx.sampleRate);
+        const data = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) {
+          data[i] = Math.random() * 2 - 1;
+        }
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        const filter = ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.setValueAtTime(freqHz, now + delaySec);
+        filter.Q.setValueAtTime(qVal, now + delaySec);
+        const gain = ctx.createGain();
+        gain.gain.setValueAtTime(0.001, now + delaySec);
+        gain.gain.linearRampToValueAtTime(amp * this.volume, now + delaySec + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + delaySec + durSec);
+        src.connect(filter);
+        filter.connect(gain);
+        gain.connect(ctx.destination);
+        src.start(now + delaySec);
+        src.stop(now + delaySec + durSec + 0.01);
+      } catch { }
+    };
+
+    try {
+      if (kind === 'concrete') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(102, now);
+        osc.frequency.exponentialRampToValueAtTime(48, now + 0.14);
+        gain.gain.setValueAtTime(0.24 * this.volume, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.17);
+        playNoiseBurst(0.075, 920, 1.2, 0.14, 0.015);
+      } else if (kind === 'wood') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(240, now);
+        osc.frequency.exponentialRampToValueAtTime(140, now + 0.09);
+        gain.gain.setValueAtTime(0.22 * this.volume, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
+        osc.stop(now + 0.12);
+        playNoiseBurst(0.045, 1650, 2.2, 0.09);
+      } else if (kind === 'foliage') {
+        playNoiseBurst(0.14, 2400, 0.9, 0.12, 0);
+        playNoiseBurst(0.07, 180, 1.1, 0.08, 0.02);
+      } else if (kind === 'earth') {
+        playNoiseBurst(0.11, 150, 0.9, 0.16, 0);
+      } else if (kind === 'demolish') {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(130, now);
+        osc.frequency.exponentialRampToValueAtTime(45, now + 0.22);
+        gain.gain.setValueAtTime(0.26 * this.volume, now);
+        gain.gain.exponentialRampToValueAtTime(0.001, now + 0.24);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(now);
         osc.stop(now + 0.25);
+        playNoiseBurst(0.11, 780, 0.8, 0.16, 0.01);
+        playNoiseBurst(0.13, 520, 0.7, 0.12, 0.08);
       }
     } catch { }
   }

@@ -53,11 +53,13 @@ export default defineConfig({
           ) {
             return 'chunk-export-gis';
           }
+          if (normalized.includes('/src/buildings/')) {
+            return 'chunk-buildings';
+          }
           if (
             normalized.includes('/src/simulation/') ||
             normalized.includes('/src/analysis/') ||
             normalized.includes('/src/aesthetics/') ||
-            normalized.includes('/src/buildings/') ||
             normalized.includes('/src/world/') ||
             normalized.includes('/src/roads/') ||
             normalized.includes('/src/zones/')

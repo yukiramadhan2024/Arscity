@@ -8,6 +8,7 @@ import { InspectorPanel } from './InspectorPanel';
 import { BottomToolbar } from './BottomToolbar';
 import { SpatialCursorTooltip } from './SpatialCursorTooltip';
 import { useUIStore } from '../state/useUIStore';
+import type { CityPulseAlert } from '../../simulation/CityPulseAdvisor';
 
 export interface HudLayoutProps {
   onOpenHelp: () => void;
@@ -25,8 +26,9 @@ export interface HudLayoutProps {
  * - Bottom Center: Bottom Toolbar and contextual sub-toolbars
  */
 export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
-  const { activeTool, isSideDockExpanded, isCanvasDragging, engine } = useUIStore();
+  const { activeTool, isSideDockExpanded, isCanvasDragging, engine, isPhotoMode } = useUIStore();
   const isAnalyzeActive = activeTool === 'analyze';
+  const [cityPulse, setCityPulse] = useState<CityPulseAlert | null>(null);
   const [gizmoTelemetry, setGizmoTelemetry] = useState<{
     active: boolean;
     label: string;
@@ -34,6 +36,19 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
     secondary?: string;
     warning?: string;
   }>({ active: false, label: '', value: '' });
+
+  useEffect(() => {
+    if (!engine) return;
+    const prevCb = engine.onCityPulseChanged;
+    engine.onCityPulseChanged = (alert) => {
+      setCityPulse(alert);
+      prevCb?.(alert);
+    };
+    setCityPulse(engine.cityPulseAdvisor?.getActiveAlert() ?? null);
+    return () => {
+      engine.onCityPulseChanged = prevCb;
+    };
+  }, [engine]);
 
   useEffect(() => {
     if (!engine) return;
@@ -99,7 +114,7 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
         </div>
       </div>
 
-      {/* ZONE 1.5: Empty State Guide Capsule & Live Gizmo Telemetry */}
+      {/* ZONE 1.5: Empty State Guide Capsule, Live Gizmo Telemetry & Diegetic City Pulse Pill */}
       <div
         id="hud-zone-guide"
         style={{
@@ -115,6 +130,83 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
           zIndex: 15,
         }}
       >
+        {cityPulse && !isPhotoMode && !isCanvasDragging && !gizmoTelemetry.active && (
+          <div
+            role="status"
+            style={{
+              pointerEvents: 'auto',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              padding: '7px 12px',
+              borderRadius: '9999px',
+              background: cityPulse.severity === 'positive' ? '#D3EFFA' : '#0A2E5B',
+              color: cityPulse.severity === 'positive' ? '#0A2E5B' : '#D3EFFA',
+              border:
+                cityPulse.severity === 'alert'
+                  ? '1.5px solid #FC8296'
+                  : '1.5px solid #0A2E5B',
+              boxShadow: '2px 3px 0px rgba(10, 46, 91, 0.25)',
+              fontFamily: '"Plus Jakarta Sans", sans-serif',
+              fontSize: '11.5px',
+              maxWidth: 'min(520px, 86vw)',
+            }}
+          >
+            <span
+              style={{
+                width: '7px',
+                height: '7px',
+                borderRadius: '9999px',
+                flexShrink: 0,
+                background:
+                  cityPulse.severity === 'alert'
+                    ? '#FC8296'
+                    : cityPulse.severity === 'caution'
+                      ? '#F59E0B'
+                      : '#10B981',
+              }}
+            />
+            <span style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{cityPulse.title}</span>
+            <span style={{ opacity: 0.85, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {cityPulse.detail}
+            </span>
+            <span
+              style={{
+                fontFamily: '"JetBrains Mono", monospace',
+                fontSize: '10px',
+                fontWeight: 700,
+                padding: '2px 7px',
+                borderRadius: '9999px',
+                background: cityPulse.severity === 'positive' ? '#0A2E5B' : '#FC8296',
+                color: cityPulse.severity === 'positive' ? '#D3EFFA' : '#0A2E5B',
+                flexShrink: 0,
+              }}
+            >
+              {cityPulse.metricTag}
+            </span>
+            <button
+              type="button"
+              aria-label="Tutup pemberitahuan kondisi kota"
+              onClick={() => {
+                engine?.cityPulseAdvisor?.dismiss();
+                setCityPulse(null);
+              }}
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: 'inherit',
+                cursor: 'pointer',
+                fontWeight: 700,
+                fontSize: '12px',
+                padding: '0 4px',
+                lineHeight: 1,
+                flexShrink: 0,
+              }}
+            >
+              X
+            </button>
+          </div>
+        )}
         {gizmoTelemetry.active && (
           <div
             style={{

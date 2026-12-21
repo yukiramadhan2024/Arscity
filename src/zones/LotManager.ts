@@ -12,6 +12,8 @@ import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import type { RoadManager } from '../roads/RoadManager';
 import type { LandscapeManager } from '../world/LandscapeManager';
 import type { Terrain } from '../world/Terrain';
+import type { LotParkedVehicleSlot } from '../simulation/AmbientTrafficSystem';
+import { VEHICLE_PAINT_PALETTE, type VehicleArchetype } from '../simulation/ProceduralVehicleBuilder';
 
 export const DISTRICT_GRASS_PALETTE = ['#5B8C5A', '#689B63', '#4F7D4E', '#72A36B'] as const;
 
@@ -2535,5 +2537,121 @@ export class LotManager {
       });
     }
     return { compliantCount, meanScore: ex.lot_eval_mean_score(), results };
+  }
+
+  /**
+   * Collects neatly aligned parked vehicle slots (cars & scooters) from:
+   * - `parking_lot` open stalls (alternating with static silhouettes so stalls feel naturally occupied)
+   * - residential/commercial/office/mixed_use/public_facility carports when `parkingPolicy` is 'standard' or 'generous'
+   * Returned slots are rendered via GPU-instanced `AmbientTrafficSystem.syncLotParkedVehicles()`
+   * and can be boarded/driven with `F`.
+   */
+  public collectParkedVehicleSlots(): LotParkedVehicleSlot[] {
+    const slots: LotParkedVehicleSlot[] = [];
+    const mixedMix: VehicleArchetype[] = [
+      'mpv',
+      'hatchback',
+      'compact_scooter',
+      'sedan',
+      'maxi_scooter',
+    ];
+    let lotIdx = 0;
+
+    for (const lot of this.lots.values()) {
+      const rotY = lot.rotationY ?? 0;
+      const sampleY = (wx: number, wz: number): number => {
+        if (this.terrain && typeof this.terrain.getHeightAt === 'function') {
+          return this.terrain.getHeightAt(wx, wz) + 0.04;
+        }
+        return (lot.position?.y ?? 0) + 0.04;
+      };
+
+      if (lot.zone === 'parking_lot') {
+        const hw = Math.max(4, lot.width * 0.5);
+        const hl = Math.max(4, lot.length * 0.5);
+        const poly: Vec2D[] =
+          lot.polygon && lot.polygon.length >= 3
+            ? lot.polygon
+            : [
+                { x: lot.position.x - hw, y: lot.position.z - hl },
+                { x: lot.position.x + hw, y: lot.position.z - hl },
+                { x: lot.position.x + hw, y: lot.position.z + hl },
+                { x: lot.position.x - hw, y: lot.position.z + hl },
+              ];
+        const layout = LotManager.computeParkingLotLayout(poly);
+        const rowAngleY = Math.atan2(layout.axisV.x, layout.axisV.y);
+        let addedForLot = 0;
+        layout.stalls.forEach((stall, idx) => {
+          // Place GPU-instanced drivable parked vehicles in stalls not occupied by static silhouettes
+          if ((idx * 7 + 3) % 10 >= 5) {
+            const kind = mixedMix[(lotIdx + idx) % mixedMix.length];
+            const colorHex = VEHICLE_PAINT_PALETTE[(lotIdx * 3 + idx) % VEHICLE_PAINT_PALETTE.length];
+            const headingYaw = stall.facingSign > 0 ? rowAngleY : rowAngleY + Math.PI;
+            slots.push({
+              lotId: lot.id,
+              kind,
+              colorHex,
+              position: new THREE.Vector3(stall.center.x, sampleY(stall.center.x, stall.center.y), stall.center.y),
+              headingYaw,
+            });
+            addedForLot++;
+          }
+        });
+        if (addedForLot === 0 && layout.stalls.length > 0) {
+          const stall = layout.stalls[layout.stalls.length - 1];
+          const kind = mixedMix[lotIdx % mixedMix.length];
+          slots.push({
+            lotId: lot.id,
+            kind,
+            colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
+            position: new THREE.Vector3(stall.center.x, sampleY(stall.center.x, stall.center.y), stall.center.y),
+            headingYaw: stall.facingSign > 0 ? rowAngleY : rowAngleY + Math.PI,
+          });
+        }
+      } else if (lot.zone !== 'green_space') {
+        const policy: string = lot.userData?.parkingPolicy ?? 'standard';
+        if (policy === 'standard' || policy === 'generous') {
+          const cosR = Math.cos(rotY);
+          const sinR = Math.sin(rotY);
+          const frontOff = Math.max(1.5, lot.length * 0.5 - 2.6);
+          const sideOff = Math.min(lot.width * 0.30, 3.2);
+
+          const toWorld = (lx: number, lz: number) => ({
+            x: lot.position.x + lx * cosR + lz * sinR,
+            z: lot.position.z - lx * sinR + lz * cosR,
+          });
+
+          const primaryKind: VehicleArchetype =
+            lotIdx % 2 === 0
+              ? mixedMix[lotIdx % mixedMix.length]
+              : (lotIdx % 3 === 0 ? 'compact_scooter' : 'maxi_scooter');
+          const p1 = toWorld(sideOff, frontOff);
+          slots.push({
+            lotId: lot.id,
+            kind: primaryKind,
+            colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
+            position: new THREE.Vector3(p1.x, sampleY(p1.x, p1.z), p1.z),
+            headingYaw: rotY,
+          });
+
+          if (policy === 'generous' && lot.width >= 11) {
+            const p2 = toWorld(-sideOff * 0.72, frontOff);
+            const secondaryKind: VehicleArchetype =
+              lotIdx % 2 === 0 ? 'compact_scooter' : 'hatchback';
+            slots.push({
+              lotId: lot.id,
+              kind: secondaryKind,
+              colorHex: VEHICLE_PAINT_PALETTE[(lotIdx + 2) % VEHICLE_PAINT_PALETTE.length],
+              position: new THREE.Vector3(p2.x, sampleY(p2.x, p2.z), p2.z),
+              headingYaw: rotY,
+            });
+          }
+        }
+      }
+
+      lotIdx++;
+    }
+
+    return slots;
   }
 }

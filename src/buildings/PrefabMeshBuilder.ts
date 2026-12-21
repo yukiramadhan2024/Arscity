@@ -2346,25 +2346,27 @@ export class PrefabMeshBuilder {
     const colD = 0.30;
     const colW = 0.42;
     const colZ = l * 0.5 + 0.05; // core spans [l*0.5 - 0.10, l*0.5 + 0.20], stone reliefs reach +0.24
-    const colH = Math.max(2.6, flH - 0.58); // stops cleanly underneath signage fascia band
-    this.addStoneReliefBox(group, colW, colH, colD, -w * 0.42, plinthH + colH * 0.5, colZ, plinthMat, 0.04);
-    this.addStoneReliefBox(group, colW, colH, colD, w * 0.42, plinthH + colH * 0.5, colZ, plinthMat, 0.04);
+    const colH = Math.max(2.45, flH - 0.92); // stops cleanly underneath signage fascia band
+    this.addStoneReliefBox(group, colW, colH, colD, -w * 0.42, plinthH + colH * 0.5, colZ, plinthMat, 0.036);
+    this.addStoneReliefBox(group, colW, colH, colD, w * 0.42, plinthH + colH * 0.5, colZ, plinthMat, 0.036);
     if (w >= 8) {
-      this.addStoneReliefBox(group, colW, colH, colD, 0, plinthH + colH * 0.5, colZ, plinthMat, 0.04);
+      this.addStoneReliefBox(group, colW, colH, colD, 0, plinthH + colH * 0.5, colZ, plinthMat, 0.036);
     }
 
     // 4. Commercial Mullion Glass Storefront at Ground Floor behind arcade
-    const storefront = TectonicComponents.buildMullionCurtainWall(w * 0.85, flH * 0.8, 3, 2, 0.1);
-    storefront.position.set(0, plinthH + flH * 0.1, l * 0.5 - arcadeSetback);
+    const storefront = TectonicComponents.buildMullionCurtainWall(w * 0.85, flH * 0.76, 3, 2, 0.1);
+    storefront.position.set(0, plinthH + flH * 0.08, l * 0.5 - arcadeSetback);
     group.add(storefront);
 
-    // Commercial Signage Fascia Band above arcade entrance (preserve native [0..1] UVs so signboard CanvasTexture text renders legibly)
-    this.addBox(group, w + 0.2, 0.75, 0.3, 0, plinthH + flH - 0.2, l * 0.5 + 0.1, frameMat);
+    // Commercial Signage Fascia Band above arcade entrance (mounted >= 32mm proud of fascia frame to prevent far-distance Z-fighting & 100% unobstructed)
+    const signY = plinthH + flH - 0.48;
+    const signW = Math.max(2.4, w * 0.84);
+    const signH = 0.76;
+    this.addBox(group, w + 0.16, 0.88, 0.46, 0, signY, l * 0.5 + 0.23, frameMat);
     const signMat = this.getMaterial('storefront_sign', String(bld.id || 0));
-    const signGeom = new THREE.BoxGeometry(w * 0.85, 0.60, 0.04);
+    const signGeom = new THREE.PlaneGeometry(signW, signH);
     const signMesh = new THREE.Mesh(signGeom, signMat);
-    // Fascia front is l*0.5 + 0.25 -> back at l*0.5 + 0.29, front at l*0.5 + 0.33 (+0.04m..+0.08m proud)
-    signMesh.position.set(0, plinthH + flH - 0.2, l * 0.5 + 0.31);
+    signMesh.position.set(0, signY, l * 0.5 + 0.495);
     signMesh.castShadow = false;
     signMesh.receiveShadow = true;
     group.add(signMesh);
@@ -2414,10 +2416,11 @@ export class PrefabMeshBuilder {
     louver2.position.set(0, plinthH + flH + flH * 0.15, l * 0.5 + 0.1);
     group.add(louver2);
 
-    // 6. Top Upper Floor: Glass Balcony with Planter Box
+    // 6. Top Upper Floor: Flush Juliet Glass Balcony on Floor 2 (0.38m depth so it never overhangs ground-floor signage) or Full Balcony on Floor 3+
     const topBalconyFloor = Math.max(1, flCount - 1);
-    const balcony = TectonicComponents.buildGlassBalconyWithPlanter(w * 0.85, 1.4);
-    balcony.position.set(0, plinthH + flH * topBalconyFloor, l * 0.5 + 0.7);
+    const balcDepth = topBalconyFloor <= 1 ? 0.38 : 1.15;
+    const balcony = TectonicComponents.buildGlassBalconyWithPlanter(w * 0.84, balcDepth);
+    balcony.position.set(0, plinthH + flH * topBalconyFloor + 0.02, l * 0.5);
     group.add(balcony);
 
     // Top Floor Overhead Sun-Shading Louver Pergola (cantilevered proud of front facade)
@@ -4973,7 +4976,7 @@ export class PrefabMeshBuilder {
   ): THREE.Mesh {
     const geom = TectonicComponents.build3DStoneReliefGeometry(w, h, d, protrusion);
     geom.translate(x, y, z);
-    MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
+    MaterialLibrary.applyWorldScaleUVs(geom, 1.35);
     const mesh = new THREE.Mesh(geom, mat);
     mesh.castShadow = true;
     mesh.receiveShadow = true;

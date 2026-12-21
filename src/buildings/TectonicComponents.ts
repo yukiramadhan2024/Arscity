@@ -429,18 +429,19 @@ export class TectonicComponents {
     sideGlassR.position.set(width * 0.5, 0.2 + railH * 0.5, depth * 0.5);
     group.add(sideGlassR);
 
-    // Hanging Planter Box along front rim
-    const planterW = width * 0.9;
-    const planterH = 0.45;
-    const planterD = 0.4;
+    // Deck-Top Architectural Planter Box tucked neatly inside balcony rim (never hangs below slab soffit to occlude ground-floor signage)
+    const planterW = Math.max(0.4, width * 0.88);
+    const planterH = 0.28;
+    const planterD = Math.min(0.32, Math.max(0.16, depth * 0.36));
+    const planterZ = Math.max(planterD * 0.5 + 0.02, depth - planterD * 0.5 - 0.03);
     const planterMesh = new THREE.Mesh(new THREE.BoxGeometry(planterW, planterH, planterD), concrete);
-    planterMesh.position.set(0, -planterH * 0.4, depth + planterD * 0.5);
+    planterMesh.position.set(0, 0.2 + planterH * 0.5, planterZ);
     planterMesh.castShadow = false;
     group.add(planterMesh);
 
-    // Cascading Lush Foliage (Tropical Ferns & Vines)
-    const folMesh = new THREE.Mesh(new THREE.BoxGeometry(planterW + 0.1, 0.35, planterD + 0.15), foliage);
-    folMesh.position.set(0, planterH * 0.1, depth + planterD * 0.5);
+    // Lush Tropical Balcony Planter Foliage sitting cleanly atop the planter box
+    const folMesh = new THREE.Mesh(new THREE.BoxGeometry(planterW - 0.04, 0.24, Math.max(0.12, planterD - 0.02)), foliage);
+    folMesh.position.set(0, 0.2 + planterH + 0.08, planterZ);
     folMesh.castShadow = false;
     group.add(folMesh);
 
@@ -1365,6 +1366,11 @@ export class TectonicComponents {
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 16;
+    tex.needsUpdate = true;
     this.signageTextureCache.set(cacheKey, tex);
     return tex;
   }
@@ -1389,9 +1395,10 @@ export class TectonicComponents {
         map: signTex,
         emissive: new THREE.Color(0xfffae0),
         emissiveMap: signTex,
-        emissiveIntensity: 0.85,
-        roughness: 0.25,
-        metalness: 0.85,
+        emissiveIntensity: 0.72,
+        roughness: 0.65,
+        metalness: 0.08,
+        envMapIntensity: 0.10,
         polygonOffset: true,
         polygonOffsetFactor: -2,
         polygonOffsetUnits: -2,
@@ -1675,7 +1682,7 @@ export class TectonicComponents {
     }
 
     merged.computeVertexNormals();
-    MaterialLibrary.applyWorldScaleUVs(merged, 3.0);
+    MaterialLibrary.applyWorldScaleUVs(merged, 1.35);
     merged.computeBoundingBox();
     return merged;
   }

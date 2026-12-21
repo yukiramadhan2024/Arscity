@@ -1,8 +1,10 @@
 # Arscity
 
-> **City builder sandbox 3D berbasis browser berfokus pada arsitektur & tata kota tropis untuk pemula.**
+> **City builder sandbox 3D berbasis browser (WebGL 2.0 + C++20/WASM SIMD128) berfokus pada arsitektur Nusantara, tata kota tropis, dan eksplorasi skala manusia 1:1.**
 
-Arscity dirancang untuk memperkenalkan konsep arsitektur, regulasi tata ruang (KDB, KLB, GSB, KDH), dan desain iklim tropis melalui pengalaman bermain interaktif langsung (*learning through building*). Mengadaptasi prinsip arsitektur mesin simulasi sistemik (Cellular Automata Spasial, Topological Graph Routing, Architectural Data Lenses, Smart Auto-Zoning, dan Lifecycle Economics), kota terasa hidup murni lewat dinamika pencahayaan matahari astronomis Yogyakarta, bayangan real-time, lansekap vegetasi terukur, pendaran jendela interior malam hari, dan simulasi cuaca tropis **100% tanpa NPC atau kerumunan kendaraan**.
+Arscity (v6.2) dirancang untuk memperkenalkan konsep arsitektur, regulasi tata ruang Indonesia (KDB, KLB, GSB, KDH), dan desain iklim tropis melalui pengalaman membangun dan berjalan langsung di dalam kota (*learning through building*). Menggabungkan **Three.js**, **Hybrid 2K/1K CC0 PBR ArchViz**, **Kota Hidup berbasis GPU Instancing** (lalu lintas lajur kiri, pejalan kaki artikulasi 7-bagian, serta fitur mengemudi kendaraan gaya GTA), **Geografi Multi-Bioma & Perluasan Peta Live (400m–1200m)**, **Studio Foto Arsitektur 4K**, serta akselerasi inti **C++20/WebAssembly (`~15%` codebase)**.
+
+Lihat dokumentasi teknis & riwayat perubahan lengkap di **[DOKUMENTASI_ARSCITY_V6.md](./DOKUMENTASI_ARSCITY_V6.md)** dan sistem desain UI di **[DESIGN.md](./DESIGN.md)**.
 
 ---
 
@@ -33,9 +35,17 @@ Arscity dirancang untuk memperkenalkan konsep arsitektur, regulasi tata ruang (K
   - Beban pendinginan (AC) dihitung berdasarkan efektivitas ventilasi silang, kedalaman teritisan/overstek atap, naungan pohon peneduh, serta material atap.
   - Risiko pemeliharaan kelembapan dan banjir dipengaruhi oleh rasio KDH dan ketersediaan sumur resapan.
   - Peringkat Efisiensi Bangunan Hijau (*Tropical Efficiency Grade A s/d E*) memvisualisasikan penghematan finansial riil dari desain pasif tropis.
-- **Atmosfer Kota Hidup Tanpa NPC (Night Glow & Solar Physics)**:
+- **Kota Hidup Nusantara & Berkendara Gaya GTA (v5.0 – v6.2)**:
+  - **Lalu Lintas Kendaraan GPU-Instanced** (`AmbientTrafficSystem.ts` & `ProceduralVehicleBuilder.ts`): 4 arketipe mobil skala 1:1 (*hatchback*, *MPV*, *sedan*, *shuttle bus*) dengan cat `MeshPhysicalMaterial` (*clearcoat* + refleksi HDRI), melaju pada lajur kiri mengikuti kemiringan bukit, dilengkapi anti-tabrakan 3D global, *intersection slot lock*, dan lampu malam otomatis.
+  - **Pejalan Kaki Artikulasi 7-Bagian** (`AmbientPedestrianSystem.ts`): Siluet manusia proporsional dengan gerakan pinggul, lutut, dan ayunan lengan nyata di trotoar/plaza serta payung otomatis saat hujan.
+  - **Mengemudi Bebas Gaya GTA** (`DrivableVehicleController.ts`): Dekati kendaraan mana pun di Mode Pejalan Kaki lalu tekan **`F`** untuk masuk dan mengendarainya langsung dengan lampu sorot malam otomatis.
+- **Hybrid 2K/1K PBR ArchViz, Geografi Multi-Bioma, & Perluasan Peta Live**:
+  - **26 Paket Tekstur PBR CC0** (`public/assets/textures/manifest.json`): 13 material dominan 2K JPG + 13 material sekunder/organik 1K JPG (`Bark007`, `Moss002`, `Fabric030`) dengan `anisotropy = 16`, shader anti-tiling, *Contact AO*, *Dynamic Wet-Rain PBR*, dan *Aerial Perspective*.
+  - **6 Geografi & 6 Suasana Atmosfer Live**: Daratan, Pantai Pasir, Pulau, Kepulauan, Pegunungan & Lembah, serta Danau Kaldera; dilengkapi *Auto-Biome Flora Spawner* (kelapa pesisir & pinus pegunungan) dan perluasan peta langsung `400m -> 1200m`.
+  - **Mode Pejalan Kaki 1:1 & Studio Foto 4K (`P`)**: Mode *Hands-Free* (`H`), X-Ray interior (`N`), tata perabot (`Tab`), serta kamera arsitektur lensa `24mm/35mm/50mm/85mm` dengan ekspor PNG 4K tanpa HUD.
+- **Atmosfer Astronomis & Langit 4 Fase (Night Glow & Solar Physics)**:
   - Simulasi posisi matahari astronomis Yogyakarta (-7.8° LS, 110.37° BT vs meridian WIB 105° BT) dengan koreksi bujur dan *Equation of Time* (tengah hari surya riil berkisar 11:20–11:55 WIB).
-  - Pendaran otomatis cahaya jendela interior (`emissive` hangat 2700K `#FFE4B5`) dan lampu jalan saat simulasi waktu memasuki senja hingga fajar (17:45–05:30 WIB), menghadirkan pemandangan kota malam (*blue hour*) yang estetis tanpa membutuhkan karakter NPC.
+  - Pendaran otomatis cahaya jendela interior (`emissive` hangat 2700K `#FFE4B5`), papan nama toko `1024x224`, dan lampu jalan dengan *ground light pool* saat memasuki senja hingga fajar (17:45–05:30 WIB).
 - **Antarmuka Visionary Intelligence Matte Pastel (v4.0) — Lihat [DESIGN.md](./DESIGN.md)**:
   - Mengusung palet **Matte Pastel 50:50** antara **Seal Blue** (`#DBF2FC` / `#D3EFFA`) dan **Navy Blue** (`#072D59` / `#0A2E5B`) dengan **10% Crimson Pink** (`#FD6E8E` / `#FC8296`) sebagai sorotan fokus utama, bayangan 3D taktil **Seal Blue (`#8CD3F5`)** di atas panel Navy, serta **Kebijakan Nir-Glow** & **Nol-Emoji**.
   - Sistem Desain terdokumentasi penuh di [`DESIGN.md`](./DESIGN.md): 8-Color Token System (`src/app/index.css`), kartu folder *Matte Pastel Solid* tanpa efek blur glassmorphism di `WorldHubModal`, sistem ketat **2 Font** (**Plus Jakarta Sans** & **JetBrains Mono**), serta HUD bebas tabrakan (`TopHeader`, `SideUtilityDock` terpusat vertikal kiri, `BottomToolbar`, dan notifikasi `SnackbarHost` di tengah atas).
@@ -55,9 +65,9 @@ Arscity dirancang untuk memperkenalkan konsep arsitektur, regulasi tata ruang (K
 
 ## Tech Stack
 
-- **Runtime & Build**: [Vite](https://vitejs.dev/) + [TypeScript](https://www.typescriptlang.org/) (Strict Mode)
-- **Render Engine 3D**: [Three.js](https://threejs.org/) (MIT)
-- **Pengujian Otomatis**: [Vitest](https://vitest.dev/) (MIT)
+- **Runtime & Build**: [Vite](https://vitejs.dev/) + [TypeScript](https://www.typescriptlang.org/) (Strict Mode) + **C++20 / WebAssembly SIMD128** (`cpp/core/`)
+- **Render Engine 3D**: [Three.js](https://threejs.org/) (MIT) dengan GPU Instancing (`InstancedWorldBatcher`) & Hybrid 2K/1K PBR
+- **Pengujian Otomatis**: [Vitest](https://vitest.dev/) (MIT) — 117 berkas uji, 1.039 pengujian terverifikasi
 - **UI Framework & State**: [React](https://react.dev/) + [Zustand](https://github.com/pmndrs/zustand)
 - **Penyimpanan**: IndexedDB API murni dengan fallback localStorage
 - **Komputasi Geometri**: [earcut](https://github.com/mapbox/earcut) (ISC) untuk triangulasi poligon

@@ -2,9 +2,11 @@ import * as THREE from 'three';
 import {
   ProceduralVehicleBuilder,
   VEHICLE_PAINT_PALETTE,
+  isScooterArchetype,
   type VehicleArchetype,
 } from './ProceduralVehicleBuilder';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { blenderAssetManager } from '../assets/BlenderAssetManager';
 
 export type VehicleCameraMode = 'chase' | 'hood';
 export type VehicleGear = 'P' | 'R' | 'D';
@@ -86,6 +88,36 @@ export const VEHICLE_DRIVE_SPECS: Record<VehicleArchetype, VehicleDriveSpec> = {
     hoodEyeZ: 2.15,
     noseOffsetZ: 3.12,
   },
+  compact_scooter: {
+    label: 'Skuter Matic',
+    maxForwardSpeed: 21.0,
+    boostSpeed: 26.5,
+    maxReverseSpeed: 3.2,
+    accel: 13.5,
+    brakeDecel: 24.0,
+    coastDrag: 3.6,
+    turnRate: 3.1,
+    chaseDist: 4.2,
+    chaseHeight: 1.95,
+    hoodEyeY: 1.48,
+    hoodEyeZ: 0.20,
+    noseOffsetZ: 0.90,
+  },
+  maxi_scooter: {
+    label: 'Skuter Maxi',
+    maxForwardSpeed: 23.5,
+    boostSpeed: 29.0,
+    maxReverseSpeed: 3.5,
+    accel: 14.2,
+    brakeDecel: 25.0,
+    coastDrag: 3.4,
+    turnRate: 2.85,
+    chaseDist: 4.5,
+    chaseHeight: 2.05,
+    hoodEyeY: 1.54,
+    hoodEyeZ: 0.22,
+    noseOffsetZ: 0.96,
+  },
 };
 
 export function getVehicleArchetypeLabel(kind: VehicleArchetype): string {
@@ -107,7 +139,7 @@ export interface EnterableVehicleCandidate {
 export interface VehicleVisualHandle {
   root: THREE.Group;
   chassisPivot: THREE.Group;
-  bodyMat: THREE.MeshStandardMaterial;
+  bodyMat: THREE.MeshPhysicalMaterial;
   lightsMat: THREE.MeshStandardMaterial;
   brakeMat: THREE.MeshStandardMaterial;
   beamMesh: THREE.Mesh;
@@ -119,6 +151,7 @@ interface SharedVehicleAssets {
   glassMat: THREE.MeshStandardMaterial;
   trimWheelMat: THREE.MeshStandardMaterial;
   rimMat: THREE.MeshStandardMaterial;
+  riderMat: THREE.MeshStandardMaterial;
   shadowMat: THREE.MeshBasicMaterial;
   beamGeo: THREE.BufferGeometry;
   beamMat: THREE.MeshBasicMaterial;
@@ -131,6 +164,7 @@ function getSharedVehicleAssets(): SharedVehicleAssets {
   if (sharedAssets) return sharedAssets;
   const envMap = MaterialLibrary.getGlobalEnvMap();
 
+  const matLib = MaterialLibrary.getInstance();
   const glassMat = new THREE.MeshStandardMaterial({
     color: 0x1e2c3a,
     roughness: 0.1,
@@ -138,6 +172,7 @@ function getSharedVehicleAssets(): SharedVehicleAssets {
     envMap,
     envMapIntensity: 0.55,
   });
+  matLib.registerExternalEnvMapMaterial(glassMat);
 
   const trimWheelMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -151,11 +186,12 @@ function getSharedVehicleAssets(): SharedVehicleAssets {
   const rimMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.45,
-    metalness: 0.4,
+    roughness: 0.38,
+    metalness: 0.55,
     envMap,
-    envMapIntensity: 0.35,
+    envMapIntensity: 0.45,
   });
+  matLib.registerExternalEnvMapMaterial(rimMat);
 
   const shadowMat = new THREE.MeshBasicMaterial({
     map: ProceduralVehicleBuilder.getContactShadowTexture(),
@@ -170,9 +206,10 @@ function getSharedVehicleAssets(): SharedVehicleAssets {
   const beamGeo = ProceduralVehicleBuilder.buildHeadlightConeGeometry();
   const beamMat = new THREE.MeshBasicMaterial({
     color: 0xffeeb8,
+    map: ProceduralVehicleBuilder.getHeadlightBeamTexture(),
     vertexColors: true,
     transparent: true,
-    opacity: 0.24,
+    opacity: 0.22,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     side: THREE.DoubleSide,
@@ -183,10 +220,20 @@ function getSharedVehicleAssets(): SharedVehicleAssets {
 
   const brakeGeo = new THREE.BoxGeometry(0.28, 0.09, 0.04);
 
+  const riderMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    vertexColors: true,
+    roughness: 0.78,
+    metalness: 0.05,
+    envMap: null,
+    envMapIntensity: 0.0,
+  });
+
   sharedAssets = {
     glassMat,
     trimWheelMat,
     rimMat,
+    riderMat,
     shadowMat,
     beamGeo,
     beamMat,
@@ -208,13 +255,16 @@ export function createStandaloneVehicleVisual(
   const shared = getSharedVehicleAssets();
   const envMap = MaterialLibrary.getGlobalEnvMap();
 
-  const bodyMat = new THREE.MeshStandardMaterial({
+  const bodyMat = new THREE.MeshPhysicalMaterial({
     color: colorHex,
-    roughness: 0.34,
-    metalness: 0.14,
+    roughness: 0.28,
+    metalness: 0.18,
+    clearcoat: 0.65,
+    clearcoatRoughness: 0.14,
     envMap,
-    envMapIntensity: 0.28,
+    envMapIntensity: 0.58,
   });
+  MaterialLibrary.getInstance().registerExternalEnvMapMaterial(bodyMat);
 
   const lightsMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -291,31 +341,103 @@ export function createStandaloneVehicleVisual(
   lightsMesh.userData.isNoCollision = true;
   lightsMesh.userData.isPlayerVehicle = true;
 
-  const tailY = spec.groundClearance + 0.44;
-  const tailZ = -spec.length * 0.495;
-  const tailX = spec.width * 0.34;
-  const leftBrake = new THREE.Mesh(shared.brakeGeo, brakeMat);
-  leftBrake.position.set(tailX, tailY, tailZ);
-  leftBrake.userData.isNoCollision = true;
-  leftBrake.userData.isPlayerVehicle = true;
+  const isScooter = isScooterArchetype(kind);
+  const customClone = blenderAssetManager.buildCalibratedSceneClone('vehicles', kind);
+  const customLightMats: THREE.MeshStandardMaterial[] = [];
 
-  const rightBrake = new THREE.Mesh(shared.brakeGeo, brakeMat);
-  rightBrake.position.set(-tailX, tailY, tailZ);
-  rightBrake.userData.isNoCollision = true;
-  rightBrake.userData.isPlayerVehicle = true;
+  if (customClone) {
+    const clonedMatMap = new Map<THREE.Material, THREE.Material>();
+    customClone.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.castShadow = true;
+      m.receiveShadow = true;
+      m.userData.isNoCollision = true;
+      m.userData.isPlayerVehicle = true;
 
-  chassisPivot.add(
-    bodyMesh,
-    glassMesh,
-    trimWheelMesh,
-    rimMesh,
-    lightsMesh,
-    leftBrake,
-    rightBrake
-  );
+      const cloneIfLight = (mat: THREE.Material): THREE.Material => {
+        const name = `${m.name || ''} ${mat?.name || ''}`;
+        if (!mat || !/headlight|taillight|brake|lamp|light|emissive|led/i.test(name)) {
+          return mat;
+        }
+        const std = mat as THREE.MeshStandardMaterial;
+        if (!(std.isMeshStandardMaterial || (mat as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial)) {
+          return mat;
+        }
+        let isolated = clonedMatMap.get(mat);
+        if (!isolated) {
+          isolated = mat.clone();
+          clonedMatMap.set(mat, isolated);
+          customLightMats.push(isolated as THREE.MeshStandardMaterial);
+        }
+        return isolated;
+      };
+
+      if (Array.isArray(m.material)) {
+        m.material = m.material.map(cloneIfLight);
+      } else if (m.material) {
+        m.material = cloneIfLight(m.material);
+      }
+    });
+    chassisPivot.add(customClone);
+  } else if (isScooter) {
+    const centerBrake = new THREE.Mesh(shared.brakeGeo, brakeMat);
+    centerBrake.scale.set(0.72, 0.78, 1);
+    centerBrake.position.set(0, kind === 'maxi_scooter' ? 0.74 : 0.68, -spec.length * 0.43);
+    centerBrake.userData.isNoCollision = true;
+    centerBrake.userData.isPlayerVehicle = true;
+    chassisPivot.add(
+      bodyMesh,
+      glassMesh,
+      trimWheelMesh,
+      rimMesh,
+      lightsMesh,
+      centerBrake
+    );
+    if (bundle.riderGeo) {
+      const riderMesh = new THREE.Mesh(bundle.riderGeo, shared.riderMat);
+      riderMesh.name = 'VehicleRider';
+      riderMesh.castShadow = false;
+      riderMesh.receiveShadow = true;
+      riderMesh.userData.isNoCollision = true;
+      riderMesh.userData.isPlayerVehicle = true;
+      chassisPivot.add(riderMesh);
+    }
+  } else {
+    const tailY = spec.groundClearance + 0.44;
+    const tailZ = -spec.length * 0.495;
+    const tailX = spec.width * 0.34;
+    const leftBrake = new THREE.Mesh(shared.brakeGeo, brakeMat);
+    leftBrake.position.set(tailX, tailY, tailZ);
+    leftBrake.userData.isNoCollision = true;
+    leftBrake.userData.isPlayerVehicle = true;
+
+    const rightBrake = new THREE.Mesh(shared.brakeGeo, brakeMat);
+    rightBrake.position.set(-tailX, tailY, tailZ);
+    rightBrake.userData.isNoCollision = true;
+    rightBrake.userData.isPlayerVehicle = true;
+
+    chassisPivot.add(
+      bodyMesh,
+      glassMesh,
+      trimWheelMesh,
+      rimMesh,
+      lightsMesh,
+      leftBrake,
+      rightBrake
+    );
+  }
   root.add(shadowMesh, beamMesh, chassisPivot);
 
   const setLightingState = (headlightsOn: boolean, braking: boolean): void => {
+    if (customClone) {
+      for (const lm of customLightMats) {
+        lm.emissive.setHex(headlightsOn ? 0xfff0c8 : braking ? 0xef4444 : 0x000000);
+        lm.emissiveIntensity = headlightsOn ? 1.85 : braking ? 1.6 : 0.0;
+      }
+      beamMesh.visible = headlightsOn;
+      return;
+    }
     if (headlightsOn) {
       lightsMat.emissive.setHex(0xfff0c8);
       lightsMat.emissiveIntensity = 1.95;
@@ -328,9 +450,13 @@ export function createStandaloneVehicleVisual(
   };
 
   const dispose = (): void => {
+    MaterialLibrary.getInstance().unregisterExternalEnvMapMaterial(bodyMat);
     bodyMat.dispose();
     lightsMat.dispose();
     brakeMat.dispose();
+    for (const lm of customLightMats) {
+      lm.dispose();
+    }
     root.removeFromParent();
   };
 
@@ -374,6 +500,56 @@ export interface VehicleStepEnvironment {
     yaw: number
   ) => boolean;
   checkTrafficBump?: (x: number, z: number) => THREE.Vector3 | null;
+  sampleFloodDepth?: (x: number, z: number) => number;
+}
+
+export interface SafeExitResult {
+  x: number;
+  y: number;
+  z: number;
+  sideUsed: 'right' | 'left' | 'rear' | 'center_fallback';
+}
+
+/**
+ * Evaluates 3 safe exit candidates around a vehicle in Indonesian right-hand-drive order:
+ *   1. Right side (driver door, +1.8m minimum lateral clearance)
+ *   2. Left side (+1.8m minimum lateral clearance)
+ *   3. Rear (-2.6m minimum longitudinal clearance)
+ * Always clamps feet elevation to `sampleGroundY(x, z)` so the player never drops underground.
+ */
+export function computeSafeVehicleExitPoint(
+  carPos: THREE.Vector3,
+  carYaw: number,
+  halfWidth: number,
+  halfLength: number,
+  isCandidateSafe: (x: number, z: number) => boolean,
+  sampleGroundY: (x: number, z: number) => number
+): SafeExitResult {
+  const fwdX = Math.sin(carYaw);
+  const fwdZ = Math.cos(carYaw);
+  const leftX = Math.cos(carYaw);
+  const leftZ = -Math.sin(carYaw);
+  const rightX = -leftX;
+  const rightZ = -leftZ;
+
+  const sideDist = Math.max(1.8, halfWidth + 0.9);
+  const rearDist = Math.max(2.6, halfLength + 0.9);
+
+  const candidates: Array<{ x: number; z: number; sideUsed: 'right' | 'left' | 'rear' }> = [
+    { x: carPos.x + rightX * sideDist, z: carPos.z + rightZ * sideDist, sideUsed: 'right' },
+    { x: carPos.x + leftX * sideDist, z: carPos.z + leftZ * sideDist, sideUsed: 'left' },
+    { x: carPos.x - fwdX * rearDist, z: carPos.z - fwdZ * rearDist, sideUsed: 'rear' },
+  ];
+
+  for (const c of candidates) {
+    if (isCandidateSafe(c.x, c.z)) {
+      const groundY = sampleGroundY(c.x, c.z);
+      return { x: c.x, y: groundY, z: c.z, sideUsed: c.sideUsed };
+    }
+  }
+
+  const fallbackGroundY = sampleGroundY(carPos.x, carPos.z);
+  return { x: carPos.x, y: fallbackGroundY, z: carPos.z, sideUsed: 'center_fallback' };
 }
 
 /**
@@ -387,8 +563,10 @@ export class DrivableVehiclePhysics {
   public position: THREE.Vector3 = new THREE.Vector3();
   public headingYaw: number = 0;
   public hillPitch: number = 0;
+  public smoothedCameraPitch: number = 0;
   public suspensionPitch: number = 0;
   public suspensionRoll: number = 0;
+  public currentFloodDepthM: number = 0;
   public forwardSpeed: number = 0;
   public lateralSpeed: number = 0;
   public steerInputSmoothed: number = 0;
@@ -407,8 +585,10 @@ export class DrivableVehiclePhysics {
     this.position.copy(spec.position);
     this.headingYaw = spec.headingYaw;
     this.hillPitch = spec.pitch ?? 0;
+    this.smoothedCameraPitch = spec.pitch ?? 0;
     this.suspensionPitch = 0;
     this.suspensionRoll = 0;
+    this.currentFloodDepthM = 0;
     this.forwardSpeed = 0;
     this.lateralSpeed = 0;
     this.steerInputSmoothed = 0;
@@ -559,12 +739,22 @@ export class DrivableVehiclePhysics {
         this.position.z += dz;
         this.forwardSpeed *= 0.55;
       } else {
-        this.forwardSpeed = 0;
-        this.lateralSpeed = 0;
+        // Damped elastic building-wall rebound (prevents sticking/tunneling inside walls)
+        const nudgeX = fromX - fwdX * 0.14;
+        const nudgeZ = fromZ - fwdZ * 0.14;
+        if (
+          Math.abs(this.forwardSpeed) > 1.2 &&
+          env.canMoveTo(fromX, fromZ, nudgeX, nudgeZ, halfW, halfL, this.headingYaw)
+        ) {
+          this.position.x = nudgeX;
+          this.position.z = nudgeZ;
+        }
+        this.forwardSpeed = THREE.MathUtils.clamp(-this.forwardSpeed * 0.22, -2.5, 2.5);
+        this.lateralSpeed *= 0.3;
       }
     }
 
-    // 5. Soft anti-clipping bump against AI traffic & parked cars (directional speed damping)
+    // 5. Soft elastic bump against AI traffic & parked cars (directional rebound & speed damping)
     if (env.checkTrafficBump) {
       const push = env.checkTrafficBump(this.position.x, this.position.z);
       if (push) {
@@ -575,12 +765,24 @@ export class DrivableVehiclePhysics {
           (this.forwardSpeed > 0 && impactDot < -0.02) ||
           (this.forwardSpeed < 0 && impactDot > 0.02)
         ) {
-          this.forwardSpeed *= 0.55;
+          if (Math.abs(prevSpeed) > 4.0) {
+            this.forwardSpeed = THREE.MathUtils.clamp(-prevSpeed * 0.18, -2.2, 2.2);
+          } else {
+            this.forwardSpeed *= 0.42;
+          }
         }
       }
     }
 
-    // 6. Front & rear axle ground sampling for realistic hill pitch alignment
+    // 6. Front & rear axle ground sampling for realistic hill pitch alignment + critically-damped camera pitch
+    this.currentFloodDepthM = env.sampleFloodDepth
+      ? Math.max(0, env.sampleFloodDepth(this.position.x, this.position.z))
+      : 0;
+    if (this.currentFloodDepthM > 0.05) {
+      const hydroDrag = Math.max(0.85, 1.0 - this.currentFloodDepthM * 1.4 * safeDt);
+      this.forwardSpeed *= hydroDrag;
+    }
+
     const halfWb = bodySpec.wheelbase * 0.5;
     const yFront = env.sampleGroundY(this.position.x + fwdX * halfWb, this.position.z + fwdZ * halfWb);
     const yRear = env.sampleGroundY(this.position.x - fwdX * halfWb, this.position.z - fwdZ * halfWb);
@@ -590,13 +792,17 @@ export class DrivableVehiclePhysics {
       -0.42,
       0.42
     );
-    this.hillPitch = THREE.MathUtils.damp(this.hillPitch, rawHillPitch, 14.0, safeDt);
+    this.hillPitch = THREE.MathUtils.damp(this.hillPitch, rawHillPitch, 8.5, safeDt);
+    this.smoothedCameraPitch = THREE.MathUtils.damp(this.smoothedCameraPitch, this.hillPitch, 5.5, safeDt);
 
-    // 7. Dynamic chassis squat/dive & cornering body roll
+    // 7. Dynamic chassis squat/dive & cornering body roll (cars roll outward up to +/-0.065 rad; scooters lean inward up to +/-14 deg = 0.244 rad)
     const longAccel = (this.forwardSpeed - prevSpeed) / safeDt;
-    const targetSuspPitch = THREE.MathUtils.clamp(-longAccel * 0.0022, -0.032, 0.038);
+    const brakeBoost = controls.handbrake || this.isBraking ? 0.022 : 0;
+    const targetSuspPitch = THREE.MathUtils.clamp(-longAccel * 0.0028 + brakeBoost, -0.032, 0.055);
     const speedFactor = THREE.MathUtils.clamp(this.forwardSpeed / 16.0, -1, 1);
-    const targetSuspRoll = -this.steerInputSmoothed * speedFactor * 0.048;
+    const targetSuspRoll = isScooterArchetype(this.archetype)
+      ? this.steerInputSmoothed * speedFactor * 0.244
+      : -this.steerInputSmoothed * speedFactor * 0.065;
     this.suspensionPitch = THREE.MathUtils.damp(this.suspensionPitch, targetSuspPitch, 10.0, safeDt);
     this.suspensionRoll = THREE.MathUtils.damp(this.suspensionRoll, targetSuspRoll, 10.0, safeDt);
 

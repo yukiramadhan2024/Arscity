@@ -1,0 +1,24 @@
+# Dependencies
+node_modules/
+
+# Production build outputs
+dist/
+dist-ssr/
+cpp/build/
+
+# Local caches & logs
+.vite/
+*.local
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Coverage & temp
+coverage/
+.tmp/
+
+# OS metadata
+.DS_Store
+Thumbs.db

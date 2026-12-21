@@ -383,6 +383,16 @@ export class AddBuildingCommand implements ICommand {
     if (!this.hasExecuted) {
       this.hasExecuted = true;
       try {
+        const isTimber = /joglo|limasan|pendopo|villa|house_wood/i.test(this.building.presetKey || this.building.roofType || '');
+        proceduralAudio.playFoleyAction(isTimber ? 'wood' : 'concrete');
+        constructionAnimator.triggerImpactPuff(
+          this.engine.scene,
+          this.building.position,
+          'build',
+          Math.max(this.building.width || 6, this.building.length || 6) * 0.5
+        );
+      } catch {}
+      try {
         const floorCount = this.building.floorCount || 1;
         const area = Math.round((this.building.width || 10) * (this.building.length || 10));
         showSnackbar({
@@ -432,6 +442,15 @@ export class RemoveBuildingCommand implements ICommand {
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
+      try {
+        proceduralAudio.playFoleyAction('demolish');
+        constructionAnimator.triggerImpactPuff(
+          this.engine.scene,
+          this.building.position,
+          'demolish',
+          Math.max(this.building.width || 6, this.building.length || 6) * 0.5
+        );
+      } catch {}
       try {
         showSnackbar({
           variant: 'destructive',
@@ -642,6 +661,16 @@ export class AddLandscapeCommand implements ICommand {
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
+      try {
+        const isGreen = /tree|palm|pine|flora|bush|garden/i.test(this.item.type);
+        proceduralAudio.playFoleyAction(isGreen ? 'foliage' : 'earth');
+        constructionAnimator.triggerImpactPuff(
+          this.engine.scene,
+          this.item.position,
+          isGreen ? 'tree' : 'build',
+          this.item.radius || 2.5
+        );
+      } catch {}
       try {
         const title = `${formatLandscapeTitle(this.item.type)} Ditempatkan`;
         const detail = getLandscapeDetail(this.item.type);

@@ -72,14 +72,14 @@ export class RiverManager {
       waterMat.normalMap.repeat.set(rep, rep);
       waterMat.normalMap.needsUpdate = true;
     }
-    waterMat.color.setHex(0x0ea5e9);
-    waterMat.normalScale = new THREE.Vector2(0.20, 0.20);
-    waterMat.roughness = 0.14;
-    waterMat.metalness = 0.08;
+    waterMat.color.setHex(0x165b6e);
+    waterMat.normalScale = new THREE.Vector2(0.28, 0.28);
+    waterMat.roughness = 0.10;
+    waterMat.metalness = 0.06;
     waterMat.envMap = matLib.getGlobalEnvMap();
-    waterMat.envMapIntensity = 0.40;
+    waterMat.envMapIntensity = 0.86;
     waterMat.transparent = true;
-    waterMat.opacity = 0.86;
+    waterMat.opacity = 0.88;
     waterMat.depthWrite = true;
     waterMat.polygonOffset = true;
     waterMat.polygonOffsetFactor = 1.5;
@@ -354,12 +354,12 @@ export class RiverManager {
       waterMat.normalMap.repeat.set(4, 4);
       waterMat.normalMap.needsUpdate = true;
     }
-    waterMat.color.setHex(0x0284c7); // Clear tropical cyan / Seal Blue river water
-    waterMat.normalScale = new THREE.Vector2(0.22, 0.22);
-    waterMat.roughness = 0.20;
-    waterMat.metalness = 0.05;
+    waterMat.color.setHex(0x165b6e);
+    waterMat.normalScale = new THREE.Vector2(0.28, 0.28);
+    waterMat.roughness = 0.10;
+    waterMat.metalness = 0.06;
     waterMat.envMap = matLib.getGlobalEnvMap();
-    waterMat.envMapIntensity = 0.42;
+    waterMat.envMapIntensity = 0.88;
     waterMat.transparent = true;
     waterMat.opacity = 0.88;
     this.waterMaterials.push(waterMat);

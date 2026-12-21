@@ -138,7 +138,11 @@ export const TopHeader: React.FC = React.memo(() => {
   const verticalCutOffset = useUIStore((s) => s.verticalCutOffset);
   const setSectionCut = useUIStore((s) => s.setSectionCut);
   const showFps = useUIStore((s) => s.showFps);
+  const toggleShowFps = useUIStore((s) => s.toggleShowFps);
+  const isStudioMode = useUIStore((s) => s.isStudioMode);
+  const toggleStudioMode = useUIStore((s) => s.toggleStudioMode);
   const showLODOverlay = useUIStore((s) => s.showLODOverlay);
+  const toggleShowLODOverlay = useUIStore((s) => s.toggleShowLODOverlay);
   const setShowSettings = useUIStore((s) => s.setShowSettings);
 
   const [showUtilityMenu, setShowUtilityMenu] = useState<boolean>(false);
@@ -492,8 +496,8 @@ export const TopHeader: React.FC = React.memo(() => {
             </div>
           )}
 
-          {/* T4.3: Potongan Melintang Vertikal (Sumbu X / Sumbu Z) */}
-          {(cameraMode === 'orbit' || cameraMode === '2d') && (
+          {/* T4.3: Potongan Melintang Vertikal (hanya tampil saat Mode Studio aktif atau potongan sedang dipakai) */}
+          {(isStudioMode || sectionCutMode !== 'none') && (cameraMode === 'orbit' || cameraMode === '2d') && (
             <div
               style={{
                 display: 'flex',
@@ -547,6 +551,32 @@ export const TopHeader: React.FC = React.memo(() => {
           >
             {showFps && <FpsDisplay />}
             {showLODOverlay && <LodTelemetryDisplay />}
+
+            {/* Tombol Toggle Mode Studio (Progressive Disclosure) */}
+            <motion.button
+              onClick={() => {
+                proceduralAudio.playTaptic('selection');
+                toggleStudioMode();
+              }}
+              whileTap={{ scale: 0.94 }}
+              whileHover={{ scale: 1.03 }}
+              style={{
+                padding: '5px 10px',
+                borderRadius: '9999px',
+                background: isStudioMode ? '#FC8296' : 'var(--fill-control)',
+                border: isStudioMode ? '1.5px solid #072D59' : '1px solid var(--border)',
+                color: isStudioMode ? '#072D59' : 'var(--label)',
+                fontSize: '11px',
+                fontWeight: isStudioMode ? 800 : 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+              title="Beralih antara tampilan bermain bersih dan kontrol teknis Studio (Potongan X/Z)"
+              aria-label="Mode Studio"
+              aria-pressed={isStudioMode}
+            >
+              Studio
+            </motion.button>
 
             {/* Tombol Pengaturan Cepat */}
             <motion.button
@@ -906,6 +936,75 @@ export const TopHeader: React.FC = React.memo(() => {
                   <span>Tampilkan Garis Grid</span>
                   <span style={{ color: gridVisible ? 'var(--accent)' : 'var(--label-tertiary)', fontWeight: 700 }}>
                     {gridVisible ? 'Aktif' : 'Mati'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={toggleStudioMode}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '8px 12px',
+                    borderRadius: '12px',
+                    background: isStudioMode ? 'var(--accent-subtle)' : 'var(--fill-control)',
+                    border: 'none',
+                    color: 'var(--label)',
+                    fontSize: '11px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)'
+                  }}
+                >
+                  <span>Mode Studio (Potongan X/Z)</span>
+                  <span style={{ color: isStudioMode ? 'var(--accent)' : 'var(--label-tertiary)', fontWeight: 700 }}>
+                    {isStudioMode ? 'Aktif' : 'Mati'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={toggleShowFps}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '8px 12px',
+                    borderRadius: '12px',
+                    background: 'var(--fill-control)',
+                    border: 'none',
+                    color: 'var(--label)',
+                    fontSize: '11px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)'
+                  }}
+                >
+                  <span>Tampilkan FPS</span>
+                  <span style={{ color: showFps ? 'var(--accent)' : 'var(--label-tertiary)', fontWeight: 700 }}>
+                    {showFps ? 'Aktif' : 'Mati'}
+                  </span>
+                </button>
+
+                <button
+                  onClick={toggleShowLODOverlay}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '8px 12px',
+                    borderRadius: '12px',
+                    background: 'var(--fill-control)',
+                    border: 'none',
+                    color: 'var(--label)',
+                    fontSize: '11px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)'
+                  }}
+                >
+                  <span>Overlay Telemetri LOD</span>
+                  <span style={{ color: showLODOverlay ? 'var(--accent)' : 'var(--label-tertiary)', fontWeight: 700 }}>
+                    {showLODOverlay ? 'Aktif' : 'Mati'}
                   </span>
                 </button>
               </div>

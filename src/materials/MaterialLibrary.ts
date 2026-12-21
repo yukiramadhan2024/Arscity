@@ -41,15 +41,26 @@ export class MaterialLibrary {
   private textureCache: Map<string, THREE.Texture> = new Map();
   private materialCache: Map<string, THREE.MeshStandardMaterial> = new Map();
   private basicMaterialCache: Map<string, THREE.MeshBasicMaterial> = new Map();
+  private textureSourceListeners: Map<THREE.Texture, Set<(loadedSource: THREE.Source) => void>> = new Map();
+  private externalEnvMapMaterials: Set<THREE.MeshStandardMaterial> = new Set();
   private fallbackMaterials: Set<string> = new Set();
   private realTexturesLoadedCount: number = 0;
   private totalTexturesAttempted: number = 0;
   private maxAnisotropy: number = 16;
+  private maxTextureResolution: number = 2048;
+  private ktx2ManifestMap: Map<string, string> = new Map();
+  private ktx2ManifestLoaded: boolean = false;
+  private pendingGpuUploads: Array<() => void> = [];
+  private staggeredFallbackRaf: number | null = null;
+  public static readonly MAX_TEXTURE_UPLOADS_PER_FRAME = 2;
   private weatheringIntensity: number = 0.85;
   private sunDirection: THREE.Vector3 = new THREE.Vector3(-0.85, 0.46, 0.22).normalize();
   private readonly wetPuddleUniforms = {
     uWetnessFactor: { value: 0.0 },
     uNightStreetlightBoost: { value: 0.0 },
+  };
+  private readonly waterUniforms = {
+    uWaterTime: { value: 0.0 },
   };
 
   public static readonly PHYSICAL_UV_SCALES: Record<string, number> = {
@@ -92,8 +103,16 @@ export class MaterialLibrary {
     soil: 4.0,
     grass: 4.0,
     sand_beach: 4.0,
-    rock_cliff: 3.0,
-    highland_granite: 3.0,
+    pasir: 4.0,
+    rock_cliff: 5.0,
+    tebing_batu: 5.0,
+    highland_granite: 4.0,
+    bark: 1.5,
+    kulit_kayu: 1.5,
+    foliage: 1.2,
+    daun: 1.2,
+    fabric: 1.0,
+    kain_interior: 1.0,
     lake_water: 4.0,
   };
 
@@ -102,7 +121,7 @@ export class MaterialLibrary {
   }
 
   /**
-   * Initializes KTX2Loader with WebAssembly transcoder path
+   * Initializes KTX2Loader with local offline Basis Universal transcoder path (`/basis/`).
    */
   public initKTX2(renderer: THREE.WebGLRenderer): void {
     if (typeof window === 'undefined') return;
@@ -117,6 +136,136 @@ export class MaterialLibrary {
         console.warn('[MaterialLibrary] KTX2Loader initialization warning:', e);
       }
     }
+    if (!this.ktx2ManifestLoaded && typeof fetch === 'function') {
+      this.ktx2ManifestLoaded = true;
+      fetch('/assets/textures/manifest.json')
+        .then((res) => (res.ok ? res.json() : null))
+        .then((manifest) => {
+          if (manifest) this.registerKtx2Manifest(manifest);
+        })
+        .catch(() => {
+          // Safe silent fallback to JPG packs
+        });
+    }
+  }
+
+  public isKtx2Ready(): boolean {
+    return this.ktx2Loader !== null;
+  }
+
+  public registerKtx2Manifest(manifest: {
+    materials?: Record<string, { files?: Record<string, string>; ktx2Files?: Record<string, string> }>;
+  }): void {
+    this.ktx2ManifestMap.clear();
+    const materials = manifest?.materials;
+    if (!materials) return;
+    for (const meta of Object.values(materials)) {
+      const files = meta?.files;
+      const ktx2Files = meta?.ktx2Files;
+      if (!files || !ktx2Files) continue;
+      for (const [channel, jpgUrl] of Object.entries(files)) {
+        const ktx2Url = ktx2Files[channel];
+        if (typeof jpgUrl === 'string' && typeof ktx2Url === 'string' && ktx2Url.endsWith('.ktx2')) {
+          this.ktx2ManifestMap.set(jpgUrl, ktx2Url);
+        }
+      }
+    }
+  }
+
+  public resolveKtx2Url(jpgUrl: string): string | null {
+    return this.ktx2ManifestMap.get(jpgUrl) ?? null;
+  }
+
+  public setMaxTextureResolution(maxPx: number): void {
+    this.maxTextureResolution = Math.max(256, Math.min(2048, Math.round(maxPx)));
+  }
+
+  public getMaxTextureResolution(): number {
+    return this.maxTextureResolution;
+  }
+
+  /**
+   * Adaptive Texture Resolution Tiering:
+   * Downscales oversized JPG images (e.g., 2048px -> 512px on `low`, 1024px on `medium`)
+   * before GPU upload to keep VRAM under budget on integrated GPUs.
+   */
+  public downsampleImageIfNeeded<T extends { width?: number; height?: number }>(
+    image: T,
+    maxPx: number = this.maxTextureResolution
+  ): T | HTMLCanvasElement {
+    const safeMax = Math.max(256, Math.min(2048, Math.round(maxPx)));
+    const w = Number(image?.width ?? 0);
+    const h = Number(image?.height ?? 0);
+    if (!image || safeMax >= 2048 || w <= 0 || h <= 0 || (w <= safeMax && h <= safeMax)) {
+      return image;
+    }
+    if (typeof document === 'undefined') {
+      return image;
+    }
+    const scale = safeMax / Math.max(w, h);
+    const dstW = Math.max(1, Math.round(w * scale));
+    const dstH = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return image;
+    }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    try {
+      ctx.drawImage(image as unknown as CanvasImageSource, 0, 0, dstW, dstH);
+      return canvas;
+    } catch {
+      return image;
+    }
+  }
+
+  public enqueueTextureUpload(task: () => void): void {
+    this.pendingGpuUploads.push(task);
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      this.staggeredFallbackRaf === null
+    ) {
+      this.staggeredFallbackRaf = window.requestAnimationFrame(() => {
+        this.staggeredFallbackRaf = null;
+        this.flushTextureUploadQueue(MaterialLibrary.MAX_TEXTURE_UPLOADS_PER_FRAME);
+      });
+    }
+  }
+
+  public flushTextureUploadQueue(
+    maxPerFrame: number = MaterialLibrary.MAX_TEXTURE_UPLOADS_PER_FRAME
+  ): number {
+    const limit = Math.max(1, Math.floor(maxPerFrame));
+    let processed = 0;
+    while (processed < limit && this.pendingGpuUploads.length > 0) {
+      const task = this.pendingGpuUploads.shift()!;
+      try {
+        task();
+      } catch {
+        // Isolate individual upload errors so remaining textures proceed
+      }
+      processed++;
+    }
+    if (
+      this.pendingGpuUploads.length > 0 &&
+      typeof window !== 'undefined' &&
+      typeof window.requestAnimationFrame === 'function' &&
+      this.staggeredFallbackRaf === null
+    ) {
+      this.staggeredFallbackRaf = window.requestAnimationFrame(() => {
+        this.staggeredFallbackRaf = null;
+        this.flushTextureUploadQueue(MaterialLibrary.MAX_TEXTURE_UPLOADS_PER_FRAME);
+      });
+    }
+    return processed;
+  }
+
+  public getPendingTextureUploadCount(): number {
+    return this.pendingGpuUploads.length;
   }
 
   /**
@@ -387,17 +536,41 @@ export class MaterialLibrary {
     });
   }
 
+  public updateWaterTime(deltaTime: number): void {
+    const dt = Math.min(Math.max(deltaTime, 0), 0.1);
+    this.waterUniforms.uWaterTime.value += dt;
+  }
+
   /**
-   * Injects smooth low-frequency analytical organic rain puddle patches into wettable ground materials
-   * (asphalt, plaza stone, paving) with ZERO high-frequency pixel noise (0 specular fireflies).
-   * Completely inactive when uWetnessFactor === 0.
+   * Injects unified Photorealistic ArchViz PBR surface enhancements:
+   * - Anti-tiling world-space macro variation (destroys visible square repeat grids on wide facades & roads)
+   * - Safe calibrated dry roughnessMap floor (real micro-grain without white specular glitter)
+   * - Optional smooth low-frequency analytical organic rain puddles for ground/road materials
    */
-  private injectSmoothOrganicWetnessShader(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
-    if (mat.userData.hasOrganicWetPuddleShader) return mat;
-    mat.userData.hasOrganicWetPuddleShader = true;
-    mat.userData.wetPuddleUniforms = this.wetPuddleUniforms;
+  private applyRealLifeSurfaceShader(
+    mat: THREE.MeshStandardMaterial,
+    options: {
+      wettable?: boolean;
+      antiTiling?: boolean;
+      minDryRoughness?: number;
+      groundWeathering?: boolean;
+    } = {}
+  ): THREE.MeshStandardMaterial {
+    const wettable = options.wettable === true;
+    const antiTiling = options.antiTiling !== false;
+    const groundWeathering = options.groundWeathering === true;
+    const minDryRough = THREE.MathUtils.clamp(options.minDryRoughness ?? 0.72, 0.35, 0.92);
+
+    if (mat.userData.hasRealLifeSurfaceShader) return mat;
+    mat.userData.hasRealLifeSurfaceShader = true;
+    if (wettable) {
+      mat.userData.hasOrganicWetPuddleShader = true;
+      mat.userData.wetPuddleUniforms = this.wetPuddleUniforms;
+    }
     const prevOnBeforeCompile = mat.onBeforeCompile;
-    mat.customProgramCacheKey = () => 'arscity_smooth_wet_puddle_v5';
+    mat.customProgramCacheKey = () =>
+      `arscity_archviz_pbr_v6_${wettable ? 'w' : 'd'}_${antiTiling ? 't' : 'n'}_${groundWeathering ? 'g' : '0'}_${minDryRough.toFixed(2)}`;
+
     mat.onBeforeCompile = (shader, renderer) => {
       if (prevOnBeforeCompile) {
         prevOnBeforeCompile(shader, renderer);
@@ -408,25 +581,36 @@ export class MaterialLibrary {
       shader.vertexShader = shader.vertexShader.replace(
         '#include <common>',
         `#include <common>
-        varying vec3 vWetWorldPos;
+        varying vec3 vRealWorldPos;
         `
       );
       shader.vertexShader = shader.vertexShader.replace(
         '#include <worldpos_vertex>',
         `#include <worldpos_vertex>
-        vWetWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        vec4 arscityWp = vec4(transformed, 1.0);
+        #ifdef USE_INSTANCING
+          arscityWp = instanceMatrix * arscityWp;
+        #endif
+        vRealWorldPos = (modelMatrix * arscityWp).xyz;
         `
       );
 
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <common>',
         `#include <common>
-        varying vec3 vWetWorldPos;
+        varying vec3 vRealWorldPos;
         uniform float uWetnessFactor;
         uniform float uNightStreetlightBoost;
 
+        float arscityMacroAntiTile(vec2 wp) {
+          float a = sin(wp.x * 0.21 + wp.y * 0.14);
+          float b = cos(wp.x * 0.08 - wp.y * 0.19);
+          float c = sin((wp.x - wp.y) * 0.37);
+          float mixVal = (a * 0.45 + b * 0.35 + c * 0.20) * 0.5 + 0.5;
+          return mix(0.91, 1.07, mixVal);
+        }
+
         float smoothOrganicPuddleMask(vec2 wp) {
-          // Pure low-frequency organic trigonometric basins (wavelength 7m - 14m, zero high-frequency glitter)
           float w1 = sin(wp.x * 0.42 + cos(wp.y * 0.36) * 1.15);
           float w2 = cos(wp.y * 0.48 - sin(wp.x * 0.31) * 1.10);
           float w3 = sin((wp.x + wp.y) * 0.27);
@@ -436,40 +620,66 @@ export class MaterialLibrary {
         `
       );
 
-      shader.fragmentShader = shader.fragmentShader.replace(
+      const colorPatch = [
         '#include <color_fragment>',
-        `#include <color_fragment>
-        if (uWetnessFactor > 0.001) {
-          float pMask = smoothOrganicPuddleMask(vWetWorldPos.xz);
-          // Organic wet patches subtly deepen stone/asphalt absorption without pixel noise
-          diffuseColor.rgb *= (1.0 - pMask * 0.12 * uWetnessFactor);
-        }
-        `
-      );
+        antiTiling
+          ? `float macroVar = arscityMacroAntiTile(vRealWorldPos.xz + vec2(vRealWorldPos.y * 0.37, vRealWorldPos.y * 0.19));
+             diffuseColor.rgb *= macroVar;`
+          : '',
+        groundWeathering
+          ? `float splashAO = smoothstep(0.0, 0.65, abs(vRealWorldPos.y));
+             diffuseColor.rgb *= mix(0.89, 1.0, splashAO);`
+          : '',
+        wettable
+          ? `if (uWetnessFactor > 0.001) {
+               float pMask = smoothOrganicPuddleMask(vRealWorldPos.xz);
+               diffuseColor.rgb *= (1.0 - pMask * 0.14 * uWetnessFactor);
+             }`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
-      shader.fragmentShader = shader.fragmentShader.replace(
+      shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>', colorPatch);
+
+      const roughPatch = [
         '#include <roughnessmap_fragment>',
-        `#include <roughnessmap_fragment>
-        if (uWetnessFactor > 0.001) {
-          float pMask = smoothOrganicPuddleMask(vWetWorldPos.xz);
-          float puddleRough = mix(roughnessFactor, max(0.16, roughnessFactor * 0.58), pMask * uWetnessFactor);
-          roughnessFactor = puddleRough;
-        }
-        `
-      );
+        `float minCalibratedRough = mix(${minDryRough.toFixed(2)}, 0.16, uWetnessFactor);
+         roughnessFactor = clamp(roughnessFactor, minCalibratedRough, 0.98);`,
+        wettable
+          ? `if (uWetnessFactor > 0.001) {
+               float pMask = smoothOrganicPuddleMask(vRealWorldPos.xz);
+               roughnessFactor = mix(roughnessFactor, max(0.14, roughnessFactor * 0.54), pMask * uWetnessFactor);
+             }`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n');
 
-      shader.fragmentShader = shader.fragmentShader.replace(
-        '#include <dithering_fragment>',
-        `#include <dithering_fragment>
-        if (uNightStreetlightBoost > 0.001) {
-          float pMask = smoothOrganicPuddleMask(vWetWorldPos.xz);
-          // Subtle warm golden streetlight bounce shimmer along wet night asphalt puddles
-          gl_FragColor.rgb += vec3(0.06, 0.045, 0.022) * pMask * uNightStreetlightBoost;
-        }
-        `
-      );
+      shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', roughPatch);
+
+      if (wettable) {
+        shader.fragmentShader = shader.fragmentShader.replace(
+          '#include <dithering_fragment>',
+          `#include <dithering_fragment>
+          if (uNightStreetlightBoost > 0.001) {
+            float pMask = smoothOrganicPuddleMask(vRealWorldPos.xz);
+            gl_FragColor.rgb += vec3(0.06, 0.045, 0.022) * pMask * uNightStreetlightBoost;
+          }
+          `
+        );
+      }
     };
     return mat;
+  }
+
+  private injectSmoothOrganicWetnessShader(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+    return this.applyRealLifeSurfaceShader(mat, {
+      wettable: true,
+      antiTiling: true,
+      minDryRoughness: 0.72,
+      groundWeathering: false,
+    });
   }
 
   // Shared Singleton Glass Materials for 3-Zone Spatial LOD (Tahap 2 & Tahap 6)
@@ -490,10 +700,10 @@ export class MaterialLibrary {
       metalness: 0.05,
       transmission: 0.58,
       ior: 1.52,
-      reflectivity: 0.55,
+      reflectivity: 0.65,
       clearcoat: 0.0,
       envMap: this.globalEnvMap,
-      envMapIntensity: 0.35,
+      envMapIntensity: 0.62,
       normalMap: null,
       bumpMap: null,
       roughnessMap: null,
@@ -517,10 +727,10 @@ export class MaterialLibrary {
       metalness: 0.05,
       transmission: 0.10,
       ior: 1.52,
-      reflectivity: 0.55,
+      reflectivity: 0.65,
       clearcoat: 0.0,
       envMap: this.globalEnvMap,
-      envMapIntensity: 0.35,
+      envMapIntensity: 0.62,
       normalMap: null,
       bumpMap: null,
       roughnessMap: null,
@@ -543,10 +753,10 @@ export class MaterialLibrary {
       opacity: 1.0,
       roughness: 0.12,
       metalness: 0.05,
-      reflectivity: 0.55,
+      reflectivity: 0.65,
       clearcoat: 0.0,
       envMap: this.globalEnvMap,
-      envMapIntensity: 0.35,
+      envMapIntensity: 0.62,
       normalMap: null,
       bumpMap: null,
       roughnessMap: null,
@@ -575,16 +785,59 @@ export class MaterialLibrary {
     this.kacaJauhOpaque.needsUpdate = true;
 
     for (const mat of this.materialCache.values()) {
-      if (mat.userData.isPorousMatte || mat.userData.allowEnvMap !== true) {
-        mat.envMap = null;
-        if (mat.userData.isPorousMatte) {
-          mat.envMapIntensity = 0.0;
+      if (mat.userData.allowEnvMap === true || mat.userData.isPorousMatte === true) {
+        mat.envMap = activeEnv;
+        if (mat.userData.baseEnvMapIntensity !== undefined) {
+          mat.envMapIntensity = mat.userData.baseEnvMapIntensity;
         }
       } else {
-        mat.envMap = activeEnv;
+        mat.envMap = null;
       }
       mat.needsUpdate = true;
     }
+
+    for (const mat of this.externalEnvMapMaterials) {
+      mat.envMap = activeEnv;
+      mat.needsUpdate = true;
+    }
+  }
+
+  public registerExternalEnvMapMaterial(mat: THREE.MeshStandardMaterial | null | undefined): void {
+    if (!mat) return;
+    this.externalEnvMapMaterials.add(mat);
+    const activeEnv = this.getGlobalEnvMap();
+    if (mat.envMap !== activeEnv) {
+      mat.envMap = activeEnv;
+      mat.needsUpdate = true;
+    }
+  }
+
+  public unregisterExternalEnvMapMaterial(mat: THREE.MeshStandardMaterial | null | undefined): void {
+    if (!mat) return;
+    this.externalEnvMapMaterials.delete(mat);
+  }
+
+  public syncClonedTextureOnLoad(
+    baseTex: THREE.Texture | null | undefined,
+    clonedTex: THREE.Texture | null | undefined
+  ): void {
+    if (!baseTex || !clonedTex) return;
+    if (baseTex.userData?.realLoaded) {
+      clonedTex.dispose();
+      clonedTex.source = baseTex.source;
+      clonedTex.needsUpdate = true;
+      return;
+    }
+    let set = this.textureSourceListeners.get(baseTex);
+    if (!set) {
+      set = new Set();
+      this.textureSourceListeners.set(baseTex, set);
+    }
+    set.add((loadedSource) => {
+      clonedTex.dispose();
+      clonedTex.source = loadedSource;
+      clonedTex.needsUpdate = true;
+    });
   }
 
   public getGlobalEnvMap(): THREE.Texture | null {
@@ -795,14 +1048,18 @@ export class MaterialLibrary {
   /**
    * Safe asynchronous texture loader with sRGB / linear handling
    */
-  public loadTexture(url: string, isColor: boolean = true, fallbackGen?: () => THREE.Texture): THREE.Texture {
+  public loadTexture(
+    url: string,
+    isColor: boolean = true,
+    fallbackGen?: () => THREE.Texture,
+    options?: { isAO?: boolean }
+  ): THREE.Texture {
     if (this.textureCache.has(url)) {
       return this.textureCache.get(url)!;
     }
 
     this.totalTexturesAttempted++;
 
-    // Immediately generate fallback texture with valid image data so WebGLRenderer never complains
     let initialTex: THREE.Texture;
     if (fallbackGen) {
       try {
@@ -817,39 +1074,66 @@ export class MaterialLibrary {
     initialTex.wrapS = THREE.RepeatWrapping;
     initialTex.wrapT = THREE.RepeatWrapping;
     initialTex.repeat.set(1, 1);
-    if (isColor) {
-      initialTex.colorSpace = THREE.SRGBColorSpace;
+    initialTex.anisotropy = this.maxAnisotropy;
+    initialTex.generateMipmaps = true;
+    initialTex.minFilter = THREE.LinearMipmapLinearFilter;
+    initialTex.magFilter = THREE.LinearFilter;
+    initialTex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    if (options?.isAO) {
+      initialTex.channel = 0;
     }
+    initialTex.userData = { ...(initialTex.userData || {}), sourceUrl: url };
     this.textureCache.set(url, initialTex);
 
-    // Stream real CC0 image
+    // Stream real CC0 photo asset (KTX2 dual-loader if manifest provides .ktx2, else JPG 2K/1K with staggered upload queue)
     if (typeof window !== 'undefined' && typeof Image !== 'undefined') {
-      const applyLoaded = (loadedTex: THREE.Texture) => {
-        loadedTex.wrapS = THREE.RepeatWrapping;
-        loadedTex.wrapT = THREE.RepeatWrapping;
-        loadedTex.repeat.set(1, 1);
-        loadedTex.generateMipmaps = true;
-        loadedTex.minFilter = THREE.LinearMipmapLinearFilter;
-        loadedTex.magFilter = THREE.LinearFilter;
-        loadedTex.anisotropy = this.maxAnisotropy;
-        loadedTex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+      const applyLoaded = (loadedTex: THREE.Texture, usedKtx2: boolean = false) => {
+        this.enqueueTextureUpload(() => {
+          // Adaptive resolution tiering for non-compressed JPG images on low/medium presets
+          if (!usedKtx2 && loadedTex.image) {
+            const resized = this.downsampleImageIfNeeded(loadedTex.image, this.maxTextureResolution);
+            if (resized !== loadedTex.image) {
+              loadedTex.source = new THREE.Source(resized);
+            }
+          }
 
-        initialTex.image = loadedTex.image;
-        initialTex.colorSpace = loadedTex.colorSpace;
-        initialTex.repeat.set(1, 1);
-        initialTex.generateMipmaps = true;
-        initialTex.minFilter = loadedTex.minFilter;
-        initialTex.magFilter = loadedTex.magFilter;
-        initialTex.anisotropy = loadedTex.anisotropy;
-        initialTex.needsUpdate = true;
+          // Dispose stale immutable WebGL2 texStorage2D GPU allocation and adopt the new loaded Image source
+          initialTex.dispose();
+          initialTex.source = loadedTex.source;
+          initialTex.wrapS = THREE.RepeatWrapping;
+          initialTex.wrapT = THREE.RepeatWrapping;
+          initialTex.generateMipmaps = !usedKtx2;
+          initialTex.minFilter = THREE.LinearMipmapLinearFilter;
+          initialTex.magFilter = THREE.LinearFilter;
+          initialTex.anisotropy = this.maxAnisotropy;
+          initialTex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+          if (options?.isAO) {
+            initialTex.channel = 0;
+          }
+          initialTex.userData = {
+            ...(initialTex.userData || {}),
+            sourceUrl: url,
+            realLoaded: true,
+            ktx2: usedKtx2,
+          };
+          initialTex.needsUpdate = true;
 
-        this.realTexturesLoadedCount++;
+          const listeners = this.textureSourceListeners.get(initialTex);
+          if (listeners) {
+            for (const cb of listeners) {
+              cb(loadedTex.source);
+            }
+            this.textureSourceListeners.delete(initialTex);
+          }
+
+          this.realTexturesLoadedCount++;
+        });
       };
 
       const tryStandard = () => {
         this.textureLoader.load(
           url,
-          applyLoaded,
+          (tex) => applyLoaded(tex, false),
           undefined,
           (err) => {
             console.warn(`[MaterialLibrary] Failed to load real texture at "${url}", using procedural fallback.`, err);
@@ -858,14 +1142,69 @@ export class MaterialLibrary {
         );
       };
 
-      if (this.ktx2Loader && url.endsWith('.ktx2')) {
-        this.ktx2Loader.load(url, applyLoaded, undefined, tryStandard);
+      const ktx2Url = url.endsWith('.ktx2') ? url : this.resolveKtx2Url(url);
+      if (this.ktx2Loader && ktx2Url) {
+        this.ktx2Loader.load(
+          ktx2Url,
+          (tex) => applyLoaded(tex, true),
+          undefined,
+          tryStandard
+        );
       } else {
         tryStandard();
       }
     }
 
     return initialTex;
+  }
+
+  public loadRealPbrSet(
+    packName: string,
+    hasAo: boolean,
+    fallbackPkgFactory: () => {
+      albedo?: THREE.Texture;
+      map?: THREE.Texture;
+      normal?: THREE.Texture;
+      normalMap?: THREE.Texture;
+      roughness?: THREE.Texture;
+      roughnessMap?: THREE.Texture;
+      ao?: THREE.Texture;
+    }
+  ): {
+    map: THREE.Texture;
+    normalMap: THREE.Texture;
+    roughnessMap: THREE.Texture;
+    aoMap?: THREE.Texture;
+  } {
+    let cachedFallback: ReturnType<typeof fallbackPkgFactory> | null = null;
+    const getFb = () => {
+      if (!cachedFallback) cachedFallback = fallbackPkgFactory();
+      return cachedFallback;
+    };
+    const map = this.loadTexture(
+      `/assets/textures/${packName}/color.jpg`,
+      true,
+      () => getFb().albedo ?? getFb().map!
+    );
+    const normalMap = this.loadTexture(
+      `/assets/textures/${packName}/normal.jpg`,
+      false,
+      () => getFb().normal ?? getFb().normalMap!
+    );
+    const roughnessMap = this.loadTexture(
+      `/assets/textures/${packName}/roughness.jpg`,
+      false,
+      () => getFb().roughness ?? getFb().roughnessMap!
+    );
+    const aoMap = hasAo
+      ? this.loadTexture(
+          `/assets/textures/${packName}/ao.jpg`,
+          false,
+          () => getFb().ao ?? this.createDummyTexture(),
+          { isAO: true }
+        )
+      : undefined;
+    return { map, normalMap, roughnessMap, aoMap };
   }
 
   /**
@@ -901,15 +1240,12 @@ export class MaterialLibrary {
       mat.normalScale?.set(0, 0);
     } else if (mat.normalScale) {
       mat.normalScale.set(
-        Math.min(0.40, mat.normalScale.x),
-        Math.min(0.40, mat.normalScale.y)
+        Math.min(1.15, mat.normalScale.x),
+        Math.min(1.15, mat.normalScale.y)
       );
     }
-    if (mat.userData.isPorousMatte || mat.userData.allowEnvMap !== true || mat.envMapIntensity === 0) {
+    if (mat.userData.allowEnvMap !== true && !mat.userData.isPorousMatte) {
       mat.envMap = null;
-      if (mat.userData.isPorousMatte) {
-        mat.envMapIntensity = 0.0;
-      }
     } else if (!mat.envMap && this.globalEnvMap) {
       mat.envMap = this.globalEnvMap;
     }
@@ -926,49 +1262,59 @@ export class MaterialLibrary {
 
   private configurePorousMatte(
     mat: THREE.MeshStandardMaterial,
-    roughnessVal: number = 0.92,
-    normalScaleVal: number = 0.35
+    roughnessVal: number = 0.90,
+    normalScaleVal: number = 0.78,
+    envIntensityVal: number = 0.32
   ): THREE.MeshStandardMaterial {
-    const safeRough = THREE.MathUtils.clamp(roughnessVal, 0.88, 0.96);
-    const safeNormal = THREE.MathUtils.clamp(normalScaleVal, 0.25, 0.40);
+    const safeRough = THREE.MathUtils.clamp(roughnessVal, 0.80, 0.96);
+    const safeNormal = THREE.MathUtils.clamp(normalScaleVal, 0.65, 1.05);
+    const safeEnv = THREE.MathUtils.clamp(envIntensityVal, 0.25, 0.42);
     mat.roughness = safeRough;
     mat.metalness = 0.0;
-    mat.envMap = null;
-    mat.envMapIntensity = 0.0;
-    mat.roughnessMap = null;
+    mat.envMap = this.globalEnvMap;
+    mat.envMapIntensity = safeEnv;
     mat.bumpMap = null;
     mat.bumpScale = 0.0;
+    if (mat.aoMap) {
+      mat.aoMap.channel = 0;
+      mat.aoMapIntensity = Math.max(mat.aoMapIntensity || 0.9, 0.85);
+    }
     mat.normalScale = new THREE.Vector2(safeNormal, safeNormal);
     mat.emissive.setHex(0x000000);
     mat.emissiveIntensity = 0.0;
     mat.map?.repeat.set(1, 1);
     mat.normalMap?.repeat.set(1, 1);
+    mat.roughnessMap?.repeat.set(1, 1);
     mat.aoMap?.repeat.set(1, 1);
     mat.userData.isPorousMatte = true;
-    mat.userData.allowEnvMap = false;
+    mat.userData.allowEnvMap = true;
     mat.userData.baseRoughness = safeRough;
     mat.userData.baseMetalness = 0.0;
-    mat.userData.baseEnvMapIntensity = 0.0;
+    mat.userData.baseEnvMapIntensity = safeEnv;
     return mat;
   }
 
   private configureInteriorFloor(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
-    mat.roughness = 0.50;
+    mat.roughness = 0.52;
     mat.metalness = 0.0;
-    mat.roughnessMap = null;
     mat.bumpMap = null;
     mat.bumpScale = 0.0;
+    if (mat.aoMap) {
+      mat.aoMap.channel = 0;
+      mat.aoMapIntensity = Math.max(mat.aoMapIntensity || 0.85, 0.75);
+    }
     mat.envMap = this.globalEnvMap;
-    mat.envMapIntensity = 0.15;
-    mat.normalScale = new THREE.Vector2(0.15, 0.15);
+    mat.envMapIntensity = 0.35;
+    mat.normalScale = new THREE.Vector2(0.35, 0.35);
     mat.map?.repeat.set(1, 1);
     mat.normalMap?.repeat.set(1, 1);
+    mat.roughnessMap?.repeat.set(1, 1);
     mat.aoMap?.repeat.set(1, 1);
     mat.userData.isPorousMatte = false;
     mat.userData.allowEnvMap = true;
-    mat.userData.baseRoughness = 0.50;
+    mat.userData.baseRoughness = 0.52;
     mat.userData.baseMetalness = 0.0;
-    mat.userData.baseEnvMapIntensity = 0.15;
+    mat.userData.baseEnvMapIntensity = 0.35;
     return mat;
   }
 
@@ -1005,158 +1351,167 @@ export class MaterialLibrary {
 
   private buildMaterial(type: string, options: MaterialOptions): THREE.MeshStandardMaterial {
     switch (type) {
-      // 1. Aspal Hotmix Jalan Realistis (abu-abu aspal siang natural #38414D, matte 0.90)
+      // 1. Aspal Hotmix Jalan Realistis 2K PBR (abu-abu agregat alami + anti-tiling + safe roughnessMap)
       case 'asphalt':
       case 'road_asphalt': {
-        const pkg = ProceduralTextureGen.getAsphaltPackage(512);
+        const pbr = this.loadRealPbrSet('aspal', false, () => ProceduralTextureGen.getAsphaltPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.75,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x38414d),
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x8c939c),
           side: THREE.DoubleSide,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
-        const defaultRough = 0.90;
+        const defaultRough = 0.88;
         return this.injectSmoothOrganicWetnessShader(
-          this.configurePorousMatte(mat, options.roughness ?? defaultRough, 0.30)
+          this.configurePorousMatte(mat, options.roughness ?? defaultRough, 0.78, 0.22)
         );
       }
 
       // 1b. Jalur Sepeda Khusus (Green Hotmix Asphalt)
       case 'cycle':
       case 'cycle_track': {
-        const pkg = ProceduralTextureGen.getAsphaltPackage(512);
+        const pbr = this.loadRealPbrSet('aspal', false, () => ProceduralTextureGen.getAsphaltPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.85,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x166534), // Forest green asphalt
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x2e6f40),
           side: THREE.DoubleSide,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
         return this.injectSmoothOrganicWetnessShader(
-          this.configurePorousMatte(mat, options.roughness ?? 0.91, 0.30)
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.75, 0.30)
         );
       }
 
-      // 1c. Aspal Gang Lingkungan (Darker compact asphalt/communal paving)
+      // 1c. Aspal Gang Lingkungan (Compact Aggregate Alley Asphalt)
       case 'alley':
       case 'road_alley':
       case 'asphalt_alley': {
-        const pkg = ProceduralTextureGen.getAsphaltPackage(512);
+        const pbr = this.loadRealPbrSet('aspal', false, () => ProceduralTextureGen.getAsphaltPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.88,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x252628),
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xa3acb5),
           side: THREE.DoubleSide,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
         return this.injectSmoothOrganicWetnessShader(
-          this.configurePorousMatte(mat, options.roughness ?? 0.93, 0.30)
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.78, 0.30)
         );
       }
 
-      // 2. Beton Struktural & Papan Bekisting
+      // 2. Beton Struktural & Papan Bekisting 2K PBR
       case 'concrete':
       case 'concrete_board':
       case 'concrete_slab': {
-        const pkg = ProceduralTextureGen.getBoardFormedConcretePackage(512);
+        const pbr = this.loadRealPbrSet('beton', false, () => ProceduralTextureGen.getBoardFormedConcretePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.85,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe6e4df,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.32);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.88, 0.75, 0.32),
+          { antiTiling: true, groundWeathering: true, minDryRoughness: 0.72 }
+        );
       }
 
-      // 3. Bata Merah Ekspos
+      // 3. Bata Merah Ekspos 2K PBR
       case 'brick':
       case 'bata_merah': {
-        const pkg = ProceduralTextureGen.getBrickPackage(512);
+        const pbr = this.loadRealPbrSet('bata_merah', true, () => ProceduralTextureGen.getBrickPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.90,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.95,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xf2ece6,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.38);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.92, 0.30),
+          { antiTiling: true, groundWeathering: true, minDryRoughness: 0.74 }
+        );
       }
 
-      // 4. Plester Dinding Halus & Tali Air
+      // 4. Plester Dinding Halus 2K PBR & Warm Ivory Tropical Stucco
       case 'impostor_facade': {
         const wallHex =
           typeof options.color === 'string'
             ? options.color
             : typeof options.color === 'number'
             ? `#${options.color.toString(16).padStart(6, '0')}`
-            : '#f8fafc';
+            : '#f0ede6';
         const tex = ProceduralTextureGen.getBakedFacadeImpostorTexture(wallHex, 'punched', 512);
         const emissiveTex = ProceduralTextureGen.getBakedFacadeImpostorEmissiveTexture('punched', 512);
+        const pkg = ProceduralTextureGen.getPlasterPackage(512);
         const mat = new THREE.MeshStandardMaterial({
           map: tex,
+          normalMap: pkg.normal,
+          roughnessMap: pkg.roughness,
           emissive: new THREE.Color(0x000000),
           emissiveMap: emissiveTex,
           emissiveIntensity: 0,
         });
-        return this.configurePorousMatte(mat, 0.90, 0.25);
+        return this.configurePorousMatte(mat, 0.90, 0.65, 0.30);
       }
 
       case 'plaster':
       case 'plester':
       case 'wall': {
-        const pkg = ProceduralTextureGen.getPlasterPackage(512);
+        const pbr = this.loadRealPbrSet('plester', false, () => ProceduralTextureGen.getPlasterPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.80,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xf8fafc,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xf0ede6,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.28);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.68, 0.32),
+          { antiTiling: true, groundWeathering: true, minDryRoughness: 0.75 }
+        );
       }
 
-      // 5. Genteng Tanah Liat Nusantara
+      // 5. Genteng Tanah Liat Nusantara 2K PBR
       case 'roof_tile':
       case 'clay_tile':
       case 'genteng':
       case 'terracotta_tile':
       case 'terracotta_tiles': {
-        const pkg = ProceduralTextureGen.getTerracottaPackage(512);
+        const pbr = this.loadRealPbrSet('genteng', false, () => ProceduralTextureGen.getTerracottaPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.95,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe8ddd4,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.36);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.88, 0.95, 0.34),
+          { antiTiling: true, groundWeathering: false, minDryRoughness: 0.68 }
+        );
       }
 
-      // 6a. Lantai Parket Kayu Dalam Ruangan (Subtle interior reflection)
+      // 6a. Lantai Parket Kayu Dalam Ruangan 2K PBR (Warm satin finish)
       case 'wood_floor': {
-        const pkg = ProceduralTextureGen.getTeakWoodPackage(512);
+        const pbr = this.loadRealPbrSet('kayu', false, () => ProceduralTextureGen.getTeakWoodPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.85,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
           transparent: false,
           opacity: 1.0,
@@ -1165,114 +1520,145 @@ export class MaterialLibrary {
         return this.configureInteriorFloor(mat);
       }
 
-      // 6b. Kayu Jati Struktural / Fasad / Plafon Atap Eksterior (100% Matte Doff)
+      // 6b. Kayu Jati Struktural / Fasad / Plafon Atap Eksterior 2K PBR
       case 'wood':
       case 'wood_slat':
       case 'door_wood': {
-        const pkg = ProceduralTextureGen.getTeakWoodPackage(512);
+        const pbr = this.loadRealPbrSet('kayu', false, () => ProceduralTextureGen.getTeakWoodPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.85,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xf2ebe1,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.30);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.88, 0.78, 0.32),
+          { antiTiling: true, groundWeathering: false, minDryRoughness: 0.68 }
+        );
       }
 
-      // 7. Rumput Taman Tropis
+      // 7. Rumput Taman Tropis 2K PBR
       case 'grass':
       case 'lawn': {
-        const pkg = ProceduralTextureGen.getGrassPackage(512);
+        const pbr = this.loadRealPbrSet('rumput', true, () => ProceduralTextureGen.getGrassPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.80,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.9,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xdce4d5,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.28);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.75, 0.30),
+          { antiTiling: true, groundWeathering: false, minDryRoughness: 0.78 }
+        );
       }
 
-      // 7b. Pasir Pantai Keemasan, Tebing Cadas Pegunungan, Granit Puncak, & Air Danau
+      // 7b. Pasir Pantai Keemasan 2K PBR, Tebing Cadas Pegunungan 2K PBR, Granit Puncak, & Air Danau
       case 'sand_beach':
-      case 'beach_sand': {
-        const pkg = ProceduralTextureGen.getGrassPackage(512);
+      case 'beach_sand':
+      case 'pasir': {
+        const pbr = this.loadRealPbrSet('pasir', true, () => ProceduralTextureGen.getGrassPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          normalMap: pkg.normalMap,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xead6b8),
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.85,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xf0e8da),
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.25);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.72, 0.30),
+          { antiTiling: true, minDryRoughness: 0.76 }
+        );
       }
 
       case 'rock_cliff':
-      case 'cliff_stone': {
-        const pkg = ProceduralTextureGen.getStoneCandiPackage(512);
+      case 'cliff_stone':
+      case 'tebing_batu': {
+        const pbr = this.loadRealPbrSet('tebing_batu', true, () => ProceduralTextureGen.getStoneCandiPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          normalMap: pkg.normalMap,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x64748b),
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.95,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xcbd5e1),
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.34);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.98, 0.30),
+          { antiTiling: true, minDryRoughness: 0.76 }
+        );
       }
 
       case 'highland_granite':
       case 'peak_granite': {
-        const pkg = ProceduralTextureGen.getStoneCandiPackage(512);
+        const pbr = this.loadRealPbrSet('tebing_batu', true, () => ProceduralTextureGen.getStoneCandiPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          normalMap: pkg.normalMap,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x94a3b8),
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.90,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xe2e8f0),
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.30);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.90, 0.32),
+          { antiTiling: true, minDryRoughness: 0.74 }
+        );
       }
 
       case 'lake_water': {
         const baseWater = this.getMaterial('water').clone();
-        baseWater.color.set(options.color !== undefined ? options.color : 0x0ea5e9);
-        baseWater.roughness = options.roughness ?? 0.14;
-        baseWater.metalness = options.metalness ?? 0.08;
+        baseWater.color.set(options.color !== undefined ? options.color : 0x165b6e);
+        baseWater.roughness = options.roughness ?? 0.10;
+        baseWater.metalness = options.metalness ?? 0.06;
         baseWater.transparent = true;
-        baseWater.opacity = options.opacity ?? 0.86;
+        baseWater.opacity = options.opacity ?? 0.88;
         return baseWater;
       }
 
-      // 8. Paving Block Trotoar & Pedestrian
+      // 8. Paving Block Trotoar & Pedestrian 2K PBR
       case 'paving':
       case 'paving_block':
       case 'sidewalk_paving': {
-        const pkg = ProceduralTextureGen.getPavingPackage(512);
+        const pbr = this.loadRealPbrSet('paving', true, () => ProceduralTextureGen.getPavingPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.85,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x475569),
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.92,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xd8dce0),
           side: THREE.DoubleSide,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
         return this.injectSmoothOrganicWetnessShader(
-          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.34)
+          this.configurePorousMatte(mat, options.roughness ?? 0.89, 0.88, 0.32)
         );
       }
 
-      // 9. Plat Trotoar Beton
+      // 9. Plat Trotoar Beton 2K PBR
       case 'trotoar':
       case 'sidewalk':
       case 'sidewalk_curb': {
-        const pkg = ProceduralTextureGen.getPavingPackage(512);
+        const pbr = this.loadRealPbrSet('trotoar', true, () => ProceduralTextureGen.getPavingPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.85,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x475569),
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.90,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0xdce0e4),
         });
         return this.injectSmoothOrganicWetnessShader(
-          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.34)
+          this.configurePorousMatte(mat, options.roughness ?? 0.89, 0.82, 0.32)
         );
       }
 
@@ -1283,90 +1669,119 @@ export class MaterialLibrary {
         const mat = new THREE.MeshStandardMaterial({
           map: pkg.map,
           normalMap: pkg.normalMap,
+          roughnessMap: pkg.roughnessMap,
           aoMap: pkg.ao,
-          aoMapIntensity: 0.85,
+          aoMapIntensity: 0.88,
         });
-        return this.configurePorousMatte(mat, 0.88, 0.38);
+        return this.configurePorousMatte(mat, 0.88, 0.78, 0.28);
       }
 
-      // 10. Tanah Subur / Resapan
+      // 10. Tanah Subur / Resapan 2K PBR
       case 'soil':
       case 'tanah':
       case 'ground': {
-        const fallbackPkg = ProceduralTextureGen.getGrassPackage(512);
-        const colorTex = this.loadTexture('/assets/textures/tanah/color.jpg', true, () => fallbackPkg.map);
-        const normalTex = this.loadTexture('/assets/textures/tanah/normal.jpg', false, () => fallbackPkg.normalMap);
+        const pbr = this.loadRealPbrSet('tanah', false, () => ProceduralTextureGen.getGrassPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex ?? fallbackPkg.normalMap,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.96, 0.30);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.76, 0.28),
+          { antiTiling: true, minDryRoughness: 0.78 }
+        );
       }
 
-      // 11a. Batu Alam & Dinding Batu Berfaset (Voronoi / Ashlar Relief)
+      // 11a. Batu Alam & Dinding Batu Berfaset 2K PBR
       case 'stone_wall': {
-        const pkg = ProceduralTextureGen.getStoneWallPackage(512);
+        const pbr = this.loadRealPbrSet('batu_alam', true, () => ProceduralTextureGen.getStoneWallPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.90,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.95,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe5e7eb,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.38);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.95, 0.32),
+          { antiTiling: true, groundWeathering: true, minDryRoughness: 0.74 }
+        );
       }
 
-      // 11b. Batu Andesit Pahat & Bakar
+      // 11b. Batu Andesit Pahat & Bakar 2K PBR
       case 'andesite': {
-        const pkg = ProceduralTextureGen.getAndesitePackage(512);
+        const pbr = this.loadRealPbrSet('batu_alam', true, () => ProceduralTextureGen.getAndesitePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.90,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.42,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xc8ced6,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.93, 0.36);
+        const configured = this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.58, 0.28);
+        configured.aoMapIntensity = 0.42;
+        return this.applyRealLifeSurfaceShader(configured, {
+          antiTiling: true,
+          groundWeathering: false,
+          minDryRoughness: 0.76,
+        });
       }
 
-      // 11c. Batu Kali / Cobblestone Pondasi
+      // 11c. Batu Kali / Cobblestone Pondasi 2K PBR
       case 'cobble': {
-        const pkg = ProceduralTextureGen.getCobblePackage(512);
+        const pbr = this.loadRealPbrSet('batu_alam', true, () => ProceduralTextureGen.getCobblePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.92,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.55,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xd6d3d1,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.38);
+        const configured = this.configurePorousMatte(mat, options.roughness ?? 0.93, 0.70, 0.28);
+        configured.aoMapIntensity = 0.55;
+        return this.applyRealLifeSurfaceShader(configured, {
+          antiTiling: true,
+          groundWeathering: true,
+          minDryRoughness: 0.75,
+        });
       }
 
-      // 11. Batu Alam & Batu Candi Andesit Yogyakarta
+      // 11. Batu Alam & Batu Candi Andesit Yogyakarta 2K PBR (calibrated architectural cut-stone relief without harsh boulder streaks)
       case 'stone_candi':
       case 'stone_plinth':
       case 'stone':
       case 'batu_alam': {
-        const pkg = ProceduralTextureGen.getStoneCandiPackage(512);
+        const pbr = this.loadRealPbrSet('batu_alam', true, () => ProceduralTextureGen.getStoneCandiPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.90,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.38,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xcdd2da,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.95, 0.38);
+        const configured = this.configurePorousMatte(mat, options.roughness ?? 0.93, 0.56, 0.28);
+        configured.aoMapIntensity = 0.38;
+        return this.applyRealLifeSurfaceShader(configured, {
+          antiTiling: true,
+          groundWeathering: false,
+          minDryRoughness: 0.76,
+        });
       }
 
       // Rooster Angin / Breeze Block
@@ -1377,59 +1792,103 @@ export class MaterialLibrary {
         const mat = new THREE.MeshStandardMaterial({
           map: pkg.albedo,
           normalMap: pkg.normal,
+          roughnessMap: pkg.roughness,
           aoMap: pkg.ao,
-          aoMapIntensity: 0.90,
+          aoMapIntensity: 0.92,
         });
-        return this.configurePorousMatte(mat, 0.91, 0.38);
+        return this.configurePorousMatte(mat, 0.90, 0.85, 0.30);
       }
 
-      // 12. Metal Lembaran / Seng Gelap
+      // 12. Metal Lembaran / Seng Gelap 1K PBR
       case 'metal':
       case 'zinc_roof':
       case 'dark_zinc':
       case 'dark_metal': {
-        const pkg = ProceduralTextureGen.getDarkZincRoofPackage(512);
+        const pbr = this.loadRealPbrSet('metal', false, () => ProceduralTextureGen.getDarkZincRoofPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          roughnessMap: null,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
           bumpMap: null,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.80,
-          normalScale: new THREE.Vector2(0.30, 0.30),
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0x383d45,
+          normalScale: new THREE.Vector2(0.55, 0.55),
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0x525864,
           emissive: new THREE.Color(0x000000),
           emissiveIntensity: 0.0,
-          roughness: options.roughness ?? 0.48,
-          metalness: options.metalness ?? 0.55,
+          roughness: options.roughness ?? 0.44,
+          metalness: options.metalness ?? 0.62,
           envMap: this.globalEnvMap,
-          envMapIntensity: 0.25,
+          envMapIntensity: 0.55,
         });
         mat.userData.allowEnvMap = true;
+        mat.userData.baseRoughness = mat.roughness;
+        mat.userData.baseMetalness = mat.metalness;
+        mat.userData.baseEnvMapIntensity = mat.envMapIntensity;
         return mat;
       }
 
-      // 13. Air Genangan / Sungai / Kolam Resapan
+      // 13. Air Genangan / Sungai / Laut (Animated Dual-Layer Fresnel Sky Reflection Water)
       case 'water':
       case 'air': {
-        const waterPkg = ProceduralTextureGen.getWaterNormalPackage(512);
-        const normalTex = waterPkg.normalMap;
+        const fallbackNormal = ProceduralTextureGen.getWaterNormalPackage(512).normalMap;
+        const normalTex = this.loadTexture('/assets/textures/air/normal.jpg', false, () => fallbackNormal);
         normalTex.repeat.set(4, 4);
 
         const mat = new THREE.MeshStandardMaterial({
           normalMap: normalTex,
-          normalScale: new THREE.Vector2(0.22, 0.22),
+          normalScale: new THREE.Vector2(0.28, 0.28),
           bumpMap: null,
           roughnessMap: null,
-          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x0284c7),
-          roughness: 0.20,
-          metalness: 0.05,
+          color: options.color !== undefined ? new THREE.Color(options.color) : new THREE.Color(0x165b6e),
+          roughness: 0.10,
+          metalness: 0.06,
           envMap: this.globalEnvMap,
-          envMapIntensity: 0.42,
+          envMapIntensity: 0.88,
           transparent: true,
-          opacity: options.opacity ?? 0.82,
+          opacity: options.opacity ?? 0.88,
         });
         mat.userData.allowEnvMap = true;
+        mat.userData.baseEnvMapIntensity = 0.88;
+        mat.customProgramCacheKey = () => 'arscity_archviz_water_v6';
+        mat.onBeforeCompile = (shader) => {
+          shader.uniforms.uWaterTime = this.waterUniforms.uWaterTime;
+          shader.vertexShader = shader.vertexShader.replace(
+            '#include <common>',
+            `#include <common>
+            varying vec3 vWaterWorldPos;`
+          );
+          shader.vertexShader = shader.vertexShader.replace(
+            '#include <worldpos_vertex>',
+            `#include <worldpos_vertex>
+            vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+          );
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <common>',
+            `#include <common>
+            varying vec3 vWaterWorldPos;
+            uniform float uWaterTime;`
+          );
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <normal_fragment_maps>',
+            `#ifdef USE_NORMALMAP_OBJECTSPACE
+              normal = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+              #ifdef FLIP_SIDED
+                normal = - normal;
+              #endif
+              #ifdef DOUBLE_SIDED
+                normal = normal * faceDirection;
+              #endif
+              normal = normalize( normalMatrix * normal );
+            #elif defined( USE_NORMALMAP_TANGENTSPACE )
+              vec2 wUv1 = vWaterWorldPos.xz * 0.11 + vec2(uWaterTime * 0.032, uWaterTime * 0.018);
+              vec2 wUv2 = vWaterWorldPos.xz * 0.045 - vec2(uWaterTime * 0.015, uWaterTime * 0.026);
+              vec3 nA = texture2D( normalMap, wUv1 ).xyz * 2.0 - 1.0;
+              vec3 nB = texture2D( normalMap, wUv2 ).xyz * 2.0 - 1.0;
+              vec3 mapN = normalize(vec3(nA.xy * 0.55 + nB.xy * 0.45, max(0.2, (nA.z + nB.z) * 0.5)));
+              mapN.xy *= normalScale;
+              normal = normalize( tbn * mapN );
+            #endif`
+          );
+        };
         return mat;
       }
 
@@ -1470,15 +1929,19 @@ export class MaterialLibrary {
           opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.45, nightOpacity, this.nightGlowFactor) : 0.45),
           transmission: options.transparent === false ? 0 : 0.58,
           ior: 1.52,
-          reflectivity: 0.55,
+          reflectivity: 0.65,
           clearcoat: 0.0,
           envMap: this.globalEnvMap,
-          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.35, 0.18, this.nightGlowFactor) : 0.35,
+          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.62, 0.24, this.nightGlowFactor) : 0.62,
           normalMap: null,
           bumpMap: null,
           roughnessMap: null,
           normalScale: new THREE.Vector2(0, 0),
           emissive: new THREE.Color(isNight && !isBalconyGlass ? nightEmissiveHex : 0x000000),
+          emissiveMap:
+            isNight && !isBalconyGlass
+              ? ProceduralTextureGen.getInteriorWindowDepthTexture(isPrimary2700K ? '2700k' : '3000k', 256)
+              : null,
           emissiveIntensity: isNight ? this.nightGlowFactor * nightMaxIntensity : 0,
           depthWrite: options.transparent === false,
           polygonOffset: true,
@@ -1503,10 +1966,10 @@ export class MaterialLibrary {
           opacity: options.opacity ?? 0.42,
           transmission: 0.55,
           ior: 1.52,
-          reflectivity: 0.55,
+          reflectivity: 0.65,
           clearcoat: 0.0,
           envMap: this.globalEnvMap,
-          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.35, 0.18, this.nightGlowFactor) : 0.35,
+          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.62, 0.24, this.nightGlowFactor) : 0.62,
           normalMap: null,
           bumpMap: null,
           roughnessMap: null,
@@ -1534,10 +1997,10 @@ export class MaterialLibrary {
           opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.50, 0.88, this.nightGlowFactor) : 0.50),
           transmission: 0.25,
           ior: 1.52,
-          reflectivity: 0.55,
+          reflectivity: 0.65,
           clearcoat: 0.0,
           envMap: this.globalEnvMap,
-          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.35, 0.14, this.nightGlowFactor) : 0.35,
+          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.58, 0.20, this.nightGlowFactor) : 0.58,
           normalMap: null,
           bumpMap: null,
           roughnessMap: null,
@@ -1608,27 +2071,34 @@ export class MaterialLibrary {
 
       // Floor Belt / Fascia Band (strictly non-emissive)
       case 'floor_belt': {
+        const pbr = this.loadRealPbrSet('beton', false, () => ProceduralTextureGen.getBoardFormedConcretePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe2e8f0,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe2e4e8,
           emissive: new THREE.Color(0x000000),
           emissiveIntensity: 0,
           polygonOffset: true,
           polygonOffsetFactor: -2,
           polygonOffsetUnits: -2,
         });
-        return this.configurePorousMatte(mat, 0.90, 0.28);
+        return this.configurePorousMatte(mat, 0.90, 0.68, 0.30);
       }
 
-      // Road Lane & Crosswalk Markings (polygonOffset enabled to eliminate road surface z-fighting)
+      // Road Lane & Crosswalk Markings (thermoplastic painted asphalt grain, polygonOffset)
       case 'road_marking':
       case 'marking': {
+        const pkg = ProceduralTextureGen.getAsphaltPackage(512);
         const mat = new THREE.MeshStandardMaterial({
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xf8fafc,
+          normalMap: pkg.normal,
+          roughnessMap: pkg.roughness,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe5e7eb,
           polygonOffset: true,
           polygonOffsetFactor: -2,
           polygonOffsetUnits: -2,
         });
-        return this.configurePorousMatte(mat, 0.90, 0.25);
+        return this.configurePorousMatte(mat, 0.86, 0.65, 0.26);
       }
 
       // Pooled ceramic grid tiles for CAD & interior slabs (cached per color)
@@ -1658,9 +2128,11 @@ export class MaterialLibrary {
           this.textureCache.set(texKey, cTex);
         }
         const tilePkg = ProceduralTextureGen.getTilePackage(512);
+        const pbrTile = this.loadRealPbrSet('keramik_granit', true, () => tilePkg);
         const mat = new THREE.MeshStandardMaterial({
           map: tex ?? tilePkg.map,
-          normalMap: tilePkg.normalMap,
+          normalMap: pbrTile.normalMap,
+          roughnessMap: pbrTile.roughnessMap,
           color: 0xffffff,
           transparent: false,
           opacity: 1.0,
@@ -1696,15 +2168,17 @@ export class MaterialLibrary {
       case 'awning':
       case 'awning_fabric': {
         const pkg = ProceduralTextureGen.getAwningStripesPackage(512);
+        const fabricPbr = this.loadRealPbrSet('kain_interior', true, () => pkg);
         const mat = new THREE.MeshStandardMaterial({
           map: pkg.albedo,
-          normalMap: pkg.normal,
+          normalMap: fabricPbr.normalMap,
+          roughnessMap: fabricPbr.roughnessMap,
           side: THREE.DoubleSide,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.28);
+        return this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.70, 0.28);
       }
 
-      // 24. Papan Nama Toko (Storefront Commercial Signage - warm backlit, never cyan neon)
+      // 24. Papan Nama Toko (Storefront Commercial Signage - crisp non-glare satin fascia, warm night backlight)
       case 'storefront_sign':
       case 'store_sign': {
         const numericSeed = typeof options.color === 'number'
@@ -1713,30 +2187,39 @@ export class MaterialLibrary {
           ? Array.from(options.color).reduce((acc, ch) => acc + ch.charCodeAt(0), 0)
           : 0;
         const tex = ProceduralTextureGen.getStoreSignboardTexture(numericSeed);
+        tex.anisotropy = Math.max(tex.anisotropy || 1, this.maxAnisotropy, 16);
         const isNight = this.nightGlowFactor > 0.01;
         return new THREE.MeshStandardMaterial({
           map: tex,
-          roughness: 0.48,
+          roughness: 0.72,
           metalness: 0.04,
-          emissive: new THREE.Color(0xffe4b5),
+          envMapIntensity: 0.08,
+          emissive: new THREE.Color(0xffe8c2),
           emissiveMap: tex,
-          emissiveIntensity: isNight ? 0.10 + this.nightGlowFactor * 0.95 : 0.0,
+          emissiveIntensity: isNight ? 0.12 + this.nightGlowFactor * 0.78 : 0.0,
           polygonOffset: true,
           polygonOffsetFactor: -2,
           polygonOffsetUnits: -2,
         });
       }
 
-      // Foliage (Leaves & Plants, pooled across all urban trees & shrubs)
+      // Foliage 1K PBR (Real leafy tropical texture, wind shader, calm organic shading)
       case 'foliage':
       case 'foliage_canopy':
-      case 'shrub_foliage': {
-        const tex = ProceduralTextureGen.getFoliageTexture(256);
+      case 'shrub_foliage':
+      case 'daun': {
+        const pbr = this.loadRealPbrSet('daun', false, () => ({
+          albedo: ProceduralTextureGen.getFoliageTexture(256),
+          normal: ProceduralTextureGen.getGrassPackage(256).normal,
+          roughness: ProceduralTextureGen.getGrassPackage(256).roughness,
+        }));
         const mat = new THREE.MeshStandardMaterial({
-          map: tex,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0x22c55e,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0x6f8b5e,
         });
-        this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.25);
+        this.configurePorousMatte(mat, options.roughness ?? 0.88, 0.72, 0.30);
         applyWindShader(mat);
         return mat;
       }
@@ -1771,8 +2254,9 @@ export class MaterialLibrary {
         const mat = new THREE.MeshStandardMaterial({
           map: pkg.albedo,
           normalMap: pkg.normal,
+          roughnessMap: pkg.roughness,
           aoMap: pkg.ao,
-          aoMapIntensity: 0.75,
+          aoMapIntensity: 0.80,
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
         });
         return this.configureInteriorFloor(mat);
@@ -1783,28 +2267,32 @@ export class MaterialLibrary {
       case 'black_granite':
       case 'black_marble': {
         const pkg = ProceduralTextureGen.getGranitePackage(512);
+        const pbr = this.loadRealPbrSet('keramik_granit', true, () => pkg);
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.80,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.85,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0x475569,
         });
         return this.configureInteriorFloor(mat);
       }
 
-      // Organic Tree Bark
+      // Organic Tree Bark 1K PBR
       case 'bark':
-      case 'tree_bark': {
-        const pkg = ProceduralTextureGen.getBarkPackage(512);
+      case 'tree_bark':
+      case 'kulit_kayu': {
+        const pbr = this.loadRealPbrSet('kulit_kayu', true, () => ProceduralTextureGen.getBarkPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.albedo,
-          normalMap: pkg.normal,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.90,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.92,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe5dcd2,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.38);
+        return this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.90, 0.28);
       }
 
       // Gold Leaf & Brass (Tugu Jogja Pinnacle & Clock Tower Accents)
@@ -1829,150 +2317,152 @@ export class MaterialLibrary {
         });
       }
 
-      // 14. Kerikil Atap Datar (Flat Roof Gravel)
+      // 14. Kerikil Atap Datar (Flat Roof Gravel 1K PBR)
       case 'roof_gravel':
       case 'kerikil_atap':
       case 'gravel': {
-        const colorTex = this.loadTexture('/assets/textures/kerikil_atap/color.jpg', true, () => ProceduralTextureGen.getRoofGravelPackage(512).albedo);
-        const normalTex = this.loadTexture('/assets/textures/kerikil_atap/normal.jpg', false, () => ProceduralTextureGen.getRoofGravelPackage(512).normal);
-
+        const pbr = this.loadRealPbrSet('kerikil_atap', true, () => ProceduralTextureGen.getRoofGravelPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.92,
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.35);
+        return this.configurePorousMatte(mat, options.roughness ?? 0.94, 0.88, 0.30);
       }
 
-      // 15. Membran Kedap Air Atap Datar (Waterproof Roof Membrane)
+      // 15. Membran Kedap Air Atap Datar (Waterproof Roof Membrane 1K PBR)
       case 'roof_membrane':
       case 'membran_atap':
       case 'membrane': {
-        const colorTex = this.loadTexture('/assets/textures/membran_atap/color.jpg', true, () => ProceduralTextureGen.getRoofMembranePackage(512).albedo);
-        const normalTex = this.loadTexture('/assets/textures/membran_atap/normal.jpg', false, () => ProceduralTextureGen.getRoofMembranePackage(512).normal);
-
+        const pbr = this.loadRealPbrSet('membran_atap', false, () => ProceduralTextureGen.getRoofMembranePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.89, 0.28);
+        return this.configurePorousMatte(mat, options.roughness ?? 0.89, 0.70, 0.30);
       }
 
-      // 16. Atap Spandek Baja Bergelombang (Corrugated Metal Roof)
+      // 16. Atap Spandek Baja Bergelombang (Corrugated Metal Roof 1K PBR)
       case 'spandek':
       case 'corrugated_metal':
       case 'spandek_roof': {
-        const colorTex = this.loadTexture('/assets/textures/spandek/color.jpg', true, () => ProceduralTextureGen.getSpandekPackage(512).albedo);
-        const normalTex = this.loadTexture('/assets/textures/spandek/normal.jpg', false, () => ProceduralTextureGen.getSpandekPackage(512).normal);
-
+        const pbr = this.loadRealPbrSet('spandek', true, () => ProceduralTextureGen.getSpandekPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex,
-          roughnessMap: null,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.85,
           bumpMap: null,
-          normalScale: new THREE.Vector2(0.35, 0.35),
+          normalScale: new THREE.Vector2(0.75, 0.75),
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
-          roughness: options.roughness ?? 0.45,
-          metalness: options.metalness ?? 0.55,
+          roughness: options.roughness ?? 0.44,
+          metalness: options.metalness ?? 0.58,
           envMap: this.globalEnvMap,
-          envMapIntensity: 0.20,
+          envMapIntensity: 0.45,
         });
         mat.userData.allowEnvMap = true;
         return mat;
       }
 
-      // 17. Genteng Metal Pasir Modern (Metal Roofing Tiles)
+      // 17. Genteng Metal Pasir Modern (Metal Roofing Tiles 1K PBR)
       case 'genteng_metal':
       case 'metal_tile':
       case 'metal_roof_tile': {
-        const colorTex = this.loadTexture('/assets/textures/genteng_metal/color.jpg', true, () => ProceduralTextureGen.getMetalTilePackage(512).albedo);
-        const normalTex = this.loadTexture('/assets/textures/genteng_metal/normal.jpg', false, () => ProceduralTextureGen.getMetalTilePackage(512).normal);
-
+        const pbr = this.loadRealPbrSet('genteng_metal', true, () => ProceduralTextureGen.getMetalTilePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex,
-          roughnessMap: null,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.90,
           bumpMap: null,
-          normalScale: new THREE.Vector2(0.32, 0.32),
+          normalScale: new THREE.Vector2(0.82, 0.82),
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
           roughness: options.roughness ?? 0.78,
           metalness: options.metalness ?? 0.25,
           envMap: this.globalEnvMap,
-          envMapIntensity: 0.10,
+          envMapIntensity: 0.28,
         });
         mat.userData.allowEnvMap = true;
         return mat;
       }
 
-      // 18. Panel Aluminium Komposit (ACP Cladding)
+      // 18. Panel Aluminium Komposit (ACP Cladding 1K PBR)
       case 'acp':
       case 'panel_metal':
       case 'acp_cladding': {
-        const colorTex = this.loadTexture('/assets/textures/acp/color.jpg', true, () => ProceduralTextureGen.getAcpPackage(512).albedo);
-        const normalTex = this.loadTexture('/assets/textures/acp/normal.jpg', false, () => ProceduralTextureGen.getAcpPackage(512).normal);
-
+        const pbr = this.loadRealPbrSet('acp', false, () => ProceduralTextureGen.getAcpPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex,
-          roughnessMap: null,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
           bumpMap: null,
-          normalScale: new THREE.Vector2(0.28, 0.28),
+          normalScale: new THREE.Vector2(0.55, 0.55),
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
           emissive: new THREE.Color(0x000000),
           emissiveIntensity: 0.0,
           roughness: options.roughness ?? 0.42,
           metalness: options.metalness ?? 0.45,
           envMap: this.globalEnvMap,
-          envMapIntensity: 0.22,
+          envMapIntensity: 0.42,
         });
         mat.userData.allowEnvMap = true;
         return mat;
       }
 
-      // 19. Keramik & Granit Dinding (Wall Ceramic/Granite Tiles)
+      // 19. Keramik & Granit Dinding (Wall Ceramic/Granite Tiles 1K PBR)
       case 'keramik_granit':
       case 'wall_tiles':
       case 'granite_wall': {
-        const colorTex = this.loadTexture('/assets/textures/keramik_granit/color.jpg', true, () => ProceduralTextureGen.getGranitePackage(512).albedo);
-        const normalTex = this.loadTexture('/assets/textures/keramik_granit/normal.jpg', false, () => ProceduralTextureGen.getGranitePackage(512).normal);
-
+        const pbr = this.loadRealPbrSet('keramik_granit', true, () => ProceduralTextureGen.getGranitePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.85,
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
         });
         return this.configureInteriorFloor(mat);
       }
 
-      // 20. Plester Dinding Kasar & Stucco (Textured Exterior Plaster)
+      // 20. Plester Dinding Kasar & Stucco (Textured Exterior Plaster 1K PBR)
       case 'plester_kasar':
       case 'stucco':
       case 'stucco_rough': {
-        const colorTex = this.loadTexture('/assets/textures/plester_kasar/color.jpg', true, () => ProceduralTextureGen.getStuccoPackage(512).albedo);
-        const normalTex = this.loadTexture('/assets/textures/plester_kasar/normal.jpg', false, () => ProceduralTextureGen.getStuccoPackage(512).normal);
-
+        const pbr = this.loadRealPbrSet('plester_kasar', false, () => ProceduralTextureGen.getStuccoPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xf1f5f9,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xede9e1,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.32);
+        return this.applyRealLifeSurfaceShader(
+          this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.80, 0.30),
+          { antiTiling: true, groundWeathering: true, minDryRoughness: 0.76 }
+        );
       }
 
-      // 21. Kerb Beton Trotoar (Concrete Curb)
+      // 21. Kerb Beton Trotoar (Concrete Curb 2K PBR)
       case 'curb':
       case 'kerb':
       case 'concrete_curb': {
-        const colorTex = this.loadTexture('/assets/textures/trotoar/color.jpg', true, () => ProceduralTextureGen.getCurbPackage(512).albedo);
-        const normalTex = this.loadTexture('/assets/textures/trotoar/normal.jpg', false, () => ProceduralTextureGen.getCurbPackage(512).normal);
-
+        const pbr = this.loadRealPbrSet('trotoar', true, () => ProceduralTextureGen.getCurbPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: colorTex,
-          normalMap: normalTex,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0x9e9e9e,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.88,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xcbd5e1,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.30);
+        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.78, 0.30);
       }
 
       // 22. Photovoltaic Solar Panel (Monocrystalline Silicon)
@@ -2050,9 +2540,10 @@ export class MaterialLibrary {
         const mat = new THREE.MeshStandardMaterial({
           map: pkg.albedo,
           normalMap: pkg.normal,
+          roughnessMap: pkg.roughness,
           color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.32);
+        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.72, 0.28);
       }
 
       // 27. Baja Galvanis Struktur Peralatan Atap (Galvanized Steel Frame)
@@ -2093,32 +2584,39 @@ export class MaterialLibrary {
 
       // 30. Marka Parkir & Jalan (Road/Parking Striping)
       case 'marking_white': {
+        const pkg = ProceduralTextureGen.getAsphaltPackage(512);
         const mat = new THREE.MeshStandardMaterial({
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xf8fafc,
+          normalMap: pkg.normal,
+          roughnessMap: pkg.roughness,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe5e7eb,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
-        return this.configurePorousMatte(mat, 0.90, 0.25);
+        return this.configurePorousMatte(mat, 0.86, 0.65, 0.26);
       }
 
       case 'marking_yellow': {
+        const pkg = ProceduralTextureGen.getAsphaltPackage(512);
         const mat = new THREE.MeshStandardMaterial({
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xfacc15,
+          normalMap: pkg.normal,
+          roughnessMap: pkg.roughness,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xd99b26,
           polygonOffset: true,
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
-        return this.configurePorousMatte(mat, 0.90, 0.25);
+        return this.configurePorousMatte(mat, 0.86, 0.65, 0.26);
       }
 
       // 31. Material Internal Furnitur & Plaza First-Person (Dark Wood, Fabric, Ceramic Tile, Plaza Stone)
       case 'dark_wood': {
-        const pkg = ProceduralTextureGen.getDarkWoodPackage(512);
+        const pbr = this.loadRealPbrSet('kayu', false, () => ProceduralTextureGen.getDarkWoodPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0x5c341a,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0x7a5136,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
@@ -2126,27 +2624,37 @@ export class MaterialLibrary {
         return this.configureInteriorFloor(mat);
       }
 
-      case 'fabric': {
-        const pkg = ProceduralTextureGen.getAwningStripesPackage(512);
+      case 'fabric':
+      case 'kain_interior':
+      case 'sofa_fabric':
+      case 'linen': {
+        const pbr = this.loadRealPbrSet('kain_interior', true, () => ProceduralTextureGen.getAwningStripesPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          normalMap: pkg.normalMap,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0x94a3b8,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.85,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xd4d0c8,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.95, 0.25);
+        return this.configurePorousMatte(mat, options.roughness ?? 0.92, 0.72, 0.28);
       }
 
       case 'tile':
       case 'marble_floor':
       case 'marble':
       case 'polished_concrete': {
-        const pkg = ProceduralTextureGen.getTilePackage(512);
+        const pbr = this.loadRealPbrSet('keramik_granit', true, () => ProceduralTextureGen.getTilePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.85,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xf2f0ec,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
@@ -2155,30 +2663,32 @@ export class MaterialLibrary {
       }
 
       case 'plaza_stone': {
-        const pkg = ProceduralTextureGen.getPlazaStonePackage(512);
+        const pbr = this.loadRealPbrSet('trotoar', true, () => ProceduralTextureGen.getPlazaStonePackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          aoMap: pkg.ao,
-          aoMapIntensity: 0.88,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0xffffff,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          aoMap: pbr.aoMap,
+          aoMapIntensity: 0.92,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xe5e3de,
           transparent: false,
           opacity: 1.0,
           depthWrite: true,
         });
         return this.injectSmoothOrganicWetnessShader(
-          this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.35)
+          this.configurePorousMatte(mat, options.roughness ?? 0.89, 0.82, 0.32)
         );
       }
 
       default: {
-        const pkg = ProceduralTextureGen.getPlasterPackage(512);
+        const pbr = this.loadRealPbrSet('plester', false, () => ProceduralTextureGen.getPlasterPackage(512));
         const mat = new THREE.MeshStandardMaterial({
-          map: pkg.map,
-          normalMap: pkg.normalMap,
-          color: options.color !== undefined ? new THREE.Color(options.color) : 0x94a3b8,
+          map: pbr.map,
+          normalMap: pbr.normalMap,
+          roughnessMap: pbr.roughnessMap,
+          color: options.color !== undefined ? new THREE.Color(options.color) : 0xcbd5e1,
         });
-        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.28);
+        return this.configurePorousMatte(mat, options.roughness ?? 0.90, 0.68, 0.30);
       }
     }
   }
@@ -2206,7 +2716,12 @@ export class MaterialLibrary {
       'paving',
       'trotoar',
       'soil',
+      'sand_beach',
+      'rock_cliff',
       'stone_plinth',
+      'bark',
+      'foliage',
+      'fabric',
       'metal',
       'water',
     ];
@@ -2223,6 +2738,29 @@ export class MaterialLibrary {
 
   public getWetness(): number {
     return this.wetnessFactor;
+  }
+
+  private applyRoadSurfaceColorState(key: string, mat: THREE.MeshStandardMaterial): void {
+    if (!mat.userData.baseColor) {
+      mat.userData.baseColor = mat.color.clone();
+    }
+    const wet = THREE.MathUtils.clamp(this.wetnessFactor, 0, 1);
+    const night = THREE.MathUtils.clamp(this.nightGlowFactor, 0, 1);
+    const isAsphalt =
+      key.startsWith('road_asphalt') ||
+      key.startsWith('asphalt') ||
+      key.startsWith('road_alley') ||
+      key.startsWith('alley');
+
+    if (wet <= 0.0005 && night <= 0.0005) {
+      // Exact dry-daytime restoration (preserves road_asphalt === 0x8c939c contract)
+      mat.color.copy(mat.userData.baseColor);
+      return;
+    }
+
+    const wetDarken = 1.0 - wet * 0.22;
+    const nightDarken = isAsphalt ? THREE.MathUtils.lerp(1.0, 0.56, night) : 1.0;
+    mat.color.copy(mat.userData.baseColor).multiplyScalar(wetDarken * nightDarken);
   }
 
   public setWetness(factor: number): void {
@@ -2287,29 +2825,31 @@ export class MaterialLibrary {
         key.startsWith('sidewalk');
 
       if (clamped <= 0.0005) {
-        // Strictly restore porous matte calibration when clear (roughness >= 0.88, metalness = 0, envMap = null)
+        // Restore calibrated ArchViz porous matte properties when dry (keep real roughnessMap & soft HDRI skylight)
         mat.roughness = baseRough;
         mat.metalness = 0.0;
-        mat.envMap = null;
-        mat.envMapIntensity = 0.0;
-        mat.roughnessMap = null;
-        mat.color.copy(mat.userData.baseColor);
+        mat.envMap = mat.userData.allowEnvMap !== false ? this.globalEnvMap : null;
+        const baseEnv = mat.userData.baseEnvMapIntensity ?? 0.32;
+        mat.envMapIntensity =
+          isAsphaltOrPlaza && this.nightGlowFactor > 0.01
+            ? THREE.MathUtils.lerp(baseEnv, 0.12, this.nightGlowFactor)
+            : baseEnv;
+        this.applyRoadSurfaceColorState(key, mat);
       } else if (isAsphaltOrPlaza) {
-        // Smooth organic rain-wetness transition: 0.92 -> 0.28, dielectric water film (metalness = 0, 0 fireflies)
+        // Smooth organic rain-wetness transition: 0.89 -> 0.28, dielectric water film (metalness = 0, 0 fireflies)
         mat.roughness = THREE.MathUtils.lerp(baseRough, 0.28, clamped);
         mat.metalness = 0.0;
         mat.envMap = this.globalEnvMap;
         // Enhance wet night streetlight reflections while remaining calm and glitter-free in daytime rain
-        const targetEnvIntensity = 0.58 + this.nightGlowFactor * 0.35;
-        mat.envMapIntensity = THREE.MathUtils.lerp(0.0, targetEnvIntensity, clamped);
-        const darken = 1.0 - clamped * 0.22;
-        mat.color.copy(mat.userData.baseColor).multiplyScalar(darken);
+        const targetEnvIntensity = 0.64 + this.nightGlowFactor * 0.36;
+        mat.envMapIntensity = THREE.MathUtils.lerp(mat.userData.baseEnvMapIntensity ?? 0.32, targetEnvIntensity, clamped);
+        this.applyRoadSurfaceColorState(key, mat);
       } else {
         const targetRoughness = Math.max(0.32, baseRough * 0.52);
         mat.roughness = THREE.MathUtils.lerp(baseRough, targetRoughness, clamped);
         mat.metalness = 0.0;
-        mat.envMap = null;
-        mat.envMapIntensity = 0.0;
+        mat.envMap = mat.userData.allowEnvMap !== false ? this.globalEnvMap : null;
+        mat.envMapIntensity = mat.userData.baseEnvMapIntensity ?? 0.30;
         const darken = 1.0 - clamped * 0.16;
         mat.color.copy(mat.userData.baseColor).multiplyScalar(darken);
       }
@@ -2370,7 +2910,7 @@ export class MaterialLibrary {
     this.nightGlowFactor = clamped;
     this.wetPuddleUniforms.uNightStreetlightBoost.value = this.wetnessFactor * clamped;
 
-    const glassNightEnvIntensity = THREE.MathUtils.lerp(0.35, 0.18, clamped);
+    const glassNightEnvIntensity = THREE.MathUtils.lerp(0.62, 0.24, clamped);
     this.kacaDekat.envMapIntensity = glassNightEnvIntensity;
     this.kacaJauh.envMapIntensity = glassNightEnvIntensity;
     this.kacaJauhOpaque.envMapIntensity = glassNightEnvIntensity;
@@ -2409,26 +2949,32 @@ export class MaterialLibrary {
         if ('emissive' in mat) {
           if (clamped > 0) {
             (mat as any).emissive.setHex(0xffe8b8);
+            (mat as any).emissiveMap = ProceduralTextureGen.getInteriorWindowDepthTexture('3000k', 256);
             (mat as any).emissiveIntensity = clamped * 0.45;
             mat.opacity = THREE.MathUtils.lerp(0.45, 0.84, clamped);
           } else {
             (mat as any).emissive.setHex(0x000000);
+            (mat as any).emissiveMap = null;
             (mat as any).emissiveIntensity = 0;
             mat.opacity = 0.45;
           }
+          mat.needsUpdate = true;
         }
       } else if (key.startsWith('glass_lit')) {
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
           if (clamped > 0) {
             (mat as any).emissive.setHex(0xffd28e);
+            (mat as any).emissiveMap = ProceduralTextureGen.getInteriorWindowDepthTexture('2700k', 256);
             (mat as any).emissiveIntensity = clamped * 0.65;
             mat.opacity = THREE.MathUtils.lerp(0.45, 0.88, clamped);
           } else {
             (mat as any).emissive.setHex(0x000000);
+            (mat as any).emissiveMap = null;
             (mat as any).emissiveIntensity = 0;
             mat.opacity = 0.45;
           }
+          mat.needsUpdate = true;
         }
       } else if (isGlassKey) {
         // Fallback architectural/storefront glass uses Soft Warm White 3000K (#FFE8B8 @ 0.45) at night
@@ -2436,13 +2982,16 @@ export class MaterialLibrary {
         if ('emissive' in mat) {
           if (clamped > 0) {
             (mat as any).emissive.setHex(0xffe8b8);
+            (mat as any).emissiveMap = ProceduralTextureGen.getInteriorWindowDepthTexture('3000k', 256);
             (mat as any).emissiveIntensity = clamped * 0.45;
             mat.opacity = THREE.MathUtils.lerp(0.45, 0.84, clamped);
           } else {
             (mat as any).emissive.setHex(0x000000);
+            (mat as any).emissiveMap = null;
             (mat as any).emissiveIntensity = 0;
             mat.opacity = 0.45;
           }
+          mat.needsUpdate = true;
         }
       }
 
@@ -2492,24 +3041,28 @@ export class MaterialLibrary {
         }
       }
 
-      // 4. Asphalt Carriageway - Strictly matte in dry daytime; preserve wet rain roughness when wet
+      // 4. Asphalt Carriageway - Calibrated dry matte with rich dark charcoal night contrast; wet rain reflection when wet
       if (key.startsWith('asphalt') || key.startsWith('road')) {
         if ('roughness' in mat && 'metalness' in mat) {
-          const baseRough = (mat as any).userData?.baseRoughness ?? 0.92;
+          const baseRough = (mat as any).userData?.baseRoughness ?? 0.88;
+          const baseEnv = (mat as any).userData?.baseEnvMapIntensity ?? 0.32;
           if (this.wetnessFactor > 0.001) {
             (mat as any).roughness = THREE.MathUtils.lerp(baseRough, 0.28, this.wetnessFactor);
             (mat as any).metalness = 0.0;
             (mat as any).envMap = this.globalEnvMap;
-            (mat as any).envMapIntensity = THREE.MathUtils.lerp(0.0, 0.58 + clamped * 0.35, this.wetnessFactor);
+            (mat as any).envMapIntensity = THREE.MathUtils.lerp(baseEnv, 0.64 + clamped * 0.36, this.wetnessFactor);
           } else if (clamped > 0.01) {
-            (mat as any).roughness = THREE.MathUtils.lerp(baseRough, 0.72, clamped * 0.5);
+            (mat as any).roughness = THREE.MathUtils.lerp(baseRough, 0.78, clamped * 0.45);
             (mat as any).metalness = 0.0;
+            if ('envMap' in mat) (mat as any).envMap = this.globalEnvMap;
+            if ('envMapIntensity' in mat) (mat as any).envMapIntensity = THREE.MathUtils.lerp(baseEnv, 0.12, clamped);
           } else {
             (mat as any).roughness = baseRough;
             (mat as any).metalness = 0.0;
-            if ('envMap' in mat) (mat as any).envMap = null;
-            if ('envMapIntensity' in mat) (mat as any).envMapIntensity = 0.0;
+            if ('envMap' in mat) (mat as any).envMap = this.globalEnvMap;
+            if ('envMapIntensity' in mat) (mat as any).envMapIntensity = baseEnv;
           }
+          this.applyRoadSurfaceColorState(key, mat);
         }
       }
 

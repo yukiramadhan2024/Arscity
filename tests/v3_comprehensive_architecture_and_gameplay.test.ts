@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { RoadGeometryBuilder } from '../src/roads/RoadGeometryBuilder';
 import { IntersectionBuilder } from '../src/roads/IntersectionBuilder';
 import { RoadGraph } from '../src/roads/RoadGraph';
+import { ROAD_PROFILES } from '../src/roads/RoadTypes';
 import { MaterialLibrary } from '../src/materials/MaterialLibrary';
 import { BuildingCatalogRegistry } from '../src/buildings/BuildingCatalogRegistry';
 import { PrefabMeshBuilder } from '../src/buildings/PrefabMeshBuilder';
@@ -29,7 +30,7 @@ describe('Arscity v3.0.0 - 4 Major Architectural & Gameplay Overhauls Suite', ()
   } as any;
 
   describe('TAHAP 1: Permanent 3D Hotmix Asphalt Roads & Intersections', () => {
-    it('builds road ribbon with valid UVs (u: 0..1, v: dist/4), computeVertexNormals, and computeTangents', () => {
+    it('builds road ribbon with valid metric 4m UVs (u: 0..width/4, v: dist/4), computeVertexNormals, and computeTangents', () => {
       const graph = new RoadGraph();
       const nodeA = graph.getOrCreateNode(new THREE.Vector3(0, 0, 0));
       const nodeB = graph.getOrCreateNode(new THREE.Vector3(0, 0, 40));
@@ -65,24 +66,25 @@ describe('Arscity v3.0.0 - 4 Major Architectural & Gameplay Overhauls Suite', ()
       expect(normAttr.count).toBe(posAttr.count);
       expect(tangentAttr.count).toBe(posAttr.count);
 
-      // Verify UV coordinates are populated and within expected bounds (v = 40 / 4 = 10)
+      // Verify metric 4m UV coordinates (u = 0..width/4, v = 40 / 4 = 10)
       const uvs = uvAttr.array;
       let hasZeroU = false;
-      let hasOneU = false;
+      let maxU = 0;
       let maxV = 0;
 
       for (let i = 0; i < uvAttr.count; i++) {
         const u = uvs[i * 2];
         const v = uvs[i * 2 + 1];
         if (Math.abs(u - 0.0) < 0.01) hasZeroU = true;
-        if (Math.abs(u - 1.0) < 0.01) hasOneU = true;
+        if (u > maxU) maxU = u;
         if (v > maxV) maxV = v;
         expect(Number.isNaN(u)).toBe(false);
         expect(Number.isNaN(v)).toBe(false);
       }
 
       expect(hasZeroU).toBe(true);
-      expect(hasOneU).toBe(true);
+      expect(maxU).toBeCloseTo(Math.max(1.0, ROAD_PROFILES[edge!.type].width / 4.0), 1);
+      expect(maxU).toBeGreaterThan(2.0);
       expect(maxV).toBeCloseTo(10.0, 1);
     });
 

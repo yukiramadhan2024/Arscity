@@ -49,6 +49,7 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
   const activeCityId = useUIStore((s) => s.activeCityId);
   const hasUnsavedChanges = useUIStore((s) => s.hasUnsavedChanges);
   const [showExitConfirm, setShowExitConfirm] = useState<boolean>(false);
+  const [showStudioToolsPopover, setShowStudioToolsPopover] = useState<boolean>(false);
 
   // Auto-collapse when Analysis is active so there's zero overlap
   React.useEffect(() => {
@@ -323,14 +324,7 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
             () => setShowSaveLoad(true)
           )}
 
-          {renderButton(
-            <Share2 size={18} strokeWidth={1.75} />,
-            'Ekspor CAD/3D',
-            'Ctrl+E',
-            () => setShowRealWorldExport(true)
-          )}
-
-          {/* ================= GRUP 2: TAMPILAN ================= */}
+          {/* ================= GRUP 2: TAMPILAN & STUDIO ================= */}
           {isExpanded ? (
             <div
               style={{
@@ -350,21 +344,6 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
           )}
 
           {renderButton(
-            <DraftingCompass size={18} strokeWidth={1.75} />,
-            'Studio CAD',
-            'C',
-            () => setCustomBuildingModalOpen(true)
-          )}
-
-          {renderButton(
-            <Award size={18} strokeWidth={1.75} />,
-            'Studio & Simulasi',
-            'B',
-            () => setShowStudioHub(!showStudioHub),
-            showStudioHub
-          )}
-
-          {renderButton(
             <Camera size={18} strokeWidth={1.75} />,
             'Mode Foto [P]',
             'P',
@@ -373,11 +352,109 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
           )}
 
           {renderButton(
-            <Layers size={18} strokeWidth={1.75} style={{ color: showLotOverlays ? 'var(--on-accent)' : undefined }} />,
-            'Lapisan Kavling',
-            'L',
-            toggleShowLotOverlays,
-            showLotOverlays
+            <Award size={18} strokeWidth={1.75} />,
+            'Alat Studio',
+            'S',
+            () => setShowStudioToolsPopover((v) => !v),
+            showStudioToolsPopover || showStudioHub || showLotOverlays
+          )}
+
+          {showStudioToolsPopover && (
+            <div
+              role="menu"
+              aria-label="Popover Alat Studio"
+              style={{
+                position: 'fixed',
+                left: isExpanded ? '276px' : '84px',
+                top: '50%',
+                transform: 'translateY(-50%)',
+                width: '216px',
+                background: '#0A2E5B',
+                border: '1.5px solid #D3EFFA',
+                borderRadius: '16px',
+                padding: '8px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+                boxShadow: '3px 4px 0px rgba(7, 26, 56, 0.55)',
+                zIndex: 980,
+                fontFamily: '"Plus Jakarta Sans", sans-serif',
+              }}
+            >
+              <div
+                style={{
+                  fontSize: '10px',
+                  fontWeight: 700,
+                  letterSpacing: '0.05em',
+                  textTransform: 'uppercase',
+                  color: '#D3EFFA',
+                  opacity: 0.78,
+                  padding: '4px 8px 2px',
+                }}
+              >
+                Alat Studio & Ekspor
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowStudioHub(!showStudioHub);
+                  setShowStudioToolsPopover(false);
+                }}
+                className="side-dock-btn"
+                style={{ width: '100%', justifyContent: 'flex-start', gap: '8px', padding: '7px 10px', color: '#D3EFFA' }}
+              >
+                <Award size={15} strokeWidth={1.75} />
+                <span style={{ fontSize: '12px', fontWeight: 600 }}>Studio & Simulasi</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setCustomBuildingModalOpen(true);
+                  setShowStudioToolsPopover(false);
+                }}
+                className="side-dock-btn"
+                style={{ width: '100%', justifyContent: 'flex-start', gap: '8px', padding: '7px 10px', color: '#D3EFFA' }}
+              >
+                <DraftingCompass size={15} strokeWidth={1.75} />
+                <span style={{ fontSize: '12px', fontWeight: 600 }}>Studio CAD</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setShowRealWorldExport(true);
+                  setShowStudioToolsPopover(false);
+                }}
+                className="side-dock-btn"
+                style={{ width: '100%', justifyContent: 'flex-start', gap: '8px', padding: '7px 10px', color: '#D3EFFA' }}
+              >
+                <Share2 size={15} strokeWidth={1.75} />
+                <span style={{ fontSize: '12px', fontWeight: 600 }}>Ekspor CAD/3D</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  toggleShowLotOverlays();
+                  setShowStudioToolsPopover(false);
+                }}
+                className="side-dock-btn"
+                style={{
+                  width: '100%',
+                  justifyContent: 'space-between',
+                  padding: '7px 10px',
+                  color: showLotOverlays ? '#FC8296' : '#D3EFFA',
+                }}
+              >
+                <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <Layers size={15} strokeWidth={1.75} />
+                  <span style={{ fontSize: '12px', fontWeight: 600 }}>Lapisan Kavling</span>
+                </span>
+                <span style={{ fontSize: '10px', fontWeight: 700 }}>{showLotOverlays ? 'ON' : 'OFF'}</span>
+              </button>
+            </div>
           )}
 
           {renderButton(

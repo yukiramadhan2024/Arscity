@@ -7,6 +7,7 @@ import { LotParcel } from '../zones/ZoneTypes';
 import { applyFoliageSubsurfaceShader, applyWindShader } from '../materials/WindShader';
 import { AestheticLandscapeBuilder } from './AestheticLandscapeBuilder';
 import { InstancedWorldBatcher, InstancedPartSpec } from './InstancedWorldBatcher';
+import { blenderAssetManager } from '../assets/BlenderAssetManager';
 import { ROAD_PROFILES } from '../roads/RoadTypes';
 import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
 import type { Terrain } from './Terrain';
@@ -587,58 +588,32 @@ export class LandscapeManager {
         const rad = item.radius || 2.5;
         const scaleFactor = rad / 2.5;
 
-        // Organic branched trunk
-        const baseTrunk = new THREE.CylinderGeometry(0.22 * scaleFactor, 0.38 * scaleFactor, 2.9 * scaleFactor, 8);
-        baseTrunk.translate(0, 1.45 * scaleFactor, 0);
+        const finalTrunkGeom = AestheticLandscapeBuilder.buildNaturalBranchingTrunk({
+          trunkHeight: 2.75 * scaleFactor,
+          baseRadius: 0.32 * scaleFactor,
+          forkRadius: 0.21 * scaleFactor,
+          leaderHeight: 4.35 * scaleFactor,
+          leanX: 0.06 * scaleFactor,
+          leanZ: 0.04 * scaleFactor,
+          branches: [
+            { startY: 2.45 * scaleFactor, azimuthRad: 0.35, tiltRad: 0.56, length: 1.90 * scaleFactor, rBottom: 0.15 * scaleFactor, rTop: 0.07 * scaleFactor },
+            { startY: 2.55 * scaleFactor, azimuthRad: 2.40, tiltRad: 0.54, length: 1.85 * scaleFactor, rBottom: 0.14 * scaleFactor, rTop: 0.07 * scaleFactor },
+            { startY: 2.40 * scaleFactor, azimuthRad: 4.45, tiltRad: 0.56, length: 1.85 * scaleFactor, rBottom: 0.14 * scaleFactor, rTop: 0.07 * scaleFactor },
+          ],
+        });
+        const trunkMat = matLib.getMaterial('bark', { color: 0x8f755f, roughness: 0.92 });
 
-        const b1 = new THREE.CylinderGeometry(0.12 * scaleFactor, 0.18 * scaleFactor, 1.7 * scaleFactor, 6);
-        b1.rotateZ(0.38);
-        b1.rotateY(0.2);
-        b1.translate(0.4 * scaleFactor, 2.75 * scaleFactor, 0.1 * scaleFactor);
-
-        const b2 = new THREE.CylinderGeometry(0.11 * scaleFactor, 0.17 * scaleFactor, 1.6 * scaleFactor, 6);
-        b2.rotateZ(-0.35);
-        b2.rotateY(2.1);
-        b2.translate(-0.35 * scaleFactor, 2.85 * scaleFactor, 0.3 * scaleFactor);
-
-        const b3 = new THREE.CylinderGeometry(0.12 * scaleFactor, 0.18 * scaleFactor, 1.7 * scaleFactor, 6);
-        b3.rotateZ(-0.32);
-        b3.rotateY(-2.0);
-        b3.translate(-0.25 * scaleFactor, 2.65 * scaleFactor, -0.35 * scaleFactor);
-
-        const trunkParts = [baseTrunk, b1, b2, b3];
-        const mergedTrunk = mergeGeometries(trunkParts, false);
-        if (mergedTrunk) {
-          trunkParts.forEach((g) => g.dispose());
-        }
-        const finalTrunkGeom = mergedTrunk || baseTrunk;
-        const trunkMat = matLib.getMaterial('wood', { color: 0x452e1e, roughness: 0.92 });
-
-        // Multi-cluster umbrella canopy (high clear stem height >= 2.4m at standard scale)
-        const domeCenter = new THREE.DodecahedronGeometry(rad * 0.95, 1);
-        domeCenter.translate(0, 4.9 * scaleFactor, 0);
-
-        const dome1 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
-        dome1.translate(-rad * 0.55, 4.5 * scaleFactor, rad * 0.28);
-
-        const dome2 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
-        dome2.translate(rad * 0.58, 4.6 * scaleFactor, -rad * 0.24);
-
-        const dome3 = new THREE.DodecahedronGeometry(rad * 0.65, 1);
-        dome3.translate(rad * 0.15, 4.4 * scaleFactor, rad * 0.55);
-
-        const dome4 = new THREE.DodecahedronGeometry(rad * 0.62, 1);
-        dome4.translate(-rad * 0.2, 4.65 * scaleFactor, -rad * 0.52);
-
-        const dome5 = new THREE.DodecahedronGeometry(rad * 0.55, 1);
-        dome5.translate(rad * 0.4, 4.05 * scaleFactor, rad * 0.4);
-
-        const canopyParts = [domeCenter, dome1, dome2, dome3, dome4, dome5];
-        const mergedCanopy = mergeGeometries(canopyParts, false);
-        if (mergedCanopy) {
-          canopyParts.forEach((g) => g.dispose());
-        }
-        const finalCanopyGeom = mergedCanopy || domeCenter;
+        const finalCanopyGeom = AestheticLandscapeBuilder.buildOrganicCanopyCluster(
+          [
+            { x: 0, y: 4.65 * scaleFactor, z: 0, rx: rad * 0.68, ry: rad * 0.44, rz: rad * 0.68 },
+            { x: -rad * 0.55, y: 4.30 * scaleFactor, z: rad * 0.28, rx: rad * 0.52, ry: rad * 0.36, rz: rad * 0.52 },
+            { x: rad * 0.56, y: 4.38 * scaleFactor, z: -rad * 0.24, rx: rad * 0.52, ry: rad * 0.36, rz: rad * 0.52 },
+            { x: rad * 0.18, y: 4.22 * scaleFactor, z: rad * 0.54, rx: rad * 0.48, ry: rad * 0.34, rz: rad * 0.48 },
+            { x: -rad * 0.24, y: 4.44 * scaleFactor, z: -rad * 0.52, rx: rad * 0.48, ry: rad * 0.34, rz: rad * 0.48 },
+            { x: 0.05 * rad, y: 5.02 * scaleFactor, z: -0.05 * rad, rx: rad * 0.48, ry: rad * 0.34, rz: rad * 0.48 },
+          ],
+          2.9
+        );
 
         // Enforce trunk root base strictly at local Y = 0.0 (never center())
         finalTrunkGeom.computeBoundingBox();
@@ -656,11 +631,21 @@ export class LandscapeManager {
         group.add(trunkMesh);
 
         const canopyMat = matLib.getPooledStandardMaterial('landscape_shade_tree_canopy', () => {
+          const refFol = matLib.getMaterial('foliage');
           const mat = new THREE.MeshStandardMaterial({
-            color: 0x2e4f1e,
-            roughness: 0.76,
-            metalness: 0.02,
+            color: 0x7da468,
+            map: refFol.map || null,
+            normalMap: refFol.normalMap || null,
+            normalScale: new THREE.Vector2(0.70, 0.70),
+            roughnessMap: null,
+            vertexColors: true,
+            roughness: 0.88,
+            metalness: 0.0,
+            envMap: MaterialLibrary.getGlobalEnvMap(),
+            envMapIntensity: 0.14,
           });
+          mat.userData.allowEnvMap = true;
+          matLib.registerExternalEnvMapMaterial(mat);
           applyFoliageSubsurfaceShader(mat);
           return mat;
         });
@@ -1285,6 +1270,24 @@ export class LandscapeManager {
         }
       }
 
+      const tStr = String(item.type || '');
+      if (
+        roadManager?.propBatcher &&
+        (tStr.includes('tree') || tStr.includes('palm') || tStr.includes('pine'))
+      ) {
+        const evictedTreeIds = roadManager.propBatcher.removeInstancesInBucketNear2D(
+          'road_trees',
+          nx,
+          nz,
+          7.0
+        );
+        for (let ei = 0; ei < evictedTreeIds.length; ei++) {
+          const planterId = evictedTreeIds[ei].replace(':tree:', ':planter:');
+          roadManager.propBatcher.removeInstance(planterId);
+        }
+        roadManager.propBatcher.removeInstancesInBucketNear2D('road_planters', nx, nz, 7.0);
+      }
+
       const dx = Math.abs(nx - item.position.x);
       const dy = Math.abs(ny - item.position.y);
       const dz = Math.abs(nz - item.position.z);
@@ -1883,5 +1886,77 @@ export class LandscapeManager {
       out.push({ x: px[i], y: py[i], z: pz[i], yaw: pyaw[i], scale: psc[i], species: psp[i] });
     }
     return out;
+  }
+
+  private overriddenTreeSpecies: Set<string> = new Set();
+
+  /**
+   * Optional drop-in Blender 3D (.glb) override hook for tree species.
+   * Swaps live `InstancedWorldBatcher` buckets preserving 100% original Blender PBR materials
+   * and injects GPU wind shaders on foliage. Restores procedural trees cleanly when reset.
+   */
+  public async tryApplyBlenderTreeOverrides(): Promise<number> {
+    let applied = 0;
+    const keys: Array<{ manifestKey: string; speciesKey: string; type: LandscapeType }> = [
+      { manifestKey: 'tree_rain', speciesKey: 'tree_rain', type: 'tree_rain' },
+      { manifestKey: 'tree_tabebuya_pink', speciesKey: 'tree_tabebuya_pink', type: 'tree_tabebuya_pink' },
+      { manifestKey: 'tree_coconut_palm', speciesKey: 'tree_coconut_palm', type: 'tree_coconut_palm' },
+      { manifestKey: 'tree_highland_pine', speciesKey: 'tree_highland_pine', type: 'tree_highland_pine' },
+    ];
+    for (const entry of keys) {
+      await blenderAssetManager.loadSlot('trees', entry.manifestKey);
+      const customParts = blenderAssetManager.getCalibratedInstancedParts('trees', entry.manifestKey, {
+        applyTreeWind: true,
+      });
+      if (customParts && customParts.length > 0) {
+        this.instancedBatcher.replaceSpecies(
+          entry.speciesKey,
+          customParts.map((p) => ({
+            name: `${entry.speciesKey}_glb_${p.name}`,
+            geometry: p.geometry,
+            material: p.material,
+            castShadow: true,
+            receiveShadow: true,
+            frustumCulled: false,
+          }))
+        );
+        const customClone = blenderAssetManager.buildCalibratedSceneClone('trees', entry.manifestKey);
+        if (customClone) {
+          const protoGrp = new THREE.Group();
+          protoGrp.add(customClone);
+          const defaultRadius =
+            LandscapeManager.BATCHABLE_TREE_DEFAULTS[entry.type] ?? 3.0;
+          this.speciesPrototypes.set(entry.speciesKey, {
+            group: protoGrp,
+            defaultRadius,
+          });
+        }
+        this.overriddenTreeSpecies.add(entry.speciesKey);
+        applied++;
+      } else if (this.overriddenTreeSpecies.has(entry.speciesKey)) {
+        // Restore procedural prototype cleanly when slot is reset
+        this.overriddenTreeSpecies.delete(entry.speciesKey);
+        this.speciesPrototypes.delete(entry.speciesKey);
+        const restored = this.ensureSpeciesPrototype(entry.type);
+        if (restored) {
+          const meshes: THREE.Mesh[] = [];
+          restored.group.traverse((c) => {
+            if ((c as THREE.Mesh).isMesh) meshes.push(c as THREE.Mesh);
+          });
+          const restoreParts: InstancedPartSpec[] = meshes.slice(0, 2).map((m, idx) => ({
+            name: `${entry.speciesKey}_part${idx}_${idx === 0 ? 'trunk' : 'canopy'}`,
+            geometry: m.geometry.clone(),
+            material: Array.isArray(m.material) ? m.material[0] : m.material,
+            castShadow: m.castShadow,
+            receiveShadow: m.receiveShadow,
+            frustumCulled: false,
+          }));
+          if (restoreParts.length > 0) {
+            this.instancedBatcher.replaceSpecies(entry.speciesKey, restoreParts);
+          }
+        }
+      }
+    }
+    return applied;
   }
 }

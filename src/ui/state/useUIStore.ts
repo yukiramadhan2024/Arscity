@@ -105,6 +105,9 @@ interface UIState {
   showFps: boolean;
   setShowFps: (show: boolean) => void;
   toggleShowFps: () => void;
+  isStudioMode: boolean;
+  setStudioMode: (val: boolean) => void;
+  toggleStudioMode: () => void;
   showLODOverlay: boolean;
   setShowLODOverlay: (show: boolean) => void;
   toggleShowLODOverlay: () => void;
@@ -733,9 +736,13 @@ export const useUIStore = create<UIState>((set, get) => {
       set({ fps, adaptiveGlass: nextAdaptive });
     },
 
-    showFps: true,
+    showFps: false,
     setShowFps: (showFps) => set({ showFps }),
     toggleShowFps: () => set((s) => ({ showFps: !s.showFps })),
+
+    isStudioMode: false,
+    setStudioMode: (isStudioMode) => set({ isStudioMode }),
+    toggleStudioMode: () => set((s) => ({ isStudioMode: !s.isStudioMode })),
 
     showLODOverlay: false,
     setShowLODOverlay: (showLODOverlay) => {

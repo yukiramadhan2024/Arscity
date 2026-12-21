@@ -58,8 +58,8 @@ describe('PMREM Environment Reflections & 3D Water Ripples (Tahap 1 - 5)', () =>
     for (const key of glassKeys) {
       const mat = matLib.getMaterial(key);
       expect(mat.envMap).not.toBeNull();
-      expect(mat.envMapIntensity).toBeCloseTo(0.35, 2);
-      expect(mat.envMapIntensity).toBeGreaterThanOrEqual(0.30);
+      expect(mat.envMapIntensity).toBeCloseTo(0.62, 2);
+      expect(mat.envMapIntensity).toBeGreaterThanOrEqual(0.55);
       expect(mat.roughness).toBeCloseTo(0.12, 2);
       expect(mat.roughness).toBeLessThanOrEqual(0.30);
       expect(mat.metalness).toBeCloseTo(0.05, 2);
@@ -68,65 +68,66 @@ describe('PMREM Environment Reflections & 3D Water Ripples (Tahap 1 - 5)', () =>
       expect(mat.roughnessMap).toBeNull();
     }
 
-    // Night mode (18:00 - 05:30 WIB): lower sky reflection to 0.18 and activate soft warm interior glow
+    // Night mode (18:00 - 05:30 WIB): lower sky reflection to 0.24 and activate soft warm interior glow
     matLib.setNightGlow(1.0);
     const nightGlass = matLib.getMaterial('glass');
-    expect(nightGlass.envMapIntensity).toBeCloseTo(0.18, 2);
+    expect(nightGlass.envMapIntensity).toBeCloseTo(0.24, 2);
     expect(nightGlass.emissiveIntensity).toBeCloseTo(0.45, 2);
     const nightGlassLit = matLib.getMaterial('glass_lit');
     expect(nightGlassLit.emissiveIntensity).toBeCloseTo(0.65, 2);
     matLib.setNightGlow(0);
   });
 
-  it('3. Configures calm satin reflections on interior floors (roughness 0.50, envMapIntensity 0.15) while locking exterior wood matte', () => {
+  it('3. Configures calm satin reflections on interior floors (roughness 0.52, envMapIntensity 0.35) while keeping exterior wood matte', () => {
     const matLib = MaterialLibrary.getInstance();
     const interiorFloorKeys = ['tile', 'marble_floor', 'marble', 'terrazzo', 'polished_concrete', 'ceramic_grid', 'wood_floor', 'dark_wood'];
 
     for (const key of interiorFloorKeys) {
       const mat = matLib.getMaterial(key);
       expect(mat.envMap).not.toBeNull();
-      expect(mat.envMapIntensity).toBeCloseTo(0.15, 2);
-      expect(mat.roughness).toBeCloseTo(0.50, 2);
+      expect(mat.envMapIntensity).toBeCloseTo(0.35, 2);
+      expect(mat.roughness).toBeCloseTo(0.52, 2);
       expect(mat.metalness).toBe(0);
-      expect(mat.roughnessMap).toBeNull();
       expect(mat.bumpMap).toBeNull();
-      expect(mat.normalScale.x).toBeLessThanOrEqual(0.20);
+      expect(mat.normalScale.x).toBeLessThanOrEqual(0.40);
     }
 
     const exteriorWoodKeys = ['wood', 'wood_slat'];
     for (const key of exteriorWoodKeys) {
       const mat = matLib.getMaterial(key);
-      expect(mat.envMap).toBeNull();
-      expect(mat.envMapIntensity).toBe(0);
-      expect(mat.roughness).toBeGreaterThanOrEqual(0.88);
+      expect(mat.envMap).not.toBeNull();
+      expect(mat.envMapIntensity).toBeGreaterThanOrEqual(0.20);
+      expect(mat.envMapIntensity).toBeLessThanOrEqual(0.42);
+      expect(mat.roughness).toBeGreaterThanOrEqual(0.84);
       expect(mat.metalness).toBe(0);
     }
   });
 
-  it('4. Locks matte walls (plaster, wall) and porous exterior materials to zero envMap (0.0) and high roughness (>= 0.88)', () => {
+  it('4. Keeps matte walls (plaster, wall) and porous exterior materials in soft sky fill [0.20..0.45] and high roughness (>= 0.80)', () => {
     const matLib = MaterialLibrary.getInstance();
     const matteKeys = ['plaster', 'wall', 'fabric', 'asphalt', 'roof_tile', 'stone_candi', 'brick'];
 
     for (const key of matteKeys) {
       const mat = matLib.getMaterial(key);
-      expect(mat.envMap).toBeNull();
-      expect(mat.envMapIntensity).toBe(0);
+      expect(mat.envMap).not.toBeNull();
+      expect(mat.envMapIntensity).toBeGreaterThanOrEqual(0.20);
+      expect(mat.envMapIntensity).toBeLessThan(0.50);
       expect(mat.metalness).toBe(0);
-      expect(mat.roughness).toBeGreaterThanOrEqual(0.88);
+      expect(mat.roughness).toBeGreaterThanOrEqual(0.80);
     }
   });
 
-  it('5. Configures HD Sobel water wave normalMap, sky reflection (0.42), and animates normalMap.offset in RiverManager.updateWaterAnimation(dt)', () => {
+  it('5. Configures HD water wave normalMap, sky reflection (0.88), roughness 0.10, and animates normalMap.offset in RiverManager.updateWaterAnimation(dt)', () => {
     const matLib = MaterialLibrary.getInstance();
     const waterMat = matLib.getMaterial('water');
 
     expect(waterMat.envMap).not.toBeNull();
-    expect(waterMat.envMapIntensity).toBeCloseTo(0.42, 2);
-    expect(waterMat.roughness).toBeCloseTo(0.20, 2);
-    expect(waterMat.metalness).toBeCloseTo(0.05, 2);
+    expect(waterMat.envMapIntensity).toBeCloseTo(0.88, 2);
+    expect(waterMat.roughness).toBeCloseTo(0.10, 2);
+    expect(waterMat.metalness).toBeCloseTo(0.06, 2);
     expect(waterMat.normalMap).not.toBeNull();
-    expect(waterMat.normalScale.x).toBeCloseTo(0.22, 2);
-    expect(waterMat.normalScale.y).toBeCloseTo(0.22, 2);
+    expect(waterMat.normalScale.x).toBeCloseTo(0.28, 2);
+    expect(waterMat.normalScale.y).toBeCloseTo(0.28, 2);
 
     const scene = new THREE.Scene();
     const mockTerrain: any = {
@@ -145,9 +146,9 @@ describe('PMREM Environment Reflections & 3D Water Ripples (Tahap 1 - 5)', () =>
     expect(riverManager.waterMaterials.length).toBeGreaterThan(0);
     const segWaterMat = riverManager.waterMaterials[0];
     expect(segWaterMat.envMap).not.toBeNull();
-    expect(segWaterMat.envMapIntensity).toBeCloseTo(0.42, 2);
-    expect(segWaterMat.roughness).toBeCloseTo(0.20, 2);
-    expect(segWaterMat.normalScale.x).toBeCloseTo(0.22, 2);
+    expect(segWaterMat.envMapIntensity).toBeCloseTo(0.88, 2);
+    expect(segWaterMat.roughness).toBeCloseTo(0.10, 2);
+    expect(segWaterMat.normalScale.x).toBeCloseTo(0.28, 2);
     expect(segWaterMat.normalMap).not.toBeNull();
 
     const startOffsetX = segWaterMat.normalMap!.offset.x;

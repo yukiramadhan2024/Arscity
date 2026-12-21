@@ -5,7 +5,12 @@ import { ROAD_PROFILES } from '../roads/RoadTypes';
 import type { BuildingManager } from '../buildings/BuildingManager';
 import type { BuildingInstance } from '../buildings/PrefabTypes';
 import type { Terrain } from '../world/Terrain';
-import type { UrbanLifeDensity } from './AmbientTrafficSystem';
+import {
+  getDailyActivityProfile,
+  type DailyActivityProfile,
+  type UrbanLifeDensity,
+} from './AmbientTrafficSystem';
+import { blenderAssetManager } from '../assets/BlenderAssetManager';
 import {
   ProceduralPedestrianBuilder,
   PEDESTRIAN_SHIRT_PALETTE,
@@ -35,6 +40,8 @@ export interface PedestrianAgentState {
   pauseTimer: number; // > 0 when relaxed idle near storefront/plaza
   nextPauseTimer: number;
   hasUmbrella: boolean;
+  isSheltering?: boolean;
+  isEnjoyingShade?: boolean;
   umbrellaColor: THREE.Color;
   shirtColor: THREE.Color;
   pantsColor: THREE.Color;
@@ -124,6 +131,8 @@ function applyTintMaskColorHook(mat: THREE.MeshStandardMaterial): void {
 export class AmbientPedestrianSystem {
   public static readonly HUMAN_HEIGHT_M = ProceduralPedestrianBuilder.STANDARD_HEIGHT_M;
   public static readonly MAX_PEDESTRIANS = 160;
+  public static readonly MAX_RIGGED_NPCS = 24;
+  public static readonly RIGGED_LOD_RADIUS_M = 38.0;
   public static readonly MIN_ROAD_EDGE_MARGIN_M = 0.8;
   public static readonly SIDEWALK_MIN_OFFSET_M = 1.15;
   public static readonly SIDEWALK_MAX_OFFSET_M = 2.1;
@@ -170,9 +179,24 @@ export class AmbientPedestrianSystem {
   public density: UrbanLifeDensity = 'normal';
   public currentWetness: number = 0.0;
   public currentHour: number = 12.0;
+  public dailyActivityProfile: DailyActivityProfile = getDailyActivityProfile(12.0);
+  private shadeTreePositions: Array<{ x: number; z: number; radius: number }> = [];
   public signalClock: number = 0.0;
   public isRainUmbrellaActive: boolean = false;
   private simTime: number = 0.0;
+  private readonly riggedNpcGroup: THREE.Group;
+  private riggedNpcPool: Array<{
+    root: THREE.Object3D;
+    mixer: THREE.AnimationMixer | null;
+    walkAction: THREE.AnimationAction | null;
+    idleAction: THREE.AnimationAction | null;
+    activeAction: 'walk' | 'idle' | null;
+    assignedAgentId: number | null;
+    variantIdx: number;
+  }> = [];
+  private activeRiggedAgentIds: Set<number> = new Set();
+  private lastCameraPos: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
+  private readonly _zeroMatrix = new THREE.Matrix4().makeScale(0, 0, 0);
 
   // Pre-allocated scratch math objects (0 per-frame heap allocations)
   private readonly _mat = new THREE.Matrix4();
@@ -203,6 +227,10 @@ export class AmbientPedestrianSystem {
     this.rootGroup = new THREE.Group();
     this.rootGroup.name = 'AmbientPedestriansGroup';
     this.scene.add(this.rootGroup);
+
+    this.riggedNpcGroup = new THREE.Group();
+    this.riggedNpcGroup.name = 'BlenderRiggedNpcPool';
+    this.rootGroup.add(this.riggedNpcGroup);
 
     this.npcMaterial = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -286,8 +314,8 @@ export class AmbientPedestrianSystem {
 
     const sampleDesignY = (pt: THREE.Vector3): number => {
       if (!this.terrain) return pt.y;
-      return typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
-        ? (this.terrain as any).getDesignSurfaceHeightAt(pt.x, pt.z)
+      return typeof this.terrain.getDesignSurfaceHeightAt === 'function'
+        ? this.terrain.getDesignSurfaceHeightAt(pt.x, pt.z)
         : this.terrain.getHeightAt(pt.x, pt.z);
     };
 
@@ -363,7 +391,7 @@ export class AmbientPedestrianSystem {
     return true;
   }
 
-  private pullWasmArticulatedState(updateColors: boolean): void {
+  private pullWasmArticulatedState(updateColors: boolean, dtForRigged?: number): void {
     const core = this.wasmCore;
     if (!core) return;
     const ex = core.exports;
@@ -407,11 +435,24 @@ export class AmbientPedestrianSystem {
         };
       }
     } else {
+      const phaseDt = dtForRigged ?? 0.016;
       for (let i = 0; i < count; i++) {
         const a = this.agents[i];
+        const dx = posX[i] - a.position.x;
+        const dz = posZ[i] - a.position.z;
+        if (dx * dx + dz * dz > 1e-6) {
+          a.headingYaw = Math.atan2(dx, dz);
+        }
         a.position.set(posX[i], posY[i], posZ[i]);
         a.currentWalkSpeed = curSpeed[i];
+        if (curSpeed[i] > 0.05) {
+          a.walkPhase += phaseDt * curSpeed[i] * 4.8;
+        }
       }
+    }
+
+    if (this.riggedNpcPool.length > 0 && dtForRigged !== undefined) {
+      this.updateRiggedNpcPool(dtForRigged, this.lastCameraPos);
     }
 
     const matFloats = count * 16;
@@ -422,6 +463,20 @@ export class AmbientPedestrianSystem {
     (this.rightCalfMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_right_calf_matrices_ptr(), matFloats));
     (this.leftArmMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_left_arm_matrices_ptr(), matFloats));
     (this.rightArmMesh.instanceMatrix.array as Float32Array).set(core.f32View(ex.pedestrian_right_arm_matrices_ptr(), matFloats));
+
+    // Zero-scale slots rendered by Blender Rigged AnimationMixer pool (prevents double-rendering in WASM mode)
+    if (this.activeRiggedAgentIds.size > 0) {
+      for (let i = 0; i < count; i++) {
+        if (!this.activeRiggedAgentIds.has(this.agents[i].id)) continue;
+        this.torsoHeadMesh.setMatrixAt(i, this._zeroMatrix);
+        this.leftThighMesh.setMatrixAt(i, this._zeroMatrix);
+        this.leftCalfMesh.setMatrixAt(i, this._zeroMatrix);
+        this.rightThighMesh.setMatrixAt(i, this._zeroMatrix);
+        this.rightCalfMesh.setMatrixAt(i, this._zeroMatrix);
+        this.leftArmMesh.setMatrixAt(i, this._zeroMatrix);
+        this.rightArmMesh.setMatrixAt(i, this._zeroMatrix);
+      }
+    }
 
     const partMeshes = [
       this.torsoHeadMesh,
@@ -528,7 +583,41 @@ export class AmbientPedestrianSystem {
 
   public setTimeOfDay(hour: number): void {
     this.currentHour = hour;
+    this.dailyActivityProfile = getDailyActivityProfile(hour);
     this.wasmCore?.exports?.pedestrian_set_time_of_day?.(hour);
+  }
+
+  public syncShadeSources(
+    landscapeManager?: {
+      items?: Map<string, { type: string; position: THREE.Vector3; radius?: number }>;
+    } | null
+  ): void {
+    this.shadeTreePositions = [];
+    if (!landscapeManager?.items) return;
+    for (const item of landscapeManager.items.values()) {
+      const t = String(item?.type ?? '');
+      if (!t.includes('tree') && !t.includes('palm') && !t.includes('pine') && !t.includes('gazebo')) continue;
+      this.shadeTreePositions.push({
+        x: item.position.x,
+        z: item.position.z,
+        radius: item.radius ?? 3.0,
+      });
+    }
+  }
+
+  public isPointNearShade(x: number, z: number): boolean {
+    for (let i = 0; i < this.shadeTreePositions.length; i++) {
+      const s = this.shadeTreePositions[i];
+      const r = s.radius + 2.2;
+      const dx = x - s.x;
+      const dz = z - s.z;
+      if (dx * dx + dz * dz <= r * r) return true;
+    }
+    return false;
+  }
+
+  public isPointNearBuildingOverhang(x: number, z: number, margin: number = 3.2): boolean {
+    return this.isPointInsideBuildingWall(x, z, margin) && !this.isPointInsideBuildingWall(x, z, 0.0);
   }
 
   public setSignalClock(clockSec: number): void {
@@ -768,8 +857,8 @@ export class AmbientPedestrianSystem {
       return Math.max(0, fallbackY) + 0.10 + curbStep;
     }
     const designY =
-      typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
-        ? (this.terrain as any).getDesignSurfaceHeightAt(x, z)
+      typeof this.terrain.getDesignSurfaceHeightAt === 'function'
+        ? this.terrain.getDesignSurfaceHeightAt(x, z)
         : this.terrain.getHeightAt(x, z);
     const rawY = this.terrain.getHeightAt(x, z);
     const base = Math.max(designY, rawY, fallbackY);
@@ -987,7 +1076,10 @@ export class AmbientPedestrianSystem {
     agent.headingYaw = Math.atan2(dirX * agent.direction, dirZ * agent.direction);
   }
 
-  public update(deltaTime: number): void {
+  public update(deltaTime: number, cameraPos?: THREE.Vector3): void {
+    if (cameraPos) {
+      this.lastCameraPos.copy(cameraPos);
+    }
     if (!this.enabled || this.agents.length === 0) return;
     const dt = Math.min(Math.max(deltaTime, 0), 0.08);
     if (dt <= 0) return;
@@ -996,7 +1088,7 @@ export class AmbientPedestrianSystem {
     if (this.isUsingWasm() && this.wasmCore) {
       const useTerrain = this.terrain && this.terrain.wasmCore === this.wasmCore ? 1 : 0;
       this.wasmCore.exports.pedestrian_step(dt, useTerrain, this.isRainUmbrellaActive ? 1 : 0);
-      this.pullWasmArticulatedState(false);
+      this.pullWasmArticulatedState(false, dt);
       return;
     }
 
@@ -1005,26 +1097,49 @@ export class AmbientPedestrianSystem {
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
 
-      // Natural storefront/plaza relaxed idle state machine (~15% NPCs linger calmly)
+      // Natural storefront/plaza/rain-shelter/shade-comfort relaxed idle state machine
+      const isHeavyRain = this.currentWetness > 0.35;
+      const nearOverhang = isHeavyRain && !a.hasUmbrella && this.isPointNearBuildingOverhang(a.position.x, a.position.z, 3.2);
+      const nearShade =
+        this.dailyActivityProfile.isMiddayHeat &&
+        this.currentWetness < 0.1 &&
+        this.isPointNearShade(a.position.x, a.position.z);
+
+      if (nearOverhang) {
+        a.isSheltering = true;
+        a.isEnjoyingShade = false;
+        a.pauseTimer = Math.max(a.pauseTimer, 6.0);
+      } else if (!isHeavyRain && a.isSheltering) {
+        a.isSheltering = false;
+        a.pauseTimer = 0;
+      }
+
       if (a.pauseTimer > 0) {
         a.pauseTimer = Math.max(0, a.pauseTimer - dt);
         a.currentWalkSpeed = THREE.MathUtils.damp(a.currentWalkSpeed, 0.0, 10.0, dt);
         if (a.currentWalkSpeed < 0.02) a.currentWalkSpeed = 0.0;
         if (a.pauseTimer <= 0) {
+          a.isSheltering = false;
+          a.isEnjoyingShade = false;
           a.nextPauseTimer = 10.0 + hashSeed(a.id * 17 + this.simTime) * 16.0;
         }
         continue;
       } else {
         a.nextPauseTimer -= dt;
+        const pauseChance = nearShade ? 0.28 : a.zoneKind === 'plaza' ? 0.30 : this.dailyActivityProfile.isMiddayHeat ? 0.06 : 0.15;
         if (a.nextPauseTimer <= 0) {
-          if (hashSeed(a.id * 23 + Math.floor(this.simTime)) < (a.zoneKind === 'plaza' ? 0.30 : 0.15)) {
-            a.pauseTimer = 3.0 + hashSeed(a.id * 31 + Math.floor(this.simTime * 2)) * 3.5;
+          if (hashSeed(a.id * 23 + Math.floor(this.simTime)) < pauseChance) {
+            a.pauseTimer = (nearShade ? 5.0 : 3.0) + hashSeed(a.id * 31 + Math.floor(this.simTime * 2)) * 3.5;
+            a.isEnjoyingShade = nearShade;
             a.currentWalkSpeed = 0.0;
             continue;
           }
           a.nextPauseTimer = 8.0 + hashSeed(a.id * 13 + this.simTime) * 12.0;
         }
-        a.currentWalkSpeed = THREE.MathUtils.damp(a.currentWalkSpeed, a.baseWalkSpeed, 8.0, dt);
+        // Un-umbrella'd pedestrians briskly hurry toward building overhangs during rain
+        const desiredSpeed = isHeavyRain && !a.hasUmbrella ? a.baseWalkSpeed * 1.28 : a.baseWalkSpeed;
+        a.isEnjoyingShade = nearShade;
+        a.currentWalkSpeed = THREE.MathUtils.damp(a.currentWalkSpeed, desiredSpeed, 8.0, dt);
       }
 
       // Advance gait phase smoothly proportional to actual walking velocity
@@ -1101,7 +1216,70 @@ export class AmbientPedestrianSystem {
       }
     }
 
+    this.updateRiggedNpcPool(dt, this.lastCameraPos);
     this.syncInstanceBuffers(false);
+  }
+
+  private updateRiggedNpcPool(dt: number, cameraPos: THREE.Vector3): void {
+    this.activeRiggedAgentIds.clear();
+    if (this.riggedNpcPool.length === 0) return;
+
+    const maxSq =
+      AmbientPedestrianSystem.RIGGED_LOD_RADIUS_M *
+      AmbientPedestrianSystem.RIGGED_LOD_RADIUS_M;
+    const candidates: Array<{ agent: PedestrianAgentState; distSq: number }> = [];
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      const dx = a.position.x - cameraPos.x;
+      const dz = a.position.z - cameraPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq <= maxSq) {
+        candidates.push({ agent: a, distSq: dSq });
+      }
+    }
+    candidates.sort((x, y) => x.distSq - y.distSq);
+
+    const limit = Math.min(this.riggedNpcPool.length, candidates.length);
+    for (let slot = 0; slot < this.riggedNpcPool.length; slot++) {
+      const entry = this.riggedNpcPool[slot];
+      if (slot >= limit) {
+        entry.root.visible = false;
+        entry.assignedAgentId = null;
+        continue;
+      }
+      const agent = candidates[slot].agent;
+      this.activeRiggedAgentIds.add(agent.id);
+      entry.assignedAgentId = agent.id;
+      entry.root.visible = true;
+
+      const isWalking = agent.currentWalkSpeed > 0.1;
+      const bobY =
+        !entry.walkAction && isWalking
+          ? Math.abs(Math.sin(agent.walkPhase)) * 0.032
+          : 0;
+      entry.root.position.set(agent.position.x, agent.position.y + bobY, agent.position.z);
+      entry.root.rotation.set(0, agent.headingYaw, 0);
+      entry.root.scale.setScalar(agent.heightScale);
+
+      const targetAct: 'walk' | 'idle' = isWalking ? 'walk' : 'idle';
+      if (entry.activeAction !== targetAct) {
+        if (targetAct === 'walk' && entry.walkAction) {
+          entry.idleAction?.fadeOut(0.18);
+          entry.walkAction.reset().fadeIn(0.18).play();
+        } else if (targetAct === 'idle' && entry.idleAction) {
+          entry.walkAction?.fadeOut(0.18);
+          entry.idleAction.reset().fadeIn(0.18).play();
+        }
+        entry.activeAction = targetAct;
+      }
+      if (entry.mixer) {
+        entry.mixer.update(dt * (isWalking ? Math.max(0.6, agent.currentWalkSpeed / 1.15) : 1.0));
+      }
+    }
+  }
+
+  public getActiveRiggedNpcCount(): number {
+    return this.activeRiggedAgentIds.size;
   }
 
   /**
@@ -1111,7 +1289,9 @@ export class AmbientPedestrianSystem {
    * - Left & Right Arms: counter-phase swing (0.42 rad) with relaxed forward elbow bend & open shoulders
    */
   private syncInstanceBuffers(updateColors: boolean = false): void {
-    const activeCount = this.enabled ? this.agents.length : 0;
+    const rawActiveCount = this.enabled ? this.agents.length : 0;
+    const rhythmMult = Math.min(1.0, this.dailyActivityProfile.pedestrianMultiplier);
+    const activeCount = rawActiveCount > 0 ? Math.max(1, Math.round(rawActiveCount * rhythmMult)) : 0;
     const showUmbrellas = this.isRainUmbrellaActive && activeCount > 0;
     let umbrellaCount = 0;
 
@@ -1120,6 +1300,16 @@ export class AmbientPedestrianSystem {
 
     for (let i = 0; i < activeCount; i++) {
       const a = this.agents[i];
+      if (this.activeRiggedAgentIds.has(a.id)) {
+        this.torsoHeadMesh.setMatrixAt(i, this._zeroMatrix);
+        this.leftThighMesh.setMatrixAt(i, this._zeroMatrix);
+        this.leftCalfMesh.setMatrixAt(i, this._zeroMatrix);
+        this.rightThighMesh.setMatrixAt(i, this._zeroMatrix);
+        this.rightCalfMesh.setMatrixAt(i, this._zeroMatrix);
+        this.leftArmMesh.setMatrixAt(i, this._zeroMatrix);
+        this.rightArmMesh.setMatrixAt(i, this._zeroMatrix);
+        continue;
+      }
       const s = a.heightScale;
       const isWalking = a.currentWalkSpeed > 0.1;
       const walkBlend = isWalking ? THREE.MathUtils.clamp(a.currentWalkSpeed / Math.max(0.5, a.baseWalkSpeed), 0, 1) : 0;
@@ -1283,8 +1473,18 @@ export class AmbientPedestrianSystem {
     }
   }
 
+  private clearRiggedNpcPool(): void {
+    for (const entry of this.riggedNpcPool) {
+      entry.mixer?.stopAllAction();
+      this.riggedNpcGroup.remove(entry.root);
+    }
+    this.riggedNpcPool = [];
+    this.activeRiggedAgentIds.clear();
+  }
+
   public clearAll(): void {
     this.agents = [];
+    this.clearRiggedNpcPool();
     this.zeroAllCounts();
     this.torsoHeadMesh.instanceMatrix.needsUpdate = true;
     this.leftThighMesh.instanceMatrix.needsUpdate = true;
@@ -1309,6 +1509,76 @@ export class AmbientPedestrianSystem {
     this.npcMaterial.dispose();
     this.umbrellaMat.dispose();
     this.scene.remove(this.rootGroup);
+  }
+
+  /**
+   * Optional drop-in Blender 3D (.glb) override hook for rigged NPCs.
+   * Activates hybrid proximity LOD pool (up to 24 closest NPCs within 38m use
+   * cloned `SkinnedMesh` + `AnimationMixer` Walk/Idle cross-fade; far NPCs stay instanced).
+   */
+  public async tryApplyBlenderNpcOverrides(): Promise<number> {
+    const loaded: Array<{ key: string; gltf: NonNullable<ReturnType<typeof blenderAssetManager.getCachedSlot>> }> = [];
+    for (const key of ['pedestrian_casual', 'pedestrian_office']) {
+      const gltf = await blenderAssetManager.loadSlot('npcs', key);
+      if (gltf) {
+        loaded.push({ key, gltf });
+      }
+    }
+
+    this.clearRiggedNpcPool();
+    if (loaded.length === 0) {
+      if (this.agents.length > 0) {
+        this.syncInstanceBuffers(false);
+      }
+      return 0;
+    }
+
+    const poolSize = AmbientPedestrianSystem.MAX_RIGGED_NPCS;
+    for (let i = 0; i < poolSize; i++) {
+      const chosen = loaded[i % loaded.length];
+      const calibrated = blenderAssetManager.applyCalibrationToClone(
+        blenderAssetManager.cloneRiggedAsset(chosen.gltf),
+        'npcs',
+        chosen.key
+      );
+      calibrated.visible = false;
+      this.riggedNpcGroup.add(calibrated);
+
+      const clips = chosen.gltf.animations ?? [];
+      let mixer: THREE.AnimationMixer | null = null;
+      let walkAction: THREE.AnimationAction | null = null;
+      let idleAction: THREE.AnimationAction | null = null;
+
+      if (clips.length > 0) {
+        mixer = new THREE.AnimationMixer(calibrated);
+        const walkClip =
+          clips.find((c) => /walk|run|stride|jalan/i.test(c.name)) ?? clips[0];
+        const idleClip =
+          clips.find((c) => /idle|stand|diam|wait/i.test(c.name)) ?? null;
+        if (walkClip) {
+          walkAction = mixer.clipAction(walkClip);
+        }
+        if (idleClip && idleClip !== walkClip) {
+          idleAction = mixer.clipAction(idleClip);
+        }
+      }
+
+      this.riggedNpcPool.push({
+        root: calibrated,
+        mixer,
+        walkAction,
+        idleAction,
+        activeAction: null,
+        assignedAgentId: null,
+        variantIdx: i % loaded.length,
+      });
+    }
+
+    if (this.agents.length > 0) {
+      this.updateRiggedNpcPool(0.016, this.lastCameraPos);
+      this.syncInstanceBuffers(false);
+    }
+    return loaded.length;
   }
 
   public static solveCrowdFlowViaWasm(params: {

@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
+import { blenderAssetManager } from '../assets/BlenderAssetManager';
 
 export type FurnitureSlotType = 'floor' | 'tabletop' | 'wall';
 
@@ -486,6 +487,18 @@ export class FirstPersonFurnitureBuilder {
   }
 
   /**
+   * Returns a cloned Blender `.glb` override for a furniture catalog ID if loaded,
+   * or `null` cleanly to keep built-in procedural studio furniture.
+   */
+  public static async tryGetBlenderOverride(id: string): Promise<THREE.Object3D | null> {
+    const gltf = await blenderAssetManager.loadSlot('furniture', id);
+    if (!gltf) return null;
+    const cloned = gltf.scene.clone(true);
+    cloned.userData = { isFurniture: true, furnitureType: id, isBlenderOverride: true };
+    return cloned;
+  }
+
+  /**
    * Builds a multi-material architectural studio furniture group via C++20/WASM FurnitureMeshKernel.
    */
   public static buildFurnitureFromWasm(
@@ -540,6 +553,23 @@ export class FirstPersonFurnitureBuilder {
     const group = new THREE.Group();
     group.name = `Furniture_${type}_${Date.now()}`;
     group.userData = { isFurniture: true, furnitureType: type };
+
+    const blenderClone = blenderAssetManager.buildCalibratedSceneClone('furniture', type);
+    if (blenderClone) {
+      blenderClone.traverse((child) => {
+        child.visible = true;
+        child.frustumCulled = false;
+        if ((child as THREE.Mesh).isMesh) {
+          child.castShadow = false;
+          child.receiveShadow = true;
+        }
+      });
+      group.userData.isBlenderOverride = true;
+      group.add(blenderClone);
+      group.visible = true;
+      group.frustumCulled = false;
+      return group;
+    }
 
     if (CUSTOM_FURNITURE_REGISTRY.has(type)) {
       const customGroup = buildCustomStudioFurnitureMesh(CUSTOM_FURNITURE_REGISTRY.get(type)!);

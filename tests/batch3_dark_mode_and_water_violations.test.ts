@@ -120,7 +120,7 @@ describe('Arscity Dark Mode & Water Placement Regression Tests', () => {
     it('Tabebuya builder uses subdued tropical green rather than pink blossoms', () => {
       const content = fs.readFileSync(path.resolve(__dirname, '../src/world/AestheticLandscapeBuilder.ts'), 'utf-8');
       expect(content).not.toContain('0xdf98a8');
-      expect(content).toContain('0x4a7c59');
+      expect(content).toContain('0x9ec092');
     });
 
     it('Engine uses ACESFilmicToneMapping for UE5 photorealistic lighting', () => {

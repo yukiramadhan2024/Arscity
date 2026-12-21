@@ -76,9 +76,9 @@ export class PostProcessingManager {
       // 3. Ground Truth Ambient Occlusion (GTAO) for realistic contact shadows
       try {
         this.gtaoPass = new GTAOPass(scene, camera, width, height);
-        this.gtaoPass.blendIntensity = quality === 'medium' ? 0.45 : 0.80;
+        this.gtaoPass.blendIntensity = quality === 'medium' ? 0.50 : 0.85;
         if (this.gtaoPass.gtaoMaterial?.uniforms) {
-          this.gtaoPass.gtaoMaterial.uniforms.radius.value = 0.75; // subtle 0.75m radius
+          this.gtaoPass.gtaoMaterial.uniforms.radius.value = 0.85; // archviz contact AO radius
           this.gtaoPass.gtaoMaterial.uniforms.distanceExponent.value = 1.0;
           this.gtaoPass.gtaoMaterial.uniforms.thickness.value = 1.0;
           this.gtaoPass.gtaoMaterial.uniforms.scale.value = 1.0;
@@ -137,7 +137,7 @@ export class PostProcessingManager {
     const fadeDist = THREE.MathUtils.clamp(1.0 - (dist - 50) / 90, 0, 1);
     const fadeAlt = THREE.MathUtils.clamp(1.0 - (alt - 40) / 80, 0, 1);
     const fadeFactor = Math.min(fadeDist, fadeAlt);
-    const baseIntensity = this.currentQuality === 'medium' ? 0.45 : 0.80;
+    const baseIntensity = this.currentQuality === 'medium' ? 0.50 : 0.85;
     this.gtaoPass.blendIntensity = baseIntensity * fadeFactor;
   }
 
@@ -173,7 +173,7 @@ export class PostProcessingManager {
     this.setEnabled(true);
     if (this.gtaoPass) {
       this.gtaoPass.enabled = true;
-      this.gtaoPass.blendIntensity = quality === 'medium' ? 0.45 : 0.80;
+      this.gtaoPass.blendIntensity = quality === 'medium' ? 0.50 : 0.85;
     }
     if (this.bloomPass) {
       this.applyNightBloomState();

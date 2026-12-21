@@ -12,7 +12,7 @@ import { LightingSystem } from '../src/core/engine/LightingSystem';
 import { PostProcessingManager } from '../src/core/engine/PostProcessingManager';
 
 describe('Arscity PBR Glitter Elimination & Physical Calibration (Tahap 1-5)', () => {
-  it('1. Locks all porous/exterior matte materials to roughness [0.88..0.96], metalness=0, zero envMap, and calm normalScale <= 0.40', () => {
+  it('1. Calibrates porous/exterior matte materials to roughness [0.80..0.96], metalness=0, soft HDRI fill [0.20..0.45], safe roughnessMap, and relief normalScale [0.55..1.10]', () => {
     const matLib = MaterialLibrary.getInstance();
     matLib.setGlobalEnvMap(ProceduralTextureGen.getEnvMapTexture('day', 256, 128));
     matLib.setNightGlow(0);
@@ -45,40 +45,41 @@ describe('Arscity PBR Glitter Elimination & Physical Calibration (Tahap 1-5)', (
 
     for (const key of porousMatteKeys) {
       const mat = matLib.getMaterial(key) as THREE.MeshStandardMaterial;
-      expect(mat.roughness, `${key}.roughness >= 0.88`).toBeGreaterThanOrEqual(0.88);
+      expect(mat.roughness, `${key}.roughness >= 0.80`).toBeGreaterThanOrEqual(0.80);
       expect(mat.roughness, `${key}.roughness <= 0.96`).toBeLessThanOrEqual(0.96);
       expect(mat.metalness, `${key}.metalness`).toBe(0);
-      expect(mat.envMap, `${key}.envMap`).toBeNull();
-      expect(mat.envMapIntensity, `${key}.envMapIntensity`).toBe(0);
-      expect(mat.roughnessMap, `${key}.roughnessMap`).toBeNull();
+      expect(mat.envMap, `${key}.envMap`).not.toBeNull();
+      expect(mat.envMapIntensity, `${key}.envMapIntensity >= 0.20`).toBeGreaterThanOrEqual(0.20);
+      expect(mat.envMapIntensity, `${key}.envMapIntensity <= 0.45`).toBeLessThanOrEqual(0.45);
+      expect(mat.roughnessMap, `${key}.roughnessMap`).not.toBeNull();
       expect(mat.bumpMap, `${key}.bumpMap`).toBeNull();
-      expect(mat.normalScale.x, `${key}.normalScale.x`).toBeGreaterThanOrEqual(0.25);
-      expect(mat.normalScale.x, `${key}.normalScale.x <= 0.40`).toBeLessThanOrEqual(0.40);
-      expect(mat.normalScale.y, `${key}.normalScale.y <= 0.40`).toBeLessThanOrEqual(0.40);
+      expect(mat.normalScale.x, `${key}.normalScale.x >= 0.55`).toBeGreaterThanOrEqual(0.55);
+      expect(mat.normalScale.x, `${key}.normalScale.x <= 1.10`).toBeLessThanOrEqual(1.10);
+      expect(mat.normalScale.y, `${key}.normalScale.y <= 1.10`).toBeLessThanOrEqual(1.10);
     }
 
-    // Verify Terrain & RoadMaterialHelper preview also obey matte calibration
+    // Verify Terrain & RoadMaterialHelper preview also obey calibrated ArchViz PBR
     const scene = new THREE.Scene();
     const terrain = new Terrain(scene, 200, 16);
     expect(terrain.material.roughness).toBeGreaterThanOrEqual(0.88);
     expect(terrain.material.metalness).toBe(0);
-    expect(terrain.material.envMap).toBeNull();
-    expect(terrain.material.envMapIntensity).toBe(0);
-    expect(terrain.material.roughnessMap).toBeNull();
+    expect(terrain.material.envMapIntensity).toBeGreaterThanOrEqual(0.20);
+    expect(terrain.material.envMapIntensity).toBeLessThanOrEqual(0.40);
     expect(terrain.material.bumpMap).toBeNull();
-    expect(terrain.material.normalScale.x).toBeLessThanOrEqual(0.40);
+    expect(terrain.material.normalScale.x).toBeGreaterThanOrEqual(0.55);
+    expect(terrain.material.normalScale.x).toBeLessThanOrEqual(1.0);
 
     const previewMat = RoadMaterialHelper.getPreviewMaterial('collector', true) as THREE.MeshStandardMaterial;
     expect(previewMat.roughness).toBeGreaterThanOrEqual(0.88);
     expect(previewMat.metalness).toBe(0);
-    expect(previewMat.envMap).toBeNull();
-    expect(previewMat.envMapIntensity).toBe(0);
-    expect(previewMat.roughnessMap).toBeNull();
+    expect(previewMat.envMapIntensity).toBeGreaterThanOrEqual(0.20);
+    expect(previewMat.envMapIntensity).toBeLessThanOrEqual(0.40);
     expect(previewMat.bumpMap).toBeNull();
-    expect(previewMat.normalScale.x).toBeLessThanOrEqual(0.40);
+    expect(previewMat.normalScale.x).toBeGreaterThanOrEqual(0.55);
+    expect(previewMat.normalScale.x).toBeLessThanOrEqual(1.0);
   });
 
-  it('2. Ensures ZERO materials in MaterialLibrary exceed normalScale 0.50 and glass has zero pebbly normal/bump maps', () => {
+  it('2. Ensures ZERO materials in MaterialLibrary exceed normalScale 1.15 and glass has zero pebbly normal/bump maps', () => {
     const matLib = MaterialLibrary.getInstance();
     matLib.setNightGlow(0);
 
@@ -96,8 +97,8 @@ describe('Arscity PBR Glitter Elimination & Physical Calibration (Tahap 1-5)', (
     for (const key of allKeys) {
       const mat = matLib.getMaterial(key) as THREE.MeshStandardMaterial;
       if (mat.normalScale) {
-        expect(mat.normalScale.x, `${key}.normalScale.x <= 0.50`).toBeLessThanOrEqual(0.50);
-        expect(mat.normalScale.y, `${key}.normalScale.y <= 0.50`).toBeLessThanOrEqual(0.50);
+        expect(mat.normalScale.x, `${key}.normalScale.x <= 1.15`).toBeLessThanOrEqual(1.15);
+        expect(mat.normalScale.y, `${key}.normalScale.y <= 1.15`).toBeLessThanOrEqual(1.15);
       }
     }
 

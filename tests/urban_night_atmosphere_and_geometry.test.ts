@@ -124,15 +124,15 @@ describe('Tahap 5: Atmospheric SkyDome, Non-Emissive Night Roads, Warm Light Poo
     it('seluruh marka putih, kuning, zebra cross, & label jalan memakai MeshStandardMaterial dengan emissiveIntensity === 0', () => {
       const whiteMat = RoadMaterialHelper.getWhiteMarkingMaterial();
       const yellowMat = RoadMaterialHelper.getYellowMarkingMaterial();
-      checkMeshStandardNonEmissiveMarking(whiteMat, 0xcbd5e1, 'RoadWhiteMarking');
-      checkMeshStandardNonEmissiveMarking(yellowMat, 0xd97706, 'RoadYellowMarking');
+      checkMeshStandardNonEmissiveMarking(whiteMat, 0xdbe0e6, 'RoadWhiteMarking');
+      checkMeshStandardNonEmissiveMarking(yellowMat, 0xd99b26, 'RoadYellowMarking');
 
       const matLib = MaterialLibrary.getInstance();
       const asphalt = matLib.getMaterial('road_asphalt') as THREE.MeshStandardMaterial;
       const sidewalk = matLib.getMaterial('sidewalk_paving') as THREE.MeshStandardMaterial;
-      expect(asphalt.color.getHex()).toBe(0x38414d);
+      expect(asphalt.color.getHex()).toBe(0x8c939c);
       expect(asphalt.roughness).toBeGreaterThanOrEqual(0.88);
-      expect(sidewalk.color.getHex()).toBe(0x475569);
+      expect(sidewalk.color.getHex()).toBe(0xd8dce0);
 
       const terrain = new Terrain(scene, 400, 64);
       const graph = new RoadGraph();

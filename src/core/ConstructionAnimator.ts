@@ -170,6 +170,24 @@ export class ConstructionAnimator {
   private sharedCornerGeometry: THREE.BufferGeometry | null = null;
   private sharedGridGeometry: THREE.BufferGeometry | null = null;
 
+  // Arscity v7.0 Pooled Impact Puff System (64 instanced matte puffs, 0 per-frame heap allocs)
+  private impactPuffMesh: THREE.InstancedMesh | null = null;
+  private impactPuffGeo: THREE.BufferGeometry | null = null;
+  private impactPuffMat: THREE.MeshBasicMaterial | null = null;
+  private impactPuffs: Array<{
+    active: boolean;
+    age: number;
+    life: number;
+    pos: THREE.Vector3;
+    vel: THREE.Vector3;
+    baseScale: number;
+    color: THREE.Color;
+  }> = [];
+  private impactPuffCursor: number = 0;
+  private readonly _puffMat4 = new THREE.Matrix4();
+  private readonly _puffScale = new THREE.Vector3();
+  private readonly _puffQuat = new THREE.Quaternion();
+
   private readonly tempMat4 = new THREE.Matrix4();
   private readonly tempPos = new THREE.Vector3();
   private readonly tempQuat = new THREE.Quaternion();
@@ -580,9 +598,10 @@ export class ConstructionAnimator {
    * Advances all active construction animations by dt seconds.
    */
   public update(dt: number): void {
-    if (this.activeAnimations.size === 0) return;
     const safeDt = Number.isFinite(dt) && dt > 0 ? dt : 0;
     if (safeDt <= 0) return;
+    this.updateImpactPuffs(safeDt);
+    if (this.activeAnimations.size === 0) return;
 
     const completed: ActiveConstructionAnimation[] = [];
 
@@ -1352,6 +1371,108 @@ export class ConstructionAnimator {
       puff.position.set(px, liftY, pz);
       puff.scale.set(puffScale, puffScale * 0.72, puffScale);
       puff.updateMatrix();
+    }
+  }
+
+  public triggerImpactPuff(
+    scene: THREE.Scene | null | undefined,
+    position: THREE.Vector3,
+    kind: 'build' | 'tree' | 'demolish' = 'build',
+    radius: number = 3.0
+  ): number {
+    if (!scene) return 0;
+    if (!this.impactPuffMesh) {
+      const cap = 64;
+      this.impactPuffGeo = new THREE.IcosahedronGeometry(0.45, 0);
+      this.impactPuffMat = new THREE.MeshBasicMaterial({
+        color: 0xffffff,
+        transparent: true,
+        opacity: 0.58,
+        depthWrite: false,
+      });
+      this.impactPuffMesh = new THREE.InstancedMesh(this.impactPuffGeo, this.impactPuffMat, cap);
+      this.impactPuffMesh.name = 'ConstructionImpactPuffPool';
+      this.impactPuffMesh.frustumCulled = false;
+      this.impactPuffMesh.count = 0;
+      scene.add(this.impactPuffMesh);
+      this.impactPuffs = Array.from({ length: cap }, () => ({
+        active: false,
+        age: 0,
+        life: 0.55,
+        pos: new THREE.Vector3(),
+        vel: new THREE.Vector3(),
+        baseScale: 1,
+        color: new THREE.Color(0xf8fafc),
+      }));
+    } else if (this.impactPuffMesh.parent !== scene) {
+      scene.add(this.impactPuffMesh);
+    }
+
+    const paletteHex =
+      kind === 'tree'
+        ? [0x7ea468, 0x9ec488]
+        : kind === 'demolish'
+          ? [0xcbd5e1, 0x94a3b8]
+          : [0xf8fafc, 0xdbf2fc];
+    const puffCount = kind === 'tree' ? 6 : 8;
+    const clampedR = Math.max(0.8, Math.min(10.0, Number.isFinite(radius) ? radius : 3.0));
+
+    for (let i = 0; i < puffCount; i++) {
+      const p = this.impactPuffs[this.impactPuffCursor];
+      this.impactPuffCursor = (this.impactPuffCursor + 1) % this.impactPuffs.length;
+      const angle = (i / puffCount) * Math.PI * 2 + 0.35;
+      p.active = true;
+      p.age = 0;
+      p.life = kind === 'demolish' ? 0.62 : 0.55;
+      p.pos.set(
+        position.x + Math.cos(angle) * clampedR * 0.45,
+        position.y + 0.25,
+        position.z + Math.sin(angle) * clampedR * 0.45
+      );
+      const speedOut = kind === 'demolish' ? 3.8 : 2.6;
+      p.vel.set(Math.cos(angle) * speedOut, kind === 'tree' ? 2.2 : 1.7, Math.sin(angle) * speedOut);
+      p.baseScale = Math.max(0.55, Math.min(1.6, clampedR * 0.28));
+      p.color.setHex(paletteHex[i % paletteHex.length]);
+    }
+    this.updateImpactPuffs(0.001);
+    return puffCount;
+  }
+
+  public getActiveImpactPuffCount(): number {
+    let active = 0;
+    for (let i = 0; i < this.impactPuffs.length; i++) {
+      if (this.impactPuffs[i].active) active++;
+    }
+    return active;
+  }
+
+  private updateImpactPuffs(dt: number): void {
+    if (!this.impactPuffMesh || this.impactPuffs.length === 0) return;
+    let visibleCount = 0;
+    for (let i = 0; i < this.impactPuffs.length; i++) {
+      const p = this.impactPuffs[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+      const t = p.age / p.life;
+      p.pos.addScaledVector(p.vel, dt);
+      p.vel.multiplyScalar(0.92);
+      const sc = p.baseScale * (1.0 + t * 0.85) * (1.0 - t);
+      this._puffScale.set(sc, sc * 0.72, sc);
+      this._puffMat4.compose(p.pos, this._puffQuat, this._puffScale);
+      this.impactPuffMesh.setMatrixAt(visibleCount, this._puffMat4);
+      this.impactPuffMesh.setColorAt(visibleCount, p.color);
+      visibleCount++;
+    }
+    this.impactPuffMesh.count = visibleCount;
+    if (visibleCount > 0) {
+      this.impactPuffMesh.instanceMatrix.needsUpdate = true;
+      if (this.impactPuffMesh.instanceColor) {
+        this.impactPuffMesh.instanceColor.needsUpdate = true;
+      }
     }
   }
 

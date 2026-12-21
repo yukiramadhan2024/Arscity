@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { applyWindShader, applyFoliageSubsurfaceShader } from '../materials/WindShader';
+import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { ProceduralTextureGen } from '../materials/ProceduralTextureGen';
+import { AestheticLandscapeBuilder } from '../world/AestheticLandscapeBuilder';
 import type { RoadEdge, RoadProfile } from './RoadTypes';
 import type { RoadGraph } from './RoadGraph';
 import type { RoadManager } from './RoadManager';
 import type { Terrain } from '../world/Terrain';
+import { blenderAssetManager } from '../assets/BlenderAssetManager';
 import type { InstancedWorldBatcher } from '../world/InstancedWorldBatcher';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
@@ -58,11 +61,22 @@ export class RoadPropPlacer {
   private static benchIronGeom: THREE.BufferGeometry | null = null;
   private static benchWoodMat: THREE.MeshStandardMaterial | null = null;
   private static benchIronMat: THREE.MeshStandardMaterial | null = null;
+  private static proceduralLightPoleGeom: THREE.BufferGeometry | null = null;
+  private static proceduralBenchWoodGeom: THREE.BufferGeometry | null = null;
+  private static proceduralBenchIronGeom: THREE.BufferGeometry | null = null;
 
   private static planterSoilGeom: THREE.BufferGeometry | null = null;
   private static planterCurbGeom: THREE.BufferGeometry | null = null;
   private static planterSoilMat: THREE.MeshStandardMaterial | null = null;
   private static planterCurbMat: THREE.MeshStandardMaterial | null = null;
+
+  // Arscity v7.0 Sidewalk Micro-Storytelling Props (Terracotta Planter Pots & Architectural Street Bins)
+  private static potTerracottaGeom: THREE.BufferGeometry | null = null;
+  private static potFoliageGeom: THREE.BufferGeometry | null = null;
+  private static potTerracottaMat: THREE.MeshStandardMaterial | null = null;
+  private static potFoliageMat: THREE.MeshStandardMaterial | null = null;
+  private static streetBinGeom: THREE.BufferGeometry | null = null;
+  private static streetBinMat: THREE.MeshStandardMaterial | null = null;
 
   /**
    * Calculates lateral offset for corridor props (trees, lamps, bollards, benches)
@@ -120,11 +134,13 @@ export class RoadPropPlacer {
       return lerpedGy + sidewalkStep;
     };
 
-    // 1. Street Lights, Companion Bollards, and Park Benches (All Instanced)
+    // 1. Street Lights, Companion Bollards, Park Benches, Street Bins & Terracotta Planter Pots (All Instanced)
     const lightTransforms: THREE.Matrix4[] = [];
     const lightPoolTransforms: THREE.Matrix4[] = [];
     const bollardTransforms: THREE.Matrix4[] = [];
     const benchTransforms: THREE.Matrix4[] = [];
+    const potTransforms: THREE.Matrix4[] = [];
+    const binTransforms: THREE.Matrix4[] = [];
     if (profile.hasStreetLights && profile.lightSpacing > 0) {
       const poleOffset =
         profile.width * 0.5 +
@@ -222,6 +238,40 @@ export class RoadPropPlacer {
             bm.makeRotationY(rotY);
             bm.setPosition(benchPos);
             benchTransforms.push(bm);
+
+            // Pair an architectural street bin neatly beside the bench on wide sidewalks
+            const binTangent = new THREE.Vector3(-benchNorm.z, 0, benchNorm.x);
+            const binPos = benchPos.clone().addScaledVector(binTangent, 1.35);
+            const binOverlaps = roadManager
+              ? roadManager.isPointOnRoadAsphalt(binPos.x, binPos.z, 0.4, edge.id)
+              : false;
+            if (!binOverlaps) {
+              const binM = new THREE.Matrix4();
+              binM.setPosition(binPos);
+              binTransforms.push(binM);
+            }
+          }
+        }
+
+        // Nusantara terracotta planter pots along medium-wide sidewalks for 1:1 human warmth
+        if (swWidth >= 2.2 && d + profile.lightSpacing * 0.65 < edge.length - endRadius - 2.2) {
+          const potT = (d + profile.lightSpacing * 0.65) / edge.length;
+          const potBase = graph.sampleBezier(edge.controlPoints, potT);
+          const { norm: potNorm, gy: potGy, isBridge: potBridge } = sampleAtT(potT);
+          const potSide: 1 | -1 = Math.floor(d / Math.max(1, profile.lightSpacing)) % 2 === 0 ? 1 : -1;
+          const potPos = potBase.clone().addScaledVector(potNorm, potSide * lateralOffset);
+          potPos.y = resolvePropY(potPos.x, potPos.z, potGy, potBridge);
+          const potOverlaps = roadManager
+            ? roadManager.isPointOnRoadAsphalt(potPos.x, potPos.z, 0.45, edge.id)
+            : false;
+          if (!potOverlaps && !potBridge) {
+            const potScale = 0.92 + ((Math.floor(d) * 13) % 4) * 0.06;
+            const pm = new THREE.Matrix4().compose(
+              potPos,
+              new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (d * 1.1) % (Math.PI * 2)),
+              new THREE.Vector3(potScale, potScale, potScale)
+            );
+            potTransforms.push(pm);
           }
         }
 
@@ -229,36 +279,79 @@ export class RoadPropPlacer {
       }
     }
 
-    // 2. Trees and Planter Pits (negative normal flank, both Instanced)
+    // 2. Trees and Flush Tree Pits (curbside furnishing zone, strictly clear of yellow tactile strip & deduplicated against LandscapeManager trees)
     const treeTransforms: THREE.Matrix4[] = [];
     const planterTransforms: THREE.Matrix4[] = [];
     if (profile.hasTrees && profile.treeSpacing > 0 && swWidth > 0) {
+      const treeLateral =
+        profile.width * 0.5 + (swWidth >= 3.5 ? 1.25 : Math.max(0.75, swWidth * 0.34));
+      let rootObj: THREE.Object3D | null = group;
+      while (rootObj && rootObj.parent) {
+        rootObj = rootObj.parent;
+      }
+      const activeLandscapeMgr =
+        (terrain as any)?.scene?.userData?._activeLandscapeManager ??
+        (rootObj as any)?.userData?._activeLandscapeManager ??
+        null;
+
+      const hasNearbyLandscapeTree = (wx: number, wz: number, minDist: number): boolean => {
+        if (!activeLandscapeMgr?.items) return false;
+        const minSq = minDist * minDist;
+        for (const item of activeLandscapeMgr.items.values()) {
+          const tStr = String(item?.type || '');
+          if (!tStr.includes('tree') && !tStr.includes('palm') && !tStr.includes('pine')) continue;
+          const dx = item.position.x - wx;
+          const dz = item.position.z - wz;
+          if (dx * dx + dz * dz < minSq) return true;
+        }
+        return false;
+      };
+
+      const hasNearbyPole = (wx: number, wz: number, minDist: number): boolean => {
+        const minSq = minDist * minDist;
+        for (let li = 0; li < lightTransforms.length; li++) {
+          const le = lightTransforms[li].elements;
+          const dx = le[12] - wx;
+          const dz = le[14] - wz;
+          if (dx * dx + dz * dz < minSq) return true;
+        }
+        return false;
+      };
+
       let d = Math.max(startRadius + 3.0, profile.treeSpacing * 0.7);
+      let treeIdx = 0;
       while (d < edge.length - endRadius - 3.0) {
         const t = d / edge.length;
         const pt = graph.sampleBezier(edge.controlPoints, t);
         const { norm, gy, isBridge: onBridgeSpan } = sampleAtT(t);
 
-        const treeOffset = -lateralOffset;
+        const treeOffset = -treeLateral;
         const treePos = pt.clone().addScaledVector(norm, treeOffset);
         treePos.y = resolvePropY(treePos.x, treePos.z, gy, onBridgeSpan);
 
-        // Check if treePos falls on another road's asphalt
+        // Check if treePos falls on another road's asphalt or collides with existing curated landscape trees/lamps
         const treeOverlapsOtherRoad = roadManager
-          ? roadManager.isPointOnRoadAsphalt(treePos.x, treePos.z, 0.4, edge.id)
+          ? roadManager.isPointOnRoadAsphalt(treePos.x, treePos.z, 0.5, edge.id)
           : false;
+        const collidesExisting =
+          hasNearbyLandscapeTree(treePos.x, treePos.z, 7.0) ||
+          hasNearbyPole(treePos.x, treePos.z, 2.8);
 
-        if (!treeOverlapsOtherRoad && !onBridgeSpan) {
-          const scale = 0.95 + ((Math.floor(d) * 31) % 5) * 0.05;
-          const m = new THREE.Matrix4();
-          m.makeScale(scale, scale, scale);
-          m.setPosition(treePos);
+        if (!treeOverlapsOtherRoad && !onBridgeSpan && !collidesExisting) {
+          const scale = 0.94 + ((Math.floor(d) * 31) % 5) * 0.045;
+          const rotY = ((treeIdx * 2.39996) % (Math.PI * 2));
+          const m = new THREE.Matrix4().compose(
+            treePos,
+            new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), rotY),
+            new THREE.Vector3(scale, scale, scale)
+          );
           treeTransforms.push(m);
 
-          // Tree Planter Pit around every tree
+          // Flush Granite Tree Pit around every road tree
           const pm = new THREE.Matrix4();
           pm.setPosition(treePos);
           planterTransforms.push(pm);
+          treeIdx++;
         }
 
         d += profile.treeSpacing;
@@ -274,6 +367,8 @@ export class RoadPropPlacer {
         benchTransforms,
         treeTransforms,
         planterTransforms,
+        potTransforms,
+        binTransforms,
       });
       return;
     }
@@ -293,6 +388,12 @@ export class RoadPropPlacer {
     if (planterTransforms.length > 0) {
       RoadPropPlacer.addInstancedPlanterPits(group, planterTransforms);
     }
+    if (potTransforms.length > 0) {
+      RoadPropPlacer.addInstancedTerracottaPots(group, potTransforms);
+    }
+    if (binTransforms.length > 0) {
+      RoadPropPlacer.addInstancedStreetBins(group, binTransforms);
+    }
   }
 
   /**
@@ -310,6 +411,8 @@ export class RoadPropPlacer {
       benchTransforms: THREE.Matrix4[];
       treeTransforms: THREE.Matrix4[];
       planterTransforms: THREE.Matrix4[];
+      potTransforms?: THREE.Matrix4[];
+      binTransforms?: THREE.Matrix4[];
     }
   ): void {
     this.initMaterials();
@@ -434,6 +537,37 @@ export class RoadPropPlacer {
       }
       for (let i = 0; i < payload.planterTransforms.length; i++) {
         batcher.upsertInstance(`${edgeId}:planter:${i}`, 'road_planters', payload.planterTransforms[i]);
+      }
+    }
+
+    if (payload.potTransforms && payload.potTransforms.length > 0) {
+      if (!batcher.hasSpecies('sidewalk_pots')) {
+        batcher.registerSpecies(
+          'sidewalk_pots',
+          [
+            { name: 'SidewalkTerracottaPots', geometry: this.potTerracottaGeom!, material: this.potTerracottaMat!, castShadow: true, receiveShadow: true },
+            { name: 'SidewalkPotFoliage', geometry: this.potFoliageGeom!, material: this.potFoliageMat!, castShadow: true, receiveShadow: true },
+          ],
+          128
+        );
+      }
+      for (let i = 0; i < payload.potTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:pot:${i}`, 'sidewalk_pots', payload.potTransforms[i]);
+      }
+    }
+
+    if (payload.binTransforms && payload.binTransforms.length > 0) {
+      if (!batcher.hasSpecies('sidewalk_bins')) {
+        batcher.registerSpecies(
+          'sidewalk_bins',
+          [
+            { name: 'SidewalkStreetBins', geometry: this.streetBinGeom!, material: this.streetBinMat!, castShadow: true, receiveShadow: true },
+          ],
+          64
+        );
+      }
+      for (let i = 0; i < payload.binTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:bin:${i}`, 'sidewalk_bins', payload.binTransforms[i]);
       }
     }
   }
@@ -581,94 +715,42 @@ export class RoadPropPlacer {
     });
     this.groundPoolMat.userData.isSharedMaterial = true;
 
-    // 2. Tropical Umbrella Shade Tree (Pohon Trembesi Malioboro Multi-Cluster)
-    const baseTrunk = new THREE.CylinderGeometry(0.24, 0.42, 2.8, 8);
-    baseTrunk.translate(0, 1.4, 0);
-
-    const b1 = new THREE.CylinderGeometry(0.14, 0.22, 1.8, 6);
-    b1.rotateZ(0.4);
-    b1.rotateY(0.3);
-    b1.translate(0.45, 2.7, 0.15);
-
-    const b2 = new THREE.CylinderGeometry(0.13, 0.20, 1.7, 6);
-    b2.rotateZ(-0.38);
-    b2.rotateY(2.2);
-    b2.translate(-0.4, 2.8, 0.35);
-
-    const b3 = new THREE.CylinderGeometry(0.14, 0.21, 1.8, 6);
-    b3.rotateZ(-0.35);
-    b3.rotateY(-2.1);
-    b3.translate(-0.3, 2.6, -0.4);
-
-    const mergedTrunk = mergeGeometries([baseTrunk, b1, b2, b3], false);
-    this.treeTrunkGeom = mergedTrunk || baseTrunk;
-
-    this.treeTrunkMat = new THREE.MeshStandardMaterial({
-      color: 0x452e1e,
-      roughness: 0.92
+    // 2. Tropical Umbrella Shade Tree (Pohon Trembesi / Angsana Jalan Raya - Seamless Bark PBR + Connected Limbs)
+    const matLib = MaterialLibrary.getInstance();
+    this.treeTrunkGeom = AestheticLandscapeBuilder.buildNaturalBranchingTrunk({
+      trunkHeight: 2.85,
+      baseRadius: 0.34,
+      forkRadius: 0.22,
+      leaderHeight: 4.35,
+      leanX: 0.06,
+      leanZ: -0.04,
+      branches: [
+        { startY: 2.55, azimuthRad: 0.40, tiltRad: 0.58, length: 2.05, rBottom: 0.16, rTop: 0.08 },
+        { startY: 2.65, azimuthRad: 2.45, tiltRad: 0.56, length: 1.95, rBottom: 0.15, rTop: 0.08 },
+        { startY: 2.50, azimuthRad: 4.45, tiltRad: 0.58, length: 2.00, rBottom: 0.15, rTop: 0.08 },
+        { startY: 3.05, azimuthRad: 1.45, tiltRad: 0.46, length: 1.50, rBottom: 0.12, rTop: 0.06 },
+      ],
     });
 
-    // Multi-layered lush tropical canopy generator (14 organic foliage pads with sunlit/shadow vertex AO)
-    const canopyClusters: [number, number, number, number, number, number, number][] = [
-      // [x, y, z, radius, scaleX, scaleY, scaleZ]
-      // Lower shadow skirt layer
-      [-1.85, 3.65, 0.95, 1.55, 1.28, 0.52, 1.22],
-      [1.90, 3.70, -0.80, 1.55, 1.25, 0.52, 1.26],
-      [0.65, 3.60, 1.85, 1.50, 1.24, 0.50, 1.20],
-      [-0.75, 3.68, -1.80, 1.48, 1.22, 0.52, 1.24],
-      [1.45, 3.55, 1.35, 1.38, 1.20, 0.48, 1.18],
-      [-1.45, 3.62, -1.25, 1.38, 1.18, 0.50, 1.20],
-      // Mid dense umbrella layer
-      [0.0, 4.35, 0.0, 2.35, 1.32, 0.58, 1.32],
-      [-1.25, 4.45, 0.55, 1.75, 1.25, 0.56, 1.22],
-      [1.30, 4.50, -0.45, 1.75, 1.22, 0.56, 1.25],
-      [0.35, 4.40, 1.30, 1.65, 1.24, 0.55, 1.20],
-      [-0.40, 4.48, -1.25, 1.62, 1.20, 0.55, 1.24],
-      // Upper sunlit crown layer
-      [-0.45, 5.10, 0.25, 1.55, 1.22, 0.55, 1.20],
-      [0.55, 5.15, -0.25, 1.50, 1.20, 0.55, 1.22],
-      [0.05, 5.55, 0.05, 1.30, 1.18, 0.54, 1.18],
-    ];
+    this.treeTrunkMat = matLib.getMaterial('bark', {
+      color: 0x8f755f,
+      roughness: 0.92,
+    });
 
-    const foliageParts: THREE.BufferGeometry[] = [];
-    const shadowTint = new THREE.Color(0x1f4718);
-    const midTint = new THREE.Color(0x2f6b22);
-    const sunTint = new THREE.Color(0x529936);
-    const tmpColor = new THREE.Color();
-
-    for (let idx = 0; idx < canopyClusters.length; idx++) {
-      const [cx, cy, cz, r, sx, sy, sz] = canopyClusters[idx];
-      const pad = new THREE.IcosahedronGeometry(r, 1);
-      // Subtle organic vertex perturbation so no cluster looks like a plain sphere
-      const posAttr = pad.attributes.position;
-      const colors = new Float32Array(posAttr.count * 3);
-      for (let v = 0; v < posAttr.count; v++) {
-        const vx = posAttr.getX(v);
-        const vy = posAttr.getY(v);
-        const vz = posAttr.getZ(v);
-        const wave = 1.0 + 0.12 * Math.sin(vx * 2.7 + idx) * Math.cos(vz * 2.9 - idx * 0.5);
-        const px = vx * sx * wave + cx;
-        const py = vy * sy * (vy < 0 ? 0.78 : 1.05) + cy;
-        const pz = vz * sz * wave + cz;
-        posAttr.setXYZ(v, px, py, pz);
-
-        const hNorm = THREE.MathUtils.clamp((py - 3.1) / 2.8, 0, 1);
-        if (hNorm < 0.45) {
-          tmpColor.lerpColors(shadowTint, midTint, hNorm / 0.45);
-        } else {
-          tmpColor.lerpColors(midTint, sunTint, (hNorm - 0.45) / 0.55);
-        }
-        colors[v * 3] = tmpColor.r;
-        colors[v * 3 + 1] = tmpColor.g;
-        colors[v * 3 + 2] = tmpColor.b;
-      }
-      pad.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-      pad.computeVertexNormals();
-      foliageParts.push(pad);
-    }
-
-    const mergedFoliage = mergeGeometries(foliageParts, false);
-    this.treeFoliageGeom = mergedFoliage || foliageParts[0];
+    // Smooth organic multi-cushion foliage crown with 1K leaf PBR + sunlit/shadow bough AO (zero flatShading polygon facets)
+    this.treeFoliageGeom = AestheticLandscapeBuilder.buildOrganicCanopyCluster(
+      [
+        { x: 0.0, y: 4.45, z: 0.0, rx: 1.95, ry: 1.22, rz: 1.95 },
+        { x: -1.55, y: 3.95, z: 0.85, rx: 1.48, ry: 0.96, rz: 1.44 },
+        { x: 1.60, y: 4.02, z: -0.78, rx: 1.48, ry: 0.96, rz: 1.46 },
+        { x: 0.65, y: 3.88, z: 1.58, rx: 1.38, ry: 0.92, rz: 1.38 },
+        { x: -0.72, y: 4.06, z: -1.52, rx: 1.38, ry: 0.92, rz: 1.38 },
+        { x: 1.18, y: 4.58, z: 0.88, rx: 1.26, ry: 0.86, rz: 1.24 },
+        { x: -1.16, y: 4.52, z: -0.78, rx: 1.24, ry: 0.86, rz: 1.24 },
+        { x: 0.06, y: 5.05, z: -0.05, rx: 1.42, ry: 0.88, rz: 1.40 },
+      ],
+      4.2
+    );
 
     // Anchor road tree root base strictly at local Y = 0.0 (never geometry.center())
     this.treeTrunkGeom.computeBoundingBox();
@@ -680,14 +762,27 @@ export class RoadPropPlacer {
       this.treeFoliageGeom.computeBoundingBox();
     }
 
+    const refFol = matLib.getMaterial('foliage');
     this.treeFoliageMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
+      color: 0x7ea468,
+      map: refFol.map || null,
+      normalMap: refFol.normalMap || null,
+      normalScale: new THREE.Vector2(0.70, 0.70),
+      alphaMap: ProceduralTextureGen.getLeafClusterAlphaMask(512),
+      alphaTest: 0.45,
+      transparent: false,
+      side: THREE.DoubleSide,
+      roughnessMap: null,
       vertexColors: true,
-      flatShading: true,
-      roughness: 0.78,
-      metalness: 0.02
+      flatShading: false,
+      roughness: 0.88,
+      metalness: 0.0,
+      envMap: MaterialLibrary.getGlobalEnvMap(),
+      envMapIntensity: 0.14,
     });
     this.treeFoliageMat.userData.isSharedMaterial = true;
+    this.treeFoliageMat.userData.allowEnvMap = true;
+    matLib.registerExternalEnvMapMaterial(this.treeFoliageMat);
     applyFoliageSubsurfaceShader(this.treeFoliageMat);
 
     // Mark shared street light & tree geometries/materials
@@ -737,15 +832,15 @@ export class RoadPropPlacer {
     this.benchIronMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4, metalness: 0.8 });
     this.benchIronMat.userData.isSharedMaterial = true;
 
-    // 5. Cached Tree Planter Pit (Soil + Merged 4 Concrete Curbs)
-    this.planterSoilGeom = new THREE.PlaneGeometry(1.8, 1.8);
+    // 5. Cached Flush Architectural Tree Pit (1.28m low-profile granite trim + textured dark soil)
+    const pitSize = 1.28;
+    const curbT = 0.08;
+    const curbH = 0.042;
+    this.planterSoilGeom = new THREE.PlaneGeometry(pitSize - curbT, pitSize - curbT);
     this.planterSoilGeom.rotateX(-Math.PI / 2);
-    this.planterSoilGeom.translate(0, 0.01, 0);
+    this.planterSoilGeom.translate(0, 0.012, 0);
     this.planterSoilGeom.userData.isSharedGeometry = true;
 
-    const pitSize = 2.0;
-    const curbT = 0.12;
-    const curbH = 0.14;
     const c1 = new THREE.BoxGeometry(pitSize, curbH, curbT);
     c1.translate(0, curbH * 0.5, pitSize * 0.5);
     const c2 = new THREE.BoxGeometry(pitSize, curbH, curbT);
@@ -761,10 +856,63 @@ export class RoadPropPlacer {
     c4.dispose();
     this.planterCurbGeom.userData.isSharedGeometry = true;
 
-    this.planterSoilMat = new THREE.MeshStandardMaterial({ color: 0x3f2e21, roughness: 0.95 });
-    this.planterSoilMat.userData.isSharedMaterial = true;
-    this.planterCurbMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.85 });
-    this.planterCurbMat.userData.isSharedMaterial = true;
+    this.planterSoilMat = matLib.getMaterial('soil', { color: 0x523f31, roughness: 0.96 });
+    this.planterCurbMat = matLib.getMaterial('trotoar', { color: 0x8b949e, roughness: 0.90 });
+
+    // 6. Sidewalk Terracotta Planter Pots (min.y === 0) & Architectural Street Bins (min.y === 0)
+    const potBase = new THREE.CylinderGeometry(0.28, 0.21, 0.48, 10);
+    potBase.translate(0, 0.24, 0);
+    const potRim = new THREE.CylinderGeometry(0.31, 0.29, 0.08, 10);
+    potRim.translate(0, 0.48, 0);
+    this.potTerracottaGeom = mergeGeometries([potBase, potRim], false) || potBase;
+    potBase.dispose();
+    potRim.dispose();
+    this.potTerracottaGeom.userData.isSharedGeometry = true;
+
+    this.potFoliageGeom = AestheticLandscapeBuilder.buildOrganicCanopyCluster(
+      [{ x: 0, y: 0.72, z: 0, rx: 0.36, ry: 0.26, rz: 0.36 }],
+      9.4
+    );
+    this.potFoliageGeom.userData.isSharedGeometry = true;
+
+    this.potTerracottaMat = new THREE.MeshStandardMaterial({
+      color: 0xb86b4b,
+      roughness: 0.90,
+      metalness: 0.0,
+    });
+    this.potTerracottaMat.userData.isSharedMaterial = true;
+
+    this.potFoliageMat = new THREE.MeshStandardMaterial({
+      color: 0x628c54,
+      map: refFol.map || null,
+      normalMap: refFol.normalMap || null,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      alphaMap: ProceduralTextureGen.getLeafClusterAlphaMask(512),
+      alphaTest: 0.45,
+      transparent: false,
+      side: THREE.DoubleSide,
+      vertexColors: true,
+      roughness: 0.88,
+      metalness: 0.0,
+    });
+    this.potFoliageMat.userData.isSharedMaterial = true;
+    applyFoliageSubsurfaceShader(this.potFoliageMat);
+
+    const binBody = new THREE.CylinderGeometry(0.20, 0.18, 0.78, 10);
+    binBody.translate(0, 0.39, 0);
+    const binCap = new THREE.CylinderGeometry(0.215, 0.215, 0.08, 10);
+    binCap.translate(0, 0.80, 0);
+    this.streetBinGeom = mergeGeometries([binBody, binCap], false) || binBody;
+    binBody.dispose();
+    binCap.dispose();
+    this.streetBinGeom.userData.isSharedGeometry = true;
+
+    this.streetBinMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.72,
+      metalness: 0.18,
+    });
+    this.streetBinMat.userData.isSharedMaterial = true;
   }
 
   /**
@@ -1023,6 +1171,43 @@ export class RoadPropPlacer {
     group.add(curbs);
   }
 
+  public static addInstancedTerracottaPots(group: THREE.Group, transforms: THREE.Matrix4[]): void {
+    if (transforms.length === 0) return;
+    this.initMaterials();
+    const count = transforms.length;
+    const pots = new THREE.InstancedMesh(this.potTerracottaGeom!, this.potTerracottaMat!, count);
+    pots.name = 'SidewalkTerracottaPots';
+    pots.castShadow = true;
+    pots.receiveShadow = true;
+    const foliage = new THREE.InstancedMesh(this.potFoliageGeom!, this.potFoliageMat!, count);
+    foliage.name = 'SidewalkPotFoliage';
+    foliage.castShadow = true;
+    foliage.receiveShadow = true;
+    for (let i = 0; i < count; i++) {
+      pots.setMatrixAt(i, transforms[i]);
+      foliage.setMatrixAt(i, transforms[i]);
+    }
+    pots.instanceMatrix.needsUpdate = true;
+    foliage.instanceMatrix.needsUpdate = true;
+    group.add(pots);
+    group.add(foliage);
+  }
+
+  public static addInstancedStreetBins(group: THREE.Group, transforms: THREE.Matrix4[]): void {
+    if (transforms.length === 0) return;
+    this.initMaterials();
+    const count = transforms.length;
+    const bins = new THREE.InstancedMesh(this.streetBinGeom!, this.streetBinMat!, count);
+    bins.name = 'SidewalkStreetBins';
+    bins.castShadow = true;
+    bins.receiveShadow = true;
+    for (let i = 0; i < count; i++) {
+      bins.setMatrixAt(i, transforms[i]);
+    }
+    bins.instanceMatrix.needsUpdate = true;
+    group.add(bins);
+  }
+
   public static createBollardLight(pos: THREE.Vector3): THREE.Group {
     this.initMaterials();
     const g = new THREE.Group();
@@ -1072,5 +1257,94 @@ export class RoadPropPlacer {
     g.add(curbs);
 
     return g;
+  }
+
+  /**
+   * Optional drop-in Blender 3D (.glb) override hook for streetscape props.
+   * Swaps live `InstancedWorldBatcher` prop buckets while keeping streetlight bulbs, halos & ground pools intact.
+   * Restores procedural geometry cleanly when reset.
+   */
+  public static async tryApplyBlenderPropOverrides(
+    propBatcher?: {
+      hasSpecies(key: string): boolean;
+      replaceSpecies(key: string, parts: any[]): boolean;
+    } | null
+  ): Promise<number> {
+    this.initMaterials();
+    if (!this.proceduralLightPoleGeom && this.lightPoleGeom) {
+      this.proceduralLightPoleGeom = this.lightPoleGeom;
+    }
+    if (!this.proceduralBenchWoodGeom && this.benchWoodGeom) {
+      this.proceduralBenchWoodGeom = this.benchWoodGeom;
+    }
+    if (!this.proceduralBenchIronGeom && this.benchIronGeom) {
+      this.proceduralBenchIronGeom = this.benchIronGeom;
+    }
+
+    let applied = 0;
+
+    await blenderAssetManager.loadSlot('props', 'street_lamp');
+    const lampParts = blenderAssetManager.getCalibratedInstancedParts('props', 'street_lamp');
+    if (lampParts && lampParts.length > 0) {
+      this.lightPoleGeom = lampParts[0].geometry;
+      applied++;
+      if (propBatcher && propBatcher.hasSpecies('road_lights')) {
+        propBatcher.replaceSpecies('road_lights', [
+          ...lampParts.map((p, idx) => ({
+            name: `RoadLightCustom_${idx}_${p.name}`,
+            geometry: p.geometry,
+            material: p.material,
+            castShadow: true,
+            receiveShadow: true,
+          })),
+          { name: 'RoadLightBulbs', geometry: this.bulbGeom!, material: this.lampGlowMat!, castShadow: false },
+          { name: 'RoadLightHalos', geometry: this.opticalHaloGeom!, material: this.opticalHaloMat!, castShadow: false, receiveShadow: false },
+          { name: 'RoadLightPools', geometry: this.groundPoolGeom!, material: this.groundPoolMat!, castShadow: false, receiveShadow: false, renderOrder: 2 },
+        ]);
+      }
+    } else if (this.proceduralLightPoleGeom && this.lightPoleGeom !== this.proceduralLightPoleGeom) {
+      this.lightPoleGeom = this.proceduralLightPoleGeom;
+      if (propBatcher && propBatcher.hasSpecies('road_lights')) {
+        propBatcher.replaceSpecies('road_lights', [
+          { name: 'RoadLightPoles', geometry: this.lightPoleGeom, material: this.lightPoleMat!, castShadow: true },
+          { name: 'RoadLightBulbs', geometry: this.bulbGeom!, material: this.lampGlowMat!, castShadow: false },
+          { name: 'RoadLightHalos', geometry: this.opticalHaloGeom!, material: this.opticalHaloMat!, castShadow: false, receiveShadow: false },
+          { name: 'RoadLightPools', geometry: this.groundPoolGeom!, material: this.groundPoolMat!, castShadow: false, receiveShadow: false, renderOrder: 2 },
+        ]);
+      }
+    }
+
+    await blenderAssetManager.loadSlot('props', 'bench');
+    const benchParts = blenderAssetManager.getCalibratedInstancedParts('props', 'bench');
+    if (benchParts && benchParts.length > 0) {
+      this.benchWoodGeom = benchParts[0].geometry;
+      applied++;
+      if (propBatcher && propBatcher.hasSpecies('road_benches')) {
+        propBatcher.replaceSpecies(
+          'road_benches',
+          benchParts.map((p, idx) => ({
+            name: `RoadBenchCustom_${idx}_${p.name}`,
+            geometry: p.geometry,
+            material: p.material,
+            castShadow: true,
+            receiveShadow: true,
+          }))
+        );
+      }
+    } else if (this.proceduralBenchWoodGeom && this.benchWoodGeom !== this.proceduralBenchWoodGeom) {
+      this.benchWoodGeom = this.proceduralBenchWoodGeom;
+      if (propBatcher && propBatcher.hasSpecies('road_benches')) {
+        propBatcher.replaceSpecies('road_benches', [
+          { name: 'RoadBenchWood', geometry: this.benchWoodGeom, material: this.benchWoodMat!, castShadow: true },
+          { name: 'RoadBenchIron', geometry: this.proceduralBenchIronGeom ?? this.benchIronGeom!, material: this.benchIronMat!, castShadow: false },
+        ]);
+      }
+    }
+
+    const trashGltf = await blenderAssetManager.loadSlot('props', 'trash_bin');
+    if (trashGltf) {
+      applied++;
+    }
+    return applied;
   }
 }

@@ -173,6 +173,8 @@ export const FirstPersonHUD: React.FC = () => {
   const vehicleColorHex = isDrivingMode ? (fp?.activeVehiclePhysics?.colorHex ?? 0xe8ecef) : 0xe8ecef;
   const vehicleCameraMode = fp?.vehicleCameraMode ?? 'chase';
   const isVehicleHeadlightOn = fp?.isVehicleHeadlightOn ?? false;
+  const vehicleFloodDepth = isDrivingMode ? (fp?.activeVehiclePhysics?.currentFloodDepthM ?? 0) : 0;
+  const outdoorComfort = !isDrivingMode && !isInsideBuilding && fp ? fp.getOutdoorComfortTelemetry() : null;
   const vehicleColorCss = `#${vehicleColorHex.toString(16).padStart(6, '0')}`;
 
   const hotbarItems: (FurnitureCatalogItem | ExteriorCatalogItem)[] = isInsideBuilding
@@ -837,6 +839,19 @@ export const FirstPersonHUD: React.FC = () => {
                       <span>{isSeated ? 'Duduk Ergonomis' : 'Skala Manusia 1:1'}</span>
                     )}
                   </div>
+                  {outdoorComfort && (
+                    <div
+                      style={{
+                        marginTop: '3px',
+                        fontFamily: FONT_MONO,
+                        fontSize: '9.5px',
+                        fontWeight: 700,
+                        color: outdoorComfort.isShaded ? '#10B981' : 'var(--label-secondary)',
+                      }}
+                    >
+                      {`${outdoorComfort.isShaded ? 'Teduh' : 'Terik'} · ${outdoorComfort.tempC.toFixed(1)}°C · ${outdoorComfort.noiseDba} dBA`}
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -1586,6 +1601,22 @@ export const FirstPersonHUD: React.FC = () => {
             <span>{vehicleLabel}</span>
           </span>
 
+          {vehicleFloodDepth > 0.05 && (
+            <span
+              style={{
+                padding: '3px 8px',
+                borderRadius: '9999px',
+                background: '#FC8296',
+                color: '#072D59',
+                fontFamily: FONT_MONO,
+                fontSize: '9.5px',
+                fontWeight: 800,
+              }}
+            >
+              {`GENANGAN ${Math.round(vehicleFloodDepth * 100)}cm`}
+            </span>
+          )}
+
           <button
             type="button"
             onClick={() => {
@@ -1650,7 +1681,7 @@ export const FirstPersonHUD: React.FC = () => {
               cursor: 'pointer'
             }}
           >
-            <span style={{ fontFamily: FONT_MONO, marginRight: '4px' }}>[E]</span>
+            <span style={{ fontFamily: FONT_MONO, marginRight: '4px' }}>[G]</span>
             Klakson
           </button>
 
@@ -2518,7 +2549,7 @@ export const FirstPersonHUD: React.FC = () => {
               </div>
               <div style={{ background: 'var(--surface-raised)', padding: '10px 12px', borderRadius: '12px' }}>
                 <div style={{ fontFamily: FONT_MONO, fontSize: '11px', fontWeight: 700, color: 'var(--accent)', marginBottom: '2px' }}>
-                  E / L (Di Mobil)
+                  G / L (Di Mobil)
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
                   Bunyikan klakson dan nyalakan/matikan lampu utama

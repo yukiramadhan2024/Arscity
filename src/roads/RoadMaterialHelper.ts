@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import { RoadType, RoadNode } from './RoadTypes';
 import { RoadGraph } from './RoadGraph';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
-import { ProceduralTextureGen } from '../materials/ProceduralTextureGen';
 
 export interface RoadMaterialConfig {
   type: RoadType;
@@ -83,18 +82,23 @@ export class RoadMaterialHelper {
   private static markingMaterialsCache: Map<number, THREE.MeshStandardMaterial> = new Map();
   private static invalidPreviewMaterial: THREE.MeshBasicMaterial | null = null;
 
-  public static getMarkingMaterial(colorHex: number = 0xcbd5e1): THREE.MeshStandardMaterial {
+  public static getMarkingMaterial(colorHex: number = 0xdbe0e6): THREE.MeshStandardMaterial {
     if (this.markingMaterialsCache.has(colorHex)) {
       return this.markingMaterialsCache.get(colorHex)!;
     }
+    const matLib = MaterialLibrary.getInstance();
+    const asphaltRef = matLib.getMaterial('road_asphalt');
     const mat = new THREE.MeshStandardMaterial({
       color: colorHex,
+      normalMap: asphaltRef.normalMap,
+      normalScale: new THREE.Vector2(0.55, 0.55),
+      roughnessMap: asphaltRef.roughnessMap,
       roughness: 0.88,
       metalness: 0.0,
       emissive: new THREE.Color(0x000000),
       emissiveIntensity: 0.0,
-      envMap: null,
-      envMapIntensity: 0.0,
+      envMap: MaterialLibrary.getGlobalEnvMap(),
+      envMapIntensity: 0.25,
       side: THREE.DoubleSide,
       polygonOffset: true,
       polygonOffsetFactor: -2,
@@ -102,16 +106,17 @@ export class RoadMaterialHelper {
     });
     mat.userData.isSharedMaterial = true;
     mat.userData.isRoadMarking = true;
+    matLib.registerExternalEnvMapMaterial(mat);
     this.markingMaterialsCache.set(colorHex, mat);
     return mat;
   }
 
   public static getWhiteMarkingMaterial(): THREE.MeshStandardMaterial {
-    return this.getMarkingMaterial(0xcbd5e1);
+    return this.getMarkingMaterial(0xdbe0e6);
   }
 
   public static getYellowMarkingMaterial(): THREE.MeshStandardMaterial {
-    return this.getMarkingMaterial(0xd97706);
+    return this.getMarkingMaterial(0xd99b26);
   }
 
   public static getConfig(type: RoadType): RoadMaterialConfig {
@@ -178,10 +183,10 @@ export class RoadMaterialHelper {
     const w = THREE.MathUtils.clamp(wetnessFactor, 0, 1);
     MaterialLibrary.getInstance().setWetness(w);
     for (const mat of this.markingMaterialsCache.values()) {
-      mat.roughness = THREE.MathUtils.lerp(0.88, 0.38, w);
+      mat.roughness = THREE.MathUtils.lerp(0.88, 0.36, w);
       mat.metalness = 0.0;
-      mat.envMap = w > 0.001 ? MaterialLibrary.getGlobalEnvMap() : null;
-      mat.envMapIntensity = w > 0.001 ? THREE.MathUtils.lerp(0.0, 0.35, w) : 0.0;
+      mat.envMap = MaterialLibrary.getGlobalEnvMap();
+      mat.envMapIntensity = THREE.MathUtils.lerp(0.25, 0.45, w);
       mat.needsUpdate = true;
     }
   }
@@ -211,36 +216,35 @@ export class RoadMaterialHelper {
       return this.previewMaterialsCache.get(cacheKey)!;
     }
 
-    let pkg = ProceduralTextureGen.getAsphaltPackage(512);
-    let color: number = 0xffffff;
+    const matLib = MaterialLibrary.getInstance();
+    let refKey = 'road_asphalt';
+    let color: number = 0xcbd2d9;
 
     if (type === 'pedestrian') {
-      pkg = ProceduralTextureGen.getPavingPackage(512);
-      color = 0xffffff;
+      refKey = 'paving';
+      color = 0xd8dce0;
     } else if (type === 'cycle') {
-      pkg = ProceduralTextureGen.getAsphaltPackage(512);
-      color = 0x166534;
+      refKey = 'cycle_track';
+      color = 0x2e6f40;
     } else if (type === 'alley') {
-      pkg = ProceduralTextureGen.getAsphaltPackage(512);
-      color = 0x334155;
-    } else {
-      pkg = ProceduralTextureGen.getAsphaltPackage(512);
-      color = 0xffffff;
+      refKey = 'road_alley';
+      color = 0xa3acb5;
     }
 
+    const refMat = matLib.getMaterial(refKey);
     const mat = new THREE.MeshStandardMaterial({
-      map: pkg.map,
-      normalMap: pkg.normalMap,
-      normalScale: new THREE.Vector2(0.35, 0.35),
+      map: refMat.map,
+      normalMap: refMat.normalMap,
+      roughnessMap: refMat.roughnessMap,
+      normalScale: new THREE.Vector2(0.70, 0.70),
       bumpMap: null,
-      roughnessMap: null,
-      color: type === 'arterial' || type === 'collector' || type === 'local' ? 0x38414d : color,
-      roughness: 0.90,
+      color,
+      roughness: 0.89,
       metalness: 0.0,
-      envMap: null,
-      envMapIntensity: 0.0,
+      envMap: MaterialLibrary.getGlobalEnvMap(),
+      envMapIntensity: 0.28,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.84,
       depthWrite: false,
       side: THREE.DoubleSide,
       polygonOffset: true,
@@ -248,6 +252,7 @@ export class RoadMaterialHelper {
       polygonOffsetUnits: -2,
     });
 
+    matLib.registerExternalEnvMapMaterial(mat);
     this.previewMaterialsCache.set(cacheKey, mat);
     return mat;
   }

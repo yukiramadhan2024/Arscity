@@ -1291,11 +1291,82 @@ export class WasmCoreInstance {
   }
 }
 
+export interface WasmAbiCheckResult {
+  compatible: boolean;
+  actualAbi: number;
+  expectedAbi: number;
+  fallbackActive: boolean;
+  reason: string | null;
+}
+
 export class WasmCoreBridge {
+  public static readonly EXPECTED_ABI_VERSION = 540;
   private static compiledModule: WebAssembly.Module | null = null;
   private static sharedInstance: WasmCoreInstance | null = null;
   private static initPromise: Promise<boolean> | null = null;
   private static defaultUrl: string = '/wasm/arscity_core.wasm';
+  private static abiWarningLogged: boolean = false;
+  private static lastFallbackReason: string | null = null;
+
+  private static logWarningOnce(message: string): void {
+    this.lastFallbackReason = message;
+    if (!this.abiWarningLogged) {
+      this.abiWarningLogged = true;
+      console.warn(`[WasmCoreBridge] ${message}`);
+    }
+  }
+
+  public static getLastFallbackReason(): string | null {
+    return this.lastFallbackReason;
+  }
+
+  /**
+   * Verifies runtime WASM ABI version matches the TypeScript bridge contract (default 540).
+   * On mismatch or missing binary, logs a structured warning once and cleanly disables WASM
+   * so all subsystems operate via the TypeScript fallback without throwing.
+   */
+  public static assertWasmAbiCompatibility(
+    expectedAbi: number = WasmCoreBridge.EXPECTED_ABI_VERSION
+  ): WasmAbiCheckResult {
+    const inst = this.sharedInstance;
+    if (!inst) {
+      const reason =
+        this.lastFallbackReason ||
+        `WASM module belum tersedia (expected ABI ${expectedAbi}); fallback TypeScript aktif.`;
+      this.logWarningOnce(reason);
+      return {
+        compatible: false,
+        actualAbi: 0,
+        expectedAbi,
+        fallbackActive: true,
+        reason,
+      };
+    }
+
+    const actualAbi = inst.version;
+    if (actualAbi !== expectedAbi) {
+      const reason = `Ketidakcocokan ABI WASM: ditemukan ${actualAbi}, diharapkan ${expectedAbi}. Beralih ke fallback TypeScript.`;
+      this.sharedInstance = null;
+      this.compiledModule = null;
+      this.initPromise = null;
+      this.logWarningOnce(reason);
+      return {
+        compatible: false,
+        actualAbi,
+        expectedAbi,
+        fallbackActive: true,
+        reason,
+      };
+    }
+
+    return {
+      compatible: true,
+      actualAbi,
+      expectedAbi,
+      fallbackActive: false,
+      reason: null,
+    };
+  }
 
   public static isReady(): boolean {
     return this.compiledModule !== null && this.sharedInstance !== null;
@@ -1323,13 +1394,31 @@ export class WasmCoreBridge {
   /**
    * Synchronously initializes the WASM module from raw bytes (zero async latency for tests/workers).
    */
-  public static initFromBytes(bytes: Uint8Array | ArrayBuffer): boolean {
+  public static initFromBytes(
+    bytes: Uint8Array | ArrayBuffer,
+    expectedAbi: number = WasmCoreBridge.EXPECTED_ABI_VERSION
+  ): boolean {
     try {
       const mod = new WebAssembly.Module(bytes as BufferSource);
+      const inst = new WasmCoreInstance(mod);
+      if (inst.version !== expectedAbi) {
+        this.compiledModule = null;
+        this.sharedInstance = null;
+        this.logWarningOnce(
+          `Ketidakcocokan ABI WASM saat init: ditemukan ${inst.version}, diharapkan ${expectedAbi}. Fallback TypeScript aktif.`
+        );
+        return false;
+      }
       this.compiledModule = mod;
-      this.sharedInstance = new WasmCoreInstance(mod);
+      this.sharedInstance = inst;
+      this.lastFallbackReason = null;
       return true;
-    } catch {
+    } catch (err) {
+      this.compiledModule = null;
+      this.sharedInstance = null;
+      this.logWarningOnce(
+        `Gagal memuat arscity_core.wasm (${err instanceof Error ? err.message : 'invalid binary'}). Fallback TypeScript aktif.`
+      );
       return false;
     }
   }
@@ -1394,5 +1483,7 @@ export class WasmCoreBridge {
     this.compiledModule = null;
     this.sharedInstance = null;
     this.initPromise = null;
+    this.abiWarningLogged = false;
+    this.lastFallbackReason = null;
   }
 }

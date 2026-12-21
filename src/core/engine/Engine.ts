@@ -57,10 +57,12 @@ export type { CustomMapConfig };
 import { ZONE_RULES } from '../../zones/ZoneTypes';
 import { runoffSimulator } from '../../simulation/RunoffSimulator';
 import { AmbientTrafficSystem, UrbanLifeDensity } from '../../simulation/AmbientTrafficSystem';
+import { isScooterArchetype } from '../../simulation/ProceduralVehicleBuilder';
 import { AmbientPedestrianSystem } from '../../simulation/AmbientPedestrianSystem';
 import { FloodSimulationSystem } from '../../simulation/FloodSimulationSystem';
 import { TransitWalkabilitySystem } from '../../simulation/TransitWalkabilitySystem';
 import { StudioChallengeManager } from '../../simulation/StudioChallengeManager';
+import { CityPulseAdvisor, type CityPulseAlert } from '../../simulation/CityPulseAdvisor';
 import { simulationWorkerBridge } from '../../simulation/SimulationWorkerBridge';
 import { SubsurfaceUtilityManager } from '../../world/SubsurfaceUtilityManager';
 import { MaquetteModeController, PresentationMaquetteMode } from './MaquetteModeController';
@@ -74,6 +76,9 @@ import { constructionAnimator, ConstructionAnimator } from '../ConstructionAnima
 import { FirstPersonController, FirstPersonState } from './FirstPersonController';
 import { CinematicDroneController, DroneTourState } from './CinematicDroneController';
 import { spatialAudio } from '../../audio/SpatialAudioSystem';
+import { proceduralAudio } from '../../audio/ProceduralAudio';
+import { blenderAssetManager, type BlenderAssetStatusSummary } from '../../assets/BlenderAssetManager';
+import { RoadPropPlacer } from '../../roads/RoadPropPlacer';
 import { acousticAnalyzer } from '../../analysis/AcousticAnalyzer';
 import { InteriorInteractiveSystem } from '../../buildings/InteriorInteractiveSystem';
 import { RiverManager } from '../../world/RiverManager';
@@ -142,6 +147,10 @@ export class Engine {
   public transitWalkabilitySystem: TransitWalkabilitySystem;
   public maquetteModeController: MaquetteModeController;
   public studioChallengeManager: StudioChallengeManager;
+  public readonly cityPulseAdvisor: CityPulseAdvisor = new CityPulseAdvisor();
+  public onCityPulseChanged?: (alert: CityPulseAlert | null) => void;
+  private lastCityPulseId: string | null = null;
+  private shadeSyncAccumS: number = 0;
   public readonly simulationWorkerBridge = simulationWorkerBridge;
   public wasmCore: WasmCoreInstance | null = null;
   private isDisposed: boolean = false;
@@ -157,6 +166,7 @@ export class Engine {
   public firstPersonController: FirstPersonController;
   public cinematicDroneController: CinematicDroneController;
   public currentCameraMode: 'orbit' | 'first_person' | 'cinematic_drone' | '2d' = 'orbit';
+  private gridVisibleBeforeImmersive: boolean = true;
   public onCameraModeChanged?: (mode: 'orbit' | 'first_person' | 'cinematic_drone' | '2d') => void;
 
   public activeToolName: string = 'select';
@@ -172,6 +182,7 @@ export class Engine {
     } catch {}
   }
   private uiInteractionDebounceTimer: number | null = null;
+  private soundscapeAccumS: number = 0;
   private lodFrameCount: number = 0;
   private lastWetnessPuddleSync: number = -1;
   private _lastGroundRayPtrGen: number = -1;
@@ -223,10 +234,12 @@ export class Engine {
       logarithmicDepthBuffer: true
     });
     this.renderer.setSize(container.clientWidth, container.clientHeight);
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2.0));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMapping =
+      (THREE as unknown as { AgXToneMapping?: THREE.ToneMapping }).AgXToneMapping ??
+      THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05; // Calibrated 1.05 outdoor baseline (T3.1)
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.localClippingEnabled = true;
@@ -411,6 +424,24 @@ export class Engine {
     this.studioChallengeManager = new StudioChallengeManager();
     this.ambientTrafficSystem.setTimeOfDay(this.lightingSystem.currentHour);
     this.ambientPedestrianSystem.setTimeOfDay(this.lightingSystem.currentHour);
+    this.ambientTrafficSystem.setFloodDepthSampler((x, z) =>
+      this.floodSimulationSystem ? this.floodSimulationSystem.getWaterDepthAt(x, z) : 0
+    );
+    this.ambientTrafficSystem.setPedestrianYieldSource(this.ambientPedestrianSystem);
+    this.ambientPedestrianSystem.syncShadeSources(this.landscapeManager);
+    this.lotManager.onLotsUpdated = () => {
+      this.syncLotParkedVehicles();
+    };
+
+    // Non-blocking hydration of permanent IndexedDB Blender .glb overrides
+    blenderAssetManager
+      .hydrateFromIndexedDB()
+      .then((count) => {
+        if (count > 0 && !this.isDisposed) {
+          this.reloadBlenderAssets();
+        }
+      })
+      .catch(() => {});
 
     // Non-blocking C++20/WASM SIMD128 Core attachment (falls back transparently to TS until loaded)
     WasmCoreBridge.init().then((ready) => {
@@ -1057,6 +1088,7 @@ export class Engine {
     if (this.currentCameraMode === mode) return;
 
     // Teardown previous mode
+    const wasImmersive = this.currentCameraMode === 'first_person' || this.currentCameraMode === 'cinematic_drone';
     if (this.currentCameraMode === 'first_person') {
       this.cameraController.target.copy(this.firstPersonController.position);
       this.cameraController.target.y = 0;
@@ -1069,6 +1101,20 @@ export class Engine {
     }
 
     this.currentCameraMode = mode;
+    const isNowImmersive = mode === 'first_person' || mode === 'cinematic_drone';
+    if (!wasImmersive && isNowImmersive) {
+      this.gridVisibleBeforeImmersive = this.gridSystem.isVisible;
+      this.gridSystem.setVisible(false);
+    } else if (wasImmersive && !isNowImmersive) {
+      this.gridSystem.setVisible(this.gridVisibleBeforeImmersive);
+    }
+    this.raycastManager.setCursorVisible(!isNowImmersive);
+    if (isNowImmersive) {
+      this.spatialHighlighter?.hideHover();
+      this.lotManager?.updateVisibility('select', false, null);
+    } else {
+      this.lotManager?.updateVisibility(this.activeToolName, useUIStore.getState().showLotOverlays);
+    }
 
     // Setup new mode
     if (mode === 'first_person') {
@@ -1399,12 +1445,60 @@ export class Engine {
       this.ambientPedestrianSystem?.setWetness(curWetness);
     }
     updateWindTime(deltaTime, this.weatherSystem.getWindStrength());
+    const matLib = MaterialLibrary.getInstance();
+    matLib.updateWaterTime(deltaTime);
+    matLib.flushTextureUploadQueue(MaterialLibrary.MAX_TEXTURE_UPLOADS_PER_FRAME);
     this.ambientTrafficSystem?.update(deltaTime);
     if (this.ambientTrafficSystem && this.ambientPedestrianSystem) {
       this.ambientPedestrianSystem.setSignalClock(this.ambientTrafficSystem.getSignalClock());
     }
-    this.ambientPedestrianSystem?.update(deltaTime);
+    this.ambientPedestrianSystem?.update(deltaTime, activeCam.position);
     this.floodSimulationSystem?.update(deltaTime, this.weatherSystem.currentWeather, curWetness);
+
+    this.shadeSyncAccumS += deltaTime;
+    if (this.shadeSyncAccumS >= 3.0) {
+      this.shadeSyncAccumS = 0;
+      this.ambientPedestrianSystem?.syncShadeSources(this.landscapeManager);
+    }
+
+    if (this.cityPulseAdvisor) {
+      const floodTelemetry = this.floodSimulationSystem?.getTelemetry();
+      const bldCount = this.buildingManager?.buildings?.size ?? 0;
+      const greenRatioPct = this.calculateGreenRatioPercent();
+      const pulse = this.cityPulseAdvisor.tick(deltaTime, {
+        hour: this.lightingSystem.currentHour,
+        wetnessFactor: curWetness,
+        floodedAreaM2: floodTelemetry?.floodedAreaM2 ?? 0,
+        floodedBuildingCount: floodTelemetry?.floodedBuildingCount ?? 0,
+        buildingCount: bldCount,
+        greenRatioPercent: greenRatioPct,
+        trafficPhaseLabel: this.ambientTrafficSystem?.dailyActivityProfile?.phaseLabel ?? 'Siang Plaza',
+        isRushHour: Boolean(this.ambientTrafficSystem?.dailyActivityProfile?.isRushHour),
+      });
+      const nextId = pulse?.id ?? null;
+      if (nextId !== this.lastCityPulseId) {
+        this.lastCityPulseId = nextId;
+        this.onCityPulseChanged?.(pulse);
+      }
+    }
+
+    this.soundscapeAccumS += deltaTime;
+    if (this.soundscapeAccumS >= 0.1) {
+      this.soundscapeAccumS = 0;
+      const fp = this.firstPersonController;
+      const isDriving = Boolean(fp?.isDrivingMode);
+      const distanceToWaterM = this.computeCameraDistanceToWaterM(activeCam.position);
+      proceduralAudio.updateBiomeSoundscape({
+        cameraY: activeCam.position.y,
+        geographyPreset: this.terrain?.activeGeographicPreset ?? 'mainland',
+        atmospherePreset: this.lightingSystem?.activeAtmospherePreset ?? 'tropical_sunny',
+        wetnessFactor: curWetness,
+        isDriving,
+        vehicleSpeedMs: isDriving ? (fp?.activeVehiclePhysics?.forwardSpeed ?? 0) : 0,
+        isScooter: isDriving && fp?.activeVehiclePhysics ? isScooterArchetype(fp.activeVehiclePhysics.archetype) : false,
+        distanceToWaterM,
+      });
+    }
 
     // Tahap 1: Amortized macro city simulations (max 5 lots/buildings per frame)
     this.thermalComfortEngine.processAmortizedStep(5);
@@ -1468,7 +1562,97 @@ export class Engine {
     this.lightingSystem?.markShadowsDirty();
   }
 
+  public calculateGreenRatioPercent(): number {
+    const lots = this.lotManager?.lots;
+    if (lots && lots.size > 0) {
+      let sum = 0;
+      let count = 0;
+      for (const lot of lots.values()) {
+        if (typeof lot.metrics?.kdhPercent === 'number' && Number.isFinite(lot.metrics.kdhPercent)) {
+          sum += lot.metrics.kdhPercent;
+          count++;
+        }
+      }
+      if (count > 0) return Math.round(sum / count);
+    }
+    const items = this.landscapeManager?.items?.size ?? 0;
+    const blds = Math.max(1, this.buildingManager?.buildings?.size ?? 1);
+    return Math.min(80, Math.round((items / (blds * 4)) * 30));
+  }
+
+  public syncLotParkedVehicles(): void {
+    if (!this.ambientTrafficSystem || !this.lotManager) return;
+    this.ambientTrafficSystem.syncLotParkedVehicles(this.lotManager.collectParkedVehicleSlots());
+  }
+
+  /**
+   * Computes approximate horizontal distance (m) from camera to nearest coastal water,
+   * lake basin, or river segment for dynamic surf soundscape fading.
+   */
+  public computeCameraDistanceToWaterM(camPos: THREE.Vector3): number {
+    let minDist = Infinity;
+    const terrain = this.terrain;
+
+    // 1. Lake basins
+    const lakes = (terrain as any)?.lakeBasins as Array<{ x: number; z: number; radius: number }> | undefined;
+    if (Array.isArray(lakes)) {
+      for (let i = 0; i < lakes.length; i++) {
+        const lk = lakes[i];
+        const edgeDist = Math.max(0, Math.hypot(camPos.x - lk.x, camPos.z - lk.z) - (lk.radius || 0));
+        if (edgeDist < minDist) minDist = edgeDist;
+      }
+    }
+
+    // 2. River segments
+    const riverSegs = (this.riverManager as any)?.segments as Map<string, { controlPoints?: THREE.Vector3[]; width?: number }> | undefined;
+    if (riverSegs && typeof riverSegs.values === 'function') {
+      for (const seg of riverSegs.values()) {
+        const pts = seg.controlPoints;
+        if (!pts || pts.length === 0) continue;
+        const halfW = (seg.width || 10) * 0.5;
+        for (let i = 0; i < pts.length; i++) {
+          const d = Math.max(0, Math.hypot(camPos.x - pts[i].x, camPos.z - pts[i].z) - halfW);
+          if (d < minDist) minDist = d;
+        }
+      }
+    }
+
+    // 3. Radial terrain coastline scan (y < 0.25m)
+    if (terrain && typeof terrain.getHeightAt === 'function') {
+      if (terrain.getHeightAt(camPos.x, camPos.z) < 0.25) {
+        return 0;
+      }
+      const radii = [10, 22, 36, 50];
+      for (const r of radii) {
+        if (r >= minDist) break;
+        for (let s = 0; s < 8; s++) {
+          const ang = (s / 8) * Math.PI * 2;
+          const sy = terrain.getHeightAt(camPos.x + Math.cos(ang) * r, camPos.z + Math.sin(ang) * r);
+          if (sy < 0.25) {
+            minDist = Math.min(minDist, r);
+            break;
+          }
+        }
+      }
+    }
+
+    return Number.isFinite(minDist) ? minDist : 999;
+  }
+
+  public async reloadBlenderAssets(): Promise<BlenderAssetStatusSummary> {
+    const summary = await blenderAssetManager.reloadAll();
+    await Promise.all([
+      this.ambientTrafficSystem?.tryApplyBlenderVehicleOverrides(),
+      this.ambientPedestrianSystem?.tryApplyBlenderNpcOverrides(),
+      this.landscapeManager?.tryApplyBlenderTreeOverrides(),
+      RoadPropPlacer.tryApplyBlenderPropOverrides(this.roadManager?.propBatcher ?? null),
+      this.buildingManager?.tryApplyBlenderBuildingOverrides(),
+    ]);
+    return blenderAssetManager.getStatusSummary() ?? summary;
+  }
+
   public syncUrbanV6Systems(): void {
+    this.syncLotParkedVehicles();
     this.subsurfaceUtilityManager?.rebuildFromRoadNetwork(this.roadManager, this.terrain);
     this.floodSimulationSystem?.syncEnvironment(
       this.terrain,
@@ -1675,10 +1859,12 @@ export class Engine {
     this.weatherSystem.setGraphicsQuality(level);
     this.commandManager.setMaxHistory(config.maxUndoHistory);
 
-    // Dynamic Anisotropic Filtering
+    // Dynamic Anisotropic Filtering & Adaptive Texture Resolution Tiering (low=512, medium=1024, high/ultra=2048)
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     const targetAniso = config.anisotropy === 'max' ? maxAniso : config.anisotropy;
-    MaterialLibrary.getInstance().setMaxAnisotropy(targetAniso);
+    const matLib = MaterialLibrary.getInstance();
+    matLib.setMaxAnisotropy(targetAniso);
+    matLib.setMaxTextureResolution(config.maxTextureSize);
 
     // Weathering shader intensity per graphics preset
     const weatheringMap: Record<GraphicsQuality, number> = {
@@ -2036,6 +2222,7 @@ export class Engine {
     this.ambientTrafficSystem?.rebuildAgents();
     this.ambientPedestrianSystem?.rebuildAgents();
     this.ambientTrafficSystem?.setTimeOfDay(startTime);
+    this.syncLotParkedVehicles();
 
     // Focus camera
     this.cameraController.resetCamera();

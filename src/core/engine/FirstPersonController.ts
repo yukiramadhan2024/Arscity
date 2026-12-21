@@ -38,8 +38,9 @@ import { WasmCoreBridge, WasmCoreInstance } from '../../wasm/WasmCoreBridge';
 import { WasmPhase3Batch, WasmFurnitureColliderInput } from '../../wasm/WasmPhase3Batch';
 import type { Engine } from './Engine';
 import type { VehicleArchetype } from '../../simulation/ProceduralVehicleBuilder';
-import { VEHICLE_PAINT_PALETTE } from '../../simulation/ProceduralVehicleBuilder';
+import { ProceduralVehicleBuilder, VEHICLE_PAINT_PALETTE } from '../../simulation/ProceduralVehicleBuilder';
 import {
+  computeSafeVehicleExitPoint,
   createStandaloneVehicleVisual,
   DrivableVehiclePhysics,
   type EnterableVehicleCandidate,
@@ -147,6 +148,31 @@ export class FirstPersonController {
   private hasActiveRealWorldVehicle: boolean = false;
   private drivingCameraPos: THREE.Vector3 = new THREE.Vector3();
   private lastVehicleObstacleSyncPos: THREE.Vector3 = new THREE.Vector3(Infinity, Infinity, Infinity);
+  private baselineDrivingFov: number = 55;
+  private hasCapturedDrivingFov: boolean = false;
+  private tireSprayMesh: THREE.InstancedMesh | null = null;
+  private tireSprayMat: THREE.MeshBasicMaterial | null = null;
+  private tireSprayGeo: THREE.BufferGeometry | null = null;
+  private tireSprayParticles: Array<{
+    active: boolean;
+    age: number;
+    life: number;
+    pos: THREE.Vector3;
+    vel: THREE.Vector3;
+  }> = [];
+  private tireSprayCursor: number = 0;
+  private tireSprayEmitAccum: number = 0;
+  private outdoorComfortCache: {
+    tempC: number;
+    noiseDba: number;
+    surface: FootstepMaterial;
+    isShaded: boolean;
+  } = { tempC: 28.5, noiseDba: 52, surface: 'paving', isShaded: false };
+  private outdoorComfortAccumS: number = 1.0;
+  private readonly _sprayMat4 = new THREE.Matrix4();
+  private readonly _sprayPos = new THREE.Vector3();
+  private readonly _sprayScale = new THREE.Vector3();
+  private readonly _sprayQuat = new THREE.Quaternion();
   private readonly _scratchAimDir = new THREE.Vector3();
   private readonly _scratchChaseIdeal = new THREE.Vector3();
   private readonly _scratchCamOrigin = new THREE.Vector3();
@@ -703,7 +729,10 @@ export class FirstPersonController {
         this.executeRemove();
       }
     } else if (e.code === 'KeyG') {
-      if (!this.fpHandsFreeMode && !this.isDrivingMode) {
+      if (this.isDrivingMode) {
+        e.preventDefault();
+        this.honkVehicleHorn();
+      } else if (!this.fpHandsFreeMode) {
         this.grabHoveredFurniture();
       }
     } else if (e.code === 'KeyV') {
@@ -3831,7 +3860,14 @@ export class FirstPersonController {
     );
 
     this.lastVehicleObstacleSyncPos.copy(spec.position);
-    this.engine?.ambientTrafficSystem?.setPlayerVehicleObstacle(spec.position);
+    const bodySpec = ProceduralVehicleBuilder.getArchetype(spec.kind).spec;
+    this.engine?.ambientTrafficSystem?.setPlayerVehicleObstacle({
+      position: spec.position,
+      forward: new THREE.Vector3(fwdX, 0, fwdZ),
+      speed: 0,
+      halfLength: bodySpec.length * 0.5,
+      halfWidth: bodySpec.width * 0.5,
+    });
 
     this.ensureVehicleHeadlight();
     this.updateVehicleHeadlight();
@@ -3870,32 +3906,18 @@ export class FirstPersonController {
         pitch: carPitch,
       });
 
-      // Place player safely beside left driver door (fallback right, rear, or clearance)
-      const leftX = Math.cos(carYaw);
-      const leftZ = -Math.sin(carYaw);
-      const fwdX = Math.sin(carYaw);
-      const fwdZ = Math.cos(carYaw);
-      const halfW = 1.0;
-      const offsets: Array<[number, number]> = [
-        [leftX * (halfW + 1.15), leftZ * (halfW + 1.15)],
-        [-leftX * (halfW + 1.15), -leftZ * (halfW + 1.15)],
-        [-fwdX * 3.2, -fwdZ * 3.2],
-        [fwdX * 3.2, fwdZ * 3.2],
-      ];
-      let chosenX = carPos.x + offsets[0][0];
-      let chosenZ = carPos.z + offsets[0][1];
-      for (const [ox, oz] of offsets) {
-        const cx = carPos.x + ox;
-        const cz = carPos.z + oz;
-        if (!this.isDeepUnbridgedWater(cx, cz) && this.isPointClearOfBuildingWalls(cx, cz, 0.35)) {
-          chosenX = cx;
-          chosenZ = cz;
-          break;
-        }
-      }
-      const groundY = this.sampleDriveGroundY(chosenX, chosenZ);
+      // Evaluate 3 safe exit candidates: right (+1.8m driver door), left (+1.8m), rear (-2.6m)
+      const bodySpec = ProceduralVehicleBuilder.getArchetype(carKind).spec;
+      const exitPt = computeSafeVehicleExitPoint(
+        carPos,
+        carYaw,
+        bodySpec.width * 0.5,
+        bodySpec.length * 0.5,
+        (cx, cz) => !this.isDeepUnbridgedWater(cx, cz) && this.isPointClearOfBuildingWalls(cx, cz, 0.38),
+        (cx, cz) => this.sampleDriveGroundY(cx, cz)
+      );
       this.eyeHeight = 1.65;
-      this.position.set(chosenX, Math.max(-0.1, groundY) + 1.65, chosenZ);
+      this.position.set(exitPt.x, Math.max(-0.1, exitPt.y) + 1.65, exitPt.z);
       this.smoothedCameraY = this.position.y;
       this.yaw = carYaw;
       this.pitch = 0;
@@ -3910,6 +3932,12 @@ export class FirstPersonController {
     this.currentVelocityZ = 0;
     this.velocityY = 0;
     this.isVehicleHeadlightOn = false;
+    if (this.hasCapturedDrivingFov && this.camera && !this.isPhotoModeOpen) {
+      this.camera.fov = this.baselineDrivingFov;
+      this.camera.updateProjectionMatrix();
+      this.hasCapturedDrivingFov = false;
+    }
+    this.clearTireSpray();
     if (this.vehicleHeadlight) {
       this.vehicleHeadlight.intensity = 0.0;
       this.vehicleHeadlight.visible = false;
@@ -3950,8 +3978,10 @@ export class FirstPersonController {
 
   public honkVehicleHorn(): void {
     if (!this.isDrivingMode) return;
+    const kind = String(this.activeVehiclePhysics.archetype);
+    const isScooter = kind === 'compact_scooter' || kind === 'maxi_scooter';
     try {
-      proceduralAudio.playCarHorn();
+      proceduralAudio.playVehicleHorn(isScooter);
     } catch { }
   }
 
@@ -4071,6 +4101,7 @@ export class FirstPersonController {
     const handbrake = !blockedByUi && this.keysDown.has('Space');
 
     const traffic = this.engine?.ambientTrafficSystem;
+    const floodSys = this.engine?.floodSimulationSystem;
     this.activeVehiclePhysics.step(
       dt,
       { throttle, brakeReverse, steer, boost, handbrake },
@@ -4084,8 +4115,32 @@ export class FirstPersonController {
               return traffic.checkCollisionWithVehicles(this._scratchAimDir, 2.35);
             }
           : undefined,
+        sampleFloodDepth: floodSys ? (x, z) => floodSys.getWaterDepthAt(x, z) : undefined,
       }
     );
+
+    // Dynamic speed-reactive FOV (55 -> 65 deg) while driving & not in Photo Mode
+    if (!this.isPhotoModeOpen && this.camera) {
+      if (!this.hasCapturedDrivingFov) {
+        this.baselineDrivingFov = 55;
+        this.hasCapturedDrivingFov = true;
+      }
+      const dSpec = this.activeVehiclePhysics.getSpec();
+      const speedNorm = THREE.MathUtils.clamp(
+        Math.abs(this.activeVehiclePhysics.forwardSpeed) / Math.max(8, dSpec.boostSpeed),
+        0,
+        1
+      );
+      const targetFov = THREE.MathUtils.lerp(this.baselineDrivingFov, 65, speedNorm);
+      const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6.5, dt);
+      if (Math.abs(nextFov - this.camera.fov) > 0.04) {
+        this.camera.fov = nextFov;
+        this.camera.updateProjectionMatrix();
+      }
+    }
+
+    // Wet-road / flood-water tire spray droplets
+    this.updateTireSpray(dt);
 
     const carPos = this.activeVehiclePhysics.position;
     this.yaw = this.activeVehiclePhysics.headingYaw;
@@ -4097,9 +4152,17 @@ export class FirstPersonController {
     this.currentVelocityZ = fwdZ * this.activeVehiclePhysics.forwardSpeed;
     this.isGrounded = true;
 
-    if (traffic && carPos.distanceToSquared(this.lastVehicleObstacleSyncPos) > 0.04) {
+    if (traffic) {
+      const bodySpec = ProceduralVehicleBuilder.getArchetype(this.activeVehiclePhysics.archetype).spec;
       this.lastVehicleObstacleSyncPos.copy(carPos);
-      traffic.setPlayerVehicleObstacle(carPos);
+      this._scratchCamDir.set(fwdX, 0, fwdZ);
+      traffic.setPlayerVehicleObstacle({
+        position: carPos,
+        forward: this._scratchCamDir,
+        speed: this.activeVehiclePhysics.forwardSpeed,
+        halfLength: bodySpec.length * 0.5,
+        halfWidth: bodySpec.width * 0.5,
+      });
     }
 
     this.updateVehicleHeadlight();
@@ -4171,15 +4234,18 @@ export class FirstPersonController {
       }
 
       this.camera.position.copy(this.drivingCameraPos);
+      const dampedPitchY = Math.sin(this.activeVehiclePhysics.smoothedCameraPitch) * 2.4;
       this._scratchLookTarget.set(
         carPos.x + fwdX * 2.4,
-        carPos.y + 1.32,
+        carPos.y + 1.32 + dampedPitchY,
         carPos.z + fwdZ * 2.4
       );
       this.camera.lookAt(this._scratchLookTarget);
     } else {
       const lookYaw = this.yaw + this.activeVehiclePhysics.chaseOrbitYawOffset;
-      const lookPitch = -this.activeVehiclePhysics.chaseOrbitPitch * 0.65;
+      const lookPitch =
+        -this.activeVehiclePhysics.chaseOrbitPitch * 0.65 +
+        this.activeVehiclePhysics.smoothedCameraPitch * 0.85;
       this.camera.position.set(
         carPos.x + fwdX * driveSpec.hoodEyeZ,
         carPos.y + driveSpec.hoodEyeY,
@@ -4207,6 +4273,142 @@ export class FirstPersonController {
 
     this.reticleActionLabel = null;
     this.emitState();
+  }
+
+  private ensureTireSprayPool(): void {
+    const activeScene = this.engine?.scene;
+    if (this.tireSprayMesh || !activeScene) return;
+    const cap = 48;
+    this.tireSprayGeo = new THREE.SphereGeometry(0.11, 5, 4);
+    this.tireSprayMat = new THREE.MeshBasicMaterial({
+      color: 0xdbf2fc,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    this.tireSprayMesh = new THREE.InstancedMesh(this.tireSprayGeo, this.tireSprayMat, cap);
+    this.tireSprayMesh.name = 'VehicleTireSprayPool';
+    this.tireSprayMesh.frustumCulled = false;
+    this.tireSprayMesh.count = 0;
+    activeScene.add(this.tireSprayMesh);
+    this.tireSprayParticles = Array.from({ length: cap }, () => ({
+      active: false,
+      age: 0,
+      life: 0.42,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+    }));
+  }
+
+  private clearTireSpray(): void {
+    if (this.tireSprayMesh) this.tireSprayMesh.count = 0;
+    for (let i = 0; i < this.tireSprayParticles.length; i++) {
+      this.tireSprayParticles[i].active = false;
+    }
+  }
+
+  private updateTireSpray(dt: number): void {
+    const wetness = this.engine?.weatherSystem?.wetnessFactor ?? 0;
+    const floodDepth = this.activeVehiclePhysics.currentFloodDepthM;
+    const speed = Math.abs(this.activeVehiclePhysics.forwardSpeed);
+    const shouldEmit = speed > 4.5 && (wetness > 0.25 || floodDepth > 0.04);
+
+    if (!this.tireSprayMesh) {
+      if (!shouldEmit) return;
+      this.ensureTireSprayPool();
+    }
+    if (!this.tireSprayMesh) return;
+
+    if (shouldEmit) {
+      this.tireSprayEmitAccum += dt;
+      const emitStep = floodDepth > 0.05 ? 0.025 : 0.045;
+      while (this.tireSprayEmitAccum >= emitStep) {
+        this.tireSprayEmitAccum -= emitStep;
+        const bodySpec = ProceduralVehicleBuilder.getArchetype(this.activeVehiclePhysics.archetype).spec;
+        const fwdX = Math.sin(this.yaw);
+        const fwdZ = Math.cos(this.yaw);
+        const rightX = -fwdZ;
+        const rightZ = fwdX;
+        const rearDist = bodySpec.length * 0.34;
+        const sideDist = bodySpec.width * 0.42;
+        for (const side of [-1, 1]) {
+          const p = this.tireSprayParticles[this.tireSprayCursor];
+          this.tireSprayCursor = (this.tireSprayCursor + 1) % this.tireSprayParticles.length;
+          p.active = true;
+          p.age = 0;
+          p.life = floodDepth > 0.05 ? 0.48 : 0.36;
+          p.pos.set(
+            this.activeVehiclePhysics.position.x - fwdX * rearDist + rightX * side * sideDist,
+            this.activeVehiclePhysics.position.y + 0.14,
+            this.activeVehiclePhysics.position.z - fwdZ * rearDist + rightZ * side * sideDist
+          );
+          p.vel.set(
+            -fwdX * (1.2 + speed * 0.12) + rightX * side * (0.9 + floodDepth * 2.2),
+            1.4 + Math.min(2.2, speed * 0.08 + floodDepth * 3.0),
+            -fwdZ * (1.2 + speed * 0.12) + rightZ * side * (0.9 + floodDepth * 2.2)
+          );
+        }
+      }
+    }
+
+    let visibleCount = 0;
+    for (let i = 0; i < this.tireSprayParticles.length; i++) {
+      const p = this.tireSprayParticles[i];
+      if (!p.active) continue;
+      p.age += dt;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+      p.vel.y -= 7.8 * dt;
+      p.pos.addScaledVector(p.vel, dt);
+      const t = p.age / p.life;
+      const sc = THREE.MathUtils.lerp(0.65, 1.85, t) * (1.0 - t * 0.6);
+      this._sprayPos.copy(p.pos);
+      this._sprayScale.set(sc, sc * 0.72, sc);
+      this._sprayMat4.compose(this._sprayPos, this._sprayQuat, this._sprayScale);
+      this.tireSprayMesh.setMatrixAt(visibleCount++, this._sprayMat4);
+    }
+    this.tireSprayMesh.count = visibleCount;
+    if (visibleCount > 0) {
+      this.tireSprayMesh.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /**
+   * Cached 1:1 outdoor local microclimate readout (refreshed ~every 0.5s outdoors).
+   */
+  public getOutdoorComfortTelemetry(): {
+    tempC: number;
+    noiseDba: number;
+    surface: FootstepMaterial;
+    isShaded: boolean;
+  } {
+    this.outdoorComfortAccumS += 0.05;
+    if (this.outdoorComfortAccumS >= 0.5) {
+      this.outdoorComfortAccumS = 0;
+      const hour = this.engine?.lightingSystem?.currentHour ?? 12;
+      const wetness = this.engine?.weatherSystem?.wetnessFactor ?? 0;
+      const isShaded =
+        this.engine?.ambientPedestrianSystem?.isPointNearShade(this.position.x, this.position.z) ?? false;
+      const solarWarmth = Math.sin(THREE.MathUtils.clamp((hour - 6) / 12, 0, 1) * Math.PI) * 5.2;
+      const baseTemp = 26.2 + solarWarmth - wetness * 3.1 - (isShaded ? 2.4 : 0);
+      const surface = this.detectSurfaceMaterial();
+      const nearestRoad = this.engine?.roadManager?.getNearestRoadSample?.(
+        new THREE.Vector2(this.position.x, this.position.z)
+      );
+      const distRoad = nearestRoad?.distance ?? 30;
+      const noiseDba = Math.round(
+        THREE.MathUtils.clamp(42 + Math.max(0, 18 - distRoad) * 1.4 - (isShaded ? 2 : 0), 38, 72)
+      );
+      this.outdoorComfortCache = {
+        tempC: Math.round(baseTemp * 10) / 10,
+        noiseDba,
+        surface,
+        isShaded,
+      };
+    }
+    return { ...this.outdoorComfortCache };
   }
 
   private resolveAttachedScene(): THREE.Scene | null {
@@ -4369,6 +4571,14 @@ export class FirstPersonController {
 
   public dispose(): void {
     this.exit();
+    if (this.tireSprayMesh) {
+      this.tireSprayMesh.parent?.remove(this.tireSprayMesh);
+      this.tireSprayGeo?.dispose();
+      this.tireSprayMat?.dispose();
+      this.tireSprayMesh = null;
+      this.tireSprayGeo = null;
+      this.tireSprayMat = null;
+    }
     if (this.activeVehicleVisual) {
       this.activeVehicleVisual.dispose();
       this.activeVehicleVisual = null;

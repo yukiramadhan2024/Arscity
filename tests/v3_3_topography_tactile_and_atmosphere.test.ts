@@ -164,10 +164,10 @@ describe('Arscity v3.3.0: Topography-Aware Roads, Tactile Placement, District Bl
     const matLib = MaterialLibrary.getInstance();
     const camPos = new THREE.Vector3(0, 10, 0);
 
-    // Clear weather: asphalt roughness should be 0.90 (natural daytime matte), sidewalk paving 0.90
+    // Clear weather: asphalt roughness should be 0.88 (natural daytime matte), sidewalk paving 0.90
     weatherSystem.setWeather('clear', { immediate: true });
     const asphaltClear = matLib.getMaterial('road_asphalt');
-    expect(asphaltClear.roughness).toBeCloseTo(0.90, 2);
+    expect(asphaltClear.roughness).toBeCloseTo(0.88, 2);
 
     // Switch to Rain & simulate 4s transition: asphalt & sidewalk paving roughness drop smoothly to 0.28
     weatherSystem.setWeather('rain');
@@ -178,11 +178,11 @@ describe('Arscity v3.3.0: Topography-Aware Roads, Tactile Placement, District Bl
     const sidewalkRain = matLib.getMaterial('sidewalk_paving');
     expect(sidewalkRain.roughness).toBeCloseTo(0.28, 2);
 
-    // Switch back to Clear & dry over 4s: asphalt roughness restored cleanly to 0.90
+    // Switch back to Clear & dry over 4s: asphalt roughness restored cleanly to 0.88
     weatherSystem.setWeather('clear');
     weatherSystem.update(4.0, camPos);
     const asphaltRestored = matLib.getMaterial('road_asphalt');
-    expect(asphaltRestored.roughness).toBeCloseTo(0.90, 2);
+    expect(asphaltRestored.roughness).toBeCloseTo(0.88, 2);
   });
 
   it('5. Siklus suasana langit Yogyakarta di LightingSystem mentransisikan warna langit dan kabut pada 4 fase harian', () => {

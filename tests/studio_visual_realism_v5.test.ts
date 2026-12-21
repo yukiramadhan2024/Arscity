@@ -107,7 +107,9 @@ describe('Arscity v5.0 Fase 3: Studio Visual Realism (Contact AO, Wet-Rain PBR, 
     expect(asphalt.roughness).toBeGreaterThanOrEqual(0.88);
     expect(plaza.roughness).toBeGreaterThanOrEqual(0.88);
     expect(asphalt.metalness).toBe(0);
-    expect(asphalt.envMap).toBeNull();
+    expect(asphalt.envMap).not.toBeNull();
+    expect(asphalt.envMapIntensity).toBeGreaterThanOrEqual(0.20);
+    expect(asphalt.envMapIntensity).toBeLessThanOrEqual(0.42);
 
     // Activate Rain: wetness transitions smoothly over 4.0 seconds (not instant snap)
     ws.setWeather('rain');
@@ -124,7 +126,7 @@ describe('Arscity v5.0 Fase 3: Studio Visual Realism (Contact AO, Wet-Rain PBR, 
     expect(plaza.roughness).toBeCloseTo(0.28, 2);
     expect(asphalt.metalness).toBe(0);
     expect(plaza.metalness).toBe(0);
-    expect(asphalt.roughnessMap).toBeNull();
+    expect(asphalt.roughnessMap).not.toBeNull();
 
     // Wet albedo darkening on both asphalt & plaza stone
     const wetAsphaltLuminance = asphalt.color.r + asphalt.color.g + asphalt.color.b;
@@ -151,10 +153,12 @@ describe('Arscity v5.0 Fase 3: Studio Visual Realism (Contact AO, Wet-Rain PBR, 
     expect(plaza.roughness).toBeGreaterThanOrEqual(0.88);
     expect(asphalt.metalness).toBe(0);
     expect(plaza.metalness).toBe(0);
-    expect(asphalt.envMap).toBeNull();
-    expect(plaza.envMap).toBeNull();
-    expect(asphalt.envMapIntensity).toBe(0);
-    expect(plaza.envMapIntensity).toBe(0);
+    expect(asphalt.envMap).not.toBeNull();
+    expect(plaza.envMap).not.toBeNull();
+    expect(asphalt.envMapIntensity).toBeGreaterThanOrEqual(0.20);
+    expect(asphalt.envMapIntensity).toBeLessThanOrEqual(0.42);
+    expect(plaza.envMapIntensity).toBeGreaterThanOrEqual(0.20);
+    expect(plaza.envMapIntensity).toBeLessThanOrEqual(0.42);
 
     ws.dispose();
   });

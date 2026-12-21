@@ -111,6 +111,14 @@ export class RaycastManager {
 
   // Visual cursor marker on the ground
   public cursorMarker: THREE.Mesh;
+  private cursorVisibleEnabled: boolean = true;
+
+  public setCursorVisible(enabled: boolean): void {
+    this.cursorVisibleEnabled = enabled;
+    if (!enabled) {
+      this.cursorMarker.visible = false;
+    }
+  }
 
   // 2D Spatial Hash Grid to accelerate entity raycasting from O(N) to O(1)
   public spatialGrid: SpatialHashGrid<THREE.Object3D> = new SpatialHashGrid<THREE.Object3D>(20);
@@ -320,7 +328,7 @@ export class RaycastManager {
         ? this.terrain.getHeightAt(this.snappedPoint.x, this.snappedPoint.z)
         : 0;
       this.cursorMarker.position.set(this.snappedPoint.x, markerY + 0.08, this.snappedPoint.z);
-      this.cursorMarker.visible = true;
+      this.cursorMarker.visible = this.cursorVisibleEnabled;
     } else {
       this.isHoveringGround = false;
       this.cursorMarker.visible = false;

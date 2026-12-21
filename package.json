@@ -8,6 +8,8 @@
     "start": "vite --open",
     "build": "tsc && vite build",
     "build:wasm": "node scripts/build-wasm.mjs",
+    "compress:ktx2": "node scripts/compress-textures-ktx2.mjs",
+    "validate:models": "node scripts/validate-glb.mjs",
     "test:cpp": "node scripts/test-cpp.mjs",
     "preview": "vite preview",
     "test": "vitest run",

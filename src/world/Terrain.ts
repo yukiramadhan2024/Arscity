@@ -62,23 +62,29 @@ export class Terrain {
     const geometry = new THREE.PlaneGeometry(size, size, segments, segments);
     geometry.rotateX(-Math.PI / 2); // Orient horizontally in XZ plane
 
-    this.material = MaterialLibrary.getInstance().getMaterial('grass').clone();
+    const matLib = MaterialLibrary.getInstance();
+    const grassMat = matLib.getMaterial('grass');
+    const soilMat = matLib.getMaterial('soil');
+    const sandMat = matLib.getMaterial('sand_beach');
+    const rockMat = matLib.getMaterial('rock_cliff');
+
+    this.material = grassMat.clone();
     this.material.color.setHex(0xffffff);
     this.material.vertexColors = true;
-    this.material.roughness = 0.92;
-    this.material.metalness = 0.0;
-    this.material.envMap = null;
-    this.material.envMapIntensity = 0.0;
+    this.material.roughness = 0.94;
     this.material.roughnessMap = null;
+    this.material.metalness = 0.0;
+    this.material.envMap = MaterialLibrary.getGlobalEnvMap();
+    this.material.envMapIntensity = 0.22;
     this.material.bumpMap = null;
-    this.material.normalScale = new THREE.Vector2(0.35, 0.35);
+    this.material.normalScale = new THREE.Vector2(0.78, 0.78);
     this.material.clippingPlanes = null;
+    matLib.registerExternalEnvMapMaterial(this.material);
 
-    const terrainRepeat = Math.max(1, Math.round(size / 24));
-    const textureKeys: Array<'map' | 'normalMap' | 'roughnessMap' | 'bumpMap' | 'aoMap'> = [
+    const terrainRepeat = Math.max(1, Math.round(size / 8));
+    const textureKeys: Array<'map' | 'normalMap' | 'bumpMap' | 'aoMap'> = [
       'map',
       'normalMap',
-      'roughnessMap',
       'bumpMap',
       'aoMap',
     ];
@@ -92,29 +98,42 @@ export class Terrain {
         clonedTex.generateMipmaps = true;
         clonedTex.minFilter = THREE.LinearMipmapLinearFilter;
         clonedTex.magFilter = THREE.LinearFilter;
-        clonedTex.anisotropy = 4;
+        clonedTex.anisotropy = 16;
         clonedTex.needsUpdate = true;
+        matLib.syncClonedTextureOnLoad(tex, clonedTex);
         (this.material as any)[key] = clonedTex;
       }
     }
 
-    // Topographic Contour Lines & Slope Shading Uniforms
+    // Topographic Contour Lines & Multi-Layer Photorealistic Biome Splatting Uniforms
     this.contourUniforms = {
       uContourActive: { value: 1.0 },
       uContourInterval: { value: 2.0 },
       uMajorContourInterval: { value: 10.0 },
       uContourColor: { value: new THREE.Color(0x183818) }, // Deep topographic moss line
       uMajorContourColor: { value: new THREE.Color(0x0a1e0a) }, // Crisp dark index contour line
+      uGrassMap: { value: grassMat.map },
+      uSoilMap: { value: soilMat.map },
+      uSandMap: { value: sandMat.map },
+      uRockMap: { value: rockMat.map },
+      uGrassNormal: { value: grassMat.normalMap },
+      uRockNormal: { value: rockMat.normalMap },
     };
     this.material.userData.contourUniforms = this.contourUniforms;
 
-    this.material.customProgramCacheKey = () => 'terrain_contour_shader_v2';
+    this.material.customProgramCacheKey = () => 'terrain_photoreal_biome_splat_v6';
     this.material.onBeforeCompile = (shader) => {
       shader.uniforms.uContourActive = this.contourUniforms.uContourActive;
       shader.uniforms.uContourInterval = this.contourUniforms.uContourInterval;
       shader.uniforms.uMajorContourInterval = this.contourUniforms.uMajorContourInterval;
       shader.uniforms.uContourColor = this.contourUniforms.uContourColor;
       shader.uniforms.uMajorContourColor = this.contourUniforms.uMajorContourColor;
+      shader.uniforms.uGrassMap = this.contourUniforms.uGrassMap;
+      shader.uniforms.uSoilMap = this.contourUniforms.uSoilMap;
+      shader.uniforms.uSandMap = this.contourUniforms.uSandMap;
+      shader.uniforms.uRockMap = this.contourUniforms.uRockMap;
+      shader.uniforms.uGrassNormal = this.contourUniforms.uGrassNormal;
+      shader.uniforms.uRockNormal = this.contourUniforms.uRockNormal;
 
       // 1. Export world position and normal from vertex shader
       shader.vertexShader = shader.vertexShader.replace(
@@ -131,7 +150,7 @@ export class Terrain {
         vWorldNormalTerrain = normalize(mat3(modelMatrix) * normal);`
       );
 
-      // 2. Fragment shader: render crisp anti-aliased contour lines and slope cliff tint
+      // 2. Fragment shader: world-space dual-scale anti-tiling biome splatting + calm topographic contours
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <common>',
         `#include <common>
@@ -141,17 +160,71 @@ export class Terrain {
         uniform float uContourInterval;
         uniform float uMajorContourInterval;
         uniform vec3 uContourColor;
-        uniform vec3 uMajorContourColor;`
+        uniform vec3 uMajorContourColor;
+        uniform sampler2D uGrassMap;
+        uniform sampler2D uSoilMap;
+        uniform sampler2D uSandMap;
+        uniform sampler2D uRockMap;
+        uniform sampler2D uGrassNormal;
+        uniform sampler2D uRockNormal;
+
+        vec3 sampleAntiTileTerrain(sampler2D tex, vec2 worldXZ, float scaleM) {
+          vec2 uvNear = worldXZ / scaleM;
+          vec2 rotUv = vec2(worldXZ.x * 0.8 - worldXZ.y * 0.6, worldXZ.x * 0.6 + worldXZ.y * 0.8) / (scaleM * 3.7);
+          vec3 nearCol = texture2D(tex, uvNear).rgb;
+          vec3 farCol = texture2D(tex, rotUv + vec2(0.37, 0.71)).rgb;
+          return mix(nearCol, farCol, 0.32);
+        }`
       );
 
-      // Neutralize green albedo tint from grass map so multi-biome vertexColors (seabed blue, golden sand, grass, cliff slate, peak granite) render accurately while retaining micro-grain
+      // Multi-layer photographic biome splatting (Sand shoreline only -> Grass/Soil -> Steep Cliff Rock -> Granite Peak)
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <map_fragment>',
         `#ifdef USE_MAP
-          vec4 sampledDiffuseColor = texture2D( map, vMapUv );
-          float mapLuma = dot( sampledDiffuseColor.rgb, vec3( 0.299, 0.587, 0.114 ) );
-          float microGrain = mix( 0.92, 1.08, clamp( ( mapLuma - 0.18 ) * 2.2, 0.0, 1.0 ) );
-          diffuseColor.rgb *= microGrain;
+          vec2 wp = vWorldPositionTerrain.xz;
+          float elev = vWorldPositionTerrain.y;
+          float slope = clamp(1.0 - max(vWorldNormalTerrain.y, 0.0), 0.0, 1.0);
+
+          vec3 grassTex = sampleAntiTileTerrain(uGrassMap, wp, 4.2) * vec3(0.82, 1.06, 0.78);
+          vec3 soilTex = sampleAntiTileTerrain(uSoilMap, wp, 5.2);
+          vec3 sandTex = sampleAntiTileTerrain(uSandMap, wp, 4.0);
+          vec3 rockTex = sampleAntiTileTerrain(uRockMap, wp, 6.0);
+
+          float organicPatch = sin(wp.x * 0.065 + cos(wp.y * 0.055) * 1.4) * 0.5 + 0.5;
+          vec3 lushBase = mix(grassTex, soilTex, smoothstep(0.64, 0.92, organicPatch) * 0.15);
+
+          float cliffMask = smoothstep(0.11, 0.28, slope);
+          float highRockMask = smoothstep(22.0, 34.0, elev);
+          float rockWeight = clamp(max(cliffMask, highRockMask), 0.0, 1.0);
+
+          float sandMask = 0.0;
+          float seaMask = 0.0;
+          #ifdef USE_COLOR
+            float warmSpread = vColor.r - vColor.b;
+            float notGreenDominant = 1.0 - smoothstep(0.03, 0.10, vColor.g - vColor.r);
+            sandMask = smoothstep(0.06, 0.20, warmSpread) * smoothstep(0.35, 0.65, vColor.r) * notGreenDominant * (1.0 - smoothstep(1.8, 3.2, elev));
+            seaMask = smoothstep(0.04, 0.16, vColor.b - vColor.g) * (1.0 - smoothstep(-0.25, 0.35, elev));
+          #endif
+
+          vec3 biomeAlbedo = mix(lushBase, sandTex, sandMask * (1.0 - cliffMask * 0.75));
+          biomeAlbedo = mix(biomeAlbedo, rockTex, rockWeight);
+          biomeAlbedo = mix(biomeAlbedo, vec3(0.10, 0.24, 0.34), seaMask * 0.85);
+          diffuseColor.rgb = biomeAlbedo;
+        #endif`
+      );
+
+      // Preserve biome chroma (green grass vs sand vs slate peak) without crushing Linear-sRGB green to grey
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <color_fragment>',
+        `#if defined( USE_COLOR_ALPHA )
+          float vLuma = max(0.08, dot(vColor.rgb, vec3(0.299, 0.587, 0.114)));
+          vec3 biomeChroma = clamp(vColor.rgb / vLuma, 0.58, 1.36);
+          diffuseColor.rgb *= mix(vec3(1.0), biomeChroma, 0.36);
+          diffuseColor.a *= vColor.a;
+        #elif defined( USE_COLOR )
+          float vLuma = max(0.08, dot(vColor.rgb, vec3(0.299, 0.587, 0.114)));
+          vec3 biomeChroma = clamp(vColor.rgb / vLuma, 0.58, 1.36);
+          diffuseColor.rgb *= mix(vec3(1.0), biomeChroma, 0.36);
         #endif`
       );
 
@@ -174,9 +247,8 @@ export class Terrain {
           float majorW = max(fwidth(elev / uMajorContourInterval), 0.0015);
           float majorLine = (1.0 - smoothstep(0.0, majorW * 2.4, majorVal)) * landContourMask;
 
-          // Blend minor and major contour lines over vertex-colored biome terrain
-          vec3 withMinor = mix(gl_FragColor.rgb, uContourColor, minorLine * 0.38);
-          vec3 withMajor = mix(withMinor, uMajorContourColor, majorLine * 0.78);
+          vec3 withMinor = mix(gl_FragColor.rgb, uContourColor, minorLine * 0.20);
+          vec3 withMajor = mix(withMinor, uMajorContourColor, majorLine * 0.45);
 
           gl_FragColor.rgb = withMajor;
         }`
@@ -195,20 +267,14 @@ export class Terrain {
 
     scene.add(this.mesh);
 
-    // Continuous tropical river/sea water plane at Y = -0.45m
+    // Continuous tropical river/sea water plane at Y = -0.45m using real Fresnel animated water shader
     const waterGeom = new THREE.PlaneGeometry(size, size);
     waterGeom.rotateX(-Math.PI / 2);
-    const waterMat = new THREE.MeshStandardMaterial({
-      color: 0x0EA5E9,
-      transparent: true,
-      opacity: 0.82,
-      roughness: 0.15,
-      metalness: 0.1,
-      depthWrite: true,
-      polygonOffset: true,
-      polygonOffsetFactor: 2.0,
-      polygonOffsetUnits: 2.0,
-    });
+    const waterMat = matLib.getMaterial('water').clone();
+    waterMat.depthWrite = true;
+    waterMat.polygonOffset = true;
+    waterMat.polygonOffsetFactor = 2.0;
+    waterMat.polygonOffsetUnits = 2.0;
     this.waterMesh = new THREE.Mesh(waterGeom, waterMat);
     this.waterMesh.position.y = -0.45;
     this.waterMesh.receiveShadow = true;
@@ -407,7 +473,35 @@ export class Terrain {
     // Accelerated C++20/WASM SIMD128 zero-copy path (2-pass chamfer + normals + Linear-sRGB biome colors)
     if (this.wasmCore && this.syncHeightsToWasm()) {
       const ex = this.wasmCore.exports;
+      const heightsView = this.wasmCore.f32View(ex.terrain_heights_ptr(), pos.count);
+      const hasRoadTrenches = this.roadBedIndices.size > 0 || this.roadDesignHeightMap.size > 0;
+      if (hasRoadTrenches) {
+        // Mask sub-asphalt roadbed trenches (y ≈ -0.38m) with their surface design height so road trenches never trigger false coastal beach sand
+        for (const idx of this.roadBedIndices) {
+          if (idx >= 0 && idx < pos.count) {
+            const surfY = this.roadDesignHeightMap.get(idx) ?? 0.0;
+            heightsView[idx] = Math.max(pos.getY(idx), surfY);
+          }
+        }
+        for (const [idx, surfY] of this.roadDesignHeightMap.entries()) {
+          if (idx >= 0 && idx < pos.count && pos.getY(idx) < -0.25 && surfY >= -0.25) {
+            heightsView[idx] = surfY;
+          }
+        }
+      }
       ex.terrain_update_biome_colors(isCoastalPreset ? 1 : 0);
+      if (hasRoadTrenches) {
+        for (const idx of this.roadBedIndices) {
+          if (idx >= 0 && idx < pos.count) {
+            heightsView[idx] = pos.getY(idx);
+          }
+        }
+        for (const idx of this.roadDesignHeightMap.keys()) {
+          if (idx >= 0 && idx < pos.count) {
+            heightsView[idx] = pos.getY(idx);
+          }
+        }
+      }
       const normalsView = this.wasmCore.f32View(ex.terrain_normals_ptr(), pos.count * 3);
       let normalAttr = geom.attributes.normal as THREE.BufferAttribute | undefined;
       if (!normalAttr || normalAttr.count !== pos.count) {
@@ -450,7 +544,10 @@ export class Terrain {
     let hasSeaWater = false;
 
     for (let i = 0; i < pos.count; i++) {
-      if (pos.getY(i) < -0.35) {
+      const isRoadTrench =
+        this.roadBedIndices.has(i) ||
+        (this.roadDesignHeightMap.has(i) && (this.roadDesignHeightMap.get(i) ?? 0) >= -0.25);
+      if (pos.getY(i) < -0.35 && !isRoadTrench) {
         nearWaterCells[i] = 0;
         hasSeaWater = true;
       } else {
@@ -508,25 +605,32 @@ export class Terrain {
         (hasSeaWater && (!isGrid || nearWaterCells[i] <= beachRadiusCells)) ||
         isCoastalPreset;
 
-      if (y < -0.35 || underLakeWater) {
+      const isRoadTrench =
+        this.roadBedIndices.has(i) ||
+        (this.roadDesignHeightMap.has(i) && (this.roadDesignHeightMap.get(i) ?? 0) >= -0.25);
+      const effectiveBiomeY = isRoadTrench
+        ? Math.max(y, this.roadDesignHeightMap.get(i) ?? 0.0)
+        : y;
+
+      if (effectiveBiomeY < -0.35 || underLakeWater) {
         // Seabed / Deep Lake Bed (#1E4E68 -> #2B6A8A)
-        const t = THREE.MathUtils.clamp((y - -3.2) / (-0.35 - -3.2), 0, 1);
+        const t = THREE.MathUtils.clamp((effectiveBiomeY - -3.2) / (-0.35 - -3.2), 0, 1);
         tmpCol.lerpColors(cDeepSea, cShallowSea, t);
-      } else if ((y <= 1.50 && isNearCoastWater) || nearLakeShore) {
+      } else if ((effectiveBiomeY <= 1.50 && isNearCoastWater) || nearLakeShore) {
         // Sandy Beach (-0.35m <= y <= +1.50m near water) (#EAD6B8 -> #F3E5AB)
-        const t = THREE.MathUtils.clamp((y - -0.35) / (1.50 - -0.35), 0, 1);
+        const t = THREE.MathUtils.clamp((effectiveBiomeY - -0.35) / (1.50 - -0.35), 0, 1);
         tmpCol.lerpColors(cWetSand, cDrySand, t);
-      } else if (y > 36.0) {
+      } else if (effectiveBiomeY > 36.0) {
         // High Alpine Peak (y > +36.0m) (#94A3B8 -> #CBD5E1)
-        const t = THREE.MathUtils.clamp((y - 36.0) / 10.0, 0, 1);
+        const t = THREE.MathUtils.clamp((effectiveBiomeY - 36.0) / 10.0, 0, 1);
         tmpCol.lerpColors(cPeakLow, cPeakHigh, t);
-      } else if (slopeDeg >= 28.0 || (y > 16.0 && slopeDeg >= 5.5)) {
+      } else if (slopeDeg >= 28.0 || (effectiveBiomeY > 16.0 && slopeDeg >= 5.5)) {
         // Mountain Rock Cliff / Steep Highland Slope (#64748B -> #475569)
         const t = THREE.MathUtils.clamp((slopeDeg - 12.0) / 28.0, 0, 1);
         tmpCol.lerpColors(cCliffLight, cCliffDark, t);
       } else {
         // Tropical Green Lowland (slope < 28 deg) (#5B8C5A -> #4D7C4D)
-        const t = THREE.MathUtils.clamp((y - 1.50) / (14.0 - 1.50), 0, 1);
+        const t = THREE.MathUtils.clamp((effectiveBiomeY - 1.50) / (14.0 - 1.50), 0, 1);
         tmpCol.lerpColors(cGrassLow, cGrassHigh, t);
       }
 
@@ -1332,15 +1436,19 @@ export class Terrain {
       geom.setIndex(indices);
       geom.computeVertexNormals();
 
-      const mat = new THREE.MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.92,
-        metalness: 0.0,
-        envMapIntensity: 0.0,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-      });
+      const grassBaseMat = MaterialLibrary.getInstance().getMaterial('grass');
+      const mat = grassBaseMat.clone();
+      mat.color.setHex(0xffffff);
+      mat.vertexColors = true;
+      mat.roughness = 0.94;
+      mat.roughnessMap = null;
+      mat.metalness = 0.0;
+      mat.envMap = MaterialLibrary.getGlobalEnvMap();
+      mat.envMapIntensity = 0.22;
+      MaterialLibrary.getInstance().registerExternalEnvMapMaterial(mat);
+      mat.polygonOffset = true;
+      mat.polygonOffsetFactor = -1;
+      mat.polygonOffsetUnits = -1;
 
       const linerMesh = new THREE.Mesh(geom, mat);
       linerMesh.name = side === -1 ? 'TerrainRiverbankLiner_Left' : 'TerrainRiverbankLiner_Right';
@@ -2540,6 +2648,7 @@ export class Terrain {
     if (this.lakeWaterGroup?.parent) {
       this.lakeWaterGroup.parent.remove(this.lakeWaterGroup);
     }
+    MaterialLibrary.getInstance().unregisterExternalEnvMapMaterial(this.material);
     this.mesh.geometry.dispose();
     this.material.dispose();
     if (this.waterMesh) {

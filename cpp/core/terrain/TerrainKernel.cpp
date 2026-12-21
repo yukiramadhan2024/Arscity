@@ -210,7 +210,9 @@ void TerrainKernel::updateBiomeColors(bool isCoastalPreset) noexcept {
 
     bool hasSeaWater = false;
     for (int32_t i = 0; i < vertCount; ++i) {
-        if (heights[i] < -0.35f) {
+        const bool isRoadTrench =
+            roadBedMask[i] != 0 || (hasRoadDesign[i] != 0 && roadDesignY[i] >= -0.25f);
+        if (heights[i] < -0.35f && !isRoadTrench) {
             chamferDist[i] = 0;
             hasSeaWater = true;
         } else {
@@ -267,21 +269,25 @@ void TerrainKernel::updateBiomeColors(bool isCoastalPreset) noexcept {
                 (hasSeaWater && chamferDist[i] <= beachRadiusCells) ||
                 isCoastalPreset;
 
+            const bool isRoadTrench =
+                roadBedMask[i] != 0 || (hasRoadDesign[i] != 0 && roadDesignY[i] >= -0.25f);
+            const float effY = isRoadTrench ? maxf(y, roadDesignY[i]) : y;
+
             Vec3 col;
-            if (y < -0.35f || underLakeWater) {
-                const float t = clampf((y + 3.2f) / (-0.35f + 3.2f), 0.0f, 1.0f);
+            if (effY < -0.35f || underLakeWater) {
+                const float t = clampf((effY + 3.2f) / (-0.35f + 3.2f), 0.0f, 1.0f);
                 col = lerpColor(C_DEEP_SEA, C_SHALLOW_SEA, t);
-            } else if ((y <= 1.50f && isNearCoastWater) || nearLakeShore) {
-                const float t = clampf((y + 0.35f) / (1.50f + 0.35f), 0.0f, 1.0f);
+            } else if ((effY <= 1.50f && isNearCoastWater) || nearLakeShore) {
+                const float t = clampf((effY + 0.35f) / (1.50f + 0.35f), 0.0f, 1.0f);
                 col = lerpColor(C_WET_SAND, C_DRY_SAND, t);
-            } else if (y > 36.0f) {
-                const float t = clampf((y - 36.0f) / 10.0f, 0.0f, 1.0f);
+            } else if (effY > 36.0f) {
+                const float t = clampf((effY - 36.0f) / 10.0f, 0.0f, 1.0f);
                 col = lerpColor(C_PEAK_LOW, C_PEAK_HIGH, t);
-            } else if (slopeDeg >= 28.0f || (y > 16.0f && slopeDeg >= 5.5f)) {
+            } else if (slopeDeg >= 28.0f || (effY > 16.0f && slopeDeg >= 5.5f)) {
                 const float t = clampf((slopeDeg - 12.0f) / 28.0f, 0.0f, 1.0f);
                 col = lerpColor(C_CLIFF_LIGHT, C_CLIFF_DARK, t);
             } else {
-                const float t = clampf((y - 1.50f) / (14.0f - 1.50f), 0.0f, 1.0f);
+                const float t = clampf((effY - 1.50f) / (14.0f - 1.50f), 0.0f, 1.0f);
                 col = lerpColor(C_GRASS_LOW, C_GRASS_HIGH, t);
             }
 

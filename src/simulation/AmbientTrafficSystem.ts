@@ -9,7 +9,8 @@ import {
   ProceduralVehicleBuilder,
   VEHICLE_ARCHETYPE_SPECS,
   VEHICLE_PAINT_PALETTE,
-  VehicleArchetype,
+  isScooterArchetype,
+  type VehicleArchetype,
 } from './ProceduralVehicleBuilder';
 import {
   createStandaloneVehicleVisual,
@@ -18,9 +19,95 @@ import {
   type VehicleVisualHandle,
 } from './DrivableVehicleController';
 import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import { blenderAssetManager } from '../assets/BlenderAssetManager';
 
 export type UrbanLifeDensity = 'low' | 'normal' | 'high';
 export type VehicleKind = VehicleArchetype;
+
+export interface DailyActivityProfile {
+  trafficMultiplier: number;
+  pedestrianMultiplier: number;
+  phaseLabel: string;
+  isMiddayHeat: boolean;
+  isRushHour: boolean;
+}
+
+/**
+ * Pure daily urban rhythm profile for living traffic & pedestrian activity.
+ * Note: Noon (11:30-14:30) returns exact 1.0 / 1.0 so default 12:00 tests see full counts.
+ */
+export function getDailyActivityProfile(hour: number): DailyActivityProfile {
+  const h = ((hour % 24) + 24) % 24;
+  if (h >= 5.5 && h < 9.0) {
+    return {
+      trafficMultiplier: 1.22,
+      pedestrianMultiplier: 1.15,
+      phaseLabel: 'Komuter Pagi',
+      isMiddayHeat: false,
+      isRushHour: true,
+    };
+  }
+  if (h >= 9.0 && h < 11.5) {
+    return {
+      trafficMultiplier: 0.95,
+      pedestrianMultiplier: 1.0,
+      phaseLabel: 'Pagi Produktif',
+      isMiddayHeat: false,
+      isRushHour: false,
+    };
+  }
+  if (h >= 11.5 && h < 14.5) {
+    return {
+      trafficMultiplier: 1.0,
+      pedestrianMultiplier: 1.0,
+      phaseLabel: 'Siang Plaza',
+      isMiddayHeat: true,
+      isRushHour: false,
+    };
+  }
+  if (h >= 14.5 && h < 16.5) {
+    return {
+      trafficMultiplier: 1.0,
+      pedestrianMultiplier: 1.05,
+      phaseLabel: 'Sore Awal',
+      isMiddayHeat: false,
+      isRushHour: false,
+    };
+  }
+  if (h >= 16.5 && h < 19.5) {
+    return {
+      trafficMultiplier: 1.25,
+      pedestrianMultiplier: 1.2,
+      phaseLabel: 'Jam Pulang Sore',
+      isMiddayHeat: false,
+      isRushHour: true,
+    };
+  }
+  if (h >= 19.5 && h < 22.0) {
+    return {
+      trafficMultiplier: 0.7,
+      pedestrianMultiplier: 0.72,
+      phaseLabel: 'Malam Santai',
+      isMiddayHeat: false,
+      isRushHour: false,
+    };
+  }
+  return {
+    trafficMultiplier: 0.3,
+    pedestrianMultiplier: 0.22,
+    phaseLabel: 'Malam Tenang',
+    isMiddayHeat: false,
+    isRushHour: false,
+  };
+}
+
+export interface PlayerVehicleObstacle {
+  position: THREE.Vector3;
+  forward: THREE.Vector3;
+  speed: number;
+  halfLength: number;
+  halfWidth: number;
+}
 
 export interface VehicleAgentState {
   id: number;
@@ -33,9 +120,13 @@ export interface VehicleAgentState {
   laneOffset: number; // positive = Indonesian left-hand lane offset
   position: THREE.Vector3;
   headingYaw: number;
+  prevHeadingYaw: number;
   pitch: number;
+  leanAngle: number;
   orientation: THREE.Quaternion;
   isBraking: boolean;
+  isInFloodWater?: boolean;
+  isYieldingToPedestrian?: boolean;
   stuckTimer: number; // Deadlock recovery timer (relocates cleanly after > 7.0s)
   lockedNodeId: string | null; // Current intersection slot lock held by this vehicle
   turningInCulDeSac: boolean;
@@ -56,12 +147,32 @@ export interface ParkedVehicleState {
   visual: VehicleVisualHandle;
 }
 
+export interface LotParkedVehicleSlot {
+  lotId: string;
+  kind: VehicleArchetype;
+  colorHex: number;
+  position: THREE.Vector3;
+  headingYaw: number;
+  pitch?: number;
+}
+
+export interface LotParkedVehicleState {
+  id: number;
+  lotId: string;
+  kind: VehicleArchetype;
+  colorHex: number;
+  position: THREE.Vector3;
+  headingYaw: number;
+  pitch: number;
+}
+
 export interface ArchetypeInstancedSet {
   body: THREE.InstancedMesh;
   glass: THREE.InstancedMesh;
   trimWheel: THREE.InstancedMesh;
   rim: THREE.InstancedMesh;
   lights: THREE.InstancedMesh;
+  rider?: THREE.InstancedMesh;
   capacity: number;
 }
 
@@ -72,14 +183,43 @@ const DENSITY_VEHICLE_TARGETS: Record<UrbanLifeDensity, number> = {
 };
 
 /**
- * Balanced Indonesian urban fleet mix: 35% MPV, 30% Hatchback, 25% Sedan, 10% Shuttle.
+ * arscity_core.wasm (ABI 540) packs exactly 4 car archetypes (0..3).
+ * Never pass scooter indices (>= 4) into WASM traffic exports.
  */
-const FLEET_DISTRIBUTION_SLOTS: VehicleArchetype[] = [
-  'mpv', 'hatchback', 'sedan', 'mpv', 'hatchback',
-  'sedan', 'mpv', 'hatchback', 'shuttle', 'sedan',
-  'mpv', 'hatchback', 'mpv', 'sedan', 'hatchback',
-  'mpv', 'sedan', 'hatchback', 'mpv', 'shuttle',
-];
+const WASM_CAR_ARCHETYPES: readonly VehicleArchetype[] = ['hatchback', 'mpv', 'sedan', 'shuttle'];
+
+/**
+ * Balanced Nusantara urban fleet mix (100 slots):
+ * 22% compact_scooter, 14% maxi_scooter, 24% mpv, 18% hatchback, 15% sedan, 7% shuttle.
+ */
+function buildNusantaraFleetSlots(): VehicleArchetype[] {
+  const weights: Array<[VehicleArchetype, number]> = [
+    ['mpv', 24],
+    ['compact_scooter', 22],
+    ['hatchback', 18],
+    ['sedan', 15],
+    ['maxi_scooter', 14],
+    ['shuttle', 7],
+  ];
+  const accum = weights.map(() => 0);
+  const out: VehicleArchetype[] = [];
+  for (let i = 0; i < 100; i++) {
+    let bestIdx = 0;
+    let bestVal = -Infinity;
+    for (let k = 0; k < weights.length; k++) {
+      accum[k] += weights[k][1];
+      if (accum[k] > bestVal) {
+        bestVal = accum[k];
+        bestIdx = k;
+      }
+    }
+    accum[bestIdx] -= 100;
+    out.push(weights[bestIdx][0]);
+  }
+  return out;
+}
+
+const FLEET_DISTRIBUTION_SLOTS: VehicleArchetype[] = buildNusantaraFleetSlots();
 
 const VEHICULAR_ROAD_TYPES = new Set(['arterial', 'collector', 'local', 'alley']);
 
@@ -99,6 +239,9 @@ function seededHash(n: number): number {
  */
 export class AmbientTrafficSystem {
   public static readonly MAX_VEHICLES = 75;
+  public static readonly MAX_LOT_PARKED_VEHICLES = 128;
+  public static readonly SCOOTER_LANE_BIAS_M = 0.60;
+  public static readonly SCOOTER_MAX_LEAN_RAD = THREE.MathUtils.degToRad(14);
   public static readonly SPAWN_CLEARANCE_M = 12.0;
   public static readonly CONE_DETECT_DISTANCE_M = 9.0;
   public static readonly FOLLOW_SAFE_DISTANCE_M = 6.5;
@@ -111,6 +254,12 @@ export class AmbientTrafficSystem {
 
   public readonly rootGroup: THREE.Group;
   public readonly archetypeMeshes: Record<VehicleArchetype, ArchetypeInstancedSet>;
+  public readonly lotParkedMeshes: Record<VehicleArchetype, ArchetypeInstancedSet>;
+  public customArchetypeMeshes: Partial<
+    Record<VehicleArchetype, Array<{ mesh: THREE.InstancedMesh; isEmissiveLight: boolean }>>
+  > = {};
+  public customLotParkedMeshes: Partial<Record<VehicleArchetype, THREE.InstancedMesh[]>> = {};
+  public readonly lotParkedShadowMesh: THREE.InstancedMesh;
   public readonly shadowMesh: THREE.InstancedMesh;
   public readonly headlightBeamMesh: THREE.InstancedMesh;
 
@@ -120,11 +269,13 @@ export class AmbientTrafficSystem {
   public readonly rimMesh: THREE.InstancedMesh;
   public readonly lightsMesh: THREE.InstancedMesh;
 
-  private readonly bodyMat: THREE.MeshStandardMaterial;
+  private readonly bodyMat: THREE.MeshPhysicalMaterial;
   private readonly glassMat: THREE.MeshStandardMaterial;
   private readonly trimWheelMat: THREE.MeshStandardMaterial;
   private readonly rimMat: THREE.MeshStandardMaterial;
+  private readonly riderMat: THREE.MeshStandardMaterial;
   private readonly lightsMat: THREE.MeshStandardMaterial;
+  private readonly parkedLightsMat: THREE.MeshStandardMaterial;
   private readonly shadowMat: THREE.MeshBasicMaterial;
   private readonly shadowGeo: THREE.BufferGeometry;
   private readonly headlightBeamMat: THREE.MeshBasicMaterial;
@@ -138,16 +289,25 @@ export class AmbientTrafficSystem {
   private wasmSynced: boolean = false;
 
   public agents: VehicleAgentState[] = [];
+  public scooterAgents: VehicleAgentState[] = [];
   public parkedVehicles: ParkedVehicleState[] = [];
+  public lotParkedVehicles: LotParkedVehicleState[] = [];
   public readonly parkedGroup: THREE.Group;
+  public readonly lotParkedGroup: THREE.Group;
   private nextParkedVehicleId: number = 100001;
-  private playerVehicleObstacle: THREE.Vector3 | null = null;
+  private nextLotParkedVehicleId: number = 200001;
+  private playerVehicleObstacle: PlayerVehicleObstacle | null = null;
   public readonly intersectionLocks: Map<string, number> = new Map();
   public enabled: boolean = true;
   public signalsEnabled: boolean = true;
   public signalClock: number = 0;
   public density: UrbanLifeDensity = 'normal';
   public currentHour: number = 12.0;
+  public dailyActivityProfile: DailyActivityProfile = getDailyActivityProfile(12.0);
+  private floodDepthSampler: ((x: number, z: number) => number) | null = null;
+  private pedestrianYieldSource: {
+    agents: ReadonlyArray<{ position: THREE.Vector3; currentWalkSpeed: number }>;
+  } | null = null;
   public isRainActive: boolean = false;
   public currentWetness: number = 0.0;
   public isNightLightsActive: boolean = false;
@@ -175,6 +335,8 @@ export class AmbientTrafficSystem {
   private readonly _fwd3D = new THREE.Vector3();
   private readonly _right3D = new THREE.Vector3();
   private readonly _up3D = new THREE.Vector3();
+  private readonly _leanQuat = new THREE.Quaternion();
+  private readonly _localFwdAxis = new THREE.Vector3(0, 0, 1);
   private readonly _tmpLeft = new THREE.Vector3();
   private readonly _tmpDelta = new THREE.Vector3();
   private readonly _tmpFwd = new THREE.Vector3();
@@ -194,6 +356,10 @@ export class AmbientTrafficSystem {
     this.parkedGroup.name = 'ParkedPlayerVehiclesGroup';
     this.scene.add(this.parkedGroup);
 
+    this.lotParkedGroup = new THREE.Group();
+    this.lotParkedGroup.name = 'LotParkedVehiclesGroup';
+    this.scene.add(this.lotParkedGroup);
+
     this.trafficSignalGroup = new THREE.Group();
     this.trafficSignalGroup.name = 'IntersectionTrafficSignalsGroup';
     this.rootGroup.add(this.trafficSignalGroup);
@@ -209,14 +375,18 @@ export class AmbientTrafficSystem {
 
     const envMap = MaterialLibrary.getGlobalEnvMap();
 
-    // 1. Refined Studio Automotive Paint Material (per-instance color via setColorAt)
-    this.bodyMat = new THREE.MeshStandardMaterial({
+    // 1. Refined Studio Automotive Paint Material (clearcoat 0.65 + HDRI sheen, per-instance color via setColorAt)
+    const matLib = MaterialLibrary.getInstance();
+    this.bodyMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
-      roughness: 0.34,
-      metalness: 0.14,
+      roughness: 0.28,
+      metalness: 0.18,
+      clearcoat: 0.65,
+      clearcoatRoughness: 0.14,
       envMap,
-      envMapIntensity: 0.28,
+      envMapIntensity: 0.58,
     });
+    matLib.registerExternalEnvMapMaterial(this.bodyMat);
 
     // 2. Deep Architectural Tinted Greenhouse Glass Material
     this.glassMat = new THREE.MeshStandardMaterial({
@@ -226,6 +396,7 @@ export class AmbientTrafficSystem {
       envMap,
       envMapIntensity: 0.55,
     });
+    matLib.registerExternalEnvMapMaterial(this.glassMat);
 
     // 3. Matte Rubber Tires, Dark Grilles, Fender Cavities & Pillars (roughness 0.92, zero specular glitter)
     this.trimWheelMat = new THREE.MeshStandardMaterial({
@@ -237,15 +408,16 @@ export class AmbientTrafficSystem {
       envMapIntensity: 0.0,
     });
 
-    // 4. Satin Metallic Alloy Rim & Dark Hubcap Material (#7D8A99 / #2A323D, roughness 0.45, metalness 0.40)
+    // 4. Satin Metallic Alloy Rim & Dark Hubcap Material (#7D8A99 / #2A323D, roughness 0.38, metalness 0.55)
     this.rimMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.45,
-      metalness: 0.40,
+      roughness: 0.38,
+      metalness: 0.55,
       envMap,
-      envMapIntensity: 0.35,
+      envMapIntensity: 0.45,
     });
+    matLib.registerExternalEnvMapMaterial(this.rimMat);
 
     // 5. Headlights & Taillights Material (emissive activates automatically at night/rain)
     this.lightsMat = new THREE.MeshStandardMaterial({
@@ -255,6 +427,26 @@ export class AmbientTrafficSystem {
       metalness: 0.0,
       emissive: new THREE.Color(0x000000),
       emissiveIntensity: 0.0,
+    });
+
+    // Parked vehicles keep headlights/taillights strictly OFF
+    this.parkedLightsMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.26,
+      metalness: 0.0,
+      emissive: new THREE.Color(0x000000),
+      emissiveIntensity: 0.0,
+    });
+
+    // Matte vertex-colored helmeted scooter rider material
+    this.riderMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.78,
+      metalness: 0.05,
+      envMap: null,
+      envMapIntensity: 0.0,
     });
 
     // 6. Feathered Oval Underbody Contact Shadow at Y = +0.025m (grounds vehicles cleanly on daytime asphalt)
@@ -271,13 +463,14 @@ export class AmbientTrafficSystem {
       polygonOffsetUnits: -2,
     });
 
-    // 7. Translucent Warm Asphalt Headlight Light-Cone Fan (active at night & rain)
+    // 7. Translucent Warm Asphalt Headlight Light-Cone Fan (feathered alpha texture, active at night & rain)
     this.headlightBeamGeo = ProceduralVehicleBuilder.buildHeadlightConeGeometry();
     this.headlightBeamMat = new THREE.MeshBasicMaterial({
       color: 0xffeeb8,
+      map: ProceduralVehicleBuilder.getHeadlightBeamTexture(),
       vertexColors: true,
       transparent: true,
-      opacity: 0.24,
+      opacity: 0.22,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       side: THREE.DoubleSide,
@@ -287,56 +480,97 @@ export class AmbientTrafficSystem {
     });
 
     const cap = this.capacity;
-    const makeArchetypeSet = (type: VehicleArchetype): ArchetypeInstancedSet => {
+    const makeArchetypeSet = (
+      type: VehicleArchetype,
+      targetGroup: THREE.Group,
+      setCapacity: number,
+      lightsMaterial: THREE.MeshStandardMaterial,
+      includeRider: boolean,
+      prefix: string
+    ): ArchetypeInstancedSet => {
       const bundle = ProceduralVehicleBuilder.getArchetype(type);
 
-      const body = new THREE.InstancedMesh(bundle.bodyGeo, this.bodyMat, cap);
-      body.name = `TrafficBody_${type}`;
-      body.castShadow = true;
+      const body = new THREE.InstancedMesh(bundle.bodyGeo, this.bodyMat, setCapacity);
+      body.name = `${prefix}Body_${type}`;
+      body.castShadow = prefix === 'Traffic';
       body.receiveShadow = true;
       body.frustumCulled = false;
       body.count = 0;
 
-      const glass = new THREE.InstancedMesh(bundle.glassGeo, this.glassMat, cap);
-      glass.name = `TrafficGlass_${type}`;
+      const glass = new THREE.InstancedMesh(bundle.glassGeo, this.glassMat, setCapacity);
+      glass.name = `${prefix}Glass_${type}`;
       glass.castShadow = false;
       glass.receiveShadow = true;
       glass.frustumCulled = false;
       glass.count = 0;
 
-      const trimWheel = new THREE.InstancedMesh(bundle.trimWheelGeo, this.trimWheelMat, cap);
-      trimWheel.name = `TrafficTrimWheel_${type}`;
+      const trimWheel = new THREE.InstancedMesh(bundle.trimWheelGeo, this.trimWheelMat, setCapacity);
+      trimWheel.name = `${prefix}TrimWheel_${type}`;
       trimWheel.castShadow = false;
       trimWheel.receiveShadow = true;
       trimWheel.frustumCulled = false;
       trimWheel.count = 0;
 
-      const rim = new THREE.InstancedMesh(bundle.rimGeo, this.rimMat, cap);
-      rim.name = `TrafficRim_${type}`;
+      const rim = new THREE.InstancedMesh(bundle.rimGeo, this.rimMat, setCapacity);
+      rim.name = `${prefix}Rim_${type}`;
       rim.castShadow = false;
       rim.receiveShadow = true;
       rim.frustumCulled = false;
       rim.count = 0;
 
-      const lights = new THREE.InstancedMesh(bundle.lightsGeo, this.lightsMat, cap);
-      lights.name = `TrafficLights_${type}`;
+      const lights = new THREE.InstancedMesh(bundle.lightsGeo, lightsMaterial, setCapacity);
+      lights.name = `${prefix}Lights_${type}`;
       lights.castShadow = false;
       lights.receiveShadow = false;
       lights.frustumCulled = false;
       lights.count = 0;
 
-      this.rootGroup.add(body, glass, trimWheel, rim, lights);
-      return { body, glass, trimWheel, rim, lights, capacity: cap };
+      targetGroup.add(body, glass, trimWheel, rim, lights);
+
+      let rider: THREE.InstancedMesh | undefined;
+      if (includeRider && bundle.riderGeo) {
+        rider = new THREE.InstancedMesh(bundle.riderGeo, this.riderMat, setCapacity);
+        rider.name = `${prefix}Rider_${type}`;
+        rider.castShadow = false;
+        rider.receiveShadow = true;
+        rider.frustumCulled = false;
+        rider.count = 0;
+        targetGroup.add(rider);
+      }
+
+      return { body, glass, trimWheel, rim, lights, rider, capacity: setCapacity };
     };
 
     this.archetypeMeshes = {
-      hatchback: makeArchetypeSet('hatchback'),
-      mpv: makeArchetypeSet('mpv'),
-      sedan: makeArchetypeSet('sedan'),
-      shuttle: makeArchetypeSet('shuttle'),
+      hatchback: makeArchetypeSet('hatchback', this.rootGroup, cap, this.lightsMat, true, 'Traffic'),
+      mpv: makeArchetypeSet('mpv', this.rootGroup, cap, this.lightsMat, true, 'Traffic'),
+      sedan: makeArchetypeSet('sedan', this.rootGroup, cap, this.lightsMat, true, 'Traffic'),
+      shuttle: makeArchetypeSet('shuttle', this.rootGroup, cap, this.lightsMat, true, 'Traffic'),
+      compact_scooter: makeArchetypeSet('compact_scooter', this.rootGroup, cap, this.lightsMat, true, 'Traffic'),
+      maxi_scooter: makeArchetypeSet('maxi_scooter', this.rootGroup, cap, this.lightsMat, true, 'Traffic'),
     };
 
-    this.shadowMesh = new THREE.InstancedMesh(this.shadowGeo, this.shadowMat, cap);
+    const lotCap = AmbientTrafficSystem.MAX_LOT_PARKED_VEHICLES;
+    this.lotParkedMeshes = {
+      hatchback: makeArchetypeSet('hatchback', this.lotParkedGroup, lotCap, this.parkedLightsMat, false, 'LotParked'),
+      mpv: makeArchetypeSet('mpv', this.lotParkedGroup, lotCap, this.parkedLightsMat, false, 'LotParked'),
+      sedan: makeArchetypeSet('sedan', this.lotParkedGroup, lotCap, this.parkedLightsMat, false, 'LotParked'),
+      shuttle: makeArchetypeSet('shuttle', this.lotParkedGroup, lotCap, this.parkedLightsMat, false, 'LotParked'),
+      compact_scooter: makeArchetypeSet('compact_scooter', this.lotParkedGroup, lotCap, this.parkedLightsMat, false, 'LotParked'),
+      maxi_scooter: makeArchetypeSet('maxi_scooter', this.lotParkedGroup, lotCap, this.parkedLightsMat, false, 'LotParked'),
+    };
+
+    this.lotParkedShadowMesh = new THREE.InstancedMesh(this.shadowGeo, this.shadowMat, lotCap);
+    this.lotParkedShadowMesh.name = 'LotParkedContactShadows';
+    this.lotParkedShadowMesh.castShadow = false;
+    this.lotParkedShadowMesh.receiveShadow = false;
+    this.lotParkedShadowMesh.frustumCulled = false;
+    this.lotParkedShadowMesh.renderOrder = 1;
+    this.lotParkedShadowMesh.count = 0;
+    this.lotParkedGroup.add(this.lotParkedShadowMesh);
+
+    const shadowBeamCap = cap * 2;
+    this.shadowMesh = new THREE.InstancedMesh(this.shadowGeo, this.shadowMat, shadowBeamCap);
     this.shadowMesh.name = 'TrafficContactShadows';
     this.shadowMesh.castShadow = false;
     this.shadowMesh.receiveShadow = false;
@@ -345,7 +579,7 @@ export class AmbientTrafficSystem {
     this.shadowMesh.count = 0;
     this.rootGroup.add(this.shadowMesh);
 
-    this.headlightBeamMesh = new THREE.InstancedMesh(this.headlightBeamGeo, this.headlightBeamMat, cap);
+    this.headlightBeamMesh = new THREE.InstancedMesh(this.headlightBeamGeo, this.headlightBeamMat, shadowBeamCap);
     this.headlightBeamMesh.name = 'TrafficHeadlightBeams';
     this.headlightBeamMesh.castShadow = false;
     this.headlightBeamMesh.receiveShadow = false;
@@ -462,7 +696,7 @@ export class AmbientTrafficSystem {
     const idArr = typeof ex.traffic_id_ptr === 'function'
       ? core.i32View(ex.traffic_id_ptr(), count)
       : null;
-    const archetypes = ProceduralVehicleBuilder.getAllArchetypes();
+    const archetypes = WASM_CAR_ARCHETYPES;
 
     if (this.agents.length !== count) {
       this.agents = new Array(count);
@@ -471,6 +705,7 @@ export class AmbientTrafficSystem {
         const colHex = VEHICLE_PAINT_PALETTE[
           Math.abs(colorIdxArr ? colorIdxArr[i] : i) % VEHICLE_PAINT_PALETTE.length
         ];
+        const y0 = yawArr ? yawArr[i] : 0;
         this.agents[i] = {
           id: idArr ? idArr[i] : i + 1,
           kind: k,
@@ -481,8 +716,10 @@ export class AmbientTrafficSystem {
           currentSpeed: 8.0,
           laneOffset: 2.0,
           position: new THREE.Vector3(posX[i], posY[i], posZ[i]),
-          headingYaw: yawArr ? yawArr[i] : 0,
+          headingYaw: y0,
+          prevHeadingYaw: y0,
           pitch: pitch[i],
+          leanAngle: 0,
           orientation: new THREE.Quaternion(),
           isBraking: false,
           stuckTimer: 0,
@@ -501,7 +738,10 @@ export class AmbientTrafficSystem {
         if (idArr) a.id = idArr[i];
         a.kind = archetypes[Math.max(0, Math.min(3, kindArr[i]))];
         a.position.set(posX[i], posY[i], posZ[i]);
-        if (yawArr) a.headingYaw = yawArr[i];
+        if (yawArr) {
+          a.prevHeadingYaw = a.headingYaw;
+          a.headingYaw = yawArr[i];
+        }
         a.pitch = pitch[i];
         a.direction = dir[i] >= 0 ? 1 : -1;
         if (colorIdxArr) {
@@ -513,10 +753,34 @@ export class AmbientTrafficSystem {
     }
 
     const tmpCol = new THREE.Color();
-    for (let kIdx = 0; kIdx < archetypes.length; kIdx++) {
-      const type = archetypes[kIdx];
+    for (let kIdx = 0; kIdx < WASM_CAR_ARCHETYPES.length; kIdx++) {
+      const type = WASM_CAR_ARCHETYPES[kIdx];
       const set = this.archetypeMeshes[type];
+      const customSet = this.customArchetypeMeshes[type];
       const c = Math.min(this.capacity, ex.traffic_archetype_count(kIdx));
+
+      if (customSet && customSet.length > 0) {
+        set.body.count = 0;
+        set.glass.count = 0;
+        set.trimWheel.count = 0;
+        set.rim.count = 0;
+        set.lights.count = 0;
+        if (c > 0) {
+          const matView = core.f32View(ex.traffic_body_matrices_ptr(kIdx), c * 16);
+          for (const cm of customSet) {
+            (cm.mesh.instanceMatrix.array as Float32Array).set(matView);
+            cm.mesh.count = c;
+            cm.mesh.instanceMatrix.needsUpdate = true;
+          }
+        } else {
+          for (const cm of customSet) {
+            cm.mesh.count = 0;
+            cm.mesh.instanceMatrix.needsUpdate = true;
+          }
+        }
+        continue;
+      }
+
       set.body.count = c;
       set.glass.count = c;
       set.trimWheel.count = c;
@@ -550,20 +814,29 @@ export class AmbientTrafficSystem {
 
     const shadowView = core.f32View(ex.traffic_shadow_matrices_ptr(), count * 16);
     (this.shadowMesh.instanceMatrix.array as Float32Array).set(shadowView);
-    this.shadowMesh.count = count;
-    this.shadowMesh.visible = count > 0;
-    this.shadowMesh.instanceMatrix.needsUpdate = true;
+    let shadowCount = count;
 
-    const beamActive = this.isNightLightsActive && count > 0;
-    if (beamActive) {
+    const beamActive = this.isNightLightsActive && (count > 0 || this.scooterAgents.length > 0);
+    let beamCount = 0;
+    if (this.isNightLightsActive && count > 0) {
       const beamView = core.f32View(ex.traffic_beam_matrices_ptr(), count * 16);
       (this.headlightBeamMesh.instanceMatrix.array as Float32Array).set(beamView);
-      this.headlightBeamMesh.count = count;
-      this.headlightBeamMesh.visible = true;
+      beamCount = count;
+    }
+
+    // Companion TS scooter lane sync (keeps WASM strictly bounded to car archetypes 0..3)
+    const scooterRes = this.syncScooterMeshSubset(this.scooterAgents, updateColors, shadowCount, beamCount, beamActive);
+    shadowCount = scooterRes.shadowCount;
+    beamCount = scooterRes.beamCount;
+
+    this.shadowMesh.count = shadowCount;
+    this.shadowMesh.visible = shadowCount > 0;
+    this.shadowMesh.instanceMatrix.needsUpdate = true;
+
+    this.headlightBeamMesh.count = beamCount;
+    this.headlightBeamMesh.visible = beamActive && beamCount > 0;
+    if (beamCount > 0) {
       this.headlightBeamMesh.instanceMatrix.needsUpdate = true;
-    } else {
-      this.headlightBeamMesh.count = 0;
-      this.headlightBeamMesh.visible = false;
     }
   }
 
@@ -594,15 +867,16 @@ export class AmbientTrafficSystem {
   }
 
   public getActiveCount(): number {
-    return this.enabled ? this.agents.length : 0;
+    return this.enabled ? this.agents.length + this.scooterAgents.length : 0;
   }
 
   public getDrawCallCount(): number {
-    if (!this.enabled || this.agents.length === 0) return 0;
+    if (!this.enabled || this.getActiveCount() === 0) return 0;
     let calls = 0;
     for (const type of ProceduralVehicleBuilder.getAllArchetypes()) {
-      if (this.archetypeMeshes[type].body.count > 0) {
-        calls += 5; // body + glass + trimWheel + rim + lights
+      const set = this.archetypeMeshes[type];
+      if (set.body.count > 0) {
+        calls += set.rider ? 6 : 5; // body + glass + trimWheel + rim + lights (+ rider for scooters)
       }
     }
     if (this.shadowMesh.visible && this.shadowMesh.count > 0) {
@@ -621,8 +895,19 @@ export class AmbientTrafficSystem {
 
   public setTimeOfDay(hour: number): void {
     this.currentHour = hour;
+    this.dailyActivityProfile = getDailyActivityProfile(hour);
     this.wasmCore?.exports?.traffic_set_time_of_day?.(hour);
     this.refreshVehicleLightingState();
+  }
+
+  public setFloodDepthSampler(fn: ((x: number, z: number) => number) | null): void {
+    this.floodDepthSampler = fn;
+  }
+
+  public setPedestrianYieldSource(
+    source: { agents: ReadonlyArray<{ position: THREE.Vector3; currentWalkSpeed: number }> } | null
+  ): void {
+    this.pedestrianYieldSource = source;
   }
 
   public setSignalsEnabled(enabled: boolean): void {
@@ -749,7 +1034,19 @@ export class AmbientTrafficSystem {
     if (active) {
       this.lightsMat.emissive.setHex(0xffffff);
       this.lightsMat.emissiveIntensity = 2.2;
-      if (this.enabled && this.agents.length > 0 && (changed || this.headlightBeamMesh.count !== this.agents.length)) {
+      for (const list of Object.values(this.customArchetypeMeshes)) {
+        if (!list) continue;
+        for (const item of list) {
+          if (!item.isEmissiveLight) continue;
+          const std = item.mesh.material as THREE.MeshStandardMaterial;
+          if (std && (std.isMeshStandardMaterial || (std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial)) {
+            std.emissive.setHex(0xfff0c8);
+            std.emissiveIntensity = 1.8;
+          }
+        }
+      }
+      const totalActive = this.getActiveCount();
+      if (this.enabled && totalActive > 0 && (changed || this.headlightBeamMesh.count !== totalActive)) {
         if (this.isUsingWasm() && this.wasmCore) {
           this.wasmCore.exports.traffic_write_matrices(1);
           this.pullWasmStateAndMatrices(false);
@@ -762,6 +1059,17 @@ export class AmbientTrafficSystem {
     } else {
       this.lightsMat.emissive.setHex(0x000000);
       this.lightsMat.emissiveIntensity = 0.0;
+      for (const list of Object.values(this.customArchetypeMeshes)) {
+        if (!list) continue;
+        for (const item of list) {
+          if (!item.isEmissiveLight) continue;
+          const std = item.mesh.material as THREE.MeshStandardMaterial;
+          if (std && (std.isMeshStandardMaterial || (std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial)) {
+            std.emissive.setHex(0x000000);
+            std.emissiveIntensity = 0.0;
+          }
+        }
+      }
       this.headlightBeamMesh.count = 0;
       this.headlightBeamMesh.visible = false;
     }
@@ -803,6 +1111,7 @@ export class AmbientTrafficSystem {
       set.trimWheel.count = 0;
       set.rim.count = 0;
       set.lights.count = 0;
+      if (set.rider) set.rider.count = 0;
     }
     this.shadowMesh.count = 0;
     this.shadowMesh.visible = false;
@@ -844,10 +1153,15 @@ export class AmbientTrafficSystem {
     return { dirX, dirZ };
   }
 
-  private computeLaneOffsetForEdge(edge: RoadEdge): number {
+  private computeLaneOffsetForEdge(edge: RoadEdge, kind: VehicleArchetype = 'mpv'): number {
     const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
     const width = profile.width || 8.0;
-    return Math.max(1.35, Math.min(width * 0.25, 2.45));
+    const base = Math.max(1.35, Math.min(width * 0.25, 2.45));
+    if (isScooterArchetype(kind)) {
+      // Left-curb sub-lane bias (+0.60m) clamped safely inside the paved asphalt carriageway
+      return Math.min(Math.max(base, width * 0.5 - 0.65), base + AmbientTrafficSystem.SCOOTER_LANE_BIAS_M);
+    }
+    return base;
   }
 
   /**
@@ -885,6 +1199,7 @@ export class AmbientTrafficSystem {
 
   public rebuildAgents(): void {
     this.agents = [];
+    this.scooterAgents = [];
     this.intersectionLocks.clear();
     this.rebuildTrafficSignals();
     const edges = this.getVehicularEdges();
@@ -901,28 +1216,38 @@ export class AmbientTrafficSystem {
     const lengthBasedCap = Math.max(Math.min(edges.length * 2, maxTarget), Math.floor(totalLen / 22));
     const targetCount = Math.min(this.capacity, maxTarget, Math.max(2, lengthBasedCap));
 
-    // Accelerated C++20/WASM SIMD128 path (O(1) SpatialHash spawn + zero-copy matrix arenas)
-    if (this.wasmCore && this.syncGraphToWasmAndRebuild(targetCount)) {
-      this.refreshVehicleLightingState();
-      return;
+    // Accelerated C++20/WASM SIMD128 path for car fleet (~64%) + companion TS scooter fleet (~36%)
+    if (this.wasmCore) {
+      const carTarget = Math.max(1, Math.round(targetCount * 0.64));
+      const scooterTarget = Math.max(0, targetCount - carTarget);
+      if (this.syncGraphToWasmAndRebuild(carTarget)) {
+        if (scooterTarget > 0) {
+          this.spawnCompanionScooters(edges, scooterTarget);
+        }
+        this.pullWasmStateAndMatrices(true);
+        this.refreshVehicleLightingState();
+        return;
+      }
     }
 
     let spawnedId = 1;
     const minSpawnClearance = AmbientTrafficSystem.SPAWN_CLEARANCE_M;
 
     for (let i = 0; i < targetCount; i++) {
+      let kind: VehicleArchetype = FLEET_DISTRIBUTION_SLOTS[(spawnedId - 1) % FLEET_DISTRIBUTION_SLOTS.length];
       let chosenEdge: RoadEdge | null = null;
       let chosenT = 0.5;
       let chosenDir: 1 | -1 = i % 2 === 0 ? 1 : -1;
       let chosenLaneOffset = 1.8;
 
-      // Try up to 48 well-spaced candidate slots across all edges; strictly reject any slot < 12.0m from another car
+      // Try up to 48 well-spaced candidate slots across all edges; strictly reject any slot < 12.0m from another vehicle
       const maxAttempts = Math.min(64, Math.max(24, edges.length * 6));
       for (let attempt = 0; attempt < maxAttempts; attempt++) {
         const edgeIdx = (i + attempt) % edges.length;
         const edge = edges[edgeIdx];
         const dir: 1 | -1 = (i + attempt) % 2 === 0 ? 1 : -1;
-        const laneOff = this.computeLaneOffsetForEdge(edge);
+        const effectiveKind = kind === 'shuttle' && edge.type === 'alley' ? 'hatchback' : kind;
+        const laneOff = this.computeLaneOffsetForEdge(edge, effectiveKind);
 
         // Stay cleanly outside intersection stop lines at spawn
         const safeMarginT = Math.min(0.32, (AmbientTrafficSystem.STOP_LINE_OFFSET_M + 1.5) / Math.max(edge.length, 12.0));
@@ -935,6 +1260,7 @@ export class AmbientTrafficSystem {
           chosenT = t;
           chosenDir = dir;
           chosenLaneOffset = laneOff;
+          kind = effectiveKind;
           break;
         }
       }
@@ -943,24 +1269,21 @@ export class AmbientTrafficSystem {
         continue; // Road network saturated at 12.0m minimum spacing — never force a pile-up!
       }
 
-      let kind: VehicleArchetype = FLEET_DISTRIBUTION_SLOTS[(spawnedId - 1) % FLEET_DISTRIBUTION_SLOTS.length];
-      if (kind === 'shuttle' && chosenEdge.type === 'alley') {
-        kind = 'hatchback';
-      }
-
       let maxSpeed = 10.0;
-      if (kind === 'hatchback') maxSpeed = 9.8;
+      if (kind === 'compact_scooter') maxSpeed = 9.2;
+      else if (kind === 'maxi_scooter') maxSpeed = 10.2;
+      else if (kind === 'hatchback') maxSpeed = 9.8;
       else if (kind === 'mpv') maxSpeed = 9.4;
       else if (kind === 'sedan') maxSpeed = 10.8;
       else if (kind === 'shuttle') maxSpeed = 7.4;
 
       if (chosenEdge.type === 'alley') {
-        maxSpeed *= 0.62;
+        maxSpeed *= isScooterArchetype(kind) ? 0.78 : 0.62;
       } else if (chosenEdge.type === 'arterial') {
         maxSpeed *= 1.18;
       }
 
-      // Shuttles favor refined Pearl White / Steel Blue transit tones; passenger cars use full 8-color studio palette
+      // Shuttles favor refined Pearl White / Steel Blue transit tones; cars/scooters use full 8-color studio palette
       const colorHex =
         kind === 'shuttle'
           ? (spawnedId % 2 === 0 ? 0xe8ecef : 0x8da9c4)
@@ -977,7 +1300,9 @@ export class AmbientTrafficSystem {
         laneOffset: chosenLaneOffset,
         position: new THREE.Vector3(),
         headingYaw: 0,
+        prevHeadingYaw: 0,
         pitch: 0,
+        leanAngle: 0,
         orientation: new THREE.Quaternion(),
         isBraking: false,
         stuckTimer: 0,
@@ -986,7 +1311,7 @@ export class AmbientTrafficSystem {
         turnCenter: new THREE.Vector3(),
         turnStartAngle: 0,
         turnProgress: 0,
-        turnRadius: Math.max(2.8, chosenLaneOffset + 1.2),
+        turnRadius: Math.max(2.6, chosenLaneOffset + 1.0),
         color: new THREE.Color(colorHex),
       };
 
@@ -998,14 +1323,89 @@ export class AmbientTrafficSystem {
     this.refreshVehicleLightingState();
   }
 
+  private spawnCompanionScooters(edges: RoadEdge[], scooterTarget: number): void {
+    let nextScooterId = 50001;
+    const minClear = Math.max(7.5, AmbientTrafficSystem.SPAWN_CLEARANCE_M * 0.75);
+    for (let i = 0; i < scooterTarget; i++) {
+      const kind: VehicleArchetype = (i % 18) < 11 ? 'compact_scooter' : 'maxi_scooter';
+      let chosenEdge: RoadEdge | null = null;
+      let chosenT = 0.5;
+      let chosenDir: 1 | -1 = i % 2 === 0 ? 1 : -1;
+      let chosenLaneOffset = 2.0;
+
+      const maxAttempts = Math.min(48, Math.max(16, edges.length * 5));
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
+        const edge = edges[(i + attempt) % edges.length];
+        const dir: 1 | -1 = (i + attempt) % 2 === 0 ? 1 : -1;
+        const laneOff = this.computeLaneOffsetForEdge(edge, kind);
+        const safeMarginT = Math.min(0.32, (AmbientTrafficSystem.STOP_LINE_OFFSET_M + 1.2) / Math.max(edge.length, 12.0));
+        const spanT = Math.max(0.12, 1.0 - safeMarginT * 2);
+        const t = safeMarginT + seededHash((i + 11) * 43 + attempt * 23 + 7) * spanT;
+        this.computeEdgeWorldPos(edge, t, dir, laneOff, this._candPos);
+
+        let clear = this.isPositionClearOfVehicles(this._candPos, minClear, -1, AmbientTrafficSystem.STOP_LINE_OFFSET_M);
+        if (clear) {
+          const sq = minClear * minClear;
+          for (let s = 0; s < this.scooterAgents.length; s++) {
+            if (this.scooterAgents[s].position.distanceToSquared(this._candPos) < sq) {
+              clear = false;
+              break;
+            }
+          }
+        }
+        if (clear) {
+          chosenEdge = edge;
+          chosenT = t;
+          chosenDir = dir;
+          chosenLaneOffset = laneOff;
+          break;
+        }
+      }
+      if (!chosenEdge) continue;
+
+      let maxSpeed = kind === 'maxi_scooter' ? 10.2 : 9.2;
+      if (chosenEdge.type === 'alley') maxSpeed *= 0.78;
+      else if (chosenEdge.type === 'arterial') maxSpeed *= 1.15;
+
+      const colorHex = VEHICLE_PAINT_PALETTE[(nextScooterId + 3) % VEHICLE_PAINT_PALETTE.length];
+      const agent: VehicleAgentState = {
+        id: nextScooterId++,
+        kind,
+        edgeId: chosenEdge.id,
+        t: chosenT,
+        direction: chosenDir,
+        maxSpeed,
+        currentSpeed: maxSpeed * 0.7,
+        laneOffset: chosenLaneOffset,
+        position: new THREE.Vector3(),
+        headingYaw: 0,
+        prevHeadingYaw: 0,
+        pitch: 0,
+        leanAngle: 0,
+        orientation: new THREE.Quaternion(),
+        isBraking: false,
+        stuckTimer: 0,
+        lockedNodeId: null,
+        turningInCulDeSac: false,
+        turnCenter: new THREE.Vector3(),
+        turnStartAngle: 0,
+        turnProgress: 0,
+        turnRadius: Math.max(2.4, chosenLaneOffset + 0.8),
+        color: new THREE.Color(colorHex),
+      };
+      this.placeAgentOnEdge(agent, chosenEdge);
+      this.scooterAgents.push(agent);
+    }
+  }
+
   /**
    * Samples exact asphalt surface height conforming to RoadGeometryBuilder (+0.06m deck conformance).
    */
   private sampleSurfaceY(x: number, z: number, fallbackY: number): number {
     if (!this.terrain) return Math.max(0.06, fallbackY + 0.06);
     const designY =
-      typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
-        ? (this.terrain as any).getDesignSurfaceHeightAt(x, z)
+      typeof this.terrain.getDesignSurfaceHeightAt === 'function'
+        ? this.terrain.getDesignSurfaceHeightAt(x, z)
         : this.terrain.getHeightAt(x, z);
     const rawY = this.terrain.getHeightAt(x, z);
     const base = Math.max(designY, rawY);
@@ -1056,8 +1456,28 @@ export class AmbientTrafficSystem {
 
     this._basisMat.makeBasis(this._right3D, this._up3D, this._fwd3D);
     agent.orientation.setFromRotationMatrix(this._basisMat);
+    const nextYaw = Math.atan2(dirX, dirZ);
+
+    // Cornering lean (+/-14 deg max) for scooters turning along curves/cul-de-sacs
+    if (isScooterArchetype(agent.kind)) {
+      let dYaw = nextYaw - agent.prevHeadingYaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      const targetLean = agent.turningInCulDeSac
+        ? AmbientTrafficSystem.SCOOTER_MAX_LEAN_RAD
+        : THREE.MathUtils.clamp(dYaw * 6.5, -AmbientTrafficSystem.SCOOTER_MAX_LEAN_RAD, AmbientTrafficSystem.SCOOTER_MAX_LEAN_RAD);
+      agent.leanAngle = THREE.MathUtils.lerp(agent.leanAngle, targetLean, 0.28);
+      if (Math.abs(agent.leanAngle) > 1e-4) {
+        this._leanQuat.setFromAxisAngle(this._localFwdAxis, -agent.leanAngle);
+        agent.orientation.multiply(this._leanQuat);
+      }
+    } else {
+      agent.leanAngle = 0;
+    }
+
+    agent.prevHeadingYaw = nextYaw;
     agent.position.set(centerX, wy, centerZ);
-    agent.headingYaw = Math.atan2(dirX, dirZ);
+    agent.headingYaw = nextYaw;
     agent.pitch = Math.asin(THREE.MathUtils.clamp(this._fwd3D.y, -0.5, 0.5));
   }
 
@@ -1115,7 +1535,7 @@ export class AmbientTrafficSystem {
       const edge = edges[(agent.id + this.simTick + attempt) % edges.length];
       if (agent.kind === 'shuttle' && edge.type === 'alley') continue;
       const dir: 1 | -1 = (attempt + this.simTick) % 2 === 0 ? 1 : -1;
-      const laneOff = this.computeLaneOffsetForEdge(edge);
+      const laneOff = this.computeLaneOffsetForEdge(edge, agent.kind);
       const safeMarginT = Math.min(0.32, (AmbientTrafficSystem.STOP_LINE_OFFSET_M + 2.0) / Math.max(edge.length, 12.0));
       const spanT = Math.max(0.12, 1.0 - safeMarginT * 2);
       const t = safeMarginT + seededHash(agent.id * 53 + this.simTick * 17 + attempt * 29) * spanT;
@@ -1172,13 +1592,20 @@ export class AmbientTrafficSystem {
     const stopR = AmbientTrafficSystem.FOLLOW_SAFE_DISTANCE_M;
     const hardR = AmbientTrafficSystem.HARD_SEPARATION_M;
 
-    for (let j = 0; j < this.agents.length; j++) {
-      const other = this.agents[j];
-      if (other.id === agent.id) continue;
+    const specA = VEHICLE_ARCHETYPE_SPECS[agent.kind];
+    const halfLenA = specA.length * 0.5;
+    const checkOther = (other: VehicleAgentState) => {
+      if (other.id === agent.id) return;
 
       this._tmpDelta.subVectors(other.position, agent.position);
       const dist = this._tmpDelta.length();
-      if (dist >= detectR) continue;
+      const halfLenB = VEHICLE_ARCHETYPE_SPECS[other.kind].length * 0.5;
+      const dynStopR = isScooterArchetype(agent.kind) && isScooterArchetype(other.kind)
+        ? Math.max(4.0, halfLenA + halfLenB + 2.15)
+        : Math.max(AmbientTrafficSystem.FOLLOW_SAFE_DISTANCE_M, halfLenA + halfLenB + 2.0);
+      const dynDetectR = Math.max(detectR, dynStopR + 2.8);
+      const dynHardR = Math.max(4.0, Math.min(hardR, halfLenA + halfLenB + 1.85));
+      if (dist >= dynDetectR) return;
 
       const invDist = dist > 1e-4 ? 1 / dist : 0;
       const forwardDot =
@@ -1187,49 +1614,75 @@ export class AmbientTrafficSystem {
           this._tmpDelta.z * this._tmpFwd.z) *
         invDist;
 
-      // Hard Anti-Clipping Separation (< 4.2m): hold trailing / lower-priority vehicle completely
-      if (dist < hardR) {
+      // Hard Anti-Clipping Separation (>= 4.0m): hold trailing / lower-priority vehicle completely
+      if (dist < dynHardR) {
         if (forwardDot > 0.05 || (Math.abs(forwardDot) <= 0.05 && agent.id > other.id)) {
           hardHold = true;
           speedLimit = 0;
           braking = true;
-          break;
+          return;
         }
       }
 
-      // Smooth 3D Forward Cone Braking (dist < 9.0m and dot > 0.45 -> smooth stop at <= 6.5m)
+      // Smooth 3D Forward Cone Braking
       if (forwardDot > 0.45) {
         braking = true;
-        if (dist <= stopR) {
+        if (dist <= dynStopR) {
           speedLimit = 0;
         } else {
-          const factor = (dist - stopR) / (detectR - stopR);
+          const factor = (dist - dynStopR) / Math.max(0.5, dynDetectR - dynStopR);
           speedLimit = Math.min(speedLimit, agent.maxSpeed * factor);
         }
+      }
+    };
+
+    for (let j = 0; j < this.agents.length; j++) {
+      checkOther(this.agents[j]);
+      if (hardHold) break;
+    }
+    if (!hardHold) {
+      for (let j = 0; j < this.scooterAgents.length; j++) {
+        checkOther(this.scooterAgents[j]);
+        if (hardHold) break;
       }
     }
 
     if (!hardHold && this.playerVehicleObstacle) {
-      this._tmpDelta.subVectors(this.playerVehicleObstacle, agent.position);
+      const obs = this.playerVehicleObstacle;
+      const specA = VEHICLE_ARCHETYPE_SPECS[agent.kind];
+      const halfLenA = specA.length * 0.5;
+      const halfWidA = specA.width * 0.5;
+      const safeStopDist = halfLenA + obs.halfLength + 2.2;
+      const detectDist = safeStopDist + 3.5;
+      const hardBarrier = halfLenA + obs.halfLength + 0.85;
+
+      this._tmpDelta.subVectors(obs.position, agent.position);
       const dist = this._tmpDelta.length();
-      if (dist < detectR + 1.0) {
+      if (dist < detectDist) {
         const invDist = dist > 1e-4 ? 1 / dist : 0;
         const forwardDot =
           (this._tmpDelta.x * this._tmpFwd.x +
             this._tmpDelta.y * this._tmpFwd.y +
             this._tmpDelta.z * this._tmpFwd.z) *
           invDist;
-        if (dist < hardR + 0.6 && forwardDot > 0.05) {
-          hardHold = true;
-          speedLimit = 0;
-          braking = true;
-        } else if (forwardDot > 0.45) {
-          braking = true;
-          if (dist <= stopR + 0.6) {
+        // Lateral offset perpendicular to AI heading so opposite-lane traffic flows cleanly
+        const lateralDist = Math.abs(
+          this._tmpDelta.x * -this._tmpFwd.z + this._tmpDelta.z * this._tmpFwd.x
+        );
+        const inPathWidth = halfWidA + obs.halfWidth + 0.9;
+        if (lateralDist <= inPathWidth || forwardDot > 0.72) {
+          if (dist < hardBarrier && forwardDot > 0.05) {
+            hardHold = true;
             speedLimit = 0;
-          } else {
-            const factor = (dist - (stopR + 0.6)) / (detectR - stopR);
-            speedLimit = Math.min(speedLimit, agent.maxSpeed * THREE.MathUtils.clamp(factor, 0, 1));
+            braking = true;
+          } else if (forwardDot > 0.35) {
+            braking = true;
+            if (dist <= safeStopDist) {
+              speedLimit = 0;
+            } else {
+              const factor = (dist - safeStopDist) / Math.max(0.5, detectDist - safeStopDist);
+              speedLimit = Math.min(speedLimit, agent.maxSpeed * THREE.MathUtils.clamp(factor, 0, 1));
+            }
           }
         }
       }
@@ -1257,11 +1710,25 @@ export class AmbientTrafficSystem {
         }
       }
     }
+    for (let j = 0; j < this.scooterAgents.length; j++) {
+      const other = this.scooterAgents[j];
+      if (other.id === agent.id) continue;
+      const nextDistSq = candidatePos.distanceToSquared(other.position);
+      if (nextDistSq < barrierSq) {
+        const curDistSq = agent.position.distanceToSquared(other.position);
+        if (nextDistSq <= curDistSq + 1e-4) {
+          return true;
+        }
+      }
+    }
     if (this.playerVehicleObstacle) {
-      const pSq = (barrierR + 0.5) * (barrierR + 0.5);
-      const nextDistSq = candidatePos.distanceToSquared(this.playerVehicleObstacle);
+      const obs = this.playerVehicleObstacle;
+      const halfLenA = VEHICLE_ARCHETYPE_SPECS[agent.kind].length * 0.5;
+      const playerBarrier = Math.max(3.6, halfLenA + obs.halfLength + 0.8);
+      const pSq = playerBarrier * playerBarrier;
+      const nextDistSq = candidatePos.distanceToSquared(obs.position);
       if (nextDistSq < pSq) {
-        const curDistSq = agent.position.distanceToSquared(this.playerVehicleObstacle);
+        const curDistSq = agent.position.distanceToSquared(obs.position);
         if (nextDistSq <= curDistSq + 1e-4) {
           return true;
         }
@@ -1274,12 +1741,12 @@ export class AmbientTrafficSystem {
     if (currentHour !== undefined) {
       this.setTimeOfDay(currentHour);
     }
-    if (!this.enabled || !this.graph || this.agents.length === 0) return;
+    if (!this.enabled || !this.graph || (this.agents.length === 0 && this.scooterAgents.length === 0)) return;
     const dt = Math.min(Math.max(deltaTime, 0), 0.08);
     if (dt <= 0) return;
     this.signalClock += dt;
 
-    // Accelerated C++20/WASM SIMD128 single-call simulation step + zero-copy InstancedMesh upload
+    // Accelerated C++20/WASM SIMD128 single-call simulation step + companion TS scooter lane step
     if (this.isUsingWasm() && this.wasmCore) {
       const useTerrain = this.terrain && this.terrain.wasmCore === this.wasmCore ? 1 : 0;
       this.wasmCore.exports.traffic_step(dt, useTerrain, this.isNightLightsActive ? 1 : 0);
@@ -1287,18 +1754,26 @@ export class AmbientTrafficSystem {
         this.signalClock = this.wasmCore.exports.traffic_signal_clock();
       }
       this.updateTrafficSignalVisuals();
+      if (this.scooterAgents.length > 0) {
+        this.stepAgentListTS(this.scooterAgents, dt);
+      }
       this.pullWasmStateAndMatrices(false);
       return;
     }
 
     this.updateTrafficSignalVisuals();
+    this.stepAgentListTS(this.agents, dt);
+    this.syncInstanceMatrices(false);
+  }
 
+  private stepAgentListTS(list: VehicleAgentState[], dt: number): void {
+    if (!this.graph) return;
     this.simTick++;
 
     // 1. Maintain Intersection Slot Locks: release locks once owner has cleared > 6.8m past node
     for (const [nodeId, ownerId] of Array.from(this.intersectionLocks.entries())) {
       const node = this.graph.nodes.get(nodeId);
-      const owner = this.agents.find((ag) => ag.id === ownerId);
+      const owner = list.find((ag) => ag.id === ownerId);
       if (!node || !owner) {
         this.intersectionLocks.delete(nodeId);
         continue;
@@ -1310,8 +1785,8 @@ export class AmbientTrafficSystem {
       }
     }
 
-    for (let i = 0; i < this.agents.length; i++) {
-      const a = this.agents[i];
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
       const edge = this.graph.edges.get(a.edgeId);
       if (!edge) continue;
 
@@ -1433,6 +1908,61 @@ export class AmbientTrafficSystem {
         targetSpeed = Math.min(targetSpeed, a.maxSpeed * 0.6);
       }
 
+      // 2b. Living World: Flood depth slowdown
+      a.isInFloodWater = false;
+      if (this.floodDepthSampler) {
+        const floodDepth = this.floodDepthSampler(a.position.x, a.position.z);
+        if (floodDepth > 0.05) {
+          const factor = THREE.MathUtils.lerp(
+            0.55,
+            0.22,
+            THREE.MathUtils.clamp((floodDepth - 0.05) / 0.35, 0, 1)
+          );
+          targetSpeed = Math.min(targetSpeed, a.maxSpeed * factor);
+          a.isInFloodWater = true;
+          isBraking = true;
+        }
+      }
+
+      // 2c. Living World: Yield smoothly to pedestrians crossing near intersections
+      a.isYieldingToPedestrian = false;
+      if (this.pedestrianYieldSource && this.pedestrianYieldSource.agents.length > 0 && arrivalNode) {
+        const distNodeCheck = Math.hypot(
+          a.position.x - arrivalNode.position.x,
+          a.position.z - arrivalNode.position.z
+        );
+        if (distNodeCheck <= 9.0 && distNodeCheck > 2.5) {
+          const fx = Math.sin(a.headingYaw);
+          const fz = Math.cos(a.headingYaw);
+          const peds = this.pedestrianYieldSource.agents;
+          for (let pi = 0; pi < peds.length; pi++) {
+            const ped = peds[pi];
+            const pdx = ped.position.x - a.position.x;
+            const pdz = ped.position.z - a.position.z;
+            const pd = Math.hypot(pdx, pdz);
+            if (pd > 0.05 && pd <= 4.2) {
+              const dot = (pdx * fx + pdz * fz) / pd;
+              if (dot > 0.45) {
+                targetSpeed = 0;
+                isBraking = true;
+                a.isYieldingToPedestrian = true;
+                break;
+              }
+            }
+          }
+        }
+      }
+
+      // Modulate cruise speed subtly by daily urban rhythm (calmer late at night, brisker during rush hour)
+      if (!a.isInFloodWater && !a.isYieldingToPedestrian && targetSpeed > 0) {
+        const rhythmSpeedMult = this.dailyActivityProfile.isRushHour
+          ? 1.06
+          : this.dailyActivityProfile.trafficMultiplier <= 0.35
+            ? 0.82
+            : 1.0;
+        targetSpeed = Math.min(targetSpeed, a.maxSpeed * rhythmSpeedMult);
+      }
+
       if (colCheck.hardHold) {
         a.currentSpeed = 0;
         a.isBraking = true;
@@ -1485,7 +2015,7 @@ export class AmbientTrafficSystem {
             const nextEdge = candidates[(startIdx + c) % candidates.length];
             const nextDir: 1 | -1 = nextEdge.startNodeId === arrivalNodeId ? 1 : -1;
             const entryT = nextDir === 1 ? 0.025 : 0.975;
-            const nextLaneOff = this.computeLaneOffsetForEdge(nextEdge);
+            const nextLaneOff = this.computeLaneOffsetForEdge(nextEdge, a.kind);
 
             this.computeEdgeWorldPos(nextEdge, entryT, nextDir, nextLaneOff, this._candPos);
             if (this.isPositionClearOfVehicles(this._candPos, 6.2, a.id, 0)) {
@@ -1529,8 +2059,99 @@ export class AmbientTrafficSystem {
         }
       }
     }
+  }
 
-    this.syncInstanceMatrices(false);
+  private syncScooterMeshSubset(
+    list: VehicleAgentState[],
+    updateColors: boolean,
+    shadowStart: number,
+    beamStart: number,
+    beamActive: boolean
+  ): { shadowCount: number; beamCount: number } {
+    const counters: Record<'compact_scooter' | 'maxi_scooter', number> = {
+      compact_scooter: 0,
+      maxi_scooter: 0,
+    };
+    let shadowCount = shadowStart;
+    let beamCount = beamStart;
+
+    for (let i = 0; i < list.length; i++) {
+      const a = list[i];
+      if (!isScooterArchetype(a.kind)) continue;
+      const k = a.kind as 'compact_scooter' | 'maxi_scooter';
+      const set = this.archetypeMeshes[k];
+      const slot = counters[k]++;
+      if (slot >= set.capacity) continue;
+      const spec = VEHICLE_ARCHETYPE_SPECS[k];
+
+      this._mat.compose(a.position, a.orientation, this._unitScale);
+      const customSet = this.customArchetypeMeshes[k];
+      if (customSet && customSet.length > 0) {
+        for (const cm of customSet) {
+          cm.mesh.setMatrixAt(slot, this._mat);
+        }
+      } else {
+        set.body.setMatrixAt(slot, this._mat);
+        set.glass.setMatrixAt(slot, this._mat);
+        set.trimWheel.setMatrixAt(slot, this._mat);
+        set.rim.setMatrixAt(slot, this._mat);
+        set.lights.setMatrixAt(slot, this._mat);
+        set.rider?.setMatrixAt(slot, this._mat);
+        if (updateColors) {
+          set.body.setColorAt(slot, a.color);
+        }
+      }
+
+      if (shadowCount < this.shadowMesh.instanceMatrix.count) {
+        this._shadowScale.set(spec.width * 1.25, 1, spec.length * 1.08);
+        this._mat.compose(a.position, a.orientation, this._shadowScale);
+        this.shadowMesh.setMatrixAt(shadowCount++, this._mat);
+      }
+
+      if (beamActive && beamCount < this.headlightBeamMesh.instanceMatrix.count) {
+        this._beamScale.set(Math.max(0.45, spec.width / 1.76), 1, spec.length / 4.48);
+        this._mat.compose(a.position, a.orientation, this._beamScale);
+        this.headlightBeamMesh.setMatrixAt(beamCount++, this._mat);
+      }
+    }
+
+    for (const k of ['compact_scooter', 'maxi_scooter'] as const) {
+      const set = this.archetypeMeshes[k];
+      const customSet = this.customArchetypeMeshes[k];
+      const c = Math.min(set.capacity, counters[k]);
+      if (customSet && customSet.length > 0) {
+        set.body.count = 0;
+        set.glass.count = 0;
+        set.trimWheel.count = 0;
+        set.rim.count = 0;
+        set.lights.count = 0;
+        if (set.rider) set.rider.count = 0;
+        for (const cm of customSet) {
+          cm.mesh.count = c;
+          cm.mesh.instanceMatrix.needsUpdate = true;
+        }
+        continue;
+      }
+      set.body.count = c;
+      set.glass.count = c;
+      set.trimWheel.count = c;
+      set.rim.count = c;
+      set.lights.count = c;
+      if (set.rider) {
+        set.rider.count = c;
+        set.rider.instanceMatrix.needsUpdate = true;
+      }
+      set.body.instanceMatrix.needsUpdate = true;
+      set.glass.instanceMatrix.needsUpdate = true;
+      set.trimWheel.instanceMatrix.needsUpdate = true;
+      set.rim.instanceMatrix.needsUpdate = true;
+      set.lights.instanceMatrix.needsUpdate = true;
+      if (updateColors && set.body.instanceColor) {
+        set.body.instanceColor.needsUpdate = true;
+      }
+    }
+
+    return { shadowCount, beamCount };
   }
 
   private syncInstanceMatrices(updateColors: boolean = false): void {
@@ -1539,10 +2160,14 @@ export class AmbientTrafficSystem {
       mpv: 0,
       sedan: 0,
       shuttle: 0,
+      compact_scooter: 0,
+      maxi_scooter: 0,
     };
 
-    const activeCount = this.enabled ? this.agents.length : 0;
-    const beamActive = this.isNightLightsActive && activeCount > 0;
+    const rawActiveCount = this.enabled ? this.agents.length : 0;
+    const rhythmMult = Math.min(1.0, this.dailyActivityProfile.trafficMultiplier);
+    const activeCount = rawActiveCount > 0 ? Math.max(1, Math.round(rawActiveCount * rhythmMult)) : 0;
+    const beamActive = this.isNightLightsActive && (activeCount > 0 || this.scooterAgents.length > 0);
     let shadowCount = 0;
     let beamCount = 0;
 
@@ -1553,23 +2178,31 @@ export class AmbientTrafficSystem {
       const spec = VEHICLE_ARCHETYPE_SPECS[a.kind];
 
       this._mat.compose(a.position, a.orientation, this._unitScale);
-      set.body.setMatrixAt(slot, this._mat);
-      set.glass.setMatrixAt(slot, this._mat);
-      set.trimWheel.setMatrixAt(slot, this._mat);
-      set.rim.setMatrixAt(slot, this._mat);
-      set.lights.setMatrixAt(slot, this._mat);
+      const customSet = this.customArchetypeMeshes[a.kind];
+      if (customSet && customSet.length > 0) {
+        for (const cm of customSet) {
+          cm.mesh.setMatrixAt(slot, this._mat);
+        }
+      } else {
+        set.body.setMatrixAt(slot, this._mat);
+        set.glass.setMatrixAt(slot, this._mat);
+        set.trimWheel.setMatrixAt(slot, this._mat);
+        set.rim.setMatrixAt(slot, this._mat);
+        set.lights.setMatrixAt(slot, this._mat);
+        set.rider?.setMatrixAt(slot, this._mat);
 
-      if (updateColors) {
-        set.body.setColorAt(slot, a.color);
+        if (updateColors) {
+          set.body.setColorAt(slot, a.color);
+        }
       }
 
       // Soft oval underbody contact drop-shadow at Y = +0.025m scaled to vehicle footprint
-      this._shadowScale.set(spec.width * 1.12, 1, spec.length * 1.08);
+      this._shadowScale.set(spec.width * (isScooterArchetype(a.kind) ? 1.25 : 1.12), 1, spec.length * 1.08);
       this._mat.compose(a.position, a.orientation, this._shadowScale);
       this.shadowMesh.setMatrixAt(shadowCount++, this._mat);
 
       if (beamActive) {
-        this._beamScale.set(spec.width / 1.76, 1, spec.length / 4.48);
+        this._beamScale.set(Math.max(0.45, spec.width / 1.76), 1, spec.length / 4.48);
         this._mat.compose(a.position, a.orientation, this._beamScale);
         this.headlightBeamMesh.setMatrixAt(beamCount++, this._mat);
       }
@@ -1577,12 +2210,30 @@ export class AmbientTrafficSystem {
 
     for (const type of ProceduralVehicleBuilder.getAllArchetypes()) {
       const set = this.archetypeMeshes[type];
+      const customSet = this.customArchetypeMeshes[type];
       const c = counters[type];
+      if (customSet && customSet.length > 0) {
+        set.body.count = 0;
+        set.glass.count = 0;
+        set.trimWheel.count = 0;
+        set.rim.count = 0;
+        set.lights.count = 0;
+        if (set.rider) set.rider.count = 0;
+        for (const cm of customSet) {
+          cm.mesh.count = c;
+          cm.mesh.instanceMatrix.needsUpdate = true;
+        }
+        continue;
+      }
       set.body.count = c;
       set.glass.count = c;
       set.trimWheel.count = c;
       set.rim.count = c;
       set.lights.count = c;
+      if (set.rider) {
+        set.rider.count = c;
+        set.rider.instanceMatrix.needsUpdate = true;
+      }
       set.body.instanceMatrix.needsUpdate = true;
       set.glass.instanceMatrix.needsUpdate = true;
       set.trimWheel.instanceMatrix.needsUpdate = true;
@@ -1606,22 +2257,56 @@ export class AmbientTrafficSystem {
     }
   }
 
-  public setPlayerVehicleObstacle(pos: THREE.Vector3 | null): void {
-    if (pos) {
-      if (!this.playerVehicleObstacle) {
-        this.playerVehicleObstacle = pos.clone();
+  public setPlayerVehicleObstacle(
+    obstacle: PlayerVehicleObstacle | THREE.Vector3 | null
+  ): void {
+    if (obstacle) {
+      if (obstacle instanceof THREE.Vector3) {
+        if (!this.playerVehicleObstacle) {
+          this.playerVehicleObstacle = {
+            position: obstacle.clone(),
+            forward: new THREE.Vector3(0, 0, 1),
+            speed: 0,
+            halfLength: 2.25,
+            halfWidth: 0.9,
+          };
+        } else {
+          this.playerVehicleObstacle.position.copy(obstacle);
+          this.playerVehicleObstacle.speed = 0;
+        }
       } else {
-        this.playerVehicleObstacle.copy(pos);
+        if (!this.playerVehicleObstacle) {
+          this.playerVehicleObstacle = {
+            position: obstacle.position.clone(),
+            forward: obstacle.forward.clone().normalize(),
+            speed: obstacle.speed,
+            halfLength: obstacle.halfLength,
+            halfWidth: obstacle.halfWidth,
+          };
+        } else {
+          this.playerVehicleObstacle.position.copy(obstacle.position);
+          if (obstacle.forward.lengthSq() > 1e-6) {
+            this.playerVehicleObstacle.forward.copy(obstacle.forward).normalize();
+          }
+          this.playerVehicleObstacle.speed = obstacle.speed;
+          this.playerVehicleObstacle.halfLength = obstacle.halfLength;
+          this.playerVehicleObstacle.halfWidth = obstacle.halfWidth;
+        }
       }
     } else {
       this.playerVehicleObstacle = null;
     }
-    if (this.isUsingWasm() && this.wasmCore && typeof this.wasmCore.exports.traffic_set_player_obstacle === 'function') {
+    const obsPos = this.playerVehicleObstacle?.position ?? null;
+    if (
+      this.isUsingWasm() &&
+      this.wasmCore &&
+      typeof this.wasmCore.exports.traffic_set_player_obstacle === 'function'
+    ) {
       this.wasmCore.exports.traffic_set_player_obstacle(
-        pos ? 1 : 0,
-        pos ? pos.x : 0,
-        pos ? pos.y : 0,
-        pos ? pos.z : 0
+        obsPos ? 1 : 0,
+        obsPos ? obsPos.x : 0,
+        obsPos ? obsPos.y : 0,
+        obsPos ? obsPos.z : 0
       );
     }
   }
@@ -1681,10 +2366,19 @@ export class AmbientTrafficSystem {
       consider('parked', p.id, p.kind, p.colorHex, p.position, p.headingYaw, p.pitch);
     }
 
+    for (let i = 0; i < this.lotParkedVehicles.length; i++) {
+      const p = this.lotParkedVehicles[i];
+      consider('parked', p.id, p.kind, p.colorHex, p.position, p.headingYaw, p.pitch);
+    }
+
     if (this.enabled) {
       for (let i = 0; i < this.agents.length; i++) {
         const a = this.agents[i];
         consider('traffic', a.id, a.kind, a.color.getHex(), a.position, a.headingYaw, a.pitch);
+      }
+      for (let i = 0; i < this.scooterAgents.length; i++) {
+        const s = this.scooterAgents[i];
+        consider('traffic', s.id, s.kind, s.color.getHex(), s.position, s.headingYaw, s.pitch);
       }
     }
 
@@ -1706,16 +2400,49 @@ export class AmbientTrafficSystem {
   } | null {
     if (source === 'parked') {
       const idx = this.parkedVehicles.findIndex((p) => p.id === id);
-      if (idx < 0) return null;
-      const [removed] = this.parkedVehicles.splice(idx, 1);
-      removed.visual.dispose();
-      return {
-        kind: removed.kind,
-        colorHex: removed.colorHex,
-        position: removed.position.clone(),
-        headingYaw: removed.headingYaw,
-        pitch: removed.pitch,
+      if (idx >= 0) {
+        const [removed] = this.parkedVehicles.splice(idx, 1);
+        removed.visual.dispose();
+        return {
+          kind: removed.kind,
+          colorHex: removed.colorHex,
+          position: removed.position.clone(),
+          headingYaw: removed.headingYaw,
+          pitch: removed.pitch,
+        };
+      }
+      const lotIdx = this.lotParkedVehicles.findIndex((p) => p.id === id);
+      if (lotIdx >= 0) {
+        const [removed] = this.lotParkedVehicles.splice(lotIdx, 1);
+        this.rebuildLotParkedMatrices();
+        return {
+          kind: removed.kind,
+          colorHex: removed.colorHex,
+          position: removed.position.clone(),
+          headingYaw: removed.headingYaw,
+          pitch: removed.pitch,
+        };
+      }
+      return null;
+    }
+
+    const scooterIdx = this.scooterAgents.findIndex((s) => s.id === id);
+    if (scooterIdx >= 0) {
+      const [s] = this.scooterAgents.splice(scooterIdx, 1);
+      const snapshot = {
+        kind: s.kind,
+        colorHex: s.color.getHex(),
+        position: s.position.clone(),
+        headingYaw: s.headingYaw,
+        pitch: s.pitch,
       };
+      this.releaseAgentNodeLock(s);
+      if (this.isUsingWasm() && this.wasmCore) {
+        this.pullWasmStateAndMatrices(true);
+      } else {
+        this.syncInstanceMatrices(true);
+      }
+      return snapshot;
     }
 
     const idx = this.agents.findIndex((a) => a.id === id);
@@ -1781,6 +2508,109 @@ export class AmbientTrafficSystem {
   }
 
   /**
+   * Populates GPU-instanced parked cars & scooters inside lot carports and parking_lot zones.
+   * Stored separately from player-exited `parkedVehicles` (IDs >= 200001), lights OFF, 0 AI update cost.
+   */
+  public syncLotParkedVehicles(slots: LotParkedVehicleSlot[]): void {
+    const cap = AmbientTrafficSystem.MAX_LOT_PARKED_VEHICLES;
+    this.lotParkedVehicles = [];
+    this.nextLotParkedVehicleId = 200001;
+    const count = Math.min(cap, slots.length);
+    for (let i = 0; i < count; i++) {
+      const s = slots[i];
+      this.lotParkedVehicles.push({
+        id: this.nextLotParkedVehicleId++,
+        lotId: s.lotId,
+        kind: s.kind,
+        colorHex: s.colorHex,
+        position: s.position.clone(),
+        headingYaw: s.headingYaw,
+        pitch: s.pitch ?? 0,
+      });
+    }
+    this.rebuildLotParkedMatrices();
+  }
+
+  private rebuildLotParkedMatrices(): void {
+    const counters: Record<VehicleArchetype, number> = {
+      hatchback: 0,
+      mpv: 0,
+      sedan: 0,
+      shuttle: 0,
+      compact_scooter: 0,
+      maxi_scooter: 0,
+    };
+    const euler = new THREE.Euler(0, 0, 0, 'YXZ');
+    const q = new THREE.Quaternion();
+    const col = new THREE.Color();
+    let shadowCount = 0;
+
+    for (let i = 0; i < this.lotParkedVehicles.length; i++) {
+      const p = this.lotParkedVehicles[i];
+      const set = this.lotParkedMeshes[p.kind];
+      const slot = counters[p.kind]++;
+      if (slot >= set.capacity) continue;
+      const spec = VEHICLE_ARCHETYPE_SPECS[p.kind];
+
+      euler.set(-p.pitch, p.headingYaw, 0, 'YXZ');
+      q.setFromEuler(euler);
+      this._mat.compose(p.position, q, this._unitScale);
+      const customLotSet = this.customLotParkedMeshes[p.kind];
+      if (customLotSet && customLotSet.length > 0) {
+        for (const cm of customLotSet) {
+          cm.setMatrixAt(slot, this._mat);
+        }
+      } else {
+        set.body.setMatrixAt(slot, this._mat);
+        set.glass.setMatrixAt(slot, this._mat);
+        set.trimWheel.setMatrixAt(slot, this._mat);
+        set.rim.setMatrixAt(slot, this._mat);
+        set.lights.setMatrixAt(slot, this._mat);
+        col.setHex(p.colorHex);
+        set.body.setColorAt(slot, col);
+      }
+
+      if (shadowCount < AmbientTrafficSystem.MAX_LOT_PARKED_VEHICLES) {
+        this._shadowScale.set(spec.width * (isScooterArchetype(p.kind) ? 1.25 : 1.12), 1, spec.length * 1.08);
+        this._mat.compose(p.position, q, this._shadowScale);
+        this.lotParkedShadowMesh.setMatrixAt(shadowCount++, this._mat);
+      }
+    }
+
+    for (const type of ProceduralVehicleBuilder.getAllArchetypes()) {
+      const set = this.lotParkedMeshes[type];
+      const customLotSet = this.customLotParkedMeshes[type];
+      const c = Math.min(set.capacity, counters[type]);
+      if (customLotSet && customLotSet.length > 0) {
+        set.body.count = 0;
+        set.glass.count = 0;
+        set.trimWheel.count = 0;
+        set.rim.count = 0;
+        set.lights.count = 0;
+        for (const cm of customLotSet) {
+          cm.count = c;
+          cm.instanceMatrix.needsUpdate = true;
+        }
+        continue;
+      }
+      set.body.count = c;
+      set.glass.count = c;
+      set.trimWheel.count = c;
+      set.rim.count = c;
+      set.lights.count = c;
+      set.body.instanceMatrix.needsUpdate = true;
+      set.glass.instanceMatrix.needsUpdate = true;
+      set.trimWheel.instanceMatrix.needsUpdate = true;
+      set.rim.instanceMatrix.needsUpdate = true;
+      set.lights.instanceMatrix.needsUpdate = true;
+      if (set.body.instanceColor) set.body.instanceColor.needsUpdate = true;
+    }
+    this.lotParkedShadowMesh.count = shadowCount;
+    this.lotParkedShadowMesh.visible = shadowCount > 0;
+    this.lotParkedShadowMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
    * Checks horizontal proximity of player's car against active traffic and parked cars for soft anti-clipping.
    */
   public checkCollisionWithVehicles(worldPos: THREE.Vector3, minDistM: number = 3.4): THREE.Vector3 | null {
@@ -1788,6 +2618,18 @@ export class AmbientTrafficSystem {
     if (this.enabled) {
       for (let i = 0; i < this.agents.length; i++) {
         const p = this.agents[i].position;
+        if (Math.abs(p.y - worldPos.y) > 2.6) continue;
+        const dx = worldPos.x - p.x;
+        const dz = worldPos.z - p.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < minSq && dSq > 1e-6) {
+          const d = Math.sqrt(dSq);
+          const overlap = minDistM - d;
+          return new THREE.Vector3((dx / d) * overlap, 0, (dz / d) * overlap);
+        }
+      }
+      for (let i = 0; i < this.scooterAgents.length; i++) {
+        const p = this.scooterAgents[i].position;
         if (Math.abs(p.y - worldPos.y) > 2.6) continue;
         const dx = worldPos.x - p.x;
         const dz = worldPos.z - p.z;
@@ -1811,15 +2653,30 @@ export class AmbientTrafficSystem {
         return new THREE.Vector3((dx / d) * overlap, 0, (dz / d) * overlap);
       }
     }
+    for (let i = 0; i < this.lotParkedVehicles.length; i++) {
+      const p = this.lotParkedVehicles[i].position;
+      if (Math.abs(p.y - worldPos.y) > 2.6) continue;
+      const dx = worldPos.x - p.x;
+      const dz = worldPos.z - p.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq < minSq && dSq > 1e-6) {
+        const d = Math.sqrt(dSq);
+        const overlap = minDistM - d;
+        return new THREE.Vector3((dx / d) * overlap, 0, (dz / d) * overlap);
+      }
+    }
     return null;
   }
 
   public clearAll(): void {
     this.agents = [];
+    this.scooterAgents = [];
     for (const p of this.parkedVehicles) {
       p.visual.dispose();
     }
     this.parkedVehicles = [];
+    this.lotParkedVehicles = [];
+    this.rebuildLotParkedMatrices();
     this.playerVehicleObstacle = null;
     if (this.isUsingWasm() && this.wasmCore && typeof this.wasmCore.exports.traffic_set_player_obstacle === 'function') {
       this.wasmCore.exports.traffic_set_player_obstacle(0, 0, 0, 0);
@@ -1833,6 +2690,7 @@ export class AmbientTrafficSystem {
       set.trimWheel.instanceMatrix.needsUpdate = true;
       set.rim.instanceMatrix.needsUpdate = true;
       set.lights.instanceMatrix.needsUpdate = true;
+      if (set.rider) set.rider.instanceMatrix.needsUpdate = true;
     }
     this.shadowMesh.instanceMatrix.needsUpdate = true;
     this.headlightBeamMesh.instanceMatrix.needsUpdate = true;
@@ -1846,26 +2704,130 @@ export class AmbientTrafficSystem {
     this.signalBulbGeo.dispose();
     this.signalPoleMat.dispose();
     for (const type of ProceduralVehicleBuilder.getAllArchetypes()) {
+      this.disposeCustomVehicleMeshes(type);
       const set = this.archetypeMeshes[type];
       set.body.dispose();
       set.glass.dispose();
       set.trimWheel.dispose();
       set.rim.dispose();
       set.lights.dispose();
+      set.rider?.dispose();
+
+      const lotSet = this.lotParkedMeshes[type];
+      lotSet.body.dispose();
+      lotSet.glass.dispose();
+      lotSet.trimWheel.dispose();
+      lotSet.rim.dispose();
+      lotSet.lights.dispose();
     }
+    this.lotParkedShadowMesh.dispose();
     this.shadowMesh.dispose();
     this.shadowGeo.dispose();
     this.shadowMat.dispose();
     this.headlightBeamMesh.dispose();
     this.headlightBeamGeo.dispose();
+    const matLib = MaterialLibrary.getInstance();
+    matLib.unregisterExternalEnvMapMaterial(this.bodyMat);
+    matLib.unregisterExternalEnvMapMaterial(this.glassMat);
+    matLib.unregisterExternalEnvMapMaterial(this.rimMat);
     this.bodyMat.dispose();
     this.glassMat.dispose();
     this.trimWheelMat.dispose();
     this.rimMat.dispose();
+    this.riderMat.dispose();
     this.lightsMat.dispose();
+    this.parkedLightsMat.dispose();
     this.headlightBeamMat.dispose();
+    this.scene.remove(this.lotParkedGroup);
     this.scene.remove(this.parkedGroup);
     this.scene.remove(this.rootGroup);
+  }
+
+  private disposeCustomVehicleMeshes(kind: VehicleArchetype): void {
+    const disposedGeos = new Set<THREE.BufferGeometry>();
+    const tList = this.customArchetypeMeshes[kind];
+    if (tList) {
+      for (const item of tList) {
+        this.rootGroup.remove(item.mesh);
+        if (item.mesh.geometry && !disposedGeos.has(item.mesh.geometry)) {
+          disposedGeos.add(item.mesh.geometry);
+          item.mesh.geometry.dispose();
+        }
+        item.mesh.dispose();
+      }
+      delete this.customArchetypeMeshes[kind];
+    }
+    const pList = this.customLotParkedMeshes[kind];
+    if (pList) {
+      for (const m of pList) {
+        this.lotParkedGroup.remove(m);
+        if (m.geometry && !disposedGeos.has(m.geometry)) {
+          disposedGeos.add(m.geometry);
+          m.geometry.dispose();
+        }
+        m.dispose();
+      }
+      delete this.customLotParkedMeshes[kind];
+    }
+  }
+
+  /**
+   * Optional drop-in Blender 3D (.glb) override hook for all 6 vehicle archetypes.
+   * Preserves 100% original Blender PBR materials via multi-InstancedMesh buckets
+   * for BOTH moving AI traffic AND GPU-instanced parked lot vehicles, keeping contact
+   * shadows & night headlight beams active. Cleanly reverts to procedural on reset.
+   */
+  public async tryApplyBlenderVehicleOverrides(): Promise<number> {
+    let applied = 0;
+    for (const kind of ProceduralVehicleBuilder.getAllArchetypes()) {
+      await blenderAssetManager.loadSlot('vehicles', kind);
+      const parts = blenderAssetManager.getCalibratedInstancedParts('vehicles', kind);
+      this.disposeCustomVehicleMeshes(kind);
+
+      if (!parts || parts.length === 0) {
+        continue;
+      }
+
+      const trafficList: Array<{ mesh: THREE.InstancedMesh; isEmissiveLight: boolean }> = [];
+      const parkedList: THREE.InstancedMesh[] = [];
+      for (let idx = 0; idx < parts.length; idx++) {
+        const p = parts[idx];
+        const tMesh = new THREE.InstancedMesh(p.geometry, p.material, this.capacity);
+        tMesh.name = `CustomTraffic_${kind}_${idx}_${p.name}`;
+        tMesh.castShadow = true;
+        tMesh.receiveShadow = true;
+        tMesh.frustumCulled = false;
+        tMesh.count = 0;
+        this.rootGroup.add(tMesh);
+        trafficList.push({ mesh: tMesh, isEmissiveLight: p.isEmissiveLight });
+
+        const pMesh = new THREE.InstancedMesh(
+          p.geometry,
+          p.material,
+          AmbientTrafficSystem.MAX_LOT_PARKED_VEHICLES
+        );
+        pMesh.name = `CustomLotParked_${kind}_${idx}_${p.name}`;
+        pMesh.castShadow = false;
+        pMesh.receiveShadow = true;
+        pMesh.frustumCulled = false;
+        pMesh.count = 0;
+        this.lotParkedGroup.add(pMesh);
+        parkedList.push(pMesh);
+      }
+
+      this.customArchetypeMeshes[kind] = trafficList;
+      this.customLotParkedMeshes[kind] = parkedList;
+      applied++;
+    }
+
+    if (this.isUsingWasm() && this.wasmCore) {
+      this.pullWasmStateAndMatrices(false);
+    } else {
+      this.syncInstanceMatrices(false);
+    }
+    this.rebuildLotParkedMatrices();
+    this.refreshVehicleLightingState();
+    return applied;
   }
 
   public static stepTrafficSignalsViaWasm(

@@ -1,1 +1,0 @@
-import{j as i}from"./vendor-react-D8K4Q37g.js";const l={xs:14,sm:16,md:18,lg:20},x=({icon:s,size:o="sm",strokeWidth:n=1.75,className:e="",style:r,color:t})=>{const c=typeof o=="number"?o:l[o]||16;return i.jsx(s,{size:c,strokeWidth:n,className:`inline-icon ${e}`,style:{flexShrink:0,color:t||"currentColor",...r}})};export{x as I};

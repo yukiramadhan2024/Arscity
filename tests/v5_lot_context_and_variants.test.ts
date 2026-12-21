@@ -26,8 +26,8 @@ describe('Tahap V5: Konteks Kavling, Vegetasi & Generator Variasi Suite', () => 
 
       expect(shadowMat.transparent).toBe(true);
       expect(shadowMat.depthWrite).toBe(false);
-      expect(whiteMat.color.getHexString()).toBe('f8fafc');
-      expect(yellowMat.color.getHexString()).toBe('facc15');
+      expect(whiteMat.color.getHexString()).toBe('e5e7eb');
+      expect(yellowMat.color.getHexString()).toBe('d99b26');
     });
   });
 

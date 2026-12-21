@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
+import { ProceduralTextureGen } from '../materials/ProceduralTextureGen';
 import { applyFoliageSubsurfaceShader, applyWindShader } from '../materials/WindShader';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
@@ -63,6 +64,323 @@ export class AestheticLandscapeBuilder {
       return merged;
     }
     return prepared[0];
+  }
+
+  private static applyFoliagePbrMaps(
+    mat: THREE.MeshStandardMaterial,
+    matLib: MaterialLibrary,
+    normalStrength: number = 0.65,
+    attachAlbedoMap: boolean = true
+  ): void {
+    const foliageRef = matLib.getMaterial('foliage');
+    if (attachAlbedoMap && foliageRef.map) {
+      mat.map = foliageRef.map;
+    }
+    if (foliageRef.normalMap) {
+      mat.normalMap = foliageRef.normalMap;
+      mat.normalScale = new THREE.Vector2(normalStrength, normalStrength);
+    }
+    // Never attach raw high-contrast roughnessMap onto un-floored tree canopy materials (avoids plastic shine)
+    mat.roughnessMap = null;
+    mat.roughness = Math.max(mat.roughness, 0.88);
+    mat.alphaMap = ProceduralTextureGen.getLeafClusterAlphaMask(512);
+    mat.alphaTest = 0.45;
+    mat.transparent = false;
+    mat.side = THREE.DoubleSide;
+    mat.flatShading = false;
+    mat.vertexColors = true;
+    mat.envMap = MaterialLibrary.getGlobalEnvMap();
+    mat.envMapIntensity = 0.14;
+    mat.metalness = 0.0;
+    mat.userData.allowEnvMap = true;
+    mat.userData.hasAlphaCardFoliage = true;
+    matLib.registerExternalEnvMapMaterial(mat);
+    mat.needsUpdate = true;
+  }
+
+  private static applyBarkPbrMaps(
+    mat: THREE.MeshStandardMaterial,
+    matLib: MaterialLibrary,
+    normalStrength: number = 0.85
+  ): void {
+    const barkRef = matLib.getMaterial('bark');
+    if (barkRef.map) {
+      mat.map = barkRef.map;
+    }
+    if (barkRef.normalMap) {
+      mat.normalMap = barkRef.normalMap;
+      mat.normalScale = new THREE.Vector2(normalStrength, normalStrength);
+    }
+    mat.roughnessMap = null;
+    mat.roughness = Math.max(mat.roughness, 0.88);
+    if (barkRef.aoMap) {
+      mat.aoMap = barkRef.aoMap;
+      mat.aoMapIntensity = 0.90;
+    }
+    mat.envMap = MaterialLibrary.getGlobalEnvMap();
+    mat.envMapIntensity = 0.18;
+    mat.metalness = 0.0;
+    mat.userData.allowEnvMap = true;
+    matLib.registerExternalEnvMapMaterial(mat);
+    mat.needsUpdate = true;
+  }
+
+  /**
+   * Scales cylinder UVs metrically so 1K PBR bark grain ('Bark007') renders crisp and isotropic
+   * without blurry vertical stretching or circumferential seam jumps.
+   */
+  public static applyCylindricalBarkUVs(
+    geom: THREE.BufferGeometry,
+    avgRadius: number,
+    length: number
+  ): void {
+    const uv = geom.attributes.uv as THREE.BufferAttribute | undefined;
+    if (!uv) return;
+    const circumference = 2 * Math.PI * Math.max(0.06, avgRadius);
+    const uScale = Math.max(1, Math.round(circumference / 0.90));
+    const vScale = Math.max(0.45, length / 1.05);
+    for (let i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * uScale, uv.getY(i) * vScale);
+    }
+    uv.needsUpdate = true;
+  }
+
+  /**
+   * Builds a continuous, anatomically connected 3D tree trunk + outward-arching branches:
+   * - Single continuous multi-ring central trunk bole with flared root buttresses at Y = 0
+   *   and upper central leader extending inside the canopy (zero horizontal ring seams).
+   * - Every branch base pivot is anchored strictly at the trunk centerline (cx, startY, cz)
+   *   with rBottom <= 0.80 * trunkRadiusAtFork, tilting upward/outward into the foliage crown
+   *   so zero severed stumps or floating branch cylinders ever appear.
+   */
+  public static buildNaturalBranchingTrunk(spec: {
+    trunkHeight: number;
+    baseRadius: number;
+    forkRadius: number;
+    leaderHeight?: number;
+    leanX?: number;
+    leanZ?: number;
+    radialSegments?: number;
+    branches: Array<{
+      startY: number;
+      azimuthRad: number;
+      tiltRad: number;
+      length: number;
+      rBottom: number;
+      rTop: number;
+      curve?: number;
+    }>;
+  }): THREE.BufferGeometry {
+    const trunkH = Math.max(0.6, spec.trunkHeight);
+    const totalH = Math.max(trunkH + 0.45, spec.leaderHeight ?? trunkH * 1.24);
+    const radialSegs = Math.max(8, spec.radialSegments ?? 12);
+    const heightSegs = 8;
+    const leanX = spec.leanX ?? 0.06;
+    const leanZ = spec.leanZ ?? 0.04;
+
+    const sampleTrunkAxis = (yMeters: number): { cx: number; cz: number; radius: number } => {
+      const tTotal = THREE.MathUtils.clamp(yMeters / totalH, 0, 1);
+      const tFork = THREE.MathUtils.clamp(yMeters / trunkH, 0, 1);
+      const flare = Math.pow(Math.max(0, 1.0 - yMeters / Math.max(0.35, trunkH * 0.24)), 2.2) * 0.30;
+      let r: number;
+      if (yMeters <= trunkH) {
+        r = THREE.MathUtils.lerp(spec.baseRadius, spec.forkRadius, Math.pow(tFork, 0.78)) * (1.0 + flare);
+      } else {
+        const tUp = THREE.MathUtils.clamp((yMeters - trunkH) / Math.max(0.2, totalH - trunkH), 0, 1);
+        r = THREE.MathUtils.lerp(spec.forkRadius, spec.forkRadius * 0.34, tUp);
+      }
+      const bend = Math.pow(tTotal, 1.35);
+      return {
+        cx: leanX * bend,
+        cz: leanZ * bend,
+        radius: Math.max(0.03, r),
+      };
+    };
+
+    const bole = new THREE.CylinderGeometry(1, 1, totalH, radialSegs, heightSegs, false);
+    bole.translate(0, totalH * 0.5, 0);
+    const bolePos = bole.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < bolePos.count; i++) {
+      const vx = bolePos.getX(i);
+      const vy = bolePos.getY(i);
+      const vz = bolePos.getZ(i);
+      const { cx, cz, radius } = sampleTrunkAxis(vy);
+      const rHoriz = Math.hypot(vx, vz);
+      if (rHoriz > 1e-5) {
+        const theta = Math.atan2(vz, vx);
+        const rootFlute =
+          vy < trunkH * 0.28
+            ? 1.0 + 0.08 * Math.cos(theta * 4.0 + 0.5) * (1.0 - vy / (trunkH * 0.28))
+            : 1.0;
+        const barkWave = 1.0 + 0.025 * Math.sin(vy * 3.2 + theta * 3.0);
+        const finalR = radius * rootFlute * barkWave;
+        bolePos.setXYZ(i, cx + (vx / rHoriz) * finalR, vy, cz + (vz / rHoriz) * finalR);
+      } else {
+        bolePos.setXYZ(i, cx, vy, cz);
+      }
+    }
+    bolePos.needsUpdate = true;
+    this.applyCylindricalBarkUVs(bole, (spec.baseRadius + spec.forkRadius) * 0.55, totalH);
+    bole.computeVertexNormals();
+
+    const parts: THREE.BufferGeometry[] = [bole];
+
+    for (let bi = 0; bi < spec.branches.length; bi++) {
+      const br = spec.branches[bi];
+      const forkY = THREE.MathUtils.clamp(br.startY, trunkH * 0.32, totalH * 0.94);
+      const { cx, cz, radius: trunkR } = sampleTrunkAxis(forkY);
+      const safeRBot = Math.min(br.rBottom, trunkR * 0.80);
+      const safeRTop = Math.min(br.rTop, safeRBot * 0.78);
+      const len = Math.max(0.35, br.length);
+
+      const branchGeom = new THREE.CylinderGeometry(safeRTop, safeRBot, len, 10, 3, false);
+      this.applyCylindricalBarkUVs(branchGeom, (safeRBot + safeRTop) * 0.5, len);
+      // Anchor branch base strictly at local (0, 0, 0) BEFORE tilting outward
+      branchGeom.translate(0, len * 0.5, 0);
+
+      const bPos = branchGeom.attributes.position as THREE.BufferAttribute;
+      const arch = br.curve ?? len * 0.075;
+      for (let i = 0; i < bPos.count; i++) {
+        const by = bPos.getY(i);
+        const t = THREE.MathUtils.clamp(by / len, 0, 1);
+        bPos.setZ(i, bPos.getZ(i) + Math.sin(t * Math.PI) * arch);
+      }
+      bPos.needsUpdate = true;
+
+      branchGeom.rotateX(Math.abs(br.tiltRad));
+      branchGeom.rotateY(br.azimuthRad);
+      branchGeom.translate(cx, forkY, cz);
+      branchGeom.computeVertexNormals();
+      parts.push(branchGeom);
+    }
+
+    return this.safeMerge(parts);
+  }
+
+  /**
+   * Builds an organic multi-lobe leafy foliage cluster combining:
+   * 1. A shadowed inner botanical volume core (~0.58x lobe radius) so crowns stay dense from orbit.
+   * 2. Layered crossed alpha-card botanical leaf-spray sprigs (12 angled cards per lobe, full [0,1] UV)
+   *    paired with ProceduralTextureGen.getLeafClusterAlphaMask() (`alphaTest: 0.45`, DoubleSide)
+   *    so 1:1 ground views reveal crisp sunlit leaves with airy sky gaps instead of solid plastic blobs.
+   */
+  public static buildOrganicCanopyCluster(
+    lobes: Array<{ x: number; y: number; z: number; rx: number; ry: number; rz: number }>,
+    seedOffset: number = 0
+  ): THREE.BufferGeometry {
+    const geoms: THREE.BufferGeometry[] = [];
+    let minCrownY = Infinity;
+    let maxCrownY = -Infinity;
+    for (const l of lobes) {
+      minCrownY = Math.min(minCrownY, l.y - l.ry);
+      maxCrownY = Math.max(maxCrownY, l.y + l.ry);
+    }
+    const crownSpan = Math.max(0.5, maxCrownY - minCrownY);
+
+    const rand = (n: number): number => {
+      const s = Math.sin(n * 127.1 + 311.7 + seedOffset * 13.37) * 43758.5453123;
+      return s - Math.floor(s);
+    };
+
+    for (let li = 0; li < lobes.length; li++) {
+      const lobe = lobes[li];
+
+      // 1. Shadowed inner crown core (maps inside opaque leaf-mask center [0.22..0.78] UV)
+      const base = new THREE.IcosahedronGeometry(1, 1);
+      const pos = base.attributes.position as THREE.BufferAttribute;
+      const uv = base.attributes.uv as THREE.BufferAttribute | undefined;
+      const colors = new Float32Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        const vx = pos.getX(i);
+        const vy = pos.getY(i);
+        const vz = pos.getZ(i);
+        const phase = seedOffset + li * 1.73;
+        const bump =
+          1.0 +
+          0.08 * Math.sin(vx * 4.3 + vy * 3.1 + phase) * Math.cos(vz * 4.1 - vx * 2.4 + phase * 0.7);
+        const px = vx * lobe.rx * 0.62 * bump + lobe.x;
+        const py = vy * lobe.ry * 0.58 * (vy < 0 ? 0.86 : 1.02) * bump + lobe.y;
+        const pz = vz * lobe.rz * 0.62 * bump + lobe.z;
+        pos.setXYZ(i, px, py, pz);
+        if (uv) {
+          // Keep core UVs tightly within the opaque central region of the leaf alpha mask
+          uv.setXY(i, 0.5 + (uv.getX(i) - 0.5) * 0.34, 0.5 + (uv.getY(i) - 0.5) * 0.34);
+        }
+        const localShade = THREE.MathUtils.clamp(vy * 0.5 + 0.5, 0, 1);
+        const globalShade = THREE.MathUtils.clamp((py - minCrownY) / crownSpan, 0, 1);
+        const aoLum = THREE.MathUtils.lerp(0.62, 0.84, localShade * 0.5 + globalShade * 0.5);
+        colors[i * 3] = aoLum * 0.96;
+        colors[i * 3 + 1] = aoLum;
+        colors[i * 3 + 2] = aoLum * 0.92;
+      }
+      pos.needsUpdate = true;
+      if (uv) uv.needsUpdate = true;
+      base.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+      base.computeVertexNormals();
+      geoms.push(base);
+
+      // 2. Outer layered botanical alpha-card leaf sprigs (golden-spiral Fibonacci shell distribution)
+      const sprigCount = 10;
+      const goldenAngle = 2.399963229728653;
+      const avgR = (lobe.rx + lobe.ry + lobe.rz) / 3.0;
+      for (let si = 0; si < sprigCount; si++) {
+        const sSeed = li * 37 + si * 11;
+        const yNorm = 1.0 - (si / Math.max(1, sprigCount - 1)) * 1.65;
+        const yClamped = THREE.MathUtils.clamp(yNorm + (rand(sSeed + 1) - 0.5) * 0.25, -0.78, 0.98);
+        const radial = Math.sqrt(Math.max(0.04, 1.0 - yClamped * yClamped));
+        const theta = si * goldenAngle + li * 0.9 + rand(sSeed + 2) * 0.45;
+        const distFactor = 0.72 + rand(sSeed + 3) * 0.28;
+
+        const sx = lobe.x + Math.cos(theta) * radial * lobe.rx * distFactor;
+        const sy = lobe.y + yClamped * lobe.ry * distFactor;
+        const sz = lobe.z + Math.sin(theta) * radial * lobe.rz * distFactor;
+
+        const cardW = THREE.MathUtils.clamp(avgR * (0.98 + rand(sSeed + 4) * 0.42), 0.75, 2.55);
+        const cardH = cardW * (0.90 + rand(sSeed + 5) * 0.22);
+
+        const card = new THREE.PlaneGeometry(cardW, cardH, 1, 1);
+        const tiltX = -yClamped * 0.55 + (rand(sSeed + 6) - 0.5) * 0.55;
+        const yawY = Math.atan2(Math.cos(theta), Math.sin(theta)) + (rand(sSeed + 7) - 0.5) * 0.85;
+        const rollZ = (rand(sSeed + 8) - 0.5) * 0.65;
+
+        card.rotateX(tiltX);
+        card.rotateZ(rollZ);
+        card.rotateY(yawY);
+        card.translate(sx, sy, sz);
+
+        const cPos = card.attributes.position as THREE.BufferAttribute;
+        const cCol = new Float32Array(cPos.count * 3);
+        const cNorm = card.attributes.normal as THREE.BufferAttribute;
+        const outDirX = sx - lobe.x;
+        const outDirY = sy - lobe.y + 0.35;
+        const outDirZ = sz - lobe.z;
+        const outLen = Math.hypot(outDirX, outDirY, outDirZ) || 1.0;
+
+        for (let vi = 0; vi < cPos.count; vi++) {
+          const py = cPos.getY(vi);
+          const globalShade = THREE.MathUtils.clamp((py - minCrownY) / crownSpan, 0, 1);
+          const jitter = (rand(sSeed + 19) - 0.5) * 0.12;
+          const lum = THREE.MathUtils.clamp(
+            THREE.MathUtils.lerp(0.76, 1.12, globalShade) + jitter,
+            0.66,
+            1.16
+          );
+          cCol[vi * 3] = lum * (0.97 + rand(sSeed + 23) * 0.06);
+          cCol[vi * 3 + 1] = lum;
+          cCol[vi * 3 + 2] = lum * (0.92 + rand(sSeed + 29) * 0.06);
+          // Blend card normal softly toward crown outward direction so foliage shades like soft rounded boughs
+          const nx = cNorm.getX(vi) * 0.35 + (outDirX / outLen) * 0.65;
+          const ny = cNorm.getY(vi) * 0.35 + (outDirY / outLen) * 0.65;
+          const nz = cNorm.getZ(vi) * 0.35 + (outDirZ / outLen) * 0.65;
+          const nl = Math.hypot(nx, ny, nz) || 1.0;
+          cNorm.setXYZ(vi, nx / nl, ny / nl, nz / nl);
+        }
+        cNorm.needsUpdate = true;
+        card.setAttribute('color', new THREE.BufferAttribute(cCol, 3));
+        geoms.push(card);
+      }
+    }
+    return this.safeMerge(geoms);
   }
 
   /**
@@ -205,48 +523,36 @@ export class AestheticLandscapeBuilder {
     const rad = item.radius || 3.0;
     const s = rad / 3.0;
 
-    // Organic branched trunk
-    const t0 = new THREE.CylinderGeometry(0.24 * s, 0.40 * s, 2.8 * s, 8);
-    t0.translate(0, 1.4 * s, 0);
+    const trunkGeom = this.buildNaturalBranchingTrunk({
+      trunkHeight: 2.65 * s,
+      baseRadius: 0.34 * s,
+      forkRadius: 0.22 * s,
+      leaderHeight: 4.15 * s,
+      leanX: 0.08 * s,
+      leanZ: -0.05 * s,
+      branches: [
+        { startY: 2.35 * s, azimuthRad: 0.35, tiltRad: 0.56, length: 1.95 * s, rBottom: 0.16 * s, rTop: 0.08 * s },
+        { startY: 2.45 * s, azimuthRad: 2.35, tiltRad: 0.58, length: 1.85 * s, rBottom: 0.15 * s, rTop: 0.08 * s },
+        { startY: 2.30 * s, azimuthRad: 4.35, tiltRad: 0.54, length: 1.90 * s, rBottom: 0.15 * s, rTop: 0.08 * s },
+        { startY: 2.85 * s, azimuthRad: 1.35, tiltRad: 0.46, length: 1.45 * s, rBottom: 0.12 * s, rTop: 0.06 * s },
+        { startY: 2.90 * s, azimuthRad: 5.30, tiltRad: 0.48, length: 1.40 * s, rBottom: 0.11 * s, rTop: 0.06 * s },
+      ],
+    });
+    const trunkMat = matLib.getMaterial('bark', { color: 0x9c826c, roughness: 0.92 });
 
-    const b1 = new THREE.CylinderGeometry(0.14 * s, 0.20 * s, 2.0 * s, 6);
-    b1.rotateZ(0.42);
-    b1.rotateY(0.4);
-    b1.translate(0.55 * s, 2.8 * s, 0.2 * s);
-
-    const b2 = new THREE.CylinderGeometry(0.12 * s, 0.18 * s, 1.8 * s, 6);
-    b2.rotateZ(-0.45);
-    b2.rotateY(2.2);
-    b2.translate(-0.5 * s, 2.7 * s, 0.3 * s);
-
-    const b3 = new THREE.CylinderGeometry(0.13 * s, 0.19 * s, 1.9 * s, 6);
-    b3.rotateX(-0.4);
-    b3.rotateY(-1.8);
-    b3.translate(0.1 * s, 2.9 * s, -0.55 * s);
-
-    const trunkGeom = this.safeMerge([t0, b1, b2, b3]);
-    const trunkMat = matLib.getMaterial('bark', { color: 0x4a3424, roughness: 0.92 });
-
-    // Multi-dome canopy clusters
-    const c0 = new THREE.DodecahedronGeometry(rad * 0.85, 1);
-    c0.translate(0, 4.2 * s, 0);
-
-    const c1 = new THREE.DodecahedronGeometry(rad * 0.65, 1);
-    c1.translate(-rad * 0.55, 3.8 * s, rad * 0.35);
-
-    const c2 = new THREE.DodecahedronGeometry(rad * 0.65, 1);
-    c2.translate(rad * 0.58, 3.9 * s, -rad * 0.3);
-
-    const c3 = new THREE.DodecahedronGeometry(rad * 0.58, 1);
-    c3.translate(rad * 0.2, 3.7 * s, rad * 0.58);
-
-    const c4 = new THREE.DodecahedronGeometry(rad * 0.55, 1);
-    c4.translate(-rad * 0.3, 4.1 * s, -rad * 0.5);
-
-    const c5 = new THREE.DodecahedronGeometry(rad * 0.50, 1);
-    c5.translate(rad * 0.45, 4.4 * s, rad * 0.2);
-
-    const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4, c5]);
+    // Distinct layered organic leafy bough clusters
+    const canopyGeom = this.buildOrganicCanopyCluster([
+      { x: 0, y: 4.35 * s, z: 0, rx: rad * 0.62, ry: rad * 0.46, rz: rad * 0.62 },
+      { x: -rad * 0.54, y: 3.85 * s, z: rad * 0.32, rx: rad * 0.50, ry: rad * 0.38, rz: rad * 0.48 },
+      { x: rad * 0.56, y: 3.92 * s, z: -rad * 0.28, rx: rad * 0.50, ry: rad * 0.38, rz: rad * 0.50 },
+      { x: rad * 0.24, y: 3.78 * s, z: rad * 0.56, rx: rad * 0.46, ry: rad * 0.36, rz: rad * 0.46 },
+      { x: -rad * 0.30, y: 4.05 * s, z: -rad * 0.52, rx: rad * 0.46, ry: rad * 0.36, rz: rad * 0.46 },
+      { x: rad * 0.44, y: 4.48 * s, z: rad * 0.24, rx: rad * 0.44, ry: rad * 0.34, rz: rad * 0.42 },
+      { x: -rad * 0.42, y: 4.40 * s, z: -rad * 0.16, rx: rad * 0.42, ry: rad * 0.34, rz: rad * 0.42 },
+      { x: 0.04 * rad, y: 4.82 * s, z: -0.04 * rad, rx: rad * 0.48, ry: rad * 0.34, rz: rad * 0.46 },
+      { x: -0.52 * rad, y: 3.72 * s, z: -0.32 * rad, rx: rad * 0.40, ry: rad * 0.32, rz: rad * 0.40 },
+      { x: 0.50 * rad, y: 3.75 * s, z: 0.42 * rad, rx: rad * 0.42, ry: rad * 0.32, rz: rad * 0.42 },
+    ], 1.1);
     this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
 
     const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
@@ -256,10 +562,12 @@ export class AestheticLandscapeBuilder {
     const canopyKey = isPink ? 'aesthetic_tabebuya_canopy_pink' : 'aesthetic_tabebuya_canopy_gold';
     const canopyMat = matLib.getPooledStandardMaterial(canopyKey, () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: isPink ? 0x4a7c59 : 0xddb46c, // Subdued tropical foliage green & warm subdued golden floral
-        roughness: 0.75,
-        metalness: 0.02,
+        color: isPink ? 0x9ec092 : 0xe4c686,
+        vertexColors: true,
+        roughness: 0.86,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyFoliageSubsurfaceShader(mat);
       return mat;
     });
@@ -292,49 +600,34 @@ export class AestheticLandscapeBuilder {
     const rad = item.radius || 3.8;
     const s = rad / 3.8;
 
-    // Sculptural spreading horizontal trunk
-    const t0 = new THREE.CylinderGeometry(0.32 * s, 0.55 * s, 2.4 * s, 8);
-    t0.translate(0, 1.2 * s, 0);
+    const trunkGeom = this.buildNaturalBranchingTrunk({
+      trunkHeight: 2.35 * s,
+      baseRadius: 0.44 * s,
+      forkRadius: 0.28 * s,
+      leaderHeight: 3.75 * s,
+      leanX: 0.10 * s,
+      leanZ: 0.06 * s,
+      branches: [
+        { startY: 2.05 * s, azimuthRad: 0.25, tiltRad: 0.78, length: 2.65 * s, rBottom: 0.21 * s, rTop: 0.09 * s },
+        { startY: 2.15 * s, azimuthRad: 2.25, tiltRad: 0.76, length: 2.55 * s, rBottom: 0.20 * s, rTop: 0.09 * s },
+        { startY: 2.10 * s, azimuthRad: 4.20, tiltRad: 0.74, length: 2.60 * s, rBottom: 0.20 * s, rTop: 0.09 * s },
+        { startY: 2.55 * s, azimuthRad: 1.25, tiltRad: 0.62, length: 1.95 * s, rBottom: 0.15 * s, rTop: 0.07 * s },
+        { startY: 2.60 * s, azimuthRad: 5.20, tiltRad: 0.64, length: 1.90 * s, rBottom: 0.15 * s, rTop: 0.07 * s },
+      ],
+    });
+    const trunkMat = matLib.getMaterial('bark', { color: 0x947a64, roughness: 0.94 });
 
-    const b1 = new THREE.CylinderGeometry(0.18 * s, 0.26 * s, 2.8 * s, 6);
-    b1.rotateZ(0.75);
-    b1.translate(1.1 * s, 2.4 * s, 0.1 * s);
-
-    const b2 = new THREE.CylinderGeometry(0.18 * s, 0.26 * s, 2.8 * s, 6);
-    b2.rotateZ(-0.72);
-    b2.rotateY(2.1);
-    b2.translate(-0.9 * s, 2.3 * s, 0.6 * s);
-
-    const b3 = new THREE.CylinderGeometry(0.17 * s, 0.24 * s, 2.7 * s, 6);
-    b3.rotateX(-0.70);
-    b3.rotateY(-1.9);
-    b3.translate(0.1 * s, 2.4 * s, -1.0 * s);
-
-    const trunkGeom = this.safeMerge([t0, b1, b2, b3]);
-    const trunkMat = matLib.getMaterial('bark', { color: 0x443022, roughness: 0.94 });
-
-    // Wide horizontal umbrella canopy clusters
-    const c0 = new THREE.DodecahedronGeometry(rad * 0.95, 1);
-    c0.scale(1.3, 0.55, 1.3);
-    c0.translate(0, 3.8 * s, 0);
-
-    const c1 = new THREE.DodecahedronGeometry(rad * 0.70, 1);
-    c1.scale(1.2, 0.5, 1.2);
-    c1.translate(-rad * 0.65, 3.5 * s, rad * 0.3);
-
-    const c2 = new THREE.DodecahedronGeometry(rad * 0.70, 1);
-    c2.scale(1.2, 0.5, 1.2);
-    c2.translate(rad * 0.70, 3.6 * s, -rad * 0.25);
-
-    const c3 = new THREE.DodecahedronGeometry(rad * 0.65, 1);
-    c3.scale(1.2, 0.5, 1.2);
-    c3.translate(rad * 0.15, 3.4 * s, rad * 0.75);
-
-    const c4 = new THREE.DodecahedronGeometry(rad * 0.62, 1);
-    c4.scale(1.2, 0.5, 1.2);
-    c4.translate(-rad * 0.25, 3.7 * s, -rad * 0.7);
-
-    const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4]);
+    // Wide horizontal feathery umbrella canopy clusters
+    const canopyGeom = this.buildOrganicCanopyCluster([
+      { x: 0, y: 3.90 * s, z: 0, rx: rad * 0.72, ry: rad * 0.36, rz: rad * 0.72 },
+      { x: -rad * 0.66, y: 3.58 * s, z: rad * 0.34, rx: rad * 0.58, ry: rad * 0.28, rz: rad * 0.58 },
+      { x: rad * 0.68, y: 3.62 * s, z: -rad * 0.28, rx: rad * 0.58, ry: rad * 0.28, rz: rad * 0.58 },
+      { x: rad * 0.18, y: 3.50 * s, z: rad * 0.72, rx: rad * 0.54, ry: rad * 0.26, rz: rad * 0.54 },
+      { x: -rad * 0.24, y: 3.68 * s, z: -rad * 0.68, rx: rad * 0.54, ry: rad * 0.26, rz: rad * 0.54 },
+      { x: rad * 0.50, y: 3.98 * s, z: rad * 0.44, rx: rad * 0.48, ry: rad * 0.24, rz: rad * 0.48 },
+      { x: -rad * 0.54, y: 3.92 * s, z: -rad * 0.38, rx: rad * 0.48, ry: rad * 0.24, rz: rad * 0.48 },
+      { x: 0, y: 4.24 * s, z: 0, rx: rad * 0.52, ry: rad * 0.25, rz: rad * 0.52 },
+    ], 2.4);
     this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
 
     const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
@@ -343,10 +636,12 @@ export class AestheticLandscapeBuilder {
     group.add(trunkMesh);
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_flamboyan_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0xef4444, // Sunset red-orange
-        roughness: 0.78,
-        metalness: 0.02,
+        color: 0xeb7f68,
+        vertexColors: true,
+        roughness: 0.86,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyFoliageSubsurfaceShader(mat);
       return mat;
     });
@@ -378,42 +673,36 @@ export class AestheticLandscapeBuilder {
     const rad = item.radius || 2.0;
     const s = rad / 2.0;
 
-    // Gnarled sculptural branches with characteristic crooked elbows
-    const t0 = new THREE.CylinderGeometry(0.18 * s, 0.26 * s, 1.6 * s, 6);
-    t0.translate(0, 0.8 * s, 0);
+    // Connected sculptural frangipani limbs reaching cleanly into the 3 terminal leaf rosettes
+    const trunkGeom = this.buildNaturalBranchingTrunk({
+      trunkHeight: 1.55 * s,
+      baseRadius: 0.22 * s,
+      forkRadius: 0.15 * s,
+      leaderHeight: 2.35 * s,
+      leanX: 0.06 * s,
+      leanZ: 0.04 * s,
+      branches: [
+        { startY: 1.32 * s, azimuthRad: 1.45, tiltRad: 0.62, length: 1.38 * s, rBottom: 0.12 * s, rTop: 0.07 * s },
+        { startY: 1.28 * s, azimuthRad: 3.95, tiltRad: 0.60, length: 1.35 * s, rBottom: 0.11 * s, rTop: 0.07 * s },
+        { startY: 1.38 * s, azimuthRad: 5.95, tiltRad: 0.56, length: 1.36 * s, rBottom: 0.11 * s, rTop: 0.07 * s },
+      ],
+    });
+    const trunkMat = matLib.getMaterial('bark', { color: 0x9c8671, roughness: 0.90 });
 
-    const b1 = new THREE.CylinderGeometry(0.11 * s, 0.15 * s, 1.4 * s, 6);
-    b1.rotateZ(0.55);
-    b1.translate(0.45 * s, 1.8 * s, 0);
-
-    const b2 = new THREE.CylinderGeometry(0.10 * s, 0.14 * s, 1.3 * s, 6);
-    b2.rotateZ(-0.52);
-    b2.rotateY(2.2);
-    b2.translate(-0.35 * s, 1.7 * s, 0.3 * s);
-
-    const b3 = new THREE.CylinderGeometry(0.10 * s, 0.14 * s, 1.3 * s, 6);
-    b3.rotateX(-0.5);
-    b3.rotateY(-1.9);
-    b3.translate(0.1 * s, 1.8 * s, -0.4 * s);
-
-    const trunkGeom = this.safeMerge([t0, b1, b2, b3]);
-    const trunkMat = matLib.getMaterial('wood', { color: 0x856d56, roughness: 0.88 });
-
-    // Terminal leaf rosettes
-    const l1 = new THREE.DodecahedronGeometry(0.85 * s, 1);
-    l1.translate(0.8 * s, 2.5 * s, 0.1 * s);
-    const l2 = new THREE.DodecahedronGeometry(0.80 * s, 1);
-    l2.translate(-0.7 * s, 2.4 * s, 0.5 * s);
-    const l3 = new THREE.DodecahedronGeometry(0.82 * s, 1);
-    l3.translate(0.1 * s, 2.6 * s, -0.7 * s);
-
-    const leafGeom = this.safeMerge([l1, l2, l3]);
+    const leafGeom = this.buildOrganicCanopyCluster([
+      { x: 0.78 * s, y: 2.48 * s, z: 0.10 * s, rx: 0.82 * s, ry: 0.52 * s, rz: 0.82 * s },
+      { x: -0.68 * s, y: 2.40 * s, z: 0.48 * s, rx: 0.78 * s, ry: 0.50 * s, rz: 0.78 * s },
+      { x: 0.08 * s, y: 2.56 * s, z: -0.68 * s, rx: 0.80 * s, ry: 0.50 * s, rz: 0.80 * s },
+      { x: 0.0, y: 2.45 * s, z: 0.0, rx: 0.62 * s, ry: 0.42 * s, rz: 0.62 * s },
+    ], 3.1);
     const leafMat = matLib.getPooledStandardMaterial('aesthetic_frangipani_leaf', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x166534, // Deep glossy tropical green
-        roughness: 0.70,
-        metalness: 0.05,
+        color: 0x7ea676,
+        vertexColors: true,
+        roughness: 0.84,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyWindShader(mat);
       return mat;
     });
@@ -467,46 +756,50 @@ export class AestheticLandscapeBuilder {
     const rad = item.radius || 6.5;
     const s = rad / 6.5;
 
-    // Massive central trunk
-    const t0 = new THREE.CylinderGeometry(0.65 * s, 0.95 * s, 4.5 * s, 10);
-    t0.translate(0, 2.25 * s, 0);
+    // Massive central banyan trunk with connected spreading limbs
+    const coreTrunk = this.buildNaturalBranchingTrunk({
+      trunkHeight: 3.9 * s,
+      baseRadius: 0.88 * s,
+      forkRadius: 0.58 * s,
+      leaderHeight: 5.5 * s,
+      leanX: 0.08 * s,
+      leanZ: -0.06 * s,
+      radialSegments: 14,
+      branches: [
+        { startY: 3.25 * s, azimuthRad: 0.4, tiltRad: 0.72, length: 3.3 * s, rBottom: 0.36 * s, rTop: 0.16 * s },
+        { startY: 3.35 * s, azimuthRad: 1.95, tiltRad: 0.70, length: 3.2 * s, rBottom: 0.34 * s, rTop: 0.15 * s },
+        { startY: 3.30 * s, azimuthRad: 3.55, tiltRad: 0.72, length: 3.3 * s, rBottom: 0.35 * s, rTop: 0.15 * s },
+        { startY: 3.40 * s, azimuthRad: 5.10, tiltRad: 0.68, length: 3.1 * s, rBottom: 0.33 * s, rTop: 0.15 * s },
+      ],
+    });
 
-    // 8 Hanging aerial root columns (sulur akar gantung)
-    const rootGeoms: THREE.BufferGeometry[] = [t0];
+    // 8 Hanging aerial root columns reaching cleanly from ground into the lower banyan crown
+    const rootGeoms: THREE.BufferGeometry[] = [coreTrunk];
     const rootAngles = [0.3, 1.1, 1.9, 2.7, 3.5, 4.3, 5.1, 5.9];
     for (const a of rootAngles) {
-      const rx = Math.cos(a) * (1.6 * s);
-      const rz = Math.sin(a) * (1.6 * s);
-      const root = new THREE.CylinderGeometry(0.08 * s, 0.12 * s, 3.8 * s, 6);
-      root.translate(rx, 1.9 * s, rz);
+      const rx = Math.cos(a) * (1.55 * s);
+      const rz = Math.sin(a) * (1.55 * s);
+      const rootLen = 4.65 * s;
+      const root = new THREE.CylinderGeometry(0.08 * s, 0.13 * s, rootLen, 8);
+      this.applyCylindricalBarkUVs(root, 0.105 * s, rootLen);
+      root.translate(rx, rootLen * 0.5, rz);
       rootGeoms.push(root);
     }
 
     const trunkGeom = this.safeMerge(rootGeoms);
-    const trunkMat = matLib.getMaterial('bark', { color: 0x3d2b1f, roughness: 0.95 });
+    const trunkMat = matLib.getMaterial('bark', { color: 0x8a705c, roughness: 0.95 });
 
-    // Giant sprawling multi-dome canopy
-    const c0 = new THREE.DodecahedronGeometry(rad * 0.9, 1);
-    c0.scale(1.2, 0.65, 1.2);
-    c0.translate(0, 5.5 * s, 0);
-
-    const c1 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
-    c1.scale(1.2, 0.6, 1.2);
-    c1.translate(-rad * 0.6, 5.0 * s, rad * 0.35);
-
-    const c2 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
-    c2.scale(1.2, 0.6, 1.2);
-    c2.translate(rad * 0.62, 5.1 * s, -rad * 0.32);
-
-    const c3 = new THREE.DodecahedronGeometry(rad * 0.68, 1);
-    c3.scale(1.2, 0.6, 1.2);
-    c3.translate(rad * 0.2, 4.8 * s, rad * 0.65);
-
-    const c4 = new THREE.DodecahedronGeometry(rad * 0.65, 1);
-    c4.scale(1.2, 0.6, 1.2);
-    c4.translate(-rad * 0.25, 5.2 * s, -rad * 0.6);
-
-    const canopyGeom = this.safeMerge([c0, c1, c2, c3, c4]);
+    // Giant sprawling organic multi-dome canopy
+    const canopyGeom = this.buildOrganicCanopyCluster([
+      { x: 0, y: 5.55 * s, z: 0, rx: rad * 0.74, ry: rad * 0.46, rz: rad * 0.74 },
+      { x: -rad * 0.60, y: 5.0 * s, z: rad * 0.35, rx: rad * 0.58, ry: rad * 0.38, rz: rad * 0.58 },
+      { x: rad * 0.62, y: 5.1 * s, z: -rad * 0.32, rx: rad * 0.58, ry: rad * 0.38, rz: rad * 0.58 },
+      { x: rad * 0.20, y: 4.8 * s, z: rad * 0.65, rx: rad * 0.54, ry: rad * 0.36, rz: rad * 0.54 },
+      { x: -rad * 0.25, y: 5.2 * s, z: -rad * 0.60, rx: rad * 0.54, ry: rad * 0.36, rz: rad * 0.54 },
+      { x: -rad * 0.48, y: 5.6 * s, z: -rad * 0.42, rx: rad * 0.48, ry: rad * 0.34, rz: rad * 0.48 },
+      { x: rad * 0.52, y: 5.45 * s, z: rad * 0.42, rx: rad * 0.50, ry: rad * 0.34, rz: rad * 0.50 },
+      { x: 0, y: 6.1 * s, z: 0, rx: rad * 0.54, ry: rad * 0.34, rz: rad * 0.54 },
+    ], 3.7);
 
     // Pagar Kurung: Circular / 16-sided white brick perimeter enclosure wall
     const fenceRadius = 3.8 * s;
@@ -527,10 +820,12 @@ export class AestheticLandscapeBuilder {
 
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_banyan_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x1b4332, // Deep ancient forest green
-        roughness: 0.76,
-        metalness: 0.02,
+        color: 0x7c9c78,
+        vertexColors: true,
+        roughness: 0.86,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyFoliageSubsurfaceShader(mat);
       return mat;
     });
@@ -612,10 +907,11 @@ export class AestheticLandscapeBuilder {
     const foliageGeom = this.safeMerge(foliageGeoms);
     const foliageMat = matLib.getPooledStandardMaterial('aesthetic_bougainvillea_foliage', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x2f6e32,
-        roughness: 0.78,
-        metalness: 0.02,
+        color: 0x8ab07c,
+        roughness: 0.82,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyWindShader(mat);
       return mat;
     });
@@ -749,10 +1045,11 @@ export class AestheticLandscapeBuilder {
 
     const leafMat = matLib.getPooledStandardMaterial('aesthetic_yellow_bamboo_leaf', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x84cc16,
-        roughness: 0.75,
-        metalness: 0.02,
+        color: 0xb6cf78,
+        roughness: 0.80,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyWindShader(mat);
       return mat;
     });
@@ -854,36 +1151,34 @@ export class AestheticLandscapeBuilder {
     const rad = item.radius || 3.4;
     const s = rad / 3.4;
 
-    // Tall mature street tree trunk
-    const t0 = new THREE.CylinderGeometry(0.28 * s, 0.45 * s, 3.2 * s, 8);
-    t0.translate(0, 1.6 * s, 0);
+    // Tall mature heritage tamarind trunk with smoothly forked limbs reaching deep into canopy
+    const trunkGeom = this.buildNaturalBranchingTrunk({
+      trunkHeight: 3.05 * s,
+      baseRadius: 0.38 * s,
+      forkRadius: 0.25 * s,
+      leaderHeight: 4.65 * s,
+      leanX: 0.07 * s,
+      leanZ: 0.05 * s,
+      branches: [
+        { startY: 2.75 * s, azimuthRad: 0.50, tiltRad: 0.58, length: 2.20 * s, rBottom: 0.18 * s, rTop: 0.09 * s },
+        { startY: 2.85 * s, azimuthRad: 2.55, tiltRad: 0.56, length: 2.10 * s, rBottom: 0.17 * s, rTop: 0.08 * s },
+        { startY: 2.70 * s, azimuthRad: 4.55, tiltRad: 0.60, length: 2.15 * s, rBottom: 0.17 * s, rTop: 0.08 * s },
+        { startY: 3.25 * s, azimuthRad: 1.55, tiltRad: 0.46, length: 1.65 * s, rBottom: 0.13 * s, rTop: 0.07 * s },
+      ],
+    });
+    const trunkMat = matLib.getMaterial('bark', { color: 0x8e745e, roughness: 0.94 });
 
-    const b1 = new THREE.CylinderGeometry(0.16 * s, 0.22 * s, 2.2 * s, 6);
-    b1.rotateZ(0.48);
-    b1.translate(0.6 * s, 3.2 * s, 0);
-
-    const b2 = new THREE.CylinderGeometry(0.15 * s, 0.20 * s, 2.0 * s, 6);
-    b2.rotateZ(-0.45);
-    b2.rotateY(2.0);
-    b2.translate(-0.5 * s, 3.1 * s, 0.4 * s);
-
-    const trunkGeom = this.safeMerge([t0, b1, b2]);
-    const trunkMat = matLib.getMaterial('bark', { color: 0x3f2c1d, roughness: 0.94 });
-
-    // Fine weeping umbrella canopy
-    const c0 = new THREE.DodecahedronGeometry(rad * 0.9, 1);
-    c0.scale(1.2, 0.65, 1.2);
-    c0.translate(0, 4.6 * s, 0);
-
-    const c1 = new THREE.DodecahedronGeometry(rad * 0.68, 1);
-    c1.scale(1.15, 0.6, 1.15);
-    c1.translate(-rad * 0.55, 4.3 * s, rad * 0.35);
-
-    const c2 = new THREE.DodecahedronGeometry(rad * 0.68, 1);
-    c2.scale(1.15, 0.6, 1.15);
-    c2.translate(rad * 0.55, 4.4 * s, -rad * 0.3);
-
-    const canopyGeom = this.safeMerge([c0, c1, c2]);
+    // Layered multi-cushion tamarind umbrella crown
+    const canopyGeom = this.buildOrganicCanopyCluster([
+      { x: 0, y: 4.72 * s, z: 0, rx: rad * 0.66, ry: rad * 0.42, rz: rad * 0.66 },
+      { x: -rad * 0.56, y: 4.30 * s, z: rad * 0.34, rx: rad * 0.54, ry: rad * 0.36, rz: rad * 0.54 },
+      { x: rad * 0.56, y: 4.38 * s, z: -rad * 0.30, rx: rad * 0.54, ry: rad * 0.36, rz: rad * 0.54 },
+      { x: rad * 0.30, y: 4.24 * s, z: rad * 0.54, rx: rad * 0.48, ry: rad * 0.34, rz: rad * 0.48 },
+      { x: -rad * 0.36, y: 4.42 * s, z: -rad * 0.50, rx: rad * 0.48, ry: rad * 0.34, rz: rad * 0.48 },
+      { x: 0.38 * rad, y: 4.86 * s, z: 0.28 * rad, rx: rad * 0.44, ry: rad * 0.32, rz: rad * 0.44 },
+      { x: -0.36 * rad, y: 4.82 * s, z: -0.22 * rad, rx: rad * 0.44, ry: rad * 0.32, rz: rad * 0.44 },
+      { x: 0.04 * rad, y: 5.18 * s, z: -0.04 * rad, rx: rad * 0.48, ry: rad * 0.32, rz: rad * 0.48 },
+    ], 5.1);
     this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
 
     const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
@@ -893,10 +1188,12 @@ export class AestheticLandscapeBuilder {
 
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_asam_jawa_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x4d7c0f, // Tamarind olive green
-        roughness: 0.78,
-        metalness: 0.02,
+        color: 0x8fad68,
+        vertexColors: true,
+        roughness: 0.86,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyFoliageSubsurfaceShader(mat);
       return mat;
     });
@@ -1816,35 +2113,36 @@ export class AestheticLandscapeBuilder {
   private static buildRainTree(group: THREE.Group, item: LandscapeItem, matLib: MaterialLibrary): void {
     const rad = item.radius || 4.0;
     const s = rad / 4.0;
-    const t0 = new THREE.CylinderGeometry(0.32 * s, 0.52 * s, 3.4 * s, 8);
-    t0.translate(0, 1.7 * s, 0);
-    const b1 = new THREE.CylinderGeometry(0.18 * s, 0.25 * s, 2.5 * s, 6);
-    b1.rotateZ(0.65);
-    b1.translate(0.95 * s, 3.3 * s, 0.1 * s);
-    const b2 = new THREE.CylinderGeometry(0.18 * s, 0.24 * s, 2.4 * s, 6);
-    b2.rotateZ(-0.62);
-    b2.rotateY(2.1);
-    b2.translate(-0.85 * s, 3.2 * s, 0.45 * s);
-    const b3 = new THREE.CylinderGeometry(0.17 * s, 0.23 * s, 2.4 * s, 6);
-    b3.rotateX(-0.62);
-    b3.rotateY(-1.8);
-    b3.translate(0.1 * s, 3.3 * s, -0.85 * s);
-    const trunkGeom = this.safeMerge([t0, b1, b2, b3]);
+    const trunkGeom = this.buildNaturalBranchingTrunk({
+      trunkHeight: 3.15 * s,
+      baseRadius: 0.46 * s,
+      forkRadius: 0.30 * s,
+      leaderHeight: 5.05 * s,
+      leanX: 0.08 * s,
+      leanZ: -0.06 * s,
+      branches: [
+        { startY: 2.85 * s, azimuthRad: 0.35, tiltRad: 0.68, length: 2.85 * s, rBottom: 0.22 * s, rTop: 0.10 * s },
+        { startY: 2.95 * s, azimuthRad: 2.40, tiltRad: 0.66, length: 2.75 * s, rBottom: 0.21 * s, rTop: 0.10 * s },
+        { startY: 2.90 * s, azimuthRad: 4.45, tiltRad: 0.68, length: 2.80 * s, rBottom: 0.21 * s, rTop: 0.10 * s },
+        { startY: 3.45 * s, azimuthRad: 1.40, tiltRad: 0.54, length: 2.15 * s, rBottom: 0.16 * s, rTop: 0.08 * s },
+        { startY: 3.50 * s, azimuthRad: 5.45, tiltRad: 0.56, length: 2.10 * s, rBottom: 0.16 * s, rTop: 0.08 * s },
+      ],
+    });
 
-    const c0 = new THREE.DodecahedronGeometry(rad * 0.95, 1);
-    c0.scale(1.35, 0.52, 1.35);
-    c0.translate(0, 5.2 * s, 0);
-    const c1 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
-    c1.scale(1.25, 0.5, 1.25);
-    c1.translate(-rad * 0.65, 4.9 * s, rad * 0.3);
-    const c2 = new THREE.DodecahedronGeometry(rad * 0.72, 1);
-    c2.scale(1.25, 0.5, 1.25);
-    c2.translate(rad * 0.65, 5.0 * s, -rad * 0.25);
-    const canopyGeom = this.safeMerge([c0, c1, c2]);
+    const canopyGeom = this.buildOrganicCanopyCluster([
+      { x: 0, y: 5.25 * s, z: 0, rx: rad * 0.76, ry: rad * 0.38, rz: rad * 0.76 },
+      { x: -rad * 0.66, y: 4.90 * s, z: rad * 0.32, rx: rad * 0.58, ry: rad * 0.32, rz: rad * 0.58 },
+      { x: rad * 0.66, y: 4.98 * s, z: -rad * 0.28, rx: rad * 0.58, ry: rad * 0.32, rz: rad * 0.58 },
+      { x: rad * 0.24, y: 4.84 * s, z: rad * 0.64, rx: rad * 0.54, ry: rad * 0.30, rz: rad * 0.54 },
+      { x: -rad * 0.30, y: 5.02 * s, z: -rad * 0.60, rx: rad * 0.54, ry: rad * 0.30, rz: rad * 0.54 },
+      { x: rad * 0.48, y: 5.38 * s, z: rad * 0.40, rx: rad * 0.48, ry: rad * 0.28, rz: rad * 0.48 },
+      { x: -rad * 0.52, y: 5.32 * s, z: -rad * 0.36, rx: rad * 0.48, ry: rad * 0.28, rz: rad * 0.48 },
+      { x: 0, y: 5.66 * s, z: 0, rx: rad * 0.54, ry: rad * 0.28, rz: rad * 0.54 },
+    ], 6.3);
 
     this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
 
-    const trunkMat = matLib.getMaterial('bark', { color: 0x3b2a1c, roughness: 0.93 });
+    const trunkMat = matLib.getMaterial('bark', { color: 0x8a725e, roughness: 0.93 });
     const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
     trunkMesh.castShadow = true;
     trunkMesh.receiveShadow = true;
@@ -1852,10 +2150,12 @@ export class AestheticLandscapeBuilder {
 
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_rain_tree_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x2f6b24,
-        roughness: 0.76,
-        metalness: 0.02,
+        color: 0x84aa74,
+        vertexColors: true,
+        roughness: 0.86,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyFoliageSubsurfaceShader(mat);
       return mat;
     });
@@ -1903,7 +2203,7 @@ export class AestheticLandscapeBuilder {
 
     this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
 
-    const trunkMat = matLib.getMaterial('bark', { color: 0x6b5344, roughness: 0.90 });
+    const trunkMat = matLib.getMaterial('bark', { color: 0xb09882, roughness: 0.90 });
     const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
     trunkMesh.castShadow = true;
     trunkMesh.receiveShadow = true;
@@ -1911,10 +2211,11 @@ export class AestheticLandscapeBuilder {
 
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_palm_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x3f8f29,
-        roughness: 0.72,
-        metalness: 0.03,
+        color: 0x98bd7a,
+        roughness: 0.82,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyWindShader(mat);
       return mat;
     });
@@ -2063,13 +2364,15 @@ export class AestheticLandscapeBuilder {
       canopyGeom.computeBoundingBox();
     }
 
-    const trunkMat = matLib.getPooledStandardMaterial('aesthetic_coconut_palm_trunk', () =>
-      new THREE.MeshStandardMaterial({
-        color: 0x6e5540,
+    const trunkMat = matLib.getPooledStandardMaterial('aesthetic_coconut_palm_trunk', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xc7b099,
         roughness: 0.88,
         metalness: 0.0,
-      })
-    );
+      });
+      this.applyBarkPbrMaps(mat, matLib, 0.85);
+      return mat;
+    });
     const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
     trunkMesh.name = 'CoconutPalmTrunk';
     trunkMesh.castShadow = true;
@@ -2078,10 +2381,11 @@ export class AestheticLandscapeBuilder {
 
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_coconut_palm_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x3b852e,
+        color: 0x99bc7c,
         roughness: 0.88,
         metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib, 0.62);
       applyWindShader(mat);
       return mat;
     });
@@ -2175,13 +2479,15 @@ export class AestheticLandscapeBuilder {
       canopyGeom.computeBoundingBox();
     }
 
-    const trunkMat = matLib.getPooledStandardMaterial('aesthetic_highland_pine_trunk', () =>
-      new THREE.MeshStandardMaterial({
-        color: 0x4a281e,
+    const trunkMat = matLib.getPooledStandardMaterial('aesthetic_highland_pine_trunk', () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: 0xa68572,
         roughness: 0.88,
         metalness: 0.0,
-      })
-    );
+      });
+      this.applyBarkPbrMaps(mat, matLib, 0.88);
+      return mat;
+    });
     const trunkMesh = new THREE.Mesh(trunkGeom, trunkMat);
     trunkMesh.name = 'HighlandPineTrunk';
     trunkMesh.castShadow = true;
@@ -2195,6 +2501,8 @@ export class AestheticLandscapeBuilder {
         roughness: 0.88,
         metalness: 0.0,
       });
+      // Keep vertex-colored pine needles crisp pine-green while binding real PBR normal/roughness relief
+      this.applyFoliagePbrMaps(mat, matLib, 0.68, false);
       applyFoliageSubsurfaceShader(mat);
       return mat;
     });
@@ -2224,10 +2532,11 @@ export class AestheticLandscapeBuilder {
 
     const bushMat = matLib.getPooledStandardMaterial('aesthetic_tropical_bush', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x2e7d32,
-        roughness: 0.78,
-        metalness: 0.02,
+        color: 0x89ad78,
+        roughness: 0.84,
+        metalness: 0.0,
       });
+      this.applyFoliagePbrMaps(mat, matLib);
       applyFoliageSubsurfaceShader(mat);
       return mat;
     });

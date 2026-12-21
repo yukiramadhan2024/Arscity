@@ -539,38 +539,38 @@ export function createMalioboroMapData(
     { id: 'land_tugu_jogja', type: 'monument_tugu_jogja', position: [0, 0, -185], width: 4.5, length: 4.5, radius: 2.5 },
 
     // ----------------------------------------------------
-    // MALIOBORO PEDESTRIAN SIDEWALK FLANKS (x = -16 and x = 16)
-    // Sidewalk extends from |x| = 13.0m to 18.5m; center of sidewalk is at |x| = 16.0m
+    // MALIOBORO PEDESTRIAN SIDEWALK FLANKS (x = -14.25 and x = 14.25 curbside furnishing zone)
+    // Sidewalk extends from |x| = 13.0m to 18.5m; yellow tactile strip runs unobstructed at |x| = 16.3m
     // ----------------------------------------------------
-    // West Sidewalk (x = -16)
-    { id: 'land_tree_w_1', type: 'tree_tabebuya_pink', position: [-16, 0, -150], width: 5.5, length: 5.5, radius: 2.8 },
-    { id: 'land_bollard_w_1', type: 'street_malioboro_bollards', position: [-16, 0, -135], width: 4.0, length: 2.0 },
-    { id: 'land_tree_w_2', type: 'tree_asam_jawa', position: [-16, 0, -115], width: 6.0, length: 6.0, radius: 3.2 },
-    { id: 'land_festoon_w_1', type: 'street_festoon_lights', position: [-16, 0, -105], width: 8.0, length: 2.0 },
-    { id: 'land_tree_w_3', type: 'tree_tabebuya_gold', position: [-16, 0, -75], width: 5.5, length: 5.5, radius: 2.8 },
-    { id: 'land_bollard_w_2', type: 'street_malioboro_bollards', position: [-16, 0, -55], width: 4.0, length: 2.0 },
-    { id: 'land_tree_w_4', type: 'tree_tabebuya_pink', position: [-16, 0, -35], width: 5.5, length: 5.5, radius: 2.8 },
-    { id: 'land_tree_w_5', type: 'tree_asam_jawa', position: [-16, 0, 5], width: 6.0, length: 6.0, radius: 3.2 },
-    { id: 'land_bollard_w_3', type: 'street_malioboro_bollards', position: [-16, 0, 45], width: 4.0, length: 2.0 },
-    { id: 'land_festoon_w_2', type: 'street_festoon_lights', position: [-16, 0, 60], width: 8.0, length: 2.0 },
-    { id: 'land_tree_w_6', type: 'tree_tabebuya_gold', position: [-16, 0, 75], width: 5.5, length: 5.5, radius: 2.8 },
-    { id: 'land_bollard_w_4', type: 'street_malioboro_bollards', position: [-16, 0, 105], width: 4.0, length: 2.0 },
-    { id: 'land_tree_w_7', type: 'tree_asam_jawa', position: [-16, 0, 135], width: 6.0, length: 6.0, radius: 3.2 },
+    // West Sidewalk (x = -14.25)
+    { id: 'land_tree_w_1', type: 'tree_tabebuya_pink', position: [-14.25, 0, -150], width: 5.5, length: 5.5, radius: 2.8 },
+    { id: 'land_bollard_w_1', type: 'street_malioboro_bollards', position: [-14.25, 0, -135], width: 4.0, length: 2.0 },
+    { id: 'land_tree_w_2', type: 'tree_asam_jawa', position: [-14.25, 0, -115], width: 6.0, length: 6.0, radius: 3.2 },
+    { id: 'land_festoon_w_1', type: 'street_festoon_lights', position: [-14.25, 0, -105], width: 8.0, length: 2.0 },
+    { id: 'land_tree_w_3', type: 'tree_tabebuya_gold', position: [-14.25, 0, -75], width: 5.5, length: 5.5, radius: 2.8 },
+    { id: 'land_bollard_w_2', type: 'street_malioboro_bollards', position: [-14.25, 0, -55], width: 4.0, length: 2.0 },
+    { id: 'land_tree_w_4', type: 'tree_tabebuya_pink', position: [-14.25, 0, -35], width: 5.5, length: 5.5, radius: 2.8 },
+    { id: 'land_tree_w_5', type: 'tree_asam_jawa', position: [-14.25, 0, 5], width: 6.0, length: 6.0, radius: 3.2 },
+    { id: 'land_bollard_w_3', type: 'street_malioboro_bollards', position: [-14.25, 0, 45], width: 4.0, length: 2.0 },
+    { id: 'land_festoon_w_2', type: 'street_festoon_lights', position: [-14.25, 0, 60], width: 8.0, length: 2.0 },
+    { id: 'land_tree_w_6', type: 'tree_tabebuya_gold', position: [-14.25, 0, 75], width: 5.5, length: 5.5, radius: 2.8 },
+    { id: 'land_bollard_w_4', type: 'street_malioboro_bollards', position: [-14.25, 0, 105], width: 4.0, length: 2.0 },
+    { id: 'land_tree_w_7', type: 'tree_asam_jawa', position: [-14.25, 0, 135], width: 6.0, length: 6.0, radius: 3.2 },
 
-    // East Sidewalk (x = 16)
-    { id: 'land_tree_e_1', type: 'tree_tabebuya_gold', position: [16, 0, -150], width: 5.5, length: 5.5, radius: 2.8 },
-    { id: 'land_bollard_e_1', type: 'street_malioboro_bollards', position: [16, 0, -135], width: 4.0, length: 2.0 },
-    { id: 'land_tree_e_2', type: 'tree_tabebuya_pink', position: [16, 0, -115], width: 5.5, length: 5.5, radius: 2.8 },
-    { id: 'land_festoon_e_1', type: 'street_festoon_lights', position: [16, 0, -105], width: 8.0, length: 2.0 },
-    { id: 'land_tree_e_3', type: 'tree_asam_jawa', position: [16, 0, -75], width: 6.0, length: 6.0, radius: 3.2 },
-    { id: 'land_bollard_e_2', type: 'street_malioboro_bollards', position: [16, 0, -55], width: 4.0, length: 2.0 },
-    { id: 'land_tree_e_4', type: 'tree_tabebuya_gold', position: [16, 0, -35], width: 5.5, length: 5.5, radius: 2.8 },
-    { id: 'land_tree_e_5', type: 'tree_asam_jawa', position: [16, 0, 5], width: 6.0, length: 6.0, radius: 3.2 },
-    { id: 'land_bollard_e_3', type: 'street_malioboro_bollards', position: [16, 0, 48], width: 4.0, length: 2.0 },
-    { id: 'land_festoon_e_2', type: 'street_festoon_lights', position: [16, 0, 65], width: 8.0, length: 2.0 },
-    { id: 'land_tree_e_6', type: 'tree_asam_jawa', position: [16, 0, 75], width: 6.0, length: 6.0, radius: 3.2 },
-    { id: 'land_bollard_e_4', type: 'street_malioboro_bollards', position: [16, 0, 105], width: 4.0, length: 2.0 },
-    { id: 'land_tree_e_7', type: 'tree_tabebuya_gold', position: [16, 0, 135], width: 5.5, length: 5.5, radius: 2.8 },
+    // East Sidewalk (x = 14.25)
+    { id: 'land_tree_e_1', type: 'tree_tabebuya_gold', position: [14.25, 0, -150], width: 5.5, length: 5.5, radius: 2.8 },
+    { id: 'land_bollard_e_1', type: 'street_malioboro_bollards', position: [14.25, 0, -135], width: 4.0, length: 2.0 },
+    { id: 'land_tree_e_2', type: 'tree_tabebuya_pink', position: [14.25, 0, -115], width: 5.5, length: 5.5, radius: 2.8 },
+    { id: 'land_festoon_e_1', type: 'street_festoon_lights', position: [14.25, 0, -105], width: 8.0, length: 2.0 },
+    { id: 'land_tree_e_3', type: 'tree_asam_jawa', position: [14.25, 0, -75], width: 6.0, length: 6.0, radius: 3.2 },
+    { id: 'land_bollard_e_2', type: 'street_malioboro_bollards', position: [14.25, 0, -55], width: 4.0, length: 2.0 },
+    { id: 'land_tree_e_4', type: 'tree_tabebuya_gold', position: [14.25, 0, -35], width: 5.5, length: 5.5, radius: 2.8 },
+    { id: 'land_tree_e_5', type: 'tree_asam_jawa', position: [14.25, 0, 5], width: 6.0, length: 6.0, radius: 3.2 },
+    { id: 'land_bollard_e_3', type: 'street_malioboro_bollards', position: [14.25, 0, 48], width: 4.0, length: 2.0 },
+    { id: 'land_festoon_e_2', type: 'street_festoon_lights', position: [14.25, 0, 65], width: 8.0, length: 2.0 },
+    { id: 'land_tree_e_6', type: 'tree_asam_jawa', position: [14.25, 0, 75], width: 6.0, length: 6.0, radius: 3.2 },
+    { id: 'land_bollard_e_4', type: 'street_malioboro_bollards', position: [14.25, 0, 105], width: 4.0, length: 2.0 },
+    { id: 'land_tree_e_7', type: 'tree_tabebuya_gold', position: [14.25, 0, 135], width: 5.5, length: 5.5, radius: 2.8 },
 
     // ----------------------------------------------------
     // KOMPLEKS KEPATIHAN DIY (CULTURAL & HERITAGE SANCTUARY)

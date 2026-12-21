@@ -67,7 +67,7 @@ describe('HD PBR Texture Engine & True 3D Protruding Relief Geometry (v4.14)', (
     }
   });
 
-  it('3. MaterialLibrary porous matte materials lock roughness [0.88..0.96], metalness=0, zero envMap, zero roughnessMap/bumpMap, and normalScale <= 0.40', () => {
+  it('3. MaterialLibrary porous matte materials use real roughnessMap, calm HDRI fill, relief normalScale [0.55..1.10], and interior floors keep satin sheen', () => {
     const matLib = MaterialLibrary.getInstance();
     matLib.setNightGlow(0);
     const porousMatteTypes = [
@@ -96,28 +96,27 @@ describe('HD PBR Texture Engine & True 3D Protruding Relief Geometry (v4.14)', (
     for (const t of porousMatteTypes) {
       const mat = matLib.getMaterial(t) as THREE.MeshStandardMaterial;
       expect(mat.normalMap, `Material "${t}" should have normalMap`).not.toBeNull();
-      expect(mat.roughnessMap, `Porous matte "${t}" should not have roughnessMap`).toBeNull();
+      expect(mat.roughnessMap, `Porous matte "${t}" should have calibrated roughnessMap`).not.toBeNull();
       expect(mat.bumpMap, `Porous matte "${t}" should not have bumpMap`).toBeNull();
-      expect(mat.envMap, `Porous matte "${t}" should not receive envMap`).toBeNull();
-      expect(mat.envMapIntensity, `Porous matte "${t}" envMapIntensity must be 0`).toBe(0);
+      expect(mat.envMapIntensity, `Porous matte "${t}" envMapIntensity >= 0.20`).toBeGreaterThanOrEqual(0.20);
+      expect(mat.envMapIntensity, `Porous matte "${t}" envMapIntensity <= 0.45`).toBeLessThanOrEqual(0.45);
       expect(mat.metalness, `Porous matte "${t}" metalness must be 0`).toBe(0);
-      expect(mat.roughness, `Porous matte "${t}" roughness >= 0.88`).toBeGreaterThanOrEqual(0.88);
+      expect(mat.roughness, `Porous matte "${t}" roughness >= 0.80`).toBeGreaterThanOrEqual(0.80);
       expect(mat.roughness, `Porous matte "${t}" roughness <= 0.96`).toBeLessThanOrEqual(0.96);
-      expect(mat.normalScale.x, `Material "${t}" normalScale.x <= 0.40`).toBeLessThanOrEqual(0.40);
-      expect(mat.normalScale.y, `Material "${t}" normalScale.y <= 0.40`).toBeLessThanOrEqual(0.40);
-      expect(mat.normalScale.x, `Material "${t}" normalScale.x >= 0.25`).toBeGreaterThanOrEqual(0.25);
+      expect(mat.normalScale.x, `Material "${t}" normalScale.x <= 1.10`).toBeLessThanOrEqual(1.10);
+      expect(mat.normalScale.y, `Material "${t}" normalScale.y <= 1.10`).toBeLessThanOrEqual(1.10);
+      expect(mat.normalScale.x, `Material "${t}" normalScale.x >= 0.55`).toBeGreaterThanOrEqual(0.55);
     }
 
     const interiorFloorTypes = ['tile', 'ceramic_grid', 'terrazzo', 'dark_wood', 'wood_floor', 'marble'];
     for (const f of interiorFloorTypes) {
       const mat = matLib.getMaterial(f) as THREE.MeshStandardMaterial;
       expect(mat.normalMap, `Floor "${f}" should have normalMap`).not.toBeNull();
-      expect(mat.roughnessMap, `Floor "${f}" roughnessMap must be null`).toBeNull();
       expect(mat.bumpMap, `Floor "${f}" bumpMap must be null`).toBeNull();
-      expect(mat.roughness, `Floor "${f}" satin roughness`).toBeCloseTo(0.50, 2);
+      expect(mat.roughness, `Floor "${f}" satin roughness`).toBeCloseTo(0.52, 2);
       expect(mat.metalness, `Floor "${f}" dielectric metalness`).toBe(0);
-      expect(mat.envMapIntensity, `Floor "${f}" subtle envMapIntensity`).toBeCloseTo(0.15, 2);
-      expect(mat.normalScale.x, `Floor "${f}" normalScale.x <= 0.20`).toBeLessThanOrEqual(0.20);
+      expect(mat.envMapIntensity, `Floor "${f}" subtle envMapIntensity`).toBeCloseTo(0.35, 2);
+      expect(mat.normalScale.x, `Floor "${f}" normalScale.x <= 0.45`).toBeLessThanOrEqual(0.45);
     }
 
     for (const stoneOrBrick of ['stone_wall', 'andesite', 'cobble', 'stone_plinth', 'brick']) {

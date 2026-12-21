@@ -12,6 +12,7 @@ export interface GraphicsPresetConfig {
   shadowFrustumRadius: number;
   shadowType: THREE.ShadowMapType;
   anisotropy: number | 'max';
+  maxTextureSize: number;
   postProcessing: boolean;
   rainParticleCount: number;
   propDrawDistance: number;
@@ -31,6 +32,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     shadowFrustumRadius: 0,
     shadowType: THREE.BasicShadowMap,
     anisotropy: 1,
+    maxTextureSize: 512,
     postProcessing: false,
     rainParticleCount: 1000,
     propDrawDistance: 150,
@@ -48,6 +50,7 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     shadowFrustumRadius: 85,
     shadowType: THREE.PCFSoftShadowMap,
     anisotropy: 4,
+    maxTextureSize: 1024,
     postProcessing: true,
     rainParticleCount: 2500,
     propDrawDistance: 250,
@@ -60,11 +63,12 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     name: 'High (Optimal)',
     badge: 'Quality',
     description: 'Blur kaca 24px, PCF Soft Shadow 2048, GTAO kontak penuh, Anti-Aliasing SMAA.',
-    pixelRatio: 1.5,
+    pixelRatio: 1.75,
     shadowMapSize: 2048,
     shadowFrustumRadius: 90,
     shadowType: THREE.PCFSoftShadowMap,
     anisotropy: 8,
+    maxTextureSize: 2048,
     postProcessing: true,
     rainParticleCount: 6000,
     propDrawDistance: 400,
@@ -77,11 +81,12 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     name: 'Ultra (RTX / High-VRAM)',
     badge: 'RTX 3070',
     description: 'Bayangan 4K Ultra Crisp, Frustum 150m, 16x Anisotropic, GTAO + SMAA + Bloom Halus, 25K Partikel Hujan.',
-    pixelRatio: 1.5,
+    pixelRatio: 2.0,
     shadowMapSize: 4096,
     shadowFrustumRadius: 150,
     shadowType: THREE.PCFSoftShadowMap,
     anisotropy: 'max',
+    maxTextureSize: 2048,
     postProcessing: true,
     rainParticleCount: 25000,
     propDrawDistance: 600,

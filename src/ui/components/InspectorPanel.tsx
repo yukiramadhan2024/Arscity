@@ -272,6 +272,38 @@ export const InspectorPanel: React.FC = () => {
           transition: 'opacity 150ms ease'
         }}
       >
+        {/* Compact Header with 1-Click Dismiss */}
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '-4px' }}>
+          <span style={{ fontSize: '9.5px', fontWeight: 700, color: 'var(--label-tertiary)', letterSpacing: '0.06em', textTransform: 'uppercase' }}>
+            Inspektor Objek
+          </span>
+          <button
+            type="button"
+            aria-label="Tutup Inspektor Objek"
+            onClick={() => {
+              engine?.buildingManager?.selectBuilding?.(null);
+              engine?.lotManager?.selectLot?.(null);
+              engine?.roadManager?.selectEdge?.(null);
+              engine?.onSelectionChanged?.();
+            }}
+            style={{
+              width: '20px',
+              height: '20px',
+              borderRadius: '9999px',
+              border: 'none',
+              background: 'var(--fill-control)',
+              color: 'var(--label)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              padding: 0,
+            }}
+          >
+            <X size={12} strokeWidth={2.2} />
+          </button>
+        </div>
+
         {/* Blok 1: KDB */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline' }}>

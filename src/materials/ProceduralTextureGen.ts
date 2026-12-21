@@ -1808,20 +1808,20 @@ export class ProceduralTextureGen {
         groundBot: [148, 163, 184] // #94A3B8
       },
       golden_hour: {
-        zenith: [253, 186, 116],   // #FDBA74 warm amber zenith
-        horizon: [253, 110, 142],  // #FD6E8E Crimson Pink horizon glow
-        sun: [255, 237, 213],      // Golden sunset disc
+        zenith: [112, 138, 176],   // Balanced dusky steel-blue zenith
+        horizon: [236, 178, 132],  // Warm natural sunset peach-amber (zero neon pink)
+        sun: [255, 232, 198],      // Golden sunset disc
         silhouette: [23, 37, 68],  // Navy architectural silhouette
-        groundTop: [180, 168, 176],
-        groundBot: [100, 116, 139]
+        groundTop: [146, 138, 130],
+        groundBot: [88, 96, 108]
       },
       night: {
-        zenith: [7, 26, 56],       // #071A38 deep night zenith
-        horizon: [7, 45, 89],      // #072D59 Navy Blue horizon
-        sun: [226, 232, 240],      // Soft moonlight glow
+        zenith: [6, 14, 30],       // Deep clear night zenith
+        horizon: [14, 28, 52],     // Soft calm midnight horizon
+        sun: [110, 135, 168],      // Soft moonlight glow without white glare
         silhouette: [5, 16, 34],   // Dark skyline silhouette
-        groundTop: [15, 23, 42],
-        groundBot: [7, 17, 32]
+        groundTop: [14, 20, 34],
+        groundBot: [6, 12, 24]
       },
       overcast: {
         zenith: [203, 213, 225],   // #CBD5E1
@@ -2139,6 +2139,229 @@ export class ProceduralTextureGen {
     return tex;
   }
 
+  private static leafAlphaMaskCache: Map<string, THREE.Texture> = new Map();
+
+  /**
+   * Generates a crisp luminance alpha mask (`#FFFFFF` = leaf blade, `#000000` = airy sky gap)
+   * for botanical alpha-card tree foliage sprigs (`alphaTest: 0.45`).
+   * Pairs with existing 1K CC0 PBR leaf albedo & normal maps so foliage shows both
+   * authentic leaf surface texture AND perforated sunlit silhouettes.
+   */
+  public static getLeafClusterAlphaMask(size: number = 512): THREE.Texture {
+    const safeSize = Math.max(64, Math.min(1024, Math.round(size)));
+    const cacheKey = `leaf_cluster_alpha_mask_${safeSize}`;
+    if (this.leafAlphaMaskCache.has(cacheKey)) {
+      return this.leafAlphaMaskCache.get(cacheKey)!;
+    }
+
+    if (typeof document === 'undefined') {
+      // Headless / Node / Vitest fallback: 8x8 RGBA luminance mask with opaque center & transparent corners
+      const dim = 8;
+      const buf = new Uint8Array(dim * dim * 4);
+      for (let y = 0; y < dim; y++) {
+        for (let x = 0; x < dim; x++) {
+          const dx = (x + 0.5 - dim * 0.5) / (dim * 0.5);
+          const dy = (y + 0.5 - dim * 0.5) / (dim * 0.5);
+          const inside = dx * dx + dy * dy < 0.72;
+          const v = inside ? 255 : 0;
+          const idx = (y * dim + x) * 4;
+          buf[idx] = v;
+          buf[idx + 1] = v;
+          buf[idx + 2] = v;
+          buf[idx + 3] = 255;
+        }
+      }
+      const dataTex = new THREE.DataTexture(buf, dim, dim, THREE.RGBAFormat);
+      dataTex.colorSpace = THREE.NoColorSpace;
+      dataTex.wrapS = THREE.ClampToEdgeWrapping;
+      dataTex.wrapT = THREE.ClampToEdgeWrapping;
+      dataTex.needsUpdate = true;
+      dataTex.userData = { isLeafClusterAlphaMask: true };
+      this.leafAlphaMaskCache.set(cacheKey, dataTex);
+      return dataTex;
+    }
+
+    const { canvas, ctx } = this.createCanvas(safeSize, safeSize);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, safeSize, safeSize);
+
+    const cx = safeSize * 0.5;
+    const cy = safeSize * 0.5;
+    const rand = (n: number): number => {
+      const s = Math.sin(n * 127.1 + 311.7) * 43758.5453123;
+      return s - Math.floor(s);
+    };
+
+    const drawLeaf = (lx: number, ly: number, angle: number, len: number, wid: number, shade: number) => {
+      ctx.save();
+      ctx.translate(lx, ly);
+      ctx.rotate(angle);
+      const lum = Math.round(THREE.MathUtils.clamp(shade, 0, 255));
+      ctx.fillStyle = `rgb(${lum},${lum},${lum})`;
+      ctx.beginPath();
+      ctx.moveTo(0, -len * 0.5);
+      ctx.quadraticCurveTo(wid * 0.85, -len * 0.12, 0, len * 0.5);
+      ctx.quadraticCurveTo(-wid * 0.85, -len * 0.12, 0, -len * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    // Draw radial tropical leaf spray with airy gaps around the outer perimeter
+    const sprigCount = 9;
+    for (let s = 0; s < sprigCount; s++) {
+      const baseAngle = (s / sprigCount) * Math.PI * 2 + (rand(s * 17 + 1) - 0.5) * 0.35;
+      const reach = safeSize * (0.16 + rand(s * 23 + 3) * 0.21);
+      const leafCount = 7;
+      for (let i = 0; i < leafCount; i++) {
+        const f = i / (leafCount - 1);
+        const side = i % 2 === 0 ? 1 : -1;
+        const dist = reach * (0.28 + f * 0.92);
+        const perp = (i === leafCount - 1 ? 0 : side * safeSize * (0.045 * (1 - f * 0.35)));
+        const lx = cx + Math.cos(baseAngle) * dist - Math.sin(baseAngle) * perp;
+        const ly = cy + Math.sin(baseAngle) * dist + Math.cos(baseAngle) * perp;
+        const leafAngle = baseAngle + Math.PI * 0.5 + (i === leafCount - 1 ? 0 : side * (0.55 + rand(s * 31 + i) * 0.3));
+        const len = safeSize * (0.13 + rand(s * 41 + i * 7) * 0.065);
+        const wid = len * (0.42 + rand(s * 53 + i * 3) * 0.16);
+        drawLeaf(lx, ly, leafAngle, len, wid, 255);
+      }
+    }
+
+    // Core cluster fill so interior center feels lush without solid square borders
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2 + rand(i * 19) * 0.25;
+      const r = safeSize * (0.05 + rand(i * 29) * 0.10);
+      drawLeaf(
+        cx + Math.cos(a) * r,
+        cy + Math.sin(a) * r,
+        a + Math.PI * 0.5,
+        safeSize * 0.15,
+        safeSize * 0.085,
+        255
+      );
+    }
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = 16;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    tex.userData = { isLeafClusterAlphaMask: true };
+    this.leafAlphaMaskCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  private static interiorWindowDepthCache: Map<string, THREE.Texture> = new Map();
+
+  /**
+   * Generates a subtle editorial architectural interior depth emissive map
+   * (warm ceiling cove glow, soft sheer curtains on edges, delicate blind rhythm)
+   * so night windows feel inhabited rather than flat solid yellow rectangles.
+   */
+  public static getInteriorWindowDepthTexture(
+    tone: '2700k' | '3000k' = '2700k',
+    size: number = 256
+  ): THREE.Texture {
+    const safeSize = Math.max(64, Math.min(512, Math.round(size)));
+    const cacheKey = `interior_window_depth_${tone}_${safeSize}`;
+    if (this.interiorWindowDepthCache.has(cacheKey)) {
+      return this.interiorWindowDepthCache.get(cacheKey)!;
+    }
+
+    if (typeof document === 'undefined') {
+      const dim = 4;
+      const buf = new Uint8Array(dim * dim * 4);
+      const r = 255;
+      const g = tone === '2700k' ? 214 : 234;
+      const b = tone === '2700k' ? 148 : 192;
+      for (let i = 0; i < dim * dim; i++) {
+        buf[i * 4] = r;
+        buf[i * 4 + 1] = g;
+        buf[i * 4 + 2] = b;
+        buf[i * 4 + 3] = 255;
+      }
+      const dataTex = new THREE.DataTexture(buf, dim, dim, THREE.RGBAFormat);
+      dataTex.colorSpace = THREE.SRGBColorSpace;
+      dataTex.wrapS = THREE.RepeatWrapping;
+      dataTex.wrapT = THREE.RepeatWrapping;
+      dataTex.needsUpdate = true;
+      dataTex.userData = { isInteriorWindowDepth: true, tone };
+      this.interiorWindowDepthCache.set(cacheKey, dataTex);
+      return dataTex;
+    }
+
+    const { canvas, ctx } = this.createCanvas(safeSize, safeSize);
+    // Vertical warm room gradient: bright ceiling cove -> softer floor shadow
+    const bg = ctx.createLinearGradient(0, 0, 0, safeSize);
+    if (tone === '2700k') {
+      bg.addColorStop(0.0, '#FFF1CC');
+      bg.addColorStop(0.28, '#FFD28E');
+      bg.addColorStop(0.68, '#B8844A');
+      bg.addColorStop(1.0, '#4A3525');
+    } else {
+      bg.addColorStop(0.0, '#FFF8E4');
+      bg.addColorStop(0.32, '#FFE8B8');
+      bg.addColorStop(0.72, '#B6A07E');
+      bg.addColorStop(1.0, '#47423B');
+    }
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, safeSize, safeSize);
+
+    // Subtle interior horizontal blind / shelf depth bands
+    ctx.fillStyle = 'rgba(28, 22, 18, 0.16)';
+    for (let y = Math.round(safeSize * 0.12); y < safeSize * 0.42; y += Math.round(safeSize * 0.055)) {
+      ctx.fillRect(0, y, safeSize, Math.max(2, Math.round(safeSize * 0.014)));
+    }
+
+    // Soft sheer curtain drapes framing left & right edges
+    const leftGrad = ctx.createLinearGradient(0, 0, safeSize * 0.24, 0);
+    leftGrad.addColorStop(0.0, 'rgba(30, 26, 22, 0.56)');
+    leftGrad.addColorStop(0.55, 'rgba(38, 32, 26, 0.24)');
+    leftGrad.addColorStop(1.0, 'rgba(38, 32, 26, 0.0)');
+    ctx.fillStyle = leftGrad;
+    ctx.fillRect(0, 0, safeSize * 0.24, safeSize);
+
+    const rightGrad = ctx.createLinearGradient(safeSize, 0, safeSize * 0.76, 0);
+    rightGrad.addColorStop(0.0, 'rgba(30, 26, 22, 0.56)');
+    rightGrad.addColorStop(0.55, 'rgba(38, 32, 26, 0.24)');
+    rightGrad.addColorStop(1.0, 'rgba(38, 32, 26, 0.0)');
+    ctx.fillStyle = rightGrad;
+    ctx.fillRect(safeSize * 0.76, 0, safeSize * 0.24, safeSize);
+
+    // Subtle vertical curtain pleats
+    ctx.fillStyle = 'rgba(20, 16, 14, 0.12)';
+    for (const px of [0.05, 0.11, 0.17, 0.83, 0.89, 0.95]) {
+      ctx.fillRect(safeSize * px, 0, safeSize * 0.025, safeSize);
+    }
+
+    // Subtle soft pendant / ceiling light bloom near upper center
+    const lamp = ctx.createRadialGradient(
+      safeSize * 0.5,
+      safeSize * 0.26,
+      safeSize * 0.02,
+      safeSize * 0.5,
+      safeSize * 0.26,
+      safeSize * 0.34
+    );
+    lamp.addColorStop(0.0, 'rgba(255, 250, 232, 0.45)');
+    lamp.addColorStop(1.0, 'rgba(255, 230, 175, 0.0)');
+    ctx.fillStyle = lamp;
+    ctx.fillRect(0, 0, safeSize, safeSize);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.needsUpdate = true;
+    tex.userData = { isInteriorWindowDepth: true, tone };
+    this.interiorWindowDepthCache.set(cacheKey, tex);
+    return tex;
+  }
+
   private static streetlightConeCache: Map<string, THREE.CanvasTexture> = new Map();
 
   public static getStreetlightConeTexture(width: number = 128, height: number = 256): THREE.CanvasTexture {
@@ -2177,16 +2400,16 @@ export class ProceduralTextureGen {
    */
   private static signboardCache: Map<string, THREE.CanvasTexture> = new Map();
 
-  public static getStoreSignboardTexture(indexOrSeed: number = 0, width: number = 512, height: number = 128): THREE.CanvasTexture {
+  public static getStoreSignboardTexture(indexOrSeed: number = 0, width: number = 1024, height: number = 224): THREE.CanvasTexture {
     const BUSINESS_NAMES = [
-      { title: 'TOKO BERKAH', sub: 'Sembako & Kebutuhan Pokok', bg: '#1c1917', text: '#fde68a', border: '#d97706' },
-      { title: 'WARUNG SEDAP', sub: 'Masakan Khas & Minuman Segar', bg: '#7c2d12', text: '#ffedd5', border: '#ea580c' },
-      { title: 'APOTEK SEHAT', sub: 'Resep Dokter & Obat 24 Jam', bg: '#1e293b', text: '#fef3c7', border: '#f59e0b' },
-      { title: 'KAFE SUDUT', sub: 'Kopi Nusantara & Roti Bakar', bg: '#27201a', text: '#fbbf24', border: '#92400e' },
-      { title: 'BENGKEL MOTOR', sub: 'Servis Injeksi & Sparepart', bg: '#1e293b', text: '#fed7aa', border: '#b45309' },
-      { title: 'TOKO ELEKTRONIK', sub: 'Peralatan Listrik & Rumah', bg: '#292524', text: '#fde68a', border: '#d97706' },
-      { title: 'KANTOR NOTARIS', sub: 'Pejabat Pembuat Akta Tanah', bg: '#1e293b', text: '#fef3c7', border: '#b45309' },
-      { title: 'LAUNDRY KILAT', sub: 'Cuci Bersih & Setrika Uap', bg: '#312e2b', text: '#fff0c2', border: '#f59e0b' }
+      { title: 'TOKO BERKAH', sub: 'Sembako & Kebutuhan Pokok', bgTop: '#231f1d', bgBot: '#171412', text: '#fef3c7', subText: '#fde68a', border: '#d97706' },
+      { title: 'WARUNG SEDAP', sub: 'Masakan Khas & Minuman Segar', bgTop: '#6b2410', bgBot: '#4a180a', text: '#fff7ed', subText: '#fed7aa', border: '#ea580c' },
+      { title: 'APOTEK SEHAT', sub: 'Resep Dokter & Obat 24 Jam', bgTop: '#1e293b', bgBot: '#0f172a', text: '#fef9c3', subText: '#e2e8f0', border: '#f59e0b' },
+      { title: 'KAFE SUDUT', sub: 'Kopi Nusantara & Roti Bakar', bgTop: '#2c221b', bgBot: '#1c1510', text: '#fef08a', subText: '#fed7aa', border: '#b45309' },
+      { title: 'BENGKEL MOTOR', sub: 'Servis Injeksi & Sparepart', bgTop: '#1e293b', bgBot: '#111827', text: '#ffedd5', subText: '#cbd5e1', border: '#d97706' },
+      { title: 'TOKO ELEKTRONIK', sub: 'Peralatan Listrik & Rumah', bgTop: '#292524', bgBot: '#1c1917', text: '#fef08a', subText: '#e7e5e4', border: '#d97706' },
+      { title: 'KANTOR NOTARIS', sub: 'Pejabat Pembuat Akta Tanah', bgTop: '#172554', bgBot: '#0f172a', text: '#fef3c7', subText: '#dbeafe', border: '#d97706' },
+      { title: 'LAUNDRY KILAT', sub: 'Cuci Bersih & Setrika Uap', bgTop: '#27272a', bgBot: '#18181b', text: '#fffbeb', subText: '#fde68a', border: '#f59e0b' }
     ];
 
     const idx = Math.abs(Math.floor(indexOrSeed)) % BUSINESS_NAMES.length;
@@ -2199,40 +2422,55 @@ export class ProceduralTextureGen {
 
     const { canvas, ctx } = this.createCanvas(width, height);
 
-    // Background with subtle linear sheen
+    // Rich matte architectural fascia background with subtle vertical depth
     const grad = ctx.createLinearGradient(0, 0, 0, height);
-    grad.addColorStop(0, item.bg);
-    grad.addColorStop(1, item.bg);
+    grad.addColorStop(0, item.bgTop);
+    grad.addColorStop(1, item.bgBot);
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, width, height);
 
-    // Architectural perimeter border
+    // Crisp architectural perimeter trim frame (scaled to canvas height)
+    const padOuter = Math.max(6, Math.round(height * 0.048));
+    const padInner = Math.max(12, Math.round(height * 0.095));
     ctx.strokeStyle = item.border;
-    ctx.lineWidth = 6;
-    ctx.strokeRect(6, 6, width - 12, height - 12);
+    ctx.lineWidth = Math.max(4, Math.round(height * 0.036));
+    ctx.strokeRect(padOuter, padOuter, width - padOuter * 2, height - padOuter * 2);
 
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
-    ctx.lineWidth = 2;
-    ctx.strokeRect(12, 12, width - 24, height - 24);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.24)';
+    ctx.lineWidth = Math.max(2, Math.round(height * 0.012));
+    ctx.strokeRect(padInner, padInner, width - padInner * 2, height - padInner * 2);
 
-    // Text rendering
+    // High-contrast razor-sharp typography (aspect-calibrated so wide fascia signs never stretch letters)
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
+    const titlePx = Math.max(28, Math.round(height * 0.36));
+    const subPx = Math.max(14, Math.round(height * 0.145));
+
+    ctx.save();
+    ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    ctx.shadowBlur = Math.max(2, Math.round(height * 0.025));
+    ctx.shadowOffsetY = Math.max(1, Math.round(height * 0.015));
+
     // Main Title
     ctx.fillStyle = item.text;
-    ctx.font = 'bold 42px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(item.title, width * 0.5, height * 0.42);
+    ctx.font = `800 ${titlePx}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(item.title, width * 0.5, height * 0.41, width * 0.88);
 
     // Subtitle
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.9)';
-    ctx.font = '600 18px "Plus Jakarta Sans", sans-serif';
-    ctx.fillText(item.sub, width * 0.5, height * 0.74);
+    ctx.fillStyle = item.subText;
+    ctx.font = `600 ${subPx}px "Plus Jakarta Sans", sans-serif`;
+    ctx.fillText(item.sub, width * 0.5, height * 0.74, width * 0.86);
+    ctx.restore();
 
     const tex = new THREE.CanvasTexture(canvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.wrapS = THREE.ClampToEdgeWrapping;
     tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.anisotropy = 16;
     tex.needsUpdate = true;
 
     this.signboardCache.set(cacheKey, tex);
@@ -2493,18 +2731,45 @@ export class ProceduralTextureGen {
     if (this.cache.has(key)) return this.cache.get(key) as THREE.CanvasTexture;
 
     const { canvas, ctx } = this.createCanvas(size, size);
-    ctx.fillStyle = '#1c4519';
+    ctx.fillStyle = '#2d4d23';
     ctx.fillRect(0, 0, size, size);
 
-    for (let i = 0; i < 40; i++) {
-      const cx = Math.random() * size;
-      const cy = Math.random() * size;
-      const r = 8 + Math.random() * 16;
-      const leafHue = 110 + Math.random() * 30;
-      ctx.fillStyle = `hsl(${leafHue}, 65%, ${30 + Math.random() * 25}%)`;
+    // Subtle shaded undergrowth mottling
+    let seed = 1337;
+    const rand = () => {
+      seed = (seed * 16807) % 2147483647;
+      return (seed - 1) / 2147483646;
+    };
+    for (let i = 0; i < 65; i++) {
+      const cx = rand() * size;
+      const cy = rand() * size;
+      const r = 10 + rand() * 18;
+      ctx.fillStyle = rand() > 0.5 ? 'rgba(22, 46, 18, 0.28)' : 'rgba(72, 112, 46, 0.22)';
       ctx.beginPath();
-      ctx.ellipse(cx, cy, r, r * 0.5, Math.random() * Math.PI, 0, Math.PI * 2);
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
       ctx.fill();
+    }
+
+    // 800 fine multi-layered botanical leaves (seamless wrap across tile edges)
+    for (let i = 0; i < 800; i++) {
+      const cx = rand() * size;
+      const cy = rand() * size;
+      const rx = 4 + rand() * 5;
+      const ry = 2 + rand() * 2.5;
+      const angle = rand() * Math.PI;
+      const hue = 86 + rand() * 34;
+      const sat = 30 + rand() * 24;
+      const light = 22 + rand() * 24;
+      ctx.fillStyle = `hsl(${hue}, ${sat}%, ${light}%)`;
+      for (const ox of [-size, 0, size]) {
+        if (cx + ox < -12 || cx + ox > size + 12) continue;
+        for (const oy of [-size, 0, size]) {
+          if (cy + oy < -12 || cy + oy > size + 12) continue;
+          ctx.beginPath();
+          ctx.ellipse(cx + ox, cy + oy, rx, ry, angle, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
     }
 
     const texture = new THREE.CanvasTexture(canvas);
@@ -2536,30 +2801,34 @@ export class ProceduralTextureGen {
       return this.roadNameCache.get(cacheKey)!;
     }
 
-    const width = Math.max(512, Math.min(1024, Math.round(formatted.length * 42 / 64) * 64));
-    const height = 128;
+    const width = Math.max(1024, Math.min(2048, Math.round((formatted.length * 82) / 128) * 128));
+    const height = 256;
     const { canvas, ctx } = this.createCanvas(width, height);
     ctx.clearRect(0, 0, width, height);
 
     // Subtle edge guide lines / road stencil box
-    ctx.strokeStyle = 'rgba(248, 250, 252, 0.45)';
-    ctx.lineWidth = 4;
-    ctx.setLineDash([20, 14]);
-    ctx.strokeRect(12, 10, width - 24, height - 20);
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.52)';
+    ctx.lineWidth = 7;
+    ctx.setLineDash([36, 24]);
+    ctx.strokeRect(20, 18, width - 40, height - 36);
     ctx.setLineDash([]);
 
-    // Stencil text in Plus Jakarta Sans
+    // High-DPI Stencil text in Plus Jakarta Sans
     ctx.fillStyle = '#f8fafc';
-    ctx.font = 'bold 50px "Plus Jakarta Sans", sans-serif';
+    ctx.font = '800 94px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.letterSpacing = '6px';
-    ctx.fillText(formatted, width * 0.5, height * 0.5 + 2);
+    ctx.letterSpacing = '10px';
+    ctx.fillText(formatted, width * 0.5, height * 0.5 + 3, width - 96);
 
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     texture.wrapS = THREE.ClampToEdgeWrapping;
     texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.generateMipmaps = true;
+    texture.minFilter = THREE.LinearMipmapLinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.anisotropy = 16;
     texture.needsUpdate = true;
     this.roadNameCache.set(cacheKey, texture);
     return texture;

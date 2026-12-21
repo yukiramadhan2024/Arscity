@@ -90,6 +90,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
   const [brushRadius, setBrushRadius] = useState<number>(14);
   const [brushStrength, setBrushStrength] = useState<number>(1.2);
   const [contourActive, setContourActive] = useState<boolean>(true);
+  const [activeTab, setActiveTab] = useState<'pahat' | 'geografi' | 'suasana' | 'peta'>('pahat');
 
   if (activeTool !== 'terraform') {
     return null;
@@ -257,66 +258,145 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
         </div>
       </div>
 
-      {/* Row 1: 9 Kuas Pahat Geografi */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(9, 1fr)', gap: '5px' }}>
-        {TERRAFORM_BRUSH_MODES.map((m) => {
-          const isSelected = activeTerrainMode === m.id;
-          const Icon = m.icon;
+      {/* Compact 4-Tab Segmented Switcher (reduces vertical footprint by >60%) */}
+      <div
+        role="tablist"
+        aria-label="Tab Tanah dan Air"
+        style={{
+          display: 'grid',
+          gridTemplateColumns: 'repeat(4, 1fr)',
+          gap: '4px',
+          background: '#0A2E5B',
+          padding: '4px',
+          borderRadius: '12px',
+        }}
+      >
+        {(
+          [
+            { id: 'pahat', label: 'Pahat' },
+            { id: 'geografi', label: 'Geografi' },
+            { id: 'suasana', label: 'Suasana' },
+            { id: 'peta', label: `Ukuran Peta (${currentMapSize}m)` },
+          ] as const
+        ).map((tab) => {
+          const isSel = activeTab === tab.id;
           return (
             <button
-              key={m.id}
-              onClick={() => handleSelectMode(m.id)}
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isSel}
+              onClick={() => {
+                proceduralAudio.playTaptic('selection');
+                setActiveTab(tab.id);
+              }}
               style={{
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: '2px',
-                padding: '6px 3px',
-                borderRadius: '11px',
-                border: '1.5px solid #0A2E5B',
-                background: isSelected ? '#FC8296' : '#FFFFFF',
-                boxShadow: isSelected ? '2px 2px 0px #0A2E5B' : 'none',
+                padding: '5px 8px',
+                borderRadius: '9px',
+                border: 'none',
+                background: isSel ? '#FC8296' : 'transparent',
+                color: isSel ? '#0A2E5B' : '#D3EFFA',
+                fontSize: '10.5px',
+                fontWeight: isSel ? 800 : 600,
                 cursor: 'pointer',
-                textAlign: 'center',
+                whiteSpace: 'nowrap',
               }}
             >
-              <Icon size={14} style={{ color: '#0A2E5B' }} />
-              <span
-                style={{
-                  fontSize: '10px',
-                  fontWeight: isSelected ? 800 : 700,
-                  color: '#0A2E5B',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                {m.label}
-              </span>
-              <span style={{ fontSize: '8.5px', color: '#0A2E5B', opacity: 0.78, whiteSpace: 'nowrap' }}>
-                {m.sublabel}
-              </span>
+              {tab.label}
             </button>
           );
         })}
       </div>
 
-      {/* Row 2: Live Geographic Presets & Brush Sliders */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '8px',
-          background: '#0A2E5B',
-          padding: '6px 10px',
-          borderRadius: '12px',
-          flexWrap: 'wrap',
-        }}
-      >
-        <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' }}>
-          <span style={{ fontSize: '10px', fontWeight: 800, color: '#D3EFFA', marginRight: '2px' }}>
-            Bentuk Geografi:
-          </span>
+      {/* TAB 1: Pahat Geografi + Compact Sliders */}
+      {activeTab === 'pahat' && (
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(9, 1fr)', gap: '5px' }}>
+            {TERRAFORM_BRUSH_MODES.map((m) => {
+              const isSelected = activeTerrainMode === m.id;
+              const Icon = m.icon;
+              return (
+                <button
+                  key={m.id}
+                  onClick={() => handleSelectMode(m.id)}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                    gap: '2px',
+                    padding: '6px 3px',
+                    borderRadius: '11px',
+                    border: '1.5px solid #0A2E5B',
+                    background: isSelected ? '#FC8296' : '#FFFFFF',
+                    boxShadow: isSelected ? '2px 2px 0px #0A2E5B' : 'none',
+                    cursor: 'pointer',
+                    textAlign: 'center',
+                  }}
+                >
+                  <Icon size={14} style={{ color: '#0A2E5B' }} />
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: isSelected ? 800 : 700,
+                      color: '#0A2E5B',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {m.label}
+                  </span>
+                  <span style={{ fontSize: '8.5px', color: '#0A2E5B', opacity: 0.78, whiteSpace: 'nowrap' }}>
+                    {m.sublabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '18px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span className="font-mono" style={{ fontSize: '10px', color: '#0A2E5B', fontWeight: 700 }}>
+                Radius {brushRadius}m
+              </span>
+              <input
+                type="range"
+                min={6}
+                max={42}
+                step={2}
+                value={brushRadius}
+                onChange={(e) => handleRadiusChange(Number(e.target.value))}
+                style={{ width: '96px', accentColor: '#0A2E5B', height: '4px', cursor: 'pointer' }}
+              />
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <span className="font-mono" style={{ fontSize: '10px', color: '#0A2E5B', fontWeight: 700 }}>
+                Kuat {brushStrength.toFixed(1)}x
+              </span>
+              <input
+                type="range"
+                min={0.4}
+                max={3.0}
+                step={0.2}
+                value={brushStrength}
+                onChange={(e) => handleStrengthChange(Number(e.target.value))}
+                style={{ width: '88px', accentColor: '#0A2E5B', height: '4px', cursor: 'pointer' }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* TAB 2: Live Geographic Presets */}
+      {activeTab === 'geografi' && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: '6px',
+            flexWrap: 'wrap',
+            padding: '4px 0',
+          }}
+        >
           {GEOGRAPHIC_PRESET_BUTTONS.map((preset) => {
             const isActive = activeGeographicPreset === preset.id;
             return (
@@ -327,13 +407,14 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
                   applyGeographicPreset(preset.id);
                 }}
                 style={{
-                  padding: '3px 8px',
+                  padding: '6px 14px',
                   borderRadius: '9999px',
-                  border: '1.5px solid #D3EFFA',
-                  background: isActive ? '#FC8296' : '#D3EFFA',
+                  border: '1.5px solid #0A2E5B',
+                  background: isActive ? '#FC8296' : '#FFFFFF',
                   color: '#0A2E5B',
-                  fontSize: '10px',
+                  fontSize: '11px',
                   fontWeight: isActive ? 800 : 700,
+                  boxShadow: isActive ? '2px 2px 0px #0A2E5B' : 'none',
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                 }}
@@ -343,66 +424,20 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
             );
           })}
         </div>
+      )}
 
-        {/* Compact Brush Radius & Strength Sliders */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-            <span className="font-mono" style={{ fontSize: '9.5px', color: '#D3EFFA', fontWeight: 700 }}>
-              Radius {brushRadius}m
-            </span>
-            <input
-              type="range"
-              min={6}
-              max={42}
-              step={2}
-              value={brushRadius}
-              onChange={(e) => handleRadiusChange(Number(e.target.value))}
-              style={{ width: '68px', accentColor: '#FC8296', height: '4px', cursor: 'pointer' }}
-            />
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-            <span className="font-mono" style={{ fontSize: '9.5px', color: '#D3EFFA', fontWeight: 700 }}>
-              Kuat {brushStrength.toFixed(1)}x
-            </span>
-            <input
-              type="range"
-              min={0.4}
-              max={3.0}
-              step={0.2}
-              value={brushStrength}
-              onChange={(e) => handleStrengthChange(Number(e.target.value))}
-              style={{ width: '58px', accentColor: '#FC8296', height: '4px', cursor: 'pointer' }}
-            />
-          </div>
-        </div>
-      </div>
-
-      {/* Row 3: Live Atmosphere Presets & Live Map Expansion */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          justifyContent: 'space-between',
-          gap: '8px',
-          flexWrap: 'wrap',
-        }}
-      >
-        {/* 6 Live Atmosphere Buttons */}
+      {/* TAB 3: Live Atmosphere Presets */}
+      {activeTab === 'suasana' && (
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '4px',
-            background: '#FFFFFF',
-            padding: '4px 8px',
-            borderRadius: '9999px',
-            border: '1.5px solid #0A2E5B',
+            justifyContent: 'center',
+            gap: '6px',
             flexWrap: 'wrap',
+            padding: '4px 0',
           }}
         >
-          <span style={{ fontSize: '10px', fontWeight: 800, color: '#0A2E5B', marginRight: '2px' }}>
-            Suasana:
-          </span>
           {ATMOSPHERE_PRESET_BUTTONS.map((atm) => {
             const Icon = atm.icon;
             const isSel = activeAtmospherePreset === atm.id;
@@ -416,40 +451,42 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '3px',
-                  padding: '2.5px 7px',
+                  gap: '5px',
+                  padding: '6px 12px',
                   borderRadius: '9999px',
-                  border: isSel ? '1.5px solid #0A2E5B' : '1px solid transparent',
-                  background: isSel ? '#FC8296' : '#D3EFFA',
+                  border: '1.5px solid #0A2E5B',
+                  background: isSel ? '#FC8296' : '#FFFFFF',
                   color: '#0A2E5B',
-                  fontSize: '9.5px',
+                  fontSize: '11px',
                   fontWeight: isSel ? 800 : 700,
+                  boxShadow: isSel ? '2px 2px 0px #0A2E5B' : 'none',
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                 }}
               >
-                <Icon size={11} />
+                <Icon size={13} />
                 <span>{atm.label}</span>
               </button>
             );
           })}
         </div>
+      )}
 
-        {/* Live Map Expansion Buttons: 400m -> 600m -> 800m -> 1000m -> 1200m */}
+      {/* TAB 4: Live Map Expansion */}
+      {activeTab === 'peta' && (
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
-            gap: '4px',
-            background: '#0A2E5B',
-            padding: '4px 9px',
-            borderRadius: '9999px',
-            border: '1.5px solid #0A2E5B',
+            justifyContent: 'center',
+            gap: '8px',
+            flexWrap: 'wrap',
+            padding: '4px 0',
           }}
         >
-          <Maximize2 size={11} style={{ color: '#D3EFFA' }} />
-          <span className="font-mono" style={{ fontSize: '9.5px', fontWeight: 800, color: '#D3EFFA' }}>
-            Ukuran Peta: [{currentMapSize}m]
+          <Maximize2 size={14} style={{ color: '#0A2E5B' }} />
+          <span className="font-mono" style={{ fontSize: '11px', fontWeight: 800, color: '#0A2E5B' }}>
+            Ukuran Aktif: {currentMapSize}m x {currentMapSize}m
           </span>
           {MAP_EXPANSION_SIZES.filter((sz) => sz > 400).map((sz) => {
             const isCurrentOrSmaller = sz <= currentMapSize;
@@ -463,12 +500,12 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
                 }}
                 className="font-mono"
                 style={{
-                  padding: '2px 6px',
+                  padding: '5px 12px',
                   borderRadius: '9999px',
-                  border: '1px solid #D3EFFA',
-                  background: sz === currentMapSize ? '#FC8296' : isCurrentOrSmaller ? 'rgba(211, 239, 250, 0.25)' : '#D3EFFA',
-                  color: isCurrentOrSmaller && sz !== currentMapSize ? '#D3EFFA' : '#0A2E5B',
-                  fontSize: '9.5px',
+                  border: '1.5px solid #0A2E5B',
+                  background: sz === currentMapSize ? '#FC8296' : isCurrentOrSmaller ? 'rgba(10, 46, 91, 0.14)' : '#FFFFFF',
+                  color: '#0A2E5B',
+                  fontSize: '10.5px',
                   fontWeight: 800,
                   cursor: isCurrentOrSmaller ? 'default' : 'pointer',
                   opacity: isCurrentOrSmaller && sz !== currentMapSize ? 0.55 : 1,
@@ -481,7 +518,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
             );
           })}
         </div>
-      </div>
+      )}
     </motion.div>
   );
 });
