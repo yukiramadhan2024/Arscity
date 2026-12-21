@@ -37,6 +37,7 @@ export interface BlenderAssetManifestEntry {
   targetHeightM?: number;
   isFoliage?: boolean;
   rigged?: boolean;
+  bodyTintProfile?: 'neutral' | 'mint_green';
   calibration?: Partial<BlenderSlotCalibration>;
 }
 

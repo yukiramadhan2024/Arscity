@@ -28,7 +28,7 @@ describe('Arscity v5.2 C++20 / WebAssembly SIMD128 Core: Parity, Scale & Benchma
   it('loads public/wasm/arscity_core.wasm with SIMD128 enabled and high-capacity SoA arenas (512 veh, 1024 NPC, 320x320 terrain)', () => {
     const caps = WasmCoreBridge.getCapabilities();
     expect(caps.ready).toBe(true);
-    expect(caps.version).toBe(540);
+    expect(caps.version).toBe(550);
     expect(caps.simd128).toBe(true);
     expect(caps.maxVehicles).toBe(512);
     expect(caps.maxPedestrians).toBe(1024);
@@ -125,18 +125,38 @@ describe('Arscity v5.2 C++20 / WebAssembly SIMD128 Core: Parity, Scale & Benchma
     expect(traffic.isUsingWasm()).toBe(true);
     expect(traffic.getActiveCount()).toBeGreaterThanOrEqual(12);
 
-    let minDist = Infinity;
+    let minSameLaneDist = Infinity;
+    let obbOverlaps = 0;
     for (let step = 0; step < 200; step++) {
       traffic.update(0.05);
       for (let i = 0; i < traffic.agents.length; i++) {
+        const a = traffic.agents[i];
+        const isScooterA = a.kind === 'compact_scooter' || a.kind === 'maxi_scooter';
+        const fx = Math.sin(a.headingYaw);
+        const fz = Math.cos(a.headingYaw);
         for (let j = i + 1; j < traffic.agents.length; j++) {
-          const d = traffic.agents[i].position.distanceTo(traffic.agents[j].position);
-          if (d < minDist) minDist = d;
-          expect(d).toBeGreaterThanOrEqual(3.8);
+          const b = traffic.agents[j];
+          const isScooterB = b.kind === 'compact_scooter' || b.kind === 'maxi_scooter';
+          const d = a.position.distanceTo(b.position);
+          if (!isScooterA && !isScooterB) {
+            if (d < minSameLaneDist) minSameLaneDist = d;
+            expect(d).toBeGreaterThanOrEqual(3.8);
+          } else if (isScooterA !== isScooterB) {
+            const dx = b.position.x - a.position.x;
+            const dz = b.position.z - a.position.z;
+            const longProj = Math.abs(dx * fx + dz * fz);
+            const latProj = Math.abs(dx * -fz + dz * fx);
+            const specA = (a.kind === 'shuttle' ? { l: 6.35, w: 2.12 } : a.kind === 'sedan' ? { l: 4.66, w: 1.8 } : a.kind === 'mpv' ? { l: 4.48, w: 1.76 } : a.kind === 'hatchback' ? { l: 3.65, w: 1.68 } : a.kind === 'maxi_scooter' ? { l: 1.98, w: 0.76 } : { l: 1.85, w: 0.7 });
+            const specB = (b.kind === 'shuttle' ? { l: 6.35, w: 2.12 } : b.kind === 'sedan' ? { l: 4.66, w: 1.8 } : b.kind === 'mpv' ? { l: 4.48, w: 1.76 } : b.kind === 'hatchback' ? { l: 3.65, w: 1.68 } : b.kind === 'maxi_scooter' ? { l: 1.98, w: 0.76 } : { l: 1.85, w: 0.7 });
+            if (longProj < (specA.l + specB.l) * 0.5 && latProj < (specA.w + specB.w) * 0.5) {
+              obbOverlaps++;
+            }
+          }
         }
       }
     }
-    expect(minDist).toBeGreaterThanOrEqual(3.8);
+    expect(minSameLaneDist).toBeGreaterThanOrEqual(3.8);
+    expect(obbOverlaps).toBe(0);
     traffic.dispose();
 
     // 2. High-scale 500-vehicle arena benchmark (TS O(N^2) vs C++20/WASM O(1) SpatialHash)

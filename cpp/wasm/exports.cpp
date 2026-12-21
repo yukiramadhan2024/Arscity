@@ -129,7 +129,7 @@ extern "C" {
 
 ARSCITY_EXPORT(arscity_core_version)
 int32_t arscity_core_version() {
-    return 540; // v5.4.0 (Arscity C++20/WASM Phase 1 + Phase 2 + Phase 3 Core: 9 Kernels)
+    return 550; // v7.3 (ABI 550: Unified 6-Archetype TrafficKernel with Cars + Scooters + Lean + Stride-9 Transforms)
 }
 
 ARSCITY_EXPORT(arscity_has_simd128)
@@ -369,7 +369,7 @@ int32_t traffic_rebuild_agents(int32_t targetCount, int32_t useTerrain) {
 
 ARSCITY_EXPORT(traffic_step)
 void traffic_step(float dt, int32_t useTerrain, int32_t buildBeams) {
-    gTraffic.step(dt, useTerrain ? &gTerrain : nullptr, buildBeams != 0);
+    gTraffic.step(dt, useTerrain ? &gTerrain : nullptr, buildBeams != 0, &gFlood);
 }
 
 ARSCITY_EXPORT(traffic_write_matrices)
@@ -459,6 +459,52 @@ int32_t* traffic_id_ptr() { return gTraffic.agentId; }
 ARSCITY_EXPORT(traffic_set_player_obstacle)
 void traffic_set_player_obstacle(int32_t active, float x, float y, float z) {
     gTraffic.setPlayerObstacle(active, x, y, z);
+}
+
+ARSCITY_EXPORT(traffic_set_player_obstacle_ex)
+void traffic_set_player_obstacle_ex(
+    int32_t active,
+    float x, float y, float z,
+    float fwdX, float fwdZ,
+    float speed,
+    float halfLen, float halfWid
+) {
+    gTraffic.setPlayerObstacleEx(active, x, y, z, fwdX, fwdZ, speed, halfLen, halfWid);
+}
+
+ARSCITY_EXPORT(traffic_set_wetness)
+void traffic_set_wetness(float wetness) {
+    gTraffic.setWetness(wetness);
+}
+
+ARSCITY_EXPORT(traffic_clear_pedestrian_yields)
+void traffic_clear_pedestrian_yields() {
+    gTraffic.clearPedestrianYields();
+}
+
+ARSCITY_EXPORT(traffic_add_pedestrian_yield)
+void traffic_add_pedestrian_yield(float x, float z) {
+    gTraffic.addPedestrianYield(x, z);
+}
+
+ARSCITY_EXPORT(traffic_transforms_ptr)
+float* traffic_transforms_ptr() {
+    return gTraffic.agentTransforms;
+}
+
+ARSCITY_EXPORT(traffic_transform_stride)
+int32_t traffic_transform_stride() {
+    return arscity::simulation::TRAFFIC_TRANSFORM_STRIDE;
+}
+
+ARSCITY_EXPORT(traffic_lean_ptr)
+float* traffic_lean_ptr() {
+    return gTraffic.agentLeanAngle;
+}
+
+ARSCITY_EXPORT(traffic_flags_ptr)
+uint8_t* traffic_flags_ptr() {
+    return gTraffic.agentFlags;
 }
 
 // ==================== PEDESTRIAN KERNEL C ABI ====================

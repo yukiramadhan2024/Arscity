@@ -60,10 +60,10 @@ describe('Arscity C++20/WASM Wave 2-4 Parity & 15%+ Expansion Suite', () => {
     expect(ok).toBe(true);
   });
 
-  it('preserves ABI version 540, SIMD128 enabled, and zero interior ceiling lights', () => {
+  it('preserves ABI version 550, SIMD128 enabled, and zero interior ceiling lights', () => {
     const core = WasmCoreBridge.getShared()!;
     expect(core).toBeTruthy();
-    expect(core.version).toBe(540);
+    expect(core.version).toBe(550);
     expect(core.simd128).toBe(true);
     expect(InteriorInteractiveSystem.MAX_ACTIVE_CEILING_LIGHTS).toBe(0);
   });

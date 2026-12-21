@@ -139,22 +139,41 @@ describe('Arscity v5.1 Traffic AI Anti-Pileup, Studio Vehicles, Articulated NPCs
 
     // Run 200 continuous simulation frames across intersections, turns, braking & deadlock checks
     let minObservedDist = Infinity;
+    let obbOverlaps = 0;
     for (let step = 0; step < 200; step++) {
       traffic.update(0.05);
       for (let i = 0; i < traffic.agents.length; i++) {
         const a = traffic.agents[i];
+        const isScooterA = a.kind === 'compact_scooter' || a.kind === 'maxi_scooter';
+        const fx = Math.sin(a.headingYaw);
+        const fz = Math.cos(a.headingYaw);
         expect(Number.isFinite(a.position.x)).toBe(true);
         expect(Number.isFinite(a.position.y)).toBe(true);
         expect(Number.isFinite(a.position.z)).toBe(true);
         for (let j = i + 1; j < traffic.agents.length; j++) {
-          const d = a.position.distanceTo(traffic.agents[j].position);
-          if (d < minObservedDist) minObservedDist = d;
-          expect(d).toBeGreaterThanOrEqual(3.8);
+          const b = traffic.agents[j];
+          const isScooterB = b.kind === 'compact_scooter' || b.kind === 'maxi_scooter';
+          const d = a.position.distanceTo(b.position);
+          if (!isScooterA && !isScooterB) {
+            if (d < minObservedDist) minObservedDist = d;
+            expect(d).toBeGreaterThanOrEqual(3.8);
+          } else if (isScooterA !== isScooterB) {
+            const dx = b.position.x - a.position.x;
+            const dz = b.position.z - a.position.z;
+            const longProj = Math.abs(dx * fx + dz * fz);
+            const latProj = Math.abs(dx * -fz + dz * fx);
+            const specA = VEHICLE_ARCHETYPE_SPECS[a.kind];
+            const specB = VEHICLE_ARCHETYPE_SPECS[b.kind];
+            if (longProj < (specA.length + specB.length) * 0.5 && latProj < (specA.width + specB.width) * 0.5) {
+              obbOverlaps++;
+            }
+          }
         }
       }
     }
 
     expect(minObservedDist).toBeGreaterThanOrEqual(3.8);
+    expect(obbOverlaps).toBe(0);
     traffic.dispose();
   });
 

@@ -7,7 +7,10 @@ import {
 } from './ProceduralVehicleBuilder';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { blenderAssetManager } from '../assets/BlenderAssetManager';
-import { applySelectiveVehiclePaintTint } from '../assets/VehiclePaintTintShader';
+import {
+  applySelectiveVehiclePaintTint,
+  getVehicleBodyTintProfile,
+} from '../assets/VehiclePaintTintShader';
 
 export type VehicleCameraMode = 'chase' | 'hood';
 export type VehicleGear = 'P' | 'R' | 'D';
@@ -377,10 +380,14 @@ export function createStandaloneVehicleVisual(
             if (/headlight|taillight|brake|lamp|light|emissive|led/i.test(name)) {
               customLightMats.push(std);
             } else {
+              const bodyTintProfile =
+                blenderAssetManager.getManifestEntry('vehicles', kind)?.bodyTintProfile ??
+                getVehicleBodyTintProfile(kind);
               applySelectiveVehiclePaintTint(isolated, {
                 mode: 'uniform',
                 colorHex,
                 strength: paintStrength,
+                bodyTintProfile,
               });
             }
           }

@@ -110,6 +110,20 @@ export interface ArscityWasmExports {
   traffic_color_idx_ptr(): number;
   traffic_id_ptr(): number;
   traffic_set_player_obstacle(active: number, x: number, y: number, z: number): void;
+  traffic_set_player_obstacle_ex?(
+    active: number,
+    x: number, y: number, z: number,
+    fwdX: number, fwdZ: number,
+    speed: number,
+    halfLen: number, halfWid: number
+  ): void;
+  traffic_set_wetness?(wetness: number): void;
+  traffic_clear_pedestrian_yields?(): void;
+  traffic_add_pedestrian_yield?(x: number, z: number): void;
+  traffic_transforms_ptr?(): number;
+  traffic_transform_stride?(): number;
+  traffic_lean_ptr?(): number;
+  traffic_flags_ptr?(): number;
 
   // Pedestrian Kernel
   pedestrian_reset(): void;
@@ -1300,7 +1314,7 @@ export interface WasmAbiCheckResult {
 }
 
 export class WasmCoreBridge {
-  public static readonly EXPECTED_ABI_VERSION = 540;
+  public static readonly EXPECTED_ABI_VERSION = 550;
   private static compiledModule: WebAssembly.Module | null = null;
   private static sharedInstance: WasmCoreInstance | null = null;
   private static initPromise: Promise<boolean> | null = null;

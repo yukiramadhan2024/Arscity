@@ -131,8 +131,8 @@ describe('Arscity v6.3 Gate 3 — Nusantara Scooters, Parked Vehicles & Biome So
     expect(Math.abs(scooterAgent.leanAngle)).toBeGreaterThan(0.08);
     expect(Math.abs(scooterAgent.leanAngle)).toBeLessThanOrEqual(THREE.MathUtils.degToRad(14.5));
 
-    // Push scooter agent directly so hijack check is deterministic
-    traffic.scooterAgents.push(scooterAgent);
+    // Push scooter agent directly into the unified agents array so hijack check is deterministic
+    traffic.agents.push(scooterAgent);
     const candidate = traffic.findNearestEnterableVehicle(scooterAgent.position, 5.0);
     expect(candidate).not.toBeNull();
     expect(isScooterArchetype(candidate!.kind)).toBe(true);

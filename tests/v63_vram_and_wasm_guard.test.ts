@@ -104,27 +104,27 @@ describe('Arscity v6.3 Gate 1: GPU VRAM Optimization (KTX2 + Adaptive Tiering + 
     matLib.registerKtx2Manifest({});
   });
 
-  it('5. Enforces WASM ABI 540 compatibility guard and logs structured warning once on mismatch or failure', async () => {
+  it('5. Enforces WASM ABI 550 compatibility guard and logs structured warning once on mismatch or failure', async () => {
     WasmCoreBridge.resetForTests();
     const ok = await WasmCoreBridge.init();
     expect(ok).toBe(true);
 
-    const passCheck = WasmCoreBridge.assertWasmAbiCompatibility(540);
+    const passCheck = WasmCoreBridge.assertWasmAbiCompatibility(550);
     expect(passCheck.compatible).toBe(true);
-    expect(passCheck.actualAbi).toBe(540);
+    expect(passCheck.actualAbi).toBe(550);
     expect(passCheck.fallbackActive).toBe(false);
 
     const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const failCheck = WasmCoreBridge.assertWasmAbiCompatibility(999);
+      const failCheck = WasmCoreBridge.assertWasmAbiCompatibility(540);
       expect(failCheck.compatible).toBe(false);
-      expect(failCheck.actualAbi).toBe(540);
+      expect(failCheck.actualAbi).toBe(550);
       expect(failCheck.fallbackActive).toBe(true);
       expect(WasmCoreBridge.isReady()).toBe(false);
       expect(WasmCoreBridge.getShared()).toBeNull();
 
       // Repeated checks must NOT spam warnings
-      WasmCoreBridge.assertWasmAbiCompatibility(540);
+      WasmCoreBridge.assertWasmAbiCompatibility(550);
       expect(warnSpy).toHaveBeenCalledTimes(1);
 
       // Invalid binary cleanly falls back without throwing

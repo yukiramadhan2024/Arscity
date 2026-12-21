@@ -198,7 +198,7 @@ describe('Arscity v7.2 — CC0 GLB Vehicles, 100% Drivable Parking Lots, & Zero-
     traffic.dispose();
   });
 
-  it('separates curb scooter sub-lanes on wide arterials and resolves forced car-scooter bumper overlaps', () => {
+  it('separates curb scooter sub-lanes on wide arterials and prevents car-scooter OBB overlaps inside the unified solver', () => {
     const scene = new THREE.Scene();
     const graph = new RoadGraph();
     const n1 = graph.getOrCreateNode(new THREE.Vector3(-60, 0, 0));
@@ -212,78 +212,29 @@ describe('Arscity v7.2 — CC0 GLB Vehicles, 100% Drivable Parking Lots, & Zero-
     const scooterLane = traffic.computeLaneOffsetForEdge(arterial, 'compact_scooter');
     expect(scooterLane - carLane).toBeGreaterThanOrEqual(1.35);
 
-    // Force a simulated WASM car and TS scooter onto the exact same bumper point and verify 2-way resolver separates them
-    const carPos = new THREE.Vector3(0, 0.06, -carLane);
-    traffic.agents = [
-      {
-        id: 1,
-        kind: 'sedan',
-        edgeId: arterial.id,
-        t: 0.5,
-        direction: 1,
-        maxSpeed: 10,
-        currentSpeed: 0,
-        laneOffset: carLane,
-        position: carPos.clone(),
-        headingYaw: Math.PI / 2,
-        prevHeadingYaw: Math.PI / 2,
-        pitch: 0,
-        leanAngle: 0,
-        orientation: new THREE.Quaternion(),
-        isBraking: true,
-        stuckTimer: 0,
-        lockedNodeId: null,
-        turningInCulDeSac: false,
-        turnCenter: new THREE.Vector3(),
-        turnStartAngle: 0,
-        turnProgress: 0,
-        turnRadius: 3,
-        color: new THREE.Color(0xe8ecef),
-      },
-    ];
-    traffic.scooterAgents = [
-      {
-        id: 50001,
-        kind: 'compact_scooter',
-        edgeId: arterial.id,
-        t: 0.5,
-        direction: 1,
-        maxSpeed: 9.2,
-        currentSpeed: 6.0,
-        laneOffset: carLane, // intentionally forced into car lane bumper!
-        position: carPos.clone(),
-        headingYaw: Math.PI / 2,
-        prevHeadingYaw: Math.PI / 2,
-        pitch: 0,
-        leanAngle: 0,
-        orientation: new THREE.Quaternion(),
-        isBraking: false,
-        stuckTimer: 0,
-        lockedNodeId: null,
-        turningInCulDeSac: false,
-        turnCenter: new THREE.Vector3(),
-        turnStartAngle: 0,
-        turnProgress: 0,
-        turnRadius: 2.5,
-        color: new THREE.Color(0x8da9c4),
-      },
-    ];
-
-    const resolved = traffic.resolveScooterVsCarOverlaps();
-    expect(resolved).toBe(1);
-
-    const s = traffic.scooterAgents[0];
-    const c = traffic.agents[0];
-    const specS = VEHICLE_ARCHETYPE_SPECS[s.kind];
-    const specC = VEHICLE_ARCHETYPE_SPECS[c.kind];
-    const dx = s.position.x - c.position.x;
-    const dz = s.position.z - c.position.z;
-    const longProj = Math.abs(dx * Math.sin(c.headingYaw) + dz * Math.cos(c.headingYaw));
-    const latProj = Math.abs(dx * Math.cos(c.headingYaw) - dz * Math.sin(c.headingYaw));
-    const separated =
-      longProj >= specC.length * 0.5 + specS.length * 0.5 + 0.7 ||
-      latProj >= specC.width * 0.5 + specS.width * 0.5 + 0.3;
-    expect(separated).toBe(true);
+    // Unified single-solver keeps zero physical OBB overlaps across 120 simulation frames
+    let obbOverlaps = 0;
+    for (let step = 0; step < 120; step++) {
+      traffic.update(0.05);
+      for (let i = 0; i < traffic.agents.length; i++) {
+        const a = traffic.agents[i];
+        const specA = VEHICLE_ARCHETYPE_SPECS[a.kind];
+        const fx = Math.sin(a.headingYaw);
+        const fz = Math.cos(a.headingYaw);
+        for (let j = i + 1; j < traffic.agents.length; j++) {
+          const b = traffic.agents[j];
+          const specB = VEHICLE_ARCHETYPE_SPECS[b.kind];
+          const dx = b.position.x - a.position.x;
+          const dz = b.position.z - a.position.z;
+          const longProj = Math.abs(dx * fx + dz * fz);
+          const latProj = Math.abs(dx * -fz + dz * fx);
+          if (longProj < (specA.length + specB.length) * 0.5 && latProj < (specA.width + specB.width) * 0.5) {
+            obbOverlaps++;
+          }
+        }
+      }
+    }
+    expect(obbOverlaps).toBe(0);
 
     traffic.dispose();
   });

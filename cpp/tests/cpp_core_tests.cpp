@@ -167,19 +167,41 @@ void testTrafficAntiPileupAndScale500() noexcept {
     const int32_t spawned = gTraffic.rebuildAgents(75, nullptr);
     check(spawned >= 12, "TrafficKernel spawns vehicles across multi-intersection network");
 
-    float minObserved = 1e9f;
+    float minSameLaneObserved = 1e9f;
+    int32_t obbOverlaps = 0;
+    int32_t scooterCount = 0;
+    for (int32_t i = 0; i < gTraffic.agentCount; ++i) {
+        if (gTraffic.agentIsScooter[i]) scooterCount++;
+    }
+    check(scooterCount > 0, "TrafficKernel spawns unified scooters alongside cars");
+
     for (int32_t step = 0; step < 200; ++step) {
         gTraffic.step(0.05f, nullptr, true);
         for (int32_t i = 0; i < gTraffic.agentCount; ++i) {
             const Vec3 pi{gTraffic.agentPosX[i], gTraffic.agentPosY[i], gTraffic.agentPosZ[i]};
+            const float fxi = sinf_det(gTraffic.agentYaw[i]);
+            const float fzi = cosf_det(gTraffic.agentYaw[i]);
             for (int32_t j = i + 1; j < gTraffic.agentCount; ++j) {
                 const Vec3 pj{gTraffic.agentPosX[j], gTraffic.agentPosY[j], gTraffic.agentPosZ[j]};
+                const float dx = pj.x - pi.x;
+                const float dz = pj.z - pi.z;
                 const float d = (pi - pj).length();
-                if (d < minObserved) minObserved = d;
+                const bool mixedScooterCar = gTraffic.agentIsScooter[i] != gTraffic.agentIsScooter[j];
+                if (!mixedScooterCar) {
+                    if (!gTraffic.agentIsScooter[i] && d < minSameLaneObserved) minSameLaneObserved = d;
+                } else {
+                    const float longProj = absf(dx * fxi + dz * fzi);
+                    const float latProj = absf(dx * -fzi + dz * fxi);
+                    if (longProj < (gTraffic.agentHalfLength[i] + gTraffic.agentHalfLength[j]) &&
+                        latProj < (gTraffic.agentHalfWidth[i] + gTraffic.agentHalfWidth[j])) {
+                        obbOverlaps++;
+                    }
+                }
             }
         }
     }
-    check(minObserved >= 3.8f, "TrafficKernel maintains >= 3.8m separation across 200 multi-intersection frames");
+    check(minSameLaneObserved >= 3.8f, "TrafficKernel maintains >= 3.8m separation across 200 multi-intersection frames");
+    check(obbOverlaps == 0, "TrafficKernel maintains 0 physical OBB overlaps between cars and scooters");
 
     const int32_t countBeforeRemove = gTraffic.agentCount;
     check(countBeforeRemove >= 10, "TrafficKernel has vehicles before removeAgent test");
