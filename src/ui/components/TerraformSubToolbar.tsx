@@ -132,7 +132,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.94, y: 16 }}
       transition={SPRING_SHEET}
-      className="arscity-glass-bar"
+      className="arscity-hud-panel"
       style={{
         width: '760px',
         maxWidth: '94vw',
@@ -141,9 +141,9 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
         display: 'flex',
         flexDirection: 'column',
         gap: '9px',
-        background: '#D3EFFA',
-        border: '2px solid #0A2E5B',
-        boxShadow: '3px 4px 0px #0A2E5B',
+        background: 'rgba(7, 22, 46, 0.88)',
+        border: '1px solid rgba(211, 239, 250, 0.16)',
+        boxShadow: '0 12px 32px rgba(3, 10, 24, 0.42)',
       }}
     >
       {/* Top Header, Auto-Biome Flora Toggle & Close Button */}
@@ -154,7 +154,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
           justifyContent: 'space-between',
           gap: '8px',
           paddingBottom: '6px',
-          borderBottom: '1px solid rgba(10, 46, 91, 0.16)',
+          borderBottom: '1px solid rgba(211, 239, 250, 0.12)',
           flexWrap: 'wrap',
         }}
       >
@@ -164,21 +164,21 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
               width: '28px',
               height: '28px',
               borderRadius: '8px',
-              background: '#0A2E5B',
-              border: '1.5px solid #0A2E5B',
+              background: 'rgba(253, 110, 142, 0.18)',
+              border: '1px solid rgba(253, 110, 142, 0.42)',
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
-              color: '#D3EFFA',
+              color: '#FD6E8E',
             }}
           >
             <Mountain size={15} />
           </div>
           <div>
-            <div style={{ fontSize: '12px', fontWeight: 800, color: '#0A2E5B', letterSpacing: '-0.01em' }}>
+            <div style={{ fontSize: '12px', fontWeight: 800, color: '#D3EFFA', letterSpacing: '-0.01em' }}>
               Tanah dan Air — Studio Geografi, Bioma & Perluasan Peta
             </div>
-            <div style={{ fontSize: '10px', color: '#0A2E5B', opacity: 0.8 }}>
+            <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.72)' }}>
               Pahat pegunungan, danau, pulau, dan pantai pasir atau perluas peta langsung
             </div>
           </div>
@@ -203,7 +203,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
               fontSize: '10.5px',
               fontWeight: 800,
               cursor: 'pointer',
-              boxShadow: '1.5px 1.5px 0px #0A2E5B',
+              boxShadow: '0 2px 8px rgba(3, 10, 24, 0.24)',
             }}
             title="Tanam otomatis Pohon Kelapa di pantai pasir dan Pohon Pinus di lereng pegunungan"
           >
@@ -266,7 +266,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
           display: 'grid',
           gridTemplateColumns: 'repeat(4, 1fr)',
           gap: '4px',
-          background: '#0A2E5B',
+          background: 'rgba(6, 20, 40, 0.58)',
           padding: '4px',
           borderRadius: '12px',
         }}
@@ -329,7 +329,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
                     borderRadius: '11px',
                     border: '1.5px solid #0A2E5B',
                     background: isSelected ? '#FC8296' : '#FFFFFF',
-                    boxShadow: isSelected ? '2px 2px 0px #0A2E5B' : 'none',
+                    boxShadow: isSelected ? '0 4px 12px rgba(3, 10, 24, 0.30)' : 'none',
                     cursor: 'pointer',
                     textAlign: 'center',
                   }}
@@ -354,7 +354,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '18px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span className="font-mono" style={{ fontSize: '10px', color: '#0A2E5B', fontWeight: 700 }}>
+              <span className="font-mono" style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.80)', fontWeight: 700 }}>
                 Radius {brushRadius}m
               </span>
               <input
@@ -364,11 +364,11 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
                 step={2}
                 value={brushRadius}
                 onChange={(e) => handleRadiusChange(Number(e.target.value))}
-                style={{ width: '96px', accentColor: '#0A2E5B', height: '4px', cursor: 'pointer' }}
+                style={{ width: '96px', accentColor: '#FD6E8E', height: '4px', cursor: 'pointer' }}
               />
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-              <span className="font-mono" style={{ fontSize: '10px', color: '#0A2E5B', fontWeight: 700 }}>
+              <span className="font-mono" style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.80)', fontWeight: 700 }}>
                 Kuat {brushStrength.toFixed(1)}x
               </span>
               <input
@@ -378,7 +378,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
                 step={0.2}
                 value={brushStrength}
                 onChange={(e) => handleStrengthChange(Number(e.target.value))}
-                style={{ width: '88px', accentColor: '#0A2E5B', height: '4px', cursor: 'pointer' }}
+                style={{ width: '88px', accentColor: '#FD6E8E', height: '4px', cursor: 'pointer' }}
               />
             </div>
           </div>
@@ -414,7 +414,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
                   color: '#0A2E5B',
                   fontSize: '11px',
                   fontWeight: isActive ? 800 : 700,
-                  boxShadow: isActive ? '2px 2px 0px #0A2E5B' : 'none',
+                  boxShadow: isActive ? '0 4px 12px rgba(3, 10, 24, 0.30)' : 'none',
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                 }}
@@ -459,7 +459,7 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
                   color: '#0A2E5B',
                   fontSize: '11px',
                   fontWeight: isSel ? 800 : 700,
-                  boxShadow: isSel ? '2px 2px 0px #0A2E5B' : 'none',
+                  boxShadow: isSel ? '0 4px 12px rgba(3, 10, 24, 0.30)' : 'none',
                   cursor: 'pointer',
                   whiteSpace: 'nowrap',
                 }}
@@ -484,8 +484,8 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
             padding: '4px 0',
           }}
         >
-          <Maximize2 size={14} style={{ color: '#0A2E5B' }} />
-          <span className="font-mono" style={{ fontSize: '11px', fontWeight: 800, color: '#0A2E5B' }}>
+          <Maximize2 size={14} style={{ color: '#D3EFFA' }} />
+          <span className="font-mono" style={{ fontSize: '11px', fontWeight: 800, color: '#D3EFFA' }}>
             Ukuran Aktif: {currentMapSize}m x {currentMapSize}m
           </span>
           {MAP_EXPANSION_SIZES.filter((sz) => sz > 400).map((sz) => {

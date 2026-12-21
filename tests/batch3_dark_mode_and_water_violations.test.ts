@@ -66,9 +66,9 @@ describe('Arscity Dark Mode & Water Placement Regression Tests', () => {
 
     it('Minimap.tsx adapts canvas background and roads to dark mode', () => {
       const content = fs.readFileSync(path.resolve(__dirname, '../src/ui/components/Minimap.tsx'), 'utf-8');
-      expect(content).toContain("isDark ? '#1C1C1E' : '#EEF4FA'");
-      expect(content).toContain("isDark ? '#64748B' : '#475569'");
-      expect(content).toContain("isDark ? '#38BDF8' : '#0F172A'");
+      expect(content).toContain("ctx.fillStyle = '#061428'");
+      expect(content).toContain("ctx.strokeStyle = 'rgba(211, 239, 250, 0.42)'");
+      expect(content).toContain("ctx.fillStyle = '#0A2E5B'");
       expect(content).not.toContain("background: 'rgba(255, 255, 255, 0.94)'");
     });
 

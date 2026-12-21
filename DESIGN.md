@@ -1,4 +1,4 @@
-# Sistem Desain & Arsitektur Visual Arscity (v4.0)
+# Sistem Desain & Arsitektur Visual Arscity (v7.1)
 
 Dokumen ini adalah sumber kebenaran tunggal (*Single Source of Truth*) untuk standar antarmuka pengguna (UI), pengalaman pengguna (UX), arsitektur grafis 3D, logika estetika bangunan, dan target performa teknis pada proyek **Arscity**. Seluruh pengembang dan agen AI wajib mematuhi aturan di dalam dokumen ini tanpa pengecualian.
 
@@ -85,6 +85,13 @@ Arscity mengunci penggunaan font maksimal pada **2 keluarga font** yang dimuat d
 
 ### 4.5. Modal Kustomisasi Peta Baru (`src/ui/components/NewMapCustomizerModal.tsx`)
 - Menyediakan tata letak **2 kolom** dengan **Live Map Preview Canvas** (proyeksi **Isometrik** & **Denah 2D**) yang merender pratinjau sungai, perbukitan, pola jalan, dan kerapatan pohon secara langsung saat parameter diubah sebelum peta dibuat.
+
+### 4.6. Dark Navy Archviz Glass HUD (Standar HUD Dalam Game v7.1)
+- Seluruh panel HUD aktif di atas kanvas 3D (`TopHeader`, `SideUtilityDock`, `BottomToolbar`, `InspectorPanel`, `AnalysisOverlay`, `Minimap`, `TerraformSubToolbar`, `LandscapeSubToolbar`, `RoadSubToolbar`, `ZoneSubToolbar`, `SpatialCursorTooltip`, `SnackbarHost`, `CommandPaletteModal`, dan `ActiveToolHintStrip`) menggunakan satu sistem permukaan terpadu:
+  - **Kelas Utilitas**: `.arscity-hud-panel` (`rgba(7, 22, 46, 0.84)`, `backdrop-filter: blur(18px) saturate(165%)`, garis rambut `1px solid rgba(211, 239, 250, 0.15)`, bayangan lembut `0 12px 32px rgba(3, 10, 24, 0.42)`), `.arscity-hud-card`, dan `.arscity-hud-kbd`.
+  - **Kontras Palet Resmi**: Tetap mengunci trio **Seal Blue (`#D3EFFA`/`#DBF2FC`)**, **Navy Blue (`#0A2E5B`/`#072D59`)**, dan **Crimson Pink (`#FC8296`/`#FD6E8E`)** bertinta Navy (`#072D59` / WCAG AA `>= 4.5:1`), 0 neon glow, 0 emoji Unicode, dan maksimal 2 font (`Plus Jakarta Sans` & `JetBrains Mono`).
+  - **Bebas Bayangan Kotak Kartun di HUD**: Bayangan offset keras (`2px 3px 0px` / `3px 4px 0px`) tidak dipakai pada HUD dalam game agar viewport 3D terasa bersih, tenang, dan profesional.
+  - **Navigasi & Pencarian Cepat**: `Ctrl+K` / `/` membuka `CommandPaletteModal` lintas 101 gedung, flora, jalan, bioma, suasana, dan aksi cepat; `Minimap` mendukung radar kartografi gelap `#061428` dengan *click/drag-to-pan*; `ActiveToolHintStrip` menampilkan pintasan tombol kontekstual hanya saat alat aktif.
 
 ---
 

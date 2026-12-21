@@ -62,6 +62,7 @@ export interface BlenderSlotView {
 
 export interface NormalizedAssetOptions {
   isFoliage?: boolean;
+  isVehicle?: boolean;
   maxAnisotropy?: number;
   targetGroundY?: number;
 }
@@ -411,6 +412,7 @@ export class BlenderAssetManager {
         const entry = this.getManifestEntry(rec.category, rec.key);
         this.normalizeLoadedAsset(gltf.scene, {
           isFoliage: Boolean(entry?.isFoliage || rec.category === 'trees'),
+          isVehicle: rec.category === 'vehicles',
           maxAnisotropy: this.rendererMaxAnisotropy,
         });
         this.loadedCache.set(rec.cacheKey, gltf);
@@ -454,6 +456,7 @@ export class BlenderAssetManager {
     const entry = this.getManifestEntry(category, key);
     this.normalizeLoadedAsset(gltf.scene, {
       isFoliage: Boolean(entry?.isFoliage || category === 'trees'),
+      isVehicle: category === 'vehicles',
       maxAnisotropy: this.rendererMaxAnisotropy,
     });
 
@@ -503,6 +506,7 @@ export class BlenderAssetManager {
     const entry = this.getManifestEntry(category, key);
     this.normalizeLoadedAsset(scene, {
       isFoliage: Boolean(entry?.isFoliage || category === 'trees'),
+      isVehicle: category === 'vehicles',
       maxAnisotropy: this.rendererMaxAnisotropy,
     });
 
@@ -655,6 +659,7 @@ export class BlenderAssetManager {
       const gltf = await loader.loadAsync(assetPath);
       this.normalizeLoadedAsset(gltf.scene, {
         isFoliage: Boolean(entry?.isFoliage || category === 'trees'),
+        isVehicle: category === 'vehicles',
         maxAnisotropy: this.rendererMaxAnisotropy,
       });
       this.loadedCache.set(cacheKey, gltf);
@@ -730,7 +735,10 @@ export class BlenderAssetManager {
           std.needsUpdate = true;
         }
 
-        const isGlossy = GLOSSY_MATERIAL_RE.test(matName) || GLOSSY_MATERIAL_RE.test(meshName);
+        const isGlossy =
+          Boolean(options.isVehicle) ||
+          GLOSSY_MATERIAL_RE.test(matName) ||
+          GLOSSY_MATERIAL_RE.test(meshName);
         if (!isGlossy && !std.roughnessMap && (std.metalness ?? 0) < 0.25 && std.roughness < 0.70) {
           std.roughness = 0.70;
           std.needsUpdate = true;

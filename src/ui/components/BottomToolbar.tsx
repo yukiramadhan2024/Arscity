@@ -45,7 +45,9 @@ import {
   Church,
   Trash2,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Star,
+  Clock
 } from 'lucide-react';
 import { ProceduralTextureGen } from '../../materials/ProceduralTextureGen';
 import { BuildingCatalogRegistry, BuildingCategory, BuildingCatalogItem } from '../../buildings/BuildingCatalogRegistry';
@@ -130,9 +132,13 @@ export const BottomToolbar: React.FC = React.memo(() => {
   const blockSize = useUIStore((s) => s.blockSize);
   const setBlockSize = useUIStore((s) => s.setBlockSize);
   const isCanvasDragging = useUIStore((s) => s.isCanvasDragging);
+  const recentBuildingKeys = useUIStore((s) => s.recentBuildingKeys);
+  const recordRecentBuilding = useUIStore((s) => s.recordRecentBuilding);
+  const favoriteBuildingKeys = useUIStore((s) => s.favoriteBuildingKeys);
+  const toggleFavoriteBuilding = useUIStore((s) => s.toggleFavoriteBuilding);
 
   // Building Catalog Sub-tier state
-  const [activeCategory, setActiveCategory] = useState<'all' | BuildingCategory>('all');
+  const [activeCategory, setActiveCategory] = useState<'all' | 'recent' | 'favorites' | BuildingCategory>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedBuildingKey, setSelectedBuildingKey] = useState<string>('joglo');
   const [, setThumbRevision] = useState<number>(0);
@@ -167,8 +173,10 @@ export const BottomToolbar: React.FC = React.memo(() => {
   const allBuildings = BuildingCatalogRegistry.getAllBuildings();
   const totalCount = allBuildings.length;
 
-  const categories: Array<{ id: 'all' | BuildingCategory; label: string; icon: React.ElementType }> = [
+  const categories: Array<{ id: 'all' | 'recent' | 'favorites' | BuildingCategory; label: string; icon: React.ElementType }> = [
     { id: 'all', label: 'Semua', icon: LayoutGrid },
+    { id: 'favorites', label: 'Favorit', icon: Star },
+    { id: 'recent', label: 'Baru Dipakai', icon: Clock },
     { id: 'hunian', label: 'Hunian', icon: Home },
     { id: 'pemerintahan_keamanan', label: 'Pemerintahan', icon: ShieldCheck },
     { id: 'pendidikan', label: 'Pendidikan', icon: GraduationCap },
@@ -181,7 +189,16 @@ export const BottomToolbar: React.FC = React.memo(() => {
     { id: 'rekreasi_terbuka', label: 'Rekreasi & Terbuka', icon: Trees },
   ];
 
-  const categoryBuildings = BuildingCatalogRegistry.getBuildingsByCategory(activeCategory);
+  const categoryBuildings =
+    activeCategory === 'recent'
+      ? recentBuildingKeys
+          .map((k) => BuildingCatalogRegistry.getBuilding(k))
+          .filter((b): b is BuildingCatalogItem => Boolean(b))
+      : activeCategory === 'favorites'
+        ? favoriteBuildingKeys
+            .map((k) => BuildingCatalogRegistry.getBuilding(k))
+            .filter((b): b is BuildingCatalogItem => Boolean(b))
+        : BuildingCatalogRegistry.getBuildingsByCategory(activeCategory);
   const filteredBuildings = categoryBuildings.filter((item) => {
     const matchesSearch =
       searchQuery.trim() === '' ||
@@ -219,6 +236,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
 
   const handleSelectBuildingItem = (item: BuildingCatalogItem) => {
     setSelectedBuildingKey(item.id);
+    recordRecentBuilding(item.id);
     engine?.buildingTool.setPreset(item.id);
   };
 
@@ -273,7 +291,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
     >
       {/* Tier 1: Main Dock (Navy Blue Structural Capsule + Crimson Pink Active Pill) */}
       <div
-        className="arscity-navy-panel"
+        className="arscity-navy-panel arscity-hud-panel"
         onMouseLeave={() => setHoveredToolIndex(null)}
         style={{
           position: 'relative',
@@ -335,8 +353,8 @@ export const BottomToolbar: React.FC = React.memo(() => {
                     inset: 0,
                     borderRadius: '9999px',
                     background: '#FD6E8E',
-                    border: '2px solid #072D59',
-                    boxShadow: '2px 3px 0px #8CD3F5',
+                    border: '1px solid rgba(7, 26, 56, 0.28)',
+                    boxShadow: '0 4px 14px rgba(3, 10, 24, 0.34)',
                     zIndex: -1
                   }}
                 />
@@ -461,7 +479,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                   zIndex: 'var(--z-hud)' as any,
                   width: '100%'
                 }}
-                className="arscity-glass-bar"
+                className="arscity-hud-panel"
               >
                 {/* Controls Bar: Tabs, Search, Actions */}
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
@@ -504,7 +522,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                                 borderRadius: '9999px',
                                 background: '#FD6E8E',
                                 border: '1.5px solid #072D59',
-                                boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+                                boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
                                 zIndex: -1
                               }}
                             />
@@ -566,7 +584,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         borderRadius: '9999px',
                         background: '#FFFFFF',
                         border: '1.5px solid #072D59',
-                        boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+                        boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
                         color: '#072D59',
                         fontSize: '11px',
                         fontWeight: 700,
@@ -590,7 +608,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         borderRadius: '9999px',
                         background: '#FD6E8E',
                         border: '1.5px solid #072D59',
-                        boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+                        boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
                         color: '#072D59',
                         fontSize: '11px',
                         fontWeight: 800,
@@ -636,8 +654,25 @@ export const BottomToolbar: React.FC = React.memo(() => {
                     scrollbarWidth: 'thin'
                   }}
                 >
+                  {filteredBuildings.length === 0 && (
+                    <div
+                      style={{
+                        padding: '14px 18px',
+                        fontSize: '11.5px',
+                        color: 'rgba(211, 239, 250, 0.72)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {activeCategory === 'favorites'
+                        ? 'Belum ada gedung favorit — klik ikon bintang pada kartu gedung.'
+                        : activeCategory === 'recent'
+                          ? 'Belum ada riwayat gedung yang dipakai.'
+                          : 'Tidak ada gedung yang cocok dengan pencarian.'}
+                    </div>
+                  )}
                   {filteredBuildings.slice(0, 36).map((item) => {
                     const isSelected = selectedBuildingKey === item.id;
+                    const isFav = favoriteBuildingKeys.includes(item.id);
                     const thumb = ProceduralTextureGen.getBuildingThumbnail(item.id, item.category, item.name);
 
                     return (
@@ -648,25 +683,54 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         onPointerDown={() => proceduralAudio.playTaptic('light')}
                         onClick={() => handleSelectBuildingItem(item)}
                         style={{
+                          position: 'relative',
                           display: 'flex',
                           flexDirection: 'column',
                           flexShrink: 0,
-                          width: '132px',
+                          width: '136px',
                           padding: '6px',
                           borderRadius: '14px',
                           background: isSelected
-                            ? 'var(--accent-subtle)'
-                            : 'var(--surface-raised)',
+                            ? 'rgba(253, 110, 142, 0.16)'
+                            : 'rgba(10, 46, 91, 0.48)',
                           border: isSelected
-                            ? '2px solid var(--accent)'
-                            : '1px solid var(--border)',
+                            ? '1.5px solid #FD6E8E'
+                            : '1px solid rgba(211, 239, 250, 0.14)',
                           boxShadow: isSelected
-                            ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)'
-                            : 'var(--shadow-card)',
+                            ? '0 6px 18px rgba(3, 10, 24, 0.36)'
+                            : '0 2px 10px rgba(3, 10, 24, 0.22)',
                           cursor: 'pointer'
                         }}
                         title={item.description}
                       >
+                        <button
+                          type="button"
+                          aria-label={isFav ? `Hapus ${item.name} dari favorit` : `Simpan ${item.name} ke favorit`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            proceduralAudio.playTaptic('selection');
+                            toggleFavoriteBuilding(item.id);
+                          }}
+                          style={{
+                            position: 'absolute',
+                            top: '10px',
+                            right: '10px',
+                            width: '22px',
+                            height: '22px',
+                            borderRadius: '9999px',
+                            border: '1px solid rgba(211, 239, 250, 0.22)',
+                            background: isFav ? '#FD6E8E' : 'rgba(7, 22, 46, 0.72)',
+                            color: isFav ? '#072D59' : '#D3EFFA',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            cursor: 'pointer',
+                            padding: 0,
+                            zIndex: 2,
+                          }}
+                        >
+                          <Star size={11} strokeWidth={2.2} fill={isFav ? '#072D59' : 'none'} />
+                        </button>
                         <div
                           style={{
                             width: '100%',
@@ -674,8 +738,8 @@ export const BottomToolbar: React.FC = React.memo(() => {
                             borderRadius: '10px',
                             overflow: 'hidden',
                             marginBottom: '6px',
-                            background: 'linear-gradient(160deg, #F0F9FE 0%, #D3EFFA 100%)',
-                            border: '1px solid rgba(7, 45, 89, 0.14)',
+                            background: 'linear-gradient(160deg, rgba(19, 63, 110, 0.52) 0%, rgba(7, 22, 46, 0.78) 100%)',
+                            border: '1px solid rgba(211, 239, 250, 0.12)',
                             display: 'flex',
                             alignItems: 'center',
                             justifyContent: 'center'
@@ -683,10 +747,10 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         >
                           <img src={thumb} alt={item.name} style={{ width: '100%', height: '100%', objectFit: 'contain', padding: '2px' }} />
                         </div>
-                        <div style={{ fontSize: '11px', fontWeight: 600, color: 'var(--label)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                        <div style={{ fontSize: '11px', fontWeight: 600, color: '#D3EFFA', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
                           {item.name}
                         </div>
-                        <div className="font-mono tabular-nums" style={{ fontSize: '9px', color: 'var(--label-secondary)' }}>
+                        <div className="font-mono tabular-nums" style={{ fontSize: '9px', color: 'rgba(211, 239, 250, 0.70)' }}>
                           {item.defaultWidth}×{item.defaultDepth}m • {item.defaultFloors} Lt
                         </div>
                       </motion.div>
@@ -714,7 +778,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
               maxWidth: '100%',
               zIndex: 'var(--z-hud)' as any
             }}
-            className="arscity-glass-bar"
+            className="arscity-hud-panel"
           >
             {/* Straight vs Bezier with layoutId spring indicator */}
             <div style={{ position: 'relative', display: 'flex', alignItems: 'center', background: 'var(--fill-control)', borderRadius: '9999px', padding: '2px', border: '1px solid var(--border)' }}>
@@ -748,7 +812,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                       borderRadius: '9999px',
                       background: 'var(--accent)',
                       border: '1.5px solid #072D59',
-                      boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+                      boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
                       zIndex: -1
                     }}
                   />
@@ -786,7 +850,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                       borderRadius: '9999px',
                       background: 'var(--accent)',
                       border: '1.5px solid #072D59',
-                      boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+                      boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
                       zIndex: -1
                     }}
                   />
@@ -816,7 +880,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                       border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
                       background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
                       color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                      boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                      boxShadow: isSel ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                       fontSize: '11px',
                       fontWeight: isSel ? 800 : 500,
                       cursor: 'pointer',
@@ -861,7 +925,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
               zIndex: 'var(--z-hud)' as any,
               pointerEvents: isCanvasDragging ? 'none' : 'auto'
             }}
-            className="arscity-glass-bar"
+            className="arscity-hud-panel"
           >
             {/* Row 1 (Single Dense Primary Row): Zone Type Pills + Bangun Otomatis + Collapse + Close */}
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '6px' }}>
@@ -885,7 +949,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
                         border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
                         background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
                         color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                        boxShadow: isSel ? '1.5px 1.5px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                        boxShadow: isSel ? '0 2px 8px rgba(3, 10, 24, 0.24)' : 'none',
                         fontSize: '10.5px',
                         fontWeight: isSel ? 800 : 500,
                         cursor: 'pointer',
@@ -1211,7 +1275,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
         {activeTool === 'demolish' && (
           <motion.div
             key="subtoolbar-demolish"
-            className="arscity-glass-bar"
+            className="arscity-hud-panel"
             initial={{ opacity: 0, scale: 0.94, y: 16 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.94, y: 16 }}

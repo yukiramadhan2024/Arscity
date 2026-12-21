@@ -1,47 +1,219 @@
 {
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Arscity v6.4 optional drop-in Blender 3D (.glb + Draco) asset override manifest aligned to real catalog IDs. Leave path as null to use built-in procedural assets cleanly.",
   "dracoDecoderPath": "/draco/",
   "categories": {
     "vehicles": {
-      "hatchback": { "path": null, "label": "City Car / Hatchback", "targetLengthM": 3.65, "isFoliage": false },
-      "mpv": { "path": null, "label": "MPV Keluarga", "targetLengthM": 4.48, "isFoliage": false },
-      "sedan": { "path": null, "label": "Sedan Modern", "targetLengthM": 4.66, "isFoliage": false },
-      "shuttle": { "path": null, "label": "Bus Kota Mini", "targetLengthM": 6.35, "isFoliage": false },
-      "compact_scooter": { "path": null, "label": "Skuter Matic", "targetLengthM": 1.85, "isFoliage": false },
-      "maxi_scooter": { "path": null, "label": "Skuter Maxi", "targetLengthM": 1.98, "isFoliage": false }
+      "hatchback": {
+        "path": "/models/vehicles/hatchback.glb",
+        "label": "City Car / Hatchback",
+        "targetLengthM": 3.65,
+        "isFoliage": false,
+        "calibration": {
+          "yawDeg": 0,
+          "scaleMultiplier": 1,
+          "autoFit": true
+        }
+      },
+      "mpv": {
+        "path": "/models/vehicles/mpv.glb",
+        "label": "MPV Keluarga",
+        "targetLengthM": 4.48,
+        "isFoliage": false,
+        "calibration": {
+          "yawDeg": 0,
+          "scaleMultiplier": 1,
+          "autoFit": true
+        }
+      },
+      "sedan": {
+        "path": "/models/vehicles/sedan.glb",
+        "label": "Sedan Modern",
+        "targetLengthM": 4.66,
+        "isFoliage": false,
+        "calibration": {
+          "yawDeg": 0,
+          "scaleMultiplier": 1,
+          "autoFit": true
+        }
+      },
+      "shuttle": {
+        "path": "/models/vehicles/shuttle.glb",
+        "label": "Bus Kota Mini",
+        "targetLengthM": 6.35,
+        "isFoliage": false,
+        "calibration": {
+          "yawDeg": 0,
+          "scaleMultiplier": 1,
+          "autoFit": true
+        }
+      },
+      "compact_scooter": {
+        "path": "/models/vehicles/compact_scooter.glb",
+        "label": "Skuter Matic",
+        "targetLengthM": 1.85,
+        "isFoliage": false,
+        "calibration": {
+          "yawDeg": 0,
+          "scaleMultiplier": 1,
+          "autoFit": true
+        }
+      },
+      "maxi_scooter": {
+        "path": "/models/vehicles/maxi_scooter.glb",
+        "label": "Skuter Maxi",
+        "targetLengthM": 1.98,
+        "isFoliage": false,
+        "calibration": {
+          "yawDeg": 0,
+          "scaleMultiplier": 1,
+          "autoFit": true
+        }
+      }
     },
     "npcs": {
-      "pedestrian_casual": { "path": null, "label": "Pejalan Kaki Kasual", "targetHeightM": 1.70, "isFoliage": false, "rigged": true },
-      "pedestrian_office": { "path": null, "label": "Pejalan Kaki Kantor", "targetHeightM": 1.72, "isFoliage": false, "rigged": true }
+      "pedestrian_casual": {
+        "path": null,
+        "label": "Pejalan Kaki Kasual",
+        "targetHeightM": 1.7,
+        "isFoliage": false,
+        "rigged": true
+      },
+      "pedestrian_office": {
+        "path": null,
+        "label": "Pejalan Kaki Kantor",
+        "targetHeightM": 1.72,
+        "isFoliage": false,
+        "rigged": true
+      }
     },
     "trees": {
-      "tree_rain": { "path": null, "label": "Pohon Hujan / Trembesi", "targetHeightM": 9.5, "isFoliage": true },
-      "tree_tabebuya_pink": { "path": null, "label": "Pohon Tabebuya Pink", "targetHeightM": 7.2, "isFoliage": true },
-      "tree_coconut_palm": { "path": null, "label": "Pohon Kelapa Pantai", "targetHeightM": 10.5, "isFoliage": true },
-      "tree_highland_pine": { "path": null, "label": "Pohon Pinus Pegunungan", "targetHeightM": 8.5, "isFoliage": true }
+      "tree_rain": {
+        "path": null,
+        "label": "Pohon Hujan / Trembesi",
+        "targetHeightM": 9.5,
+        "isFoliage": true
+      },
+      "tree_tabebuya_pink": {
+        "path": null,
+        "label": "Pohon Tabebuya Pink",
+        "targetHeightM": 7.2,
+        "isFoliage": true
+      },
+      "tree_coconut_palm": {
+        "path": null,
+        "label": "Pohon Kelapa Pantai",
+        "targetHeightM": 10.5,
+        "isFoliage": true
+      },
+      "tree_highland_pine": {
+        "path": null,
+        "label": "Pohon Pinus Pegunungan",
+        "targetHeightM": 8.5,
+        "isFoliage": true
+      }
     },
     "props": {
-      "street_lamp": { "path": null, "label": "Tiang Lampu Jalan", "targetHeightM": 5.4, "isFoliage": false },
-      "bench": { "path": null, "label": "Bangku Trotoar", "targetLengthM": 1.6, "isFoliage": false },
-      "trash_bin": { "path": null, "label": "Tempat Sampah Kota", "targetHeightM": 0.95, "isFoliage": false }
+      "street_lamp": {
+        "path": null,
+        "label": "Tiang Lampu Jalan",
+        "targetHeightM": 5.4,
+        "isFoliage": false
+      },
+      "bench": {
+        "path": null,
+        "label": "Bangku Trotoar",
+        "targetLengthM": 1.6,
+        "isFoliage": false
+      },
+      "trash_bin": {
+        "path": null,
+        "label": "Tempat Sampah Kota",
+        "targetHeightM": 0.95,
+        "isFoliage": false
+      }
     },
     "furniture": {
-      "sofa_l": { "path": null, "label": "Sofa Sudut L", "targetLengthM": 2.4, "isFoliage": false },
-      "sofa_3seater": { "path": null, "label": "Sofa 3 Dudukan", "targetLengthM": 2.1, "isFoliage": false },
-      "bed_king": { "path": null, "label": "Tempat Tidur King", "targetLengthM": 2.1, "isFoliage": false },
-      "dining_set": { "path": null, "label": "Set Meja Makan", "targetLengthM": 1.6, "isFoliage": false },
-      "desk_office": { "path": null, "label": "Meja Kerja Kantor", "targetLengthM": 1.5, "isFoliage": false },
-      "bar_counter": { "path": null, "label": "Meja Bar / Kasir", "targetLengthM": 2.4, "isFoliage": false },
-      "plant_monstera": { "path": null, "label": "Pot Tanaman Monstera", "targetHeightM": 1.1, "isFoliage": true }
+      "sofa_l": {
+        "path": null,
+        "label": "Sofa Sudut L",
+        "targetLengthM": 2.4,
+        "isFoliage": false
+      },
+      "sofa_3seater": {
+        "path": null,
+        "label": "Sofa 3 Dudukan",
+        "targetLengthM": 2.1,
+        "isFoliage": false
+      },
+      "bed_king": {
+        "path": null,
+        "label": "Tempat Tidur King",
+        "targetLengthM": 2.1,
+        "isFoliage": false
+      },
+      "dining_set": {
+        "path": null,
+        "label": "Set Meja Makan",
+        "targetLengthM": 1.6,
+        "isFoliage": false
+      },
+      "desk_office": {
+        "path": null,
+        "label": "Meja Kerja Kantor",
+        "targetLengthM": 1.5,
+        "isFoliage": false
+      },
+      "bar_counter": {
+        "path": null,
+        "label": "Meja Bar / Kasir",
+        "targetLengthM": 2.4,
+        "isFoliage": false
+      },
+      "plant_monstera": {
+        "path": null,
+        "label": "Pot Tanaman Monstera",
+        "targetHeightM": 1.1,
+        "isFoliage": true
+      }
     },
     "buildings": {
-      "house_36": { "path": null, "label": "Rumah Tipe 36", "targetLengthM": 8.0, "isFoliage": false },
-      "house_54": { "path": null, "label": "Rumah Tipe 54", "targetLengthM": 10.0, "isFoliage": false },
-      "house_2fl": { "path": null, "label": "Rumah 2 Lantai", "targetLengthM": 11.0, "isFoliage": false },
-      "ruko_3fl": { "path": null, "label": "Ruko 3 Lantai", "targetLengthM": 14.0, "isFoliage": false },
-      "cafe_joglo_kopi": { "path": null, "label": "Kafe Joglo Kopi", "targetLengthM": 12.0, "isFoliage": false },
-      "office_tower": { "path": null, "label": "Menara Perkantoran", "targetHeightM": 24.0, "isFoliage": false }
+      "house_36": {
+        "path": null,
+        "label": "Rumah Tipe 36",
+        "targetLengthM": 8,
+        "isFoliage": false
+      },
+      "house_54": {
+        "path": null,
+        "label": "Rumah Tipe 54",
+        "targetLengthM": 10,
+        "isFoliage": false
+      },
+      "house_2fl": {
+        "path": null,
+        "label": "Rumah 2 Lantai",
+        "targetLengthM": 11,
+        "isFoliage": false
+      },
+      "ruko_3fl": {
+        "path": null,
+        "label": "Ruko 3 Lantai",
+        "targetLengthM": 14,
+        "isFoliage": false
+      },
+      "cafe_joglo_kopi": {
+        "path": null,
+        "label": "Kafe Joglo Kopi",
+        "targetLengthM": 12,
+        "isFoliage": false
+      },
+      "office_tower": {
+        "path": null,
+        "label": "Menara Perkantoran",
+        "targetHeightM": 24,
+        "isFoliage": false
+      }
     }
   }
 }

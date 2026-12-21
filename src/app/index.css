@@ -1775,4 +1775,55 @@ input[type="range"].ios-slider:focus-visible {
   font-weight: 600;
 }
 
+/* ====================================================
+   ARSCITY v7.1 — DARK NAVY ARCHVIZ GLASS HUD SYSTEM
+   Unified translucent Navy surfaces, 1px Seal Blue hairlines,
+   soft architectural depth shadows (zero comic offsets, zero neon)
+   ==================================================== */
+.arscity-hud-panel {
+  background: rgba(7, 22, 46, 0.84);
+  -webkit-backdrop-filter: blur(18px) saturate(165%);
+  backdrop-filter: blur(18px) saturate(165%);
+  border: 1px solid rgba(211, 239, 250, 0.15);
+  box-shadow: 0 12px 32px rgba(3, 10, 24, 0.42);
+  color: #D3EFFA;
+  --label: #D3EFFA;
+  --label-strong: #EFF8FD;
+  --label-secondary: rgba(211, 239, 250, 0.72);
+  --label-tertiary: rgba(211, 239, 250, 0.56);
+  --label-muted: rgba(211, 239, 250, 0.68);
+  --icon: #D3EFFA;
+  --surface: rgba(7, 22, 46, 0.88);
+  --surface-raised: rgba(19, 63, 110, 0.45);
+  --border: rgba(211, 239, 250, 0.15);
+  --hairline: rgba(211, 239, 250, 0.14);
+  --separator: rgba(211, 239, 250, 0.12);
+  --fill-control: rgba(211, 239, 250, 0.08);
+  --fill-control-hover: rgba(211, 239, 250, 0.15);
+  --on-accent: #072D59;
+}
+
+.arscity-hud-card {
+  background: rgba(10, 46, 91, 0.46);
+  border: 1px solid rgba(211, 239, 250, 0.12);
+  border-radius: 14px;
+  color: #D3EFFA;
+}
+
+.arscity-hud-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(211, 239, 250, 0.10);
+  border: 1px solid rgba(211, 239, 250, 0.18);
+  color: #D3EFFA;
+  white-space: nowrap;
+}
+
 

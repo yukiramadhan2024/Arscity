@@ -1,0 +1,14 @@
+Arscity CC0-1.0 Vehicle Fleet Assets
+Source: https://github.com/mintdotgg/free-3d-models (mint.gg)
+License: CC0 1.0 Universal (Public Domain Dedication)
+URL: https://creativecommons.org/publicdomain/zero/1.0/
+
+Bundled Assets:
+- public/models/vehicles/hatchback.glb <- white-electric-hatchback (https://mint.gg/free-3d-models/white-electric-hatchback) | 120.9 KB | 7244 tris | yawDeg=0
+- public/models/vehicles/mpv.glb <- white-crossover-suv (https://mint.gg/free-3d-models/white-crossover-suv) | 122.8 KB | 7186 tris | yawDeg=0
+- public/models/vehicles/sedan.glb <- silver-sedan-car (https://mint.gg/free-3d-models/silver-sedan-car) | 118.7 KB | 7498 tris | yawDeg=0
+- public/models/vehicles/shuttle.glb <- passenger-minibus (https://mint.gg/free-3d-models/passenger-minibus) | 112.0 KB | 7596 tris | yawDeg=0
+- public/models/vehicles/compact_scooter.glb <- modern-commuter-scooter (https://mint.gg/free-3d-models/modern-commuter-scooter) | 130.5 KB | 11080 tris | yawDeg=0
+- public/models/vehicles/maxi_scooter.glb <- mint-green-retro-scooter (https://mint.gg/free-3d-models/mint-green-retro-scooter) | 129.6 KB | 11382 tris | yawDeg=0
+
+All models were optimized locally for real-time WebGL2 instancing (Draco geometry compression + 512px WebP textures).

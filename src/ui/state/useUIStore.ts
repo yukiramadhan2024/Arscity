@@ -108,6 +108,13 @@ interface UIState {
   isStudioMode: boolean;
   setStudioMode: (val: boolean) => void;
   toggleStudioMode: () => void;
+  isCommandPaletteOpen: boolean;
+  setCommandPaletteOpen: (open: boolean) => void;
+  toggleCommandPalette: () => void;
+  recentBuildingKeys: string[];
+  recordRecentBuilding: (key: string) => void;
+  favoriteBuildingKeys: string[];
+  toggleFavoriteBuilding: (key: string) => void;
   showLODOverlay: boolean;
   setShowLODOverlay: (show: boolean) => void;
   toggleShowLODOverlay: () => void;
@@ -743,6 +750,53 @@ export const useUIStore = create<UIState>((set, get) => {
     isStudioMode: false,
     setStudioMode: (isStudioMode) => set({ isStudioMode }),
     toggleStudioMode: () => set((s) => ({ isStudioMode: !s.isStudioMode })),
+
+    isCommandPaletteOpen: false,
+    setCommandPaletteOpen: (isCommandPaletteOpen) => set({ isCommandPaletteOpen }),
+    toggleCommandPalette: () => set((s) => ({ isCommandPaletteOpen: !s.isCommandPaletteOpen })),
+
+    recentBuildingKeys: (() => {
+      try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('arscity_recent_buildings') : null;
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed.slice(0, 12) : [];
+      } catch {
+        return [];
+      }
+    })(),
+    recordRecentBuilding: (key) => {
+      if (!key) return;
+      const prev = get().recentBuildingKeys;
+      const next = [key, ...prev.filter((k) => k !== key)].slice(0, 12);
+      set({ recentBuildingKeys: next });
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('arscity_recent_buildings', JSON.stringify(next));
+        }
+      } catch { }
+    },
+
+    favoriteBuildingKeys: (() => {
+      try {
+        const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('arscity_favorite_buildings') : null;
+        const parsed = raw ? JSON.parse(raw) : [];
+        return Array.isArray(parsed) ? parsed : [];
+      } catch {
+        return [];
+      }
+    })(),
+    toggleFavoriteBuilding: (key) => {
+      if (!key) return;
+      const prev = get().favoriteBuildingKeys;
+      const exists = prev.includes(key);
+      const next = exists ? prev.filter((k) => k !== key) : [key, ...prev];
+      set({ favoriteBuildingKeys: next });
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem('arscity_favorite_buildings', JSON.stringify(next));
+        }
+      } catch { }
+    },
 
     showLODOverlay: false,
     setShowLODOverlay: (showLODOverlay) => {

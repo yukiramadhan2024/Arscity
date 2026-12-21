@@ -38,7 +38,11 @@ import { WasmCoreBridge, WasmCoreInstance } from '../../wasm/WasmCoreBridge';
 import { WasmPhase3Batch, WasmFurnitureColliderInput } from '../../wasm/WasmPhase3Batch';
 import type { Engine } from './Engine';
 import type { VehicleArchetype } from '../../simulation/ProceduralVehicleBuilder';
-import { ProceduralVehicleBuilder, VEHICLE_PAINT_PALETTE } from '../../simulation/ProceduralVehicleBuilder';
+import {
+  ProceduralVehicleBuilder,
+  VEHICLE_PAINT_PALETTE,
+  isScooterArchetype,
+} from '../../simulation/ProceduralVehicleBuilder';
 import {
   computeSafeVehicleExitPoint,
   createStandaloneVehicleVisual,
@@ -2687,7 +2691,8 @@ export class FirstPersonController {
       if (this.isSeated) {
         this.reticleActionLabel = '[Spasi / F] Berdiri Kembali';
       } else if (this.nearbyVehicle) {
-        this.reticleActionLabel = `[Klik Kiri / F] Kendarai ${this.nearbyVehicle.label}`;
+        const srcTag = this.nearbyVehicle.source === 'parked' ? ' (Parkir)' : '';
+        this.reticleActionLabel = `[Klik Kiri / F] Kendarai ${this.nearbyVehicle.label}${srcTag}`;
       } else if (this.nearbySeat) {
         this.reticleActionLabel = `[Klik Kiri / F] Duduk di ${this.nearbySeat.label}`;
       } else if (isInside && this.insideBuildingId) {
@@ -2701,7 +2706,8 @@ export class FirstPersonController {
     }
 
     if (this.nearbyVehicle && this.activeTool === 'pointer') {
-      this.reticleActionLabel = `[F] Kendarai ${this.nearbyVehicle.label}`;
+      const srcTag = this.nearbyVehicle.source === 'parked' ? ' (Parkir)' : '';
+      this.reticleActionLabel = `[F] Kendarai ${this.nearbyVehicle.label}${srcTag}`;
     }
 
     // 2. Active Tool: Laser Measure
@@ -3875,6 +3881,7 @@ export class FirstPersonController {
 
     try {
       proceduralAudio.playCarDoor(true);
+      proceduralAudio.playVehicleIgnition(isScooterArchetype(spec.kind));
     } catch { }
 
     this.emitState();

@@ -244,7 +244,7 @@ export const InspectorPanel: React.FC = () => {
   if (!isExpanded) {
     return (
       <motion.aside
-        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-glass-bar`}
+        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-hud-panel`}
         initial={{ opacity: 0, x: 28, scale: 0.96 }}
         animate={{ opacity: 1, x: 0, scale: 1 }}
         exit={{ opacity: 0, x: 28, scale: 0.96 }}
@@ -454,7 +454,7 @@ export const InspectorPanel: React.FC = () => {
 
     return (
       <motion.aside
-        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-glass-bar`}
+        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-hud-panel`}
         initial={{ opacity: 0, x: 28, scale: 0.96 }}
         animate={{ opacity: 1, x: 0, scale: 1 }}
         exit={{ opacity: 0, x: 28, scale: 0.96 }}
@@ -841,7 +841,7 @@ export const InspectorPanel: React.FC = () => {
 
     return (
       <motion.aside
-        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-glass-bar`}
+        className={`inspector-panel ${isCanvasDragging ? '' : 'interactive'} arscity-hud-panel`}
         initial={{ opacity: 0, x: 28, scale: 0.96 }}
         animate={{ opacity: 1, x: 0, scale: 1 }}
         exit={{ opacity: 0, x: 28, scale: 0.96 }}

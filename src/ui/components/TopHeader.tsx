@@ -14,7 +14,8 @@ import {
   Footprints,
   User,
   Video,
-  Settings
+  Settings,
+  Search
 } from 'lucide-react';
 import { WeatherType } from '../../world/WeatherSystem';
 import { SolarSeason, SOLAR_SEASONS } from '../../core/math/SolarPosition';
@@ -143,6 +144,7 @@ export const TopHeader: React.FC = React.memo(() => {
   const toggleStudioMode = useUIStore((s) => s.toggleStudioMode);
   const showLODOverlay = useUIStore((s) => s.showLODOverlay);
   const toggleShowLODOverlay = useUIStore((s) => s.toggleShowLODOverlay);
+  const toggleCommandPalette = useUIStore((s) => s.toggleCommandPalette);
   const setShowSettings = useUIStore((s) => s.setShowSettings);
 
   const [showUtilityMenu, setShowUtilityMenu] = useState<boolean>(false);
@@ -283,7 +285,7 @@ export const TopHeader: React.FC = React.memo(() => {
         }}
       >
         <div
-          className="top-header-capsule arscity-navy-panel"
+          className="top-header-capsule arscity-navy-panel arscity-hud-panel"
           style={{
             display: 'flex',
             alignItems: 'center',
@@ -434,8 +436,8 @@ export const TopHeader: React.FC = React.memo(() => {
                         inset: 0,
                         borderRadius: '9999px',
                         background: '#FD6E8E',
-                        border: '1.5px solid #072D59',
-                        boxShadow: '2px 2px 0px #8CD3F5',
+                        border: '1px solid rgba(7, 26, 56, 0.28)',
+                        boxShadow: '0 4px 12px rgba(3, 10, 24, 0.30)',
                         zIndex: -1
                       }}
                     />
@@ -478,9 +480,9 @@ export const TopHeader: React.FC = React.memo(() => {
                       padding: '4px 8px',
                       borderRadius: '9999px',
                       background: isSelected ? 'var(--accent)' : 'transparent',
-                      border: isSelected ? '1.5px solid #072D59' : '1.5px solid transparent',
+                      border: isSelected ? '1px solid rgba(7, 26, 56, 0.28)' : '1px solid transparent',
                       color: isSelected ? '#072D59' : 'var(--label)',
-                      boxShadow: isSelected ? '2px 2px 0px #8CD3F5' : 'none',
+                      boxShadow: isSelected ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                       fontSize: '11px',
                       fontWeight: isSelected ? 700 : 500,
                       cursor: 'pointer',
@@ -551,6 +553,36 @@ export const TopHeader: React.FC = React.memo(() => {
           >
             {showFps && <FpsDisplay />}
             {showLODOverlay && <LodTelemetryDisplay />}
+
+            {/* Tombol Pencarian Cepat / Command Palette (Ctrl+K) */}
+            <motion.button
+              type="button"
+              onClick={() => {
+                proceduralAudio.playTaptic('selection');
+                toggleCommandPalette();
+              }}
+              whileTap={{ scale: 0.94 }}
+              whileHover={{ scale: 1.03 }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '4px 9px',
+                borderRadius: '9999px',
+                background: 'rgba(211, 239, 250, 0.08)',
+                border: '1px solid rgba(211, 239, 250, 0.16)',
+                color: 'var(--label)',
+                fontSize: '11px',
+                fontWeight: 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+              title="Pencarian Cepat (Ctrl+K atau /)"
+              aria-label="Buka Pencarian Cepat"
+            >
+              <Search size={13} strokeWidth={2} />
+              <span className="arscity-hud-kbd" style={{ fontSize: '9px', padding: '1px 4px' }}>Ctrl+K</span>
+            </motion.button>
 
             {/* Tombol Toggle Mode Studio (Progressive Disclosure) */}
             <motion.button
@@ -650,7 +682,7 @@ export const TopHeader: React.FC = React.memo(() => {
               color: '#DBF2FC',
               fontSize: '11px',
               fontWeight: 600,
-              boxShadow: '2px 3px 0px #071A38',
+              boxShadow: '0 10px 26px rgba(3, 10, 24, 0.42)',
               zIndex: 'var(--z-hud-popover)' as any
             }}
           >
@@ -703,12 +735,12 @@ export const TopHeader: React.FC = React.memo(() => {
                 left: `${weatherMenuLeft}px`,
                 transform: 'translateX(-50%)',
                 transformOrigin: 'top center',
-                background: 'var(--surface-raised)',
-                backdropFilter: 'blur(24px) saturate(180%)',
-                WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-                border: '1px solid var(--border-glass)',
+                background: 'rgba(7, 22, 46, 0.92)',
+                backdropFilter: 'blur(18px) saturate(165%)',
+                WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+                border: '1px solid rgba(211, 239, 250, 0.16)',
                 borderRadius: '16px',
-                boxShadow: 'var(--shadow-popover)',
+                boxShadow: '0 14px 36px rgba(3, 10, 24, 0.48)',
                 padding: '8px',
                 display: 'flex',
                 flexDirection: 'column',
@@ -811,12 +843,12 @@ export const TopHeader: React.FC = React.memo(() => {
                 right: '0',
                 width: '270px',
                 transformOrigin: 'top right',
-                background: 'var(--surface)',
-                backdropFilter: 'blur(24px) saturate(180%)',
-                WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-                border: '1px solid var(--border-glass)',
+                background: 'rgba(7, 22, 46, 0.92)',
+                backdropFilter: 'blur(18px) saturate(165%)',
+                WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+                border: '1px solid rgba(211, 239, 250, 0.16)',
                 borderRadius: '16px',
-                boxShadow: 'var(--shadow-glass)',
+                boxShadow: '0 16px 40px rgba(3, 10, 24, 0.50)',
                 padding: '14px',
                 display: 'flex',
                 flexDirection: 'column',

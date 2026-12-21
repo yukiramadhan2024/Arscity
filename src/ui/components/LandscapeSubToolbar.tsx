@@ -411,7 +411,7 @@ export const LandscapeSubToolbar: React.FC = () => {
 
   return (
     <div
-      className="arscity-glass-bar"
+      className="arscity-hud-panel"
       style={{
         display: 'flex',
         flexDirection: 'column',
@@ -461,7 +461,7 @@ export const LandscapeSubToolbar: React.FC = () => {
                       borderRadius: '9999px',
                       background: '#FD6E8E',
                       border: '1.5px solid #072D59',
-                      boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+                      boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
                       zIndex: -1
                     }}
                   />
@@ -525,7 +525,7 @@ export const LandscapeSubToolbar: React.FC = () => {
                 borderRadius: '12px',
                 background: isSel ? '#FD6E8E' : 'var(--surface-raised)',
                 border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
-                boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                boxShadow: isSel ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                 color: isSel ? '#072D59' : 'var(--label)',
                 cursor: 'pointer',
                 flexShrink: 0,

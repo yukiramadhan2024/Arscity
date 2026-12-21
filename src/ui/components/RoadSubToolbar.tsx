@@ -34,7 +34,7 @@ export const RoadSubToolbar: React.FC = () => {
   return (
     <div className="sub-dock-wrapper" style={{ pointerEvents: 'none' }}>
       <div
-        className="glass-surface sub-dock-container interactive arscity-glass-bar"
+        className="glass-surface sub-dock-container interactive arscity-hud-panel"
         style={{
           borderRadius: '24px',
         }}
@@ -52,7 +52,7 @@ export const RoadSubToolbar: React.FC = () => {
               border: drawMode === 'straight' ? '1.5px solid #072D59' : '1.5px solid transparent',
               background: drawMode === 'straight' ? '#FD6E8E' : 'transparent',
               color: drawMode === 'straight' ? '#072D59' : 'var(--label)',
-              boxShadow: drawMode === 'straight' ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+              boxShadow: drawMode === 'straight' ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
               fontSize: '11px',
               fontWeight: drawMode === 'straight' ? 700 : 600,
               cursor: 'pointer'
@@ -74,7 +74,7 @@ export const RoadSubToolbar: React.FC = () => {
               border: drawMode === 'bezier' ? '1.5px solid #072D59' : '1.5px solid transparent',
               background: drawMode === 'bezier' ? '#FD6E8E' : 'transparent',
               color: drawMode === 'bezier' ? '#072D59' : 'var(--label)',
-              boxShadow: drawMode === 'bezier' ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+              boxShadow: drawMode === 'bezier' ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
               fontSize: '11px',
               fontWeight: drawMode === 'bezier' ? 700 : 600,
               cursor: 'pointer'
@@ -109,7 +109,7 @@ export const RoadSubToolbar: React.FC = () => {
                   border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
                   background: isSel ? '#FD6E8E' : 'var(--surface-raised)',
                   color: isSel ? '#072D59' : 'var(--label)',
-                  boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                  boxShadow: isSel ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                   fontSize: '11px',
                   fontWeight: isSel ? 700 : 600,
                   cursor: 'pointer'

@@ -1117,6 +1117,54 @@ export class ProceduralAudio {
     } catch { }
   }
 
+  public playVehicleIgnition(isScooter: boolean = false): void {
+    const ctx = this.initContext();
+    if (!ctx) return;
+
+    try {
+      const now = ctx.currentTime;
+      // Subtle modern keyfob dual chirp (unlock)
+      const chirpFreqs = isScooter ? [1480, 1860] : [1320, 1760];
+      for (let i = 0; i < chirpFreqs.length; i++) {
+        const t = now + i * 0.065;
+        const cOsc = ctx.createOscillator();
+        const cGain = ctx.createGain();
+        cOsc.type = 'sine';
+        cOsc.frequency.setValueAtTime(chirpFreqs[i], t);
+        cGain.gain.setValueAtTime(0.001, t);
+        cGain.gain.linearRampToValueAtTime(0.055 * this.volume, t + 0.008);
+        cGain.gain.exponentialRampToValueAtTime(0.001, t + 0.048);
+        cOsc.connect(cGain);
+        cGain.connect(ctx.destination);
+        cOsc.start(t);
+        cOsc.stop(t + 0.055);
+      }
+
+      // Soft starter spin-up settling into idle hum
+      const startTime = now + 0.14;
+      const engOsc = ctx.createOscillator();
+      const engFilter = ctx.createBiquadFilter();
+      const engGain = ctx.createGain();
+      engOsc.type = isScooter ? 'triangle' : 'sawtooth';
+      engOsc.frequency.setValueAtTime(isScooter ? 95 : 52, startTime);
+      engOsc.frequency.exponentialRampToValueAtTime(isScooter ? 185 : 108, startTime + 0.14);
+      engOsc.frequency.exponentialRampToValueAtTime(isScooter ? 128 : 66, startTime + 0.36);
+
+      engFilter.type = 'lowpass';
+      engFilter.frequency.setValueAtTime(isScooter ? 520 : 280, startTime);
+
+      engGain.gain.setValueAtTime(0.001, startTime);
+      engGain.gain.linearRampToValueAtTime((isScooter ? 0.065 : 0.085) * this.volume, startTime + 0.06);
+      engGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.42);
+
+      engOsc.connect(engFilter);
+      engFilter.connect(engGain);
+      engGain.connect(ctx.destination);
+      engOsc.start(startTime);
+      engOsc.stop(startTime + 0.44);
+    } catch { }
+  }
+
   public playVehicleHorn(isScooter: boolean = false): void {
     const ctx = this.initContext();
     if (!ctx) return;

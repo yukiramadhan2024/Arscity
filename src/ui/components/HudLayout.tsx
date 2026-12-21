@@ -7,6 +7,8 @@ import { AnalysisOverlay } from './AnalysisOverlay';
 import { InspectorPanel } from './InspectorPanel';
 import { BottomToolbar } from './BottomToolbar';
 import { SpatialCursorTooltip } from './SpatialCursorTooltip';
+import { CommandPaletteModal } from './CommandPaletteModal';
+import { ActiveToolHintStrip } from './ActiveToolHintStrip';
 import { useUIStore } from '../state/useUIStore';
 import type { CityPulseAlert } from '../../simulation/CityPulseAdvisor';
 
@@ -96,6 +98,9 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
       {/* 3D World Spatial Cursor Tooltip */}
       <SpatialCursorTooltip />
 
+      {/* Quick Search / Command Palette (Ctrl+K or /) */}
+      <CommandPaletteModal />
+
       {/* ZONE 1: Top Navigation & Metrics Header */}
       <div
         id="hud-zone-top"
@@ -133,20 +138,21 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
         {cityPulse && !isPhotoMode && !isCanvasDragging && !gizmoTelemetry.active && (
           <div
             role="status"
+            className="arscity-hud-panel"
             style={{
               pointerEvents: 'auto',
               display: 'flex',
               alignItems: 'center',
               gap: '10px',
-              padding: '7px 12px',
+              padding: '6px 12px',
               borderRadius: '9999px',
-              background: cityPulse.severity === 'positive' ? '#D3EFFA' : '#0A2E5B',
-              color: cityPulse.severity === 'positive' ? '#0A2E5B' : '#D3EFFA',
+              color: '#D3EFFA',
               border:
                 cityPulse.severity === 'alert'
-                  ? '1.5px solid #FC8296'
-                  : '1.5px solid #0A2E5B',
-              boxShadow: '2px 3px 0px rgba(10, 46, 91, 0.25)',
+                  ? '1px solid rgba(252, 130, 150, 0.55)'
+                  : cityPulse.severity === 'positive'
+                    ? '1px solid rgba(16, 185, 129, 0.45)'
+                    : '1px solid rgba(211, 239, 250, 0.18)',
               fontFamily: '"Plus Jakarta Sans", sans-serif',
               fontSize: '11.5px',
               maxWidth: 'min(520px, 86vw)',
@@ -273,6 +279,8 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
             )}
           </div>
         )}
+        {/* Contextual Micro Action Hint Strip (only when holding an active tool) */}
+        <ActiveToolHintStrip />
       </div>
 
       {/* ZONE 2: Left Utility Rail (Fixed Top-Left Dock Anchored Directly inside SideUtilityDock) */}

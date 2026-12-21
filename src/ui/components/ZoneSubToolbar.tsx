@@ -48,7 +48,7 @@ export const ZoneSubToolbar: React.FC = () => {
   return (
     <div className="sub-dock-wrapper" style={{ pointerEvents: 'none' }}>
       <div
-        className="glass-surface sub-dock-container interactive arscity-glass-bar"
+        className="glass-surface sub-dock-container interactive arscity-hud-panel"
         style={{
           borderRadius: '24px',
         }}
@@ -73,7 +73,7 @@ export const ZoneSubToolbar: React.FC = () => {
                   background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
                   border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
                   color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                  boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                  boxShadow: isSel ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                   cursor: 'pointer'
                 }}
                 title={`${rule.name} (KDB maks ${rule.maxKDB}%, KLB ${rule.maxKLB})`}
@@ -120,7 +120,7 @@ export const ZoneSubToolbar: React.FC = () => {
                     border: isSel ? '1px solid #072D59' : '1px solid transparent',
                     background: isSel ? 'var(--accent)' : 'transparent',
                     color: isSel ? 'var(--on-accent)' : 'var(--label)',
-                    boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                    boxShadow: isSel ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                     fontSize: '11px',
                     fontWeight: isSel ? 700 : 500,
                     cursor: 'pointer'
@@ -169,7 +169,7 @@ export const ZoneSubToolbar: React.FC = () => {
             background: 'var(--accent)',
             border: '1.5px solid #072D59',
             color: 'var(--on-accent)',
-            boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+            boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
             fontSize: '11px',
             fontWeight: 700,
             cursor: 'pointer'

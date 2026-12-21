@@ -38,6 +38,7 @@ export class LotManager {
   private pendingLotsUpdated: boolean = false;
   private dirtyMergedBlocks: Set<string> = new Set();
   public selectedLotId: string | null = null;
+  public isFirstPersonMode: boolean = false;
   public onSelectionChanged?: () => void;
   public onLotsUpdated?: () => void;
 
@@ -1027,73 +1028,15 @@ export class LotManager {
     return prepared[0];
   }
 
-  private createParkedCarSilhouette(colorHex: number): THREE.Group {
-    const car = new THREE.Group();
-    car.name = 'ParkedCarSilhouette';
-
-    const matLib = MaterialLibrary.getInstance();
-    const colorTag = colorHex.toString(16).padStart(6, '0');
-    const bodyMat = matLib.getPooledStandardMaterial(`parking_car_body_${colorTag}`, () => new THREE.MeshStandardMaterial({
-      color: colorHex,
-      roughness: 0.35,
-      metalness: 0.25
-    }));
-    const glassMat = matLib.getPooledStandardMaterial('parking_car_glass', () => new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.15,
-      metalness: 0.6
-    }));
-    const wheelMat = matLib.getPooledStandardMaterial('parking_car_wheel', () => new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.85,
-      metalness: 0.1
-    }));
-
-    if (!LotManager.carBodyGeom) {
-      const chassisG = new THREE.BoxGeometry(1.82, 0.56, 4.2);
-      chassisG.translate(0, 0.42, 0);
-      const roofCapG = new THREE.BoxGeometry(1.50, 0.08, 1.90);
-      roofCapG.translate(0, 1.18, -0.15);
-      LotManager.carBodyGeom = LotManager.safeMerge([chassisG, roofCapG]);
-      LotManager.carBodyGeom.userData.isSharedGeometry = true;
+  public setFirstPersonMode(active: boolean): void {
+    this.isFirstPersonMode = active;
+    for (const group of this.lotMeshGroups.values()) {
+      group.traverse((obj) => {
+        if (obj.userData?.isParkingInfoBadge === true || obj.name === 'ParkingInfoBadge') {
+          obj.visible = !active;
+        }
+      });
     }
-    if (!LotManager.carCabinGeom) {
-      LotManager.carCabinGeom = new THREE.BoxGeometry(1.56, 0.50, 2.15);
-      LotManager.carCabinGeom.translate(0, 0.92, -0.15);
-      LotManager.carCabinGeom.userData.isSharedGeometry = true;
-    }
-    if (!LotManager.carWheelsGeom) {
-      const wheelGeoms: THREE.BufferGeometry[] = [];
-      const wheelOffsets = [
-        [-0.86, 0.30, 1.28],
-        [0.86, 0.30, 1.28],
-        [-0.86, 0.30, -1.28],
-        [0.86, 0.30, -1.28]
-      ];
-      for (const [wx, wy, wz] of wheelOffsets) {
-        const w = new THREE.CylinderGeometry(0.30, 0.30, 0.22, 12);
-        w.rotateZ(Math.PI / 2);
-        w.translate(wx, wy, wz);
-        wheelGeoms.push(w);
-      }
-      LotManager.carWheelsGeom = LotManager.safeMerge(wheelGeoms);
-      LotManager.carWheelsGeom.userData.isSharedGeometry = true;
-    }
-
-    const bodyMesh = new THREE.Mesh(LotManager.carBodyGeom, bodyMat);
-    bodyMesh.castShadow = true;
-    bodyMesh.receiveShadow = true;
-    car.add(bodyMesh);
-
-    const cabin = new THREE.Mesh(LotManager.carCabinGeom, glassMat);
-    cabin.castShadow = true;
-    car.add(cabin);
-
-    const wheelsMesh = new THREE.Mesh(LotManager.carWheelsGeom, wheelMat);
-    wheelsMesh.castShadow = false;
-    car.add(wheelsMesh);
-
-    return car;
   }
 
   private createParkingGardenLamp(): THREE.Group {
@@ -1362,10 +1305,10 @@ export class LotManager {
       stallIndices.push(base, base + 1, base + 2, base, base + 2, base + 3);
     };
 
-    const CAR_PALETTE = [0xf8fafc, 0xcbd5e1, 0x072d59, 0x334155, 0xfd6e8e, 0x1e3a8a];
     const rowAngleY = Math.atan2(layout.axisV.x, layout.axisV.y);
+    const wheelStopGeoms: THREE.BufferGeometry[] = [];
 
-    layout.stalls.forEach((stall, idx) => {
+    layout.stalls.forEach((stall) => {
       const ux = layout.axisU.x;
       const uz = layout.axisU.y;
       const vx = layout.axisV.x;
@@ -1388,15 +1331,30 @@ export class LotManager {
         0.035
       );
 
-      // Spawn neatly parked 3D low-poly car silhouette in ~50% of stalls
-      if ((idx * 7 + 3) % 10 < 5) {
-        const carColor = CAR_PALETTE[idx % CAR_PALETTE.length];
-        const car = this.createParkedCarSilhouette(carColor);
-        car.position.set(stall.center.x - cx, 0.02, stall.center.y - cz);
-        car.rotation.y = stall.facingSign > 0 ? rowAngleY : rowAngleY + Math.PI;
-        group.add(car);
-      }
+      // Architectural precast concrete wheel stop (single merged draw call per lot)
+      const backStopV = -stall.facingSign * 1.72;
+      const stopGeom = new THREE.BoxGeometry(1.72, 0.13, 0.18);
+      stopGeom.rotateY(rowAngleY);
+      stopGeom.translate(
+        stall.center.x + backStopV * vx - cx,
+        0.08,
+        stall.center.y + backStopV * vz - cz
+      );
+      wheelStopGeoms.push(stopGeom);
     });
+
+    if (wheelStopGeoms.length > 0) {
+      const wheelStopMat = matLib.getPooledStandardMaterial('parking_wheel_stop_concrete', () => new THREE.MeshStandardMaterial({
+        color: 0xcbd5e1,
+        roughness: 0.88,
+        metalness: 0.0
+      }));
+      const wheelStopsMesh = new THREE.Mesh(LotManager.safeMerge(wheelStopGeoms), wheelStopMat);
+      wheelStopsMesh.name = 'ParkingWheelStops';
+      wheelStopsMesh.castShadow = false;
+      wheelStopsMesh.receiveShadow = true;
+      group.add(wheelStopsMesh);
+    }
 
     if (stallPositions.length > 0) {
       const stallGeom = new THREE.BufferGeometry();
@@ -1521,6 +1479,7 @@ export class LotManager {
       lotId: lot.id,
       badgeText: layout.badgeText
     };
+    badgeSprite.visible = !this.isFirstPersonMode;
     badgeSprite.renderOrder = 999;
     group.add(badgeSprite);
   }
@@ -2548,18 +2507,42 @@ export class LotManager {
    */
   public collectParkedVehicleSlots(): LotParkedVehicleSlot[] {
     const slots: LotParkedVehicleSlot[] = [];
-    const mixedMix: VehicleArchetype[] = [
+    // Realistic Nusantara parking lot mix (~80% cars, ~20% scooters)
+    const lotMix: VehicleArchetype[] = [
+      'mpv',
+      'hatchback',
+      'sedan',
+      'mpv',
+      'hatchback',
+      'compact_scooter',
+      'sedan',
+      'mpv',
+      'hatchback',
+      'maxi_scooter',
+    ];
+    const carportMix: VehicleArchetype[] = [
       'mpv',
       'hatchback',
       'compact_scooter',
       'sedan',
       'maxi_scooter',
     ];
+    const pseudoRand = (seed: number): number => {
+      const x = Math.sin(seed * 127.1 + 311.7) * 43758.5453123;
+      return x - Math.floor(x);
+    };
     let lotIdx = 0;
 
     for (const lot of this.lots.values()) {
       const rotY = lot.rotationY ?? 0;
-      const sampleY = (wx: number, wz: number): number => {
+      const sampleLotAsphaltY = (wx: number, wz: number): number => {
+        if (this.terrain && typeof this.terrain.getHeightAt === 'function') {
+          // Lot group sits at baseGroundY + 0.06, asphalt plane sits at +0.015 => +0.075
+          return this.terrain.getHeightAt(wx, wz) + 0.075;
+        }
+        return (lot.position?.y ?? 0) + 0.075;
+      };
+      const sampleCarportY = (wx: number, wz: number): number => {
         if (this.terrain && typeof this.terrain.getHeightAt === 'function') {
           return this.terrain.getHeightAt(wx, wz) + 0.04;
         }
@@ -2582,29 +2565,42 @@ export class LotManager {
         const rowAngleY = Math.atan2(layout.axisV.x, layout.axisV.y);
         let addedForLot = 0;
         layout.stalls.forEach((stall, idx) => {
-          // Place GPU-instanced drivable parked vehicles in stalls not occupied by static silhouettes
-          if ((idx * 7 + 3) % 10 >= 5) {
-            const kind = mixedMix[(lotIdx + idx) % mixedMix.length];
-            const colorHex = VEHICLE_PAINT_PALETTE[(lotIdx * 3 + idx) % VEHICLE_PAINT_PALETTE.length];
-            const headingYaw = stall.facingSign > 0 ? rowAngleY : rowAngleY + Math.PI;
+          // Natural ~65% parking occupancy with real GPU-instanced drivable vehicles
+          if ((idx * 11 + lotIdx * 5 + 3) % 20 < 13) {
+            const h1 = pseudoRand(lotIdx * 97 + idx * 17 + 3);
+            const h2 = pseudoRand(lotIdx * 53 + idx * 29 + 11);
+            const h3 = pseudoRand(lotIdx * 71 + idx * 41 + 19);
+            const kind = lotMix[(lotIdx * 3 + idx) % lotMix.length];
+            const colorHex = VEHICLE_PAINT_PALETTE[(lotIdx * 5 + idx * 3) % VEHICLE_PAINT_PALETTE.length];
+            // ~58% reverse-parked facing aisle, ~42% nose-in
+            const baseYaw = stall.facingSign > 0 ? rowAngleY : rowAngleY + Math.PI;
+            const reverseFlip = h2 < 0.58 ? 0 : Math.PI;
+            // Subtle +/-2.0 deg yaw jitter & +/-0.08m stall offset
+            const yawJitter = (h1 - 0.5) * 0.07;
+            const latJitter = (h2 - 0.5) * 0.16;
+            const longJitter = (h3 - 0.5) * 0.16;
+            const wx = stall.center.x + latJitter * layout.axisU.x + longJitter * layout.axisV.x;
+            const wz = stall.center.y + latJitter * layout.axisU.y + longJitter * layout.axisV.y;
             slots.push({
               lotId: lot.id,
+              slotKey: `${lot.id}:stall:${idx}`,
               kind,
               colorHex,
-              position: new THREE.Vector3(stall.center.x, sampleY(stall.center.x, stall.center.y), stall.center.y),
-              headingYaw,
+              position: new THREE.Vector3(wx, sampleLotAsphaltY(wx, wz), wz),
+              headingYaw: baseYaw + reverseFlip + yawJitter,
             });
             addedForLot++;
           }
         });
         if (addedForLot === 0 && layout.stalls.length > 0) {
           const stall = layout.stalls[layout.stalls.length - 1];
-          const kind = mixedMix[lotIdx % mixedMix.length];
+          const kind = lotMix[lotIdx % lotMix.length];
           slots.push({
             lotId: lot.id,
+            slotKey: `${lot.id}:stall:${layout.stalls.length - 1}`,
             kind,
             colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
-            position: new THREE.Vector3(stall.center.x, sampleY(stall.center.x, stall.center.y), stall.center.y),
+            position: new THREE.Vector3(stall.center.x, sampleLotAsphaltY(stall.center.x, stall.center.y), stall.center.y),
             headingYaw: stall.facingSign > 0 ? rowAngleY : rowAngleY + Math.PI,
           });
         }
@@ -2623,14 +2619,15 @@ export class LotManager {
 
           const primaryKind: VehicleArchetype =
             lotIdx % 2 === 0
-              ? mixedMix[lotIdx % mixedMix.length]
+              ? carportMix[lotIdx % carportMix.length]
               : (lotIdx % 3 === 0 ? 'compact_scooter' : 'maxi_scooter');
           const p1 = toWorld(sideOff, frontOff);
           slots.push({
             lotId: lot.id,
+            slotKey: `${lot.id}:carport:0`,
             kind: primaryKind,
             colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
-            position: new THREE.Vector3(p1.x, sampleY(p1.x, p1.z), p1.z),
+            position: new THREE.Vector3(p1.x, sampleCarportY(p1.x, p1.z), p1.z),
             headingYaw: rotY,
           });
 
@@ -2640,9 +2637,10 @@ export class LotManager {
               lotIdx % 2 === 0 ? 'compact_scooter' : 'hatchback';
             slots.push({
               lotId: lot.id,
+              slotKey: `${lot.id}:carport:1`,
               kind: secondaryKind,
               colorHex: VEHICLE_PAINT_PALETTE[(lotIdx + 2) % VEHICLE_PAINT_PALETTE.length],
-              position: new THREE.Vector3(p2.x, sampleY(p2.x, p2.z), p2.z),
+              position: new THREE.Vector3(p2.x, sampleCarportY(p2.x, p2.z), p2.z),
               headingYaw: rotY,
             });
           }

@@ -26,20 +26,20 @@ import { structuralChecker } from '../../simulation/StructuralChecker';
 type AnalysisTabId = 'solar' | 'ventilation' | 'runoff' | 'structure' | 'acoustic' | 'section' | 'measure';
 
 const SEAL_CARD_STYLE: React.CSSProperties = {
-  background: 'rgba(219, 242, 252, 0.95)',
-  border: '1px solid rgba(219, 242, 252, 0.42)',
-  borderRadius: '16px',
+  background: 'rgba(10, 46, 91, 0.48)',
+  border: '1px solid rgba(211, 239, 250, 0.14)',
+  borderRadius: '14px',
   marginBottom: 0,
   overflow: 'hidden',
-  color: '#072D59',
-  boxShadow: '0 4px 14px rgba(7, 26, 56, 0.16)',
-  ['--label' as string]: '#072D59',
-  ['--label-secondary' as string]: '#1E4673',
-  ['--label-muted' as string]: '#355A85',
-  ['--foreground' as string]: '#072D59',
-  ['--fill-control' as string]: 'rgba(7, 45, 89, 0.08)',
-  ['--separator-opaque' as string]: 'rgba(7, 45, 89, 0.14)',
-  ['--hairline-soft' as string]: 'rgba(7, 45, 89, 0.14)',
+  color: '#D3EFFA',
+  boxShadow: '0 4px 16px rgba(3, 10, 24, 0.24)',
+  ['--label' as string]: '#D3EFFA',
+  ['--label-secondary' as string]: 'rgba(211, 239, 250, 0.74)',
+  ['--label-muted' as string]: 'rgba(211, 239, 250, 0.58)',
+  ['--foreground' as string]: '#D3EFFA',
+  ['--fill-control' as string]: 'rgba(211, 239, 250, 0.10)',
+  ['--separator-opaque' as string]: 'rgba(211, 239, 250, 0.12)',
+  ['--hairline-soft' as string]: 'rgba(211, 239, 250, 0.12)',
   ['--accent' as string]: '#FD6E8E',
 };
 
@@ -177,7 +177,7 @@ export const AnalysisOverlay: React.FC = () => {
 
   return (
     <motion.aside
-      className="interactive arscity-navy-panel"
+      className="interactive arscity-navy-panel arscity-hud-panel"
       initial={{ opacity: 0, y: 20, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, y: 20, scale: 0.96 }}
@@ -192,13 +192,13 @@ export const AnalysisOverlay: React.FC = () => {
         maxHeight: 'calc(100vh - 180px)',
         overflowY: 'auto',
         padding: '14px',
-        borderRadius: '24px',
-        background: 'rgba(7, 45, 89, 0.94)',
-        backdropFilter: 'blur(24px) saturate(180%)',
-        WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-        border: '1px solid rgba(219, 242, 252, 0.24)',
-        boxShadow: '0 16px 40px rgba(7, 26, 56, 0.34)',
-        color: '#DBF2FC'
+        borderRadius: '20px',
+        background: 'rgba(7, 22, 46, 0.88)',
+        backdropFilter: 'blur(18px) saturate(165%)',
+        WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+        border: '1px solid rgba(211, 239, 250, 0.15)',
+        boxShadow: '0 16px 40px rgba(3, 10, 24, 0.46)',
+        color: '#D3EFFA'
       }}
     >
       {/* Header */}
@@ -256,10 +256,10 @@ export const AnalysisOverlay: React.FC = () => {
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Layers size={15} strokeWidth={2} style={{ color: '#FD6E8E' }} />
             <div>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#072D59' }}>
+              <div style={{ fontSize: '12px', fontWeight: 700, color: '#D3EFFA' }}>
                 Mode Maket Putih
               </div>
-              <div style={{ fontSize: '10px', color: '#1E4673' }}>
+              <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)' }}>
                 Visualisasi monokrom &amp; lensa data 3D
               </div>
             </div>
@@ -276,7 +276,7 @@ export const AnalysisOverlay: React.FC = () => {
 
         {maquetteLensOn && (
           <div style={{ padding: '8px 10px', background: 'rgba(239, 248, 253, 0.96)', borderTop: '1px solid rgba(7, 45, 89, 0.12)' }}>
-            <div style={{ fontSize: '10px', color: '#1E4673', marginBottom: '6px', fontWeight: 700, letterSpacing: '0.03em' }}>
+            <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)', marginBottom: '6px', fontWeight: 700, letterSpacing: '0.03em' }}>
               LAPISAN LENSA DATA 3D:
             </div>
             <div className="segmented-control" style={{ width: '100%', background: 'rgba(7, 45, 89, 0.10)', border: '1px solid rgba(7, 45, 89, 0.16)', padding: '2px', borderRadius: '8px' }}>
@@ -299,7 +299,7 @@ export const AnalysisOverlay: React.FC = () => {
                       fontSize: '10px',
                       fontWeight: 700,
                       background: isSel ? '#FD6E8E' : 'transparent',
-                      color: isSel ? '#072D59' : '#1E4673',
+                      color: isSel ? '#072D59' : '#D3EFFA',
                       border: 'none',
                       borderRadius: '6px',
                       cursor: 'pointer',
@@ -312,7 +312,7 @@ export const AnalysisOverlay: React.FC = () => {
               })}
             </div>
             {selectedLens === 'acoustic' ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '10px', color: '#1E4673' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)' }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
                   <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--good)' }} />
                   <span>≤55 Tenang</span>
@@ -327,7 +327,7 @@ export const AnalysisOverlay: React.FC = () => {
                 </span>
               </div>
             ) : selectedLens === 'street_aesthetic' ? (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '10px', color: '#1E4673' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)' }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
                   <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--good)' }} />
                   <span>≥75 Estetis</span>
@@ -342,7 +342,7 @@ export const AnalysisOverlay: React.FC = () => {
                 </span>
               </div>
             ) : (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '10px', color: '#1E4673' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '8px', fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)' }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
                   <span style={{ width: '6px', height: '6px', borderRadius: '50%', background: 'var(--good)' }} />
                   <span>Ideal</span>
@@ -425,8 +425,8 @@ export const AnalysisOverlay: React.FC = () => {
         <div className="inset-group" style={SEAL_CARD_STYLE}>
           <div className="inset-row" style={{ borderBottom: '1px solid rgba(7, 45, 89, 0.12)' }}>
             <div>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>Peta Panas Radiasi Matahari</div>
-              <div style={{ fontSize: '11px', color: '#1E4673' }}>
+              <div style={{ fontSize: '13px', fontWeight: 700, color: '#D3EFFA' }}>Peta Panas Radiasi Matahari</div>
+              <div style={{ fontSize: '11px', color: 'rgba(211, 239, 250, 0.74)' }}>
                 Radiasi surya lintang 7,8° Selatan
               </div>
             </div>
@@ -439,7 +439,7 @@ export const AnalysisOverlay: React.FC = () => {
               <span className="ios-switch-slider" />
             </label>
           </div>
-          <div className="inset-footer" style={{ color: '#1E4673' }}>
+          <div className="inset-footer" style={{ color: 'rgba(211, 239, 250, 0.74)' }}>
             Sisi fasad menghadap barat dan timur menerima radiasi panas tertinggi. Berikan teritisan atap minimal 1,2 m untuk mereduksi panas tropis secara alami.
           </div>
         </div>
@@ -452,8 +452,8 @@ export const AnalysisOverlay: React.FC = () => {
           <div className="inset-group" style={SEAL_CARD_STYLE}>
             <div className="inset-row">
               <div>
-                <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>Aliran Angin &amp; Termal Bangunan</div>
-                <div style={{ fontSize: '11px', color: '#1E4673' }}>
+                <div style={{ fontSize: '13px', fontWeight: 700, color: '#D3EFFA' }}>Aliran Angin &amp; Termal Bangunan</div>
+                <div style={{ fontSize: '11px', color: 'rgba(211, 239, 250, 0.74)' }}>
                   Visualisasi aliran udara &amp; kenyamanan termal
                 </div>
               </div>
@@ -470,25 +470,25 @@ export const AnalysisOverlay: React.FC = () => {
             {ventSummary && ventSummary.totalBuildings > 0 && (
               <>
                 <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                  <span style={{ fontSize: '12px', color: '#1E4673' }}>Suhu Udara Luar (Baseline)</span>
-                  <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: '#072D59' }}>
+                  <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Suhu Udara Luar (Baseline)</span>
+                  <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: '#D3EFFA' }}>
                     {ventSummary.outdoorBaselineTempC.toFixed(1).replace('.', ',')}°C
                   </span>
                 </div>
                 <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                  <span style={{ fontSize: '12px', color: '#1E4673' }}>Estimasi Suhu Ruang Rata-Rata</span>
+                  <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Estimasi Suhu Ruang Rata-Rata</span>
                   <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: ventSummary.averageIndoorTempC <= 28.5 ? '#047857' : '#B45309' }}>
                     {ventSummary.averageIndoorTempC.toFixed(1).replace('.', ',')}°C
                   </span>
                 </div>
                 <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                  <span style={{ fontSize: '12px', color: '#1E4673' }}>Rasio Ventilasi Silang</span>
+                  <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Rasio Ventilasi Silang</span>
                   <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: ventSummary.crossVentilationRatioPercent >= 60 ? '#047857' : '#B45309' }}>
                     {ventSummary.crossVentilationRatioPercent.toFixed(1).replace('.', ',')}% ({ventSummary.crossVentilatedCount}/{ventSummary.totalBuildings})
                   </span>
                 </div>
                 <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                  <span style={{ fontSize: '12px', color: '#1E4673' }}>Penghematan Listrik AC</span>
+                  <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Penghematan Listrik AC</span>
                   <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: '#047857' }}>
                     {ventSummary.formattedTotalSavings} / bln
                   </span>
@@ -496,7 +496,7 @@ export const AnalysisOverlay: React.FC = () => {
               </>
             )}
 
-            <div className="inset-footer" style={{ color: '#1E4673' }}>
+            <div className="inset-footer" style={{ color: 'rgba(211, 239, 250, 0.74)' }}>
               Sesuai SNI 03-6572-2001, ventilasi silang alami dan pembayangan pohon menurunkan suhu ruang hingga 4,5°C tanpa pendingin aktif.
             </div>
           </div>
@@ -508,8 +508,8 @@ export const AnalysisOverlay: React.FC = () => {
         <div className="inset-group" style={SEAL_CARD_STYLE}>
           <div className="inset-row">
             <div>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>Simulasi Aliran Air &amp; Banjir</div>
-              <div style={{ fontSize: '11px', color: '#1E4673' }}>
+              <div style={{ fontSize: '13px', fontWeight: 700, color: '#D3EFFA' }}>Simulasi Aliran Air &amp; Banjir</div>
+              <div style={{ fontSize: '11px', color: 'rgba(211, 239, 250, 0.74)' }}>
                 Metode Rasional (SNI 03-2453)
               </div>
             </div>
@@ -526,25 +526,25 @@ export const AnalysisOverlay: React.FC = () => {
           {runoffReport && (
             <>
               <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '12px', color: '#1E4673' }}>Koefisien Limpasan (C)</span>
+                <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Koefisien Limpasan (C)</span>
                 <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: runoffReport.weightedRunoffCoeff > 0.5 ? '#B45309' : '#047857' }}>
                   {runoffReport.weightedRunoffCoeff.toFixed(2)}
                 </span>
               </div>
               <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '12px', color: '#1E4673' }}>Debit Puncak (Q)</span>
-                <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: '#072D59' }}>
+                <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Debit Puncak (Q)</span>
+                <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: '#D3EFFA' }}>
                   {runoffReport.peakDischargeM3PerSec.toFixed(3)} m³/dtk
                 </span>
               </div>
               <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '12px', color: '#1E4673' }}>Reduksi Resapan</span>
+                <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Reduksi Resapan</span>
                 <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: '#047857' }}>
                   -{runoffReport.mitigatedRunoffM3PerHr} m³/jam
                 </span>
               </div>
               <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '12px', color: '#1E4673' }}>Skor Risiko Genangan</span>
+                <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Skor Risiko Genangan</span>
                 <span className="tabular-nums" style={{ fontSize: '12px', fontWeight: 700, color: runoffReport.inundationRiskScore > 50 ? '#DC2626' : runoffReport.inundationRiskScore > 25 ? '#B45309' : '#047857' }}>
                   {runoffReport.inundationRiskScore}/100 ({runoffReport.inundationRiskScore > 50 ? 'Rawan' : runoffReport.inundationRiskScore > 25 ? 'Waspada' : 'Aman'})
                 </span>
@@ -554,8 +554,8 @@ export const AnalysisOverlay: React.FC = () => {
 
           <div className="inset-row" style={{ justifyContent: 'space-between', borderTop: '1px solid rgba(7, 45, 89, 0.12)', marginTop: '4px', paddingTop: '8px' }}>
             <div>
-              <div style={{ fontSize: '12px', fontWeight: 700, color: '#072D59' }}>Badai Muson Ekstrem</div>
-              <div style={{ fontSize: '10px', color: '#1E4673' }}>Intensitas 120 mm/jam (Genangan 3D)</div>
+              <div style={{ fontSize: '12px', fontWeight: 700, color: '#D3EFFA' }}>Badai Muson Ekstrem</div>
+              <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)' }}>Intensitas 120 mm/jam (Genangan 3D)</div>
             </div>
             <label className="ios-switch">
               <input
@@ -583,7 +583,7 @@ export const AnalysisOverlay: React.FC = () => {
             </label>
           </div>
 
-          <div className="inset-footer" style={{ color: '#1E4673' }}>
+          <div className="inset-footer" style={{ color: 'rgba(211, 239, 250, 0.74)' }}>
             Titik genangan dan bidang air 3D menandakan area rawan banjir. Tambahkan Sumur Resapan, Biopori, atau RTH peneduh.
           </div>
         </div>
@@ -623,8 +623,8 @@ export const AnalysisOverlay: React.FC = () => {
         return (
           <div className="inset-group" style={{ ...SEAL_CARD_STYLE, padding: '10px 12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
-              <span style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>Ketahanan Seismik (SNI 1726)</span>
-              <span className="tabular-nums" style={{ fontSize: '11px', color: '#1E4673', fontWeight: 600 }}>
+              <span style={{ fontSize: '13px', fontWeight: 700, color: '#D3EFFA' }}>Ketahanan Seismik (SNI 1726)</span>
+              <span className="tabular-nums" style={{ fontSize: '11px', color: 'rgba(211, 239, 250, 0.74)', fontWeight: 600 }}>
                 {buildings.length} Bangunan
               </span>
             </div>
@@ -658,11 +658,11 @@ export const AnalysisOverlay: React.FC = () => {
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginBottom: '8px' }}>
               <div style={{ background: 'rgba(16, 185, 129, 0.14)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '8px', padding: '6px', textAlign: 'center' }}>
-                <div style={{ fontSize: '10px', color: '#1E4673', fontWeight: 600 }}>Tangguh Seismik</div>
+                <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)', fontWeight: 600 }}>Tangguh Seismik</div>
                 <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700, color: '#047857' }}>{resilientCount}</div>
               </div>
               <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.32)', borderRadius: '8px', padding: '6px', textAlign: 'center' }}>
-                <div style={{ fontSize: '10px', color: '#1E4673', fontWeight: 600 }}>Rentan / Soft-Story</div>
+                <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)', fontWeight: 600 }}>Rentan / Soft-Story</div>
                 <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700, color: '#DC2626' }}>{vulnerableCount}</div>
               </div>
             </div>
@@ -700,7 +700,7 @@ export const AnalysisOverlay: React.FC = () => {
               <span>{isCurrentlyShaking ? 'Hentikan Simulasi Gempa (15s)' : 'Simulasikan Gempa Bumi Mw 6.3'}</span>
             </button>
 
-            <div className="inset-footer" style={{ marginTop: '8px', color: '#1E4673', padding: '4px 0 0 0' }}>
+            <div className="inset-footer" style={{ marginTop: '8px', color: 'rgba(211, 239, 250, 0.74)', padding: '4px 0 0 0' }}>
               Joglo dan Rumah Modular memiliki sambungan tumpuan fleksibel tahan gempa, sedangkan struktur bertingkat tanpa dinding pengaku rentan osilasi.
             </div>
           </div>
@@ -711,7 +711,7 @@ export const AnalysisOverlay: React.FC = () => {
       {activeTab === 'acoustic' && (
         <div className="inset-group" style={SEAL_CARD_STYLE}>
           <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>Akustik Kota (SNI 03-6386)</span>
+            <span style={{ fontSize: '13px', fontWeight: 700, color: '#D3EFFA' }}>Akustik Kota (SNI 03-6386)</span>
             <button
               onClick={handleEvaluateAcoustics}
               style={{
@@ -734,7 +734,7 @@ export const AnalysisOverlay: React.FC = () => {
           </div>
 
           <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-            <span style={{ fontSize: '12px', color: '#1E4673' }}>Lensa Maket 3D</span>
+            <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Lensa Maket 3D</span>
             <button
               onClick={() => {
                 setSelectedLens('acoustic');
@@ -763,7 +763,7 @@ export const AnalysisOverlay: React.FC = () => {
           {acousticReport ? (
             <>
               <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '12px', color: '#1E4673' }}>Rata-rata Kebisingan</span>
+                <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Rata-rata Kebisingan</span>
                 <span className="tabular-nums" style={{ fontSize: '13px', fontWeight: 700, color: acousticReport.avgNoiseDba > 65 ? '#DC2626' : acousticReport.avgNoiseDba > 55 ? '#B45309' : '#047857' }}>
                   {acousticReport.avgNoiseDba.toFixed(1)} dBA
                 </span>
@@ -771,32 +771,32 @@ export const AnalysisOverlay: React.FC = () => {
 
               <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '6px', padding: '6px 12px' }}>
                 <div style={{ background: 'rgba(16, 185, 129, 0.14)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '8px', padding: '6px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '10px', color: '#1E4673' }}>Tenang ≤55</div>
+                  <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)' }}>Tenang ≤55</div>
                   <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700, color: '#047857' }}>{acousticReport.calmCount}</div>
                 </div>
                 <div style={{ background: 'rgba(245, 158, 11, 0.14)', border: '1px solid rgba(245, 158, 11, 0.35)', borderRadius: '8px', padding: '6px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '10px', color: '#1E4673' }}>Sedang</div>
+                  <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)' }}>Sedang</div>
                   <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700, color: '#B45309' }}>{acousticReport.moderateCount}</div>
                 </div>
                 <div style={{ background: 'rgba(239, 68, 68, 0.12)', border: '1px solid rgba(239, 68, 68, 0.32)', borderRadius: '8px', padding: '6px', textAlign: 'center' }}>
-                  <div style={{ fontSize: '10px', color: '#1E4673' }}>Bising &gt;65</div>
+                  <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)' }}>Bising &gt;65</div>
                   <div className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700, color: '#DC2626' }}>{acousticReport.noisyCount}</div>
                 </div>
               </div>
 
               <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-                <span style={{ fontSize: '12px', color: '#1E4673' }}>Titik Tertinggi</span>
+                <span style={{ fontSize: '12px', color: 'rgba(211, 239, 250, 0.74)' }}>Titik Tertinggi</span>
                 <span className="tabular-nums" style={{ fontSize: '11.5px', fontWeight: 700, color: '#DC2626' }}>
                   {acousticReport.maxNoiseDba.toFixed(1)} dBA ({acousticReport.maxNoiseBuildingName})
                 </span>
               </div>
 
-              <div className="inset-footer" style={{ color: '#1E4673' }}>
+              <div className="inset-footer" style={{ color: 'rgba(211, 239, 250, 0.74)' }}>
                 {acousticReport.mitigationAdvice}
               </div>
             </>
           ) : (
-            <div style={{ padding: '12px', textAlign: 'center', color: '#1E4673', fontSize: '12px' }}>
+            <div style={{ padding: '12px', textAlign: 'center', color: 'rgba(211, 239, 250, 0.74)', fontSize: '12px' }}>
               Tekan &quot;Hitung Ulang&quot; untuk mengevaluasi kebisingan jalan terhadap blok bangunan.
             </div>
           )}
@@ -807,7 +807,7 @@ export const AnalysisOverlay: React.FC = () => {
       {activeTab === 'section' && (
         <div className="inset-group" style={SEAL_CARD_STYLE}>
           <div className="inset-row" style={{ justifyContent: 'space-between', gap: '6px' }}>
-            <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#072D59' }}>Mode Potongan</span>
+            <span style={{ fontSize: '12.5px', fontWeight: 700, color: '#D3EFFA' }}>Mode Potongan</span>
             <div className="segmented-control" style={{ background: 'rgba(7, 45, 89, 0.10)', padding: '2px', borderRadius: '8px' }}>
               {[
                 { id: 'none', label: 'Penuh' },
@@ -828,7 +828,7 @@ export const AnalysisOverlay: React.FC = () => {
                       cursor: 'pointer',
                       fontWeight: 700,
                       background: isSel ? '#FD6E8E' : 'transparent',
-                      color: isSel ? '#072D59' : '#1E4673'
+                      color: isSel ? '#072D59' : '#D3EFFA'
                     }}
                   >
                     {m.label}
@@ -841,10 +841,10 @@ export const AnalysisOverlay: React.FC = () => {
           {(cutMode === 'vertical_x' || cutMode === 'vertical_z' || cutMode === 'section_vertical') && (
             <div className="inset-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                <span style={{ color: '#1E4673', fontWeight: 600 }}>
+                <span style={{ color: 'rgba(211, 239, 250, 0.74)', fontWeight: 600 }}>
                   Posisi Bidang ({cutMode === 'vertical_z' ? 'Sumbu Z' : 'Sumbu X'})
                 </span>
-                <span className="tabular-nums" style={{ fontWeight: 700, color: '#072D59' }}>
+                <span className="tabular-nums" style={{ fontWeight: 700, color: '#D3EFFA' }}>
                   {verticalOffset >= 0 ? '+' : ''}{verticalOffset.toFixed(2)} m
                 </span>
               </div>
@@ -864,8 +864,8 @@ export const AnalysisOverlay: React.FC = () => {
           {cutMode === 'floor_plan' && (
             <div className="inset-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px' }}>
-                <span style={{ color: '#1E4673', fontWeight: 600 }}>Ketinggian Irisan</span>
-                <span className="tabular-nums" style={{ fontWeight: 700, color: '#072D59' }}>{cutHeight.toFixed(1)} m</span>
+                <span style={{ color: 'rgba(211, 239, 250, 0.74)', fontWeight: 600 }}>Ketinggian Irisan</span>
+                <span className="tabular-nums" style={{ fontWeight: 700, color: '#D3EFFA' }}>{cutHeight.toFixed(1)} m</span>
               </div>
               <input
                 type="range"
@@ -909,7 +909,7 @@ export const AnalysisOverlay: React.FC = () => {
 
           {/* Proyeksi Kerja Ortografis */}
           <div className="inset-row" style={{ flexDirection: 'column', alignItems: 'stretch', gap: '6px' }}>
-            <span style={{ fontSize: '10px', fontWeight: 700, color: '#1E4673', textTransform: 'uppercase', letterSpacing: '0.04em', fontFamily: 'var(--font-mono)' }}>
+            <span style={{ fontSize: '10px', fontWeight: 700, color: 'rgba(211, 239, 250, 0.74)', textTransform: 'uppercase', letterSpacing: '0.04em', fontFamily: 'var(--font-mono)' }}>
               Proyeksi Kerja Ortografis
             </span>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: '4px' }}>
@@ -931,7 +931,7 @@ export const AnalysisOverlay: React.FC = () => {
                     fontWeight: 700,
                     cursor: 'pointer',
                     textAlign: 'center',
-                    color: '#072D59'
+                    color: '#D3EFFA'
                   }}
                 >
                   {view.label}
@@ -947,8 +947,8 @@ export const AnalysisOverlay: React.FC = () => {
         <div className="inset-group" style={SEAL_CARD_STYLE}>
           <div className="inset-row">
             <div>
-              <div style={{ fontSize: '13px', fontWeight: 700, color: '#072D59' }}>Penggaris Dimensi 3D</div>
-              <div style={{ fontSize: '11px', color: '#1E4673' }}>
+              <div style={{ fontSize: '13px', fontWeight: 700, color: '#D3EFFA' }}>Penggaris Dimensi 3D</div>
+              <div style={{ fontSize: '11px', color: 'rgba(211, 239, 250, 0.74)' }}>
                 Ukur jarak GSB &amp; lebar jalan di kanvas
               </div>
             </div>
@@ -964,8 +964,8 @@ export const AnalysisOverlay: React.FC = () => {
 
           {isRulerActive && (
             <div className="inset-row" style={{ justifyContent: 'space-between' }}>
-              <span style={{ fontSize: '13px', color: '#1E4673', fontWeight: 600 }}>Jarak Terukur:</span>
-              <span className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700, color: '#072D59' }}>
+              <span style={{ fontSize: '13px', color: 'rgba(211, 239, 250, 0.74)', fontWeight: 600 }}>Jarak Terukur:</span>
+              <span className="tabular-nums" style={{ fontSize: '14px', fontWeight: 700, color: '#D3EFFA' }}>
                 {measuredDist.toFixed(2)} m
               </span>
             </div>

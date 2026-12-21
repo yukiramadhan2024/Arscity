@@ -7,6 +7,7 @@ import {
 } from './ProceduralVehicleBuilder';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { blenderAssetManager } from '../assets/BlenderAssetManager';
+import { applySelectiveVehiclePaintTint } from '../assets/VehiclePaintTintShader';
 
 export type VehicleCameraMode = 'chase' | 'hood';
 export type VehicleGear = 'P' | 'R' | 'D';
@@ -248,8 +249,10 @@ function getSharedVehicleAssets(): SharedVehicleAssets {
  */
 export function createStandaloneVehicleVisual(
   kind: VehicleArchetype,
-  colorHex: number = VEHICLE_PAINT_PALETTE[0]
+  colorHex: number = VEHICLE_PAINT_PALETTE[0],
+  options: { includeRider?: boolean } = {}
 ): VehicleVisualHandle {
+  const includeRider = options.includeRider ?? true;
   const bundle = ProceduralVehicleBuilder.getArchetype(kind);
   const spec = bundle.spec;
   const shared = getSharedVehicleAssets();
@@ -344,9 +347,11 @@ export function createStandaloneVehicleVisual(
   const isScooter = isScooterArchetype(kind);
   const customClone = blenderAssetManager.buildCalibratedSceneClone('vehicles', kind);
   const customLightMats: THREE.MeshStandardMaterial[] = [];
+  const customClonedMats: THREE.Material[] = [];
 
   if (customClone) {
     const clonedMatMap = new Map<THREE.Material, THREE.Material>();
+    const paintStrength = kind === 'shuttle' ? 0.50 : 0.90;
     customClone.traverse((obj) => {
       const m = obj as THREE.Mesh;
       if (!m.isMesh) return;
@@ -355,31 +360,50 @@ export function createStandaloneVehicleVisual(
       m.userData.isNoCollision = true;
       m.userData.isPlayerVehicle = true;
 
-      const cloneIfLight = (mat: THREE.Material): THREE.Material => {
-        const name = `${m.name || ''} ${mat?.name || ''}`;
-        if (!mat || !/headlight|taillight|brake|lamp|light|emissive|led/i.test(name)) {
-          return mat;
-        }
-        const std = mat as THREE.MeshStandardMaterial;
-        if (!(std.isMeshStandardMaterial || (mat as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial)) {
-          return mat;
-        }
+      const cloneAndTune = (mat: THREE.Material): THREE.Material => {
+        if (!mat) return mat;
         let isolated = clonedMatMap.get(mat);
         if (!isolated) {
           isolated = mat.clone();
           clonedMatMap.set(mat, isolated);
-          customLightMats.push(isolated as THREE.MeshStandardMaterial);
+          customClonedMats.push(isolated);
+
+          const name = `${m.name || ''} ${mat.name || ''}`;
+          const std = isolated as THREE.MeshStandardMaterial;
+          const isStdOrPhys = Boolean(
+            std.isMeshStandardMaterial || (isolated as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial
+          );
+          if (isStdOrPhys) {
+            if (/headlight|taillight|brake|lamp|light|emissive|led/i.test(name)) {
+              customLightMats.push(std);
+            } else {
+              applySelectiveVehiclePaintTint(isolated, {
+                mode: 'uniform',
+                colorHex,
+                strength: paintStrength,
+              });
+            }
+          }
         }
         return isolated;
       };
 
       if (Array.isArray(m.material)) {
-        m.material = m.material.map(cloneIfLight);
+        m.material = m.material.map(cloneAndTune);
       } else if (m.material) {
-        m.material = cloneIfLight(m.material);
+        m.material = cloneAndTune(m.material);
       }
     });
     chassisPivot.add(customClone);
+    if (isScooter && includeRider && bundle.riderGeo) {
+      const riderMesh = new THREE.Mesh(bundle.riderGeo, shared.riderMat);
+      riderMesh.name = 'VehicleRider';
+      riderMesh.castShadow = false;
+      riderMesh.receiveShadow = true;
+      riderMesh.userData.isNoCollision = true;
+      riderMesh.userData.isPlayerVehicle = true;
+      chassisPivot.add(riderMesh);
+    }
   } else if (isScooter) {
     const centerBrake = new THREE.Mesh(shared.brakeGeo, brakeMat);
     centerBrake.scale.set(0.72, 0.78, 1);
@@ -394,7 +418,7 @@ export function createStandaloneVehicleVisual(
       lightsMesh,
       centerBrake
     );
-    if (bundle.riderGeo) {
+    if (includeRider && bundle.riderGeo) {
       const riderMesh = new THREE.Mesh(bundle.riderGeo, shared.riderMat);
       riderMesh.name = 'VehicleRider';
       riderMesh.castShadow = false;
@@ -454,8 +478,8 @@ export function createStandaloneVehicleVisual(
     bodyMat.dispose();
     lightsMat.dispose();
     brakeMat.dispose();
-    for (const lm of customLightMats) {
-      lm.dispose();
+    for (const cm of customClonedMats) {
+      cm.dispose();
     }
     root.removeFromParent();
   };

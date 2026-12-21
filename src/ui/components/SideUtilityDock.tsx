@@ -189,7 +189,7 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
       }}
     >
       <div
-        className="side-dock-container interactive arscity-navy-panel"
+        className="side-dock-container interactive arscity-navy-panel arscity-hud-panel"
         style={{
           width: isExpanded ? '248px' : '56px',
           maxHeight: 'calc(100vh - 32px)',
@@ -369,14 +369,16 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
                 top: '50%',
                 transform: 'translateY(-50%)',
                 width: '216px',
-                background: '#0A2E5B',
-                border: '1.5px solid #D3EFFA',
+                background: 'rgba(7, 22, 46, 0.92)',
+                backdropFilter: 'blur(18px) saturate(165%)',
+                WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+                border: '1px solid rgba(211, 239, 250, 0.16)',
                 borderRadius: '16px',
                 padding: '8px',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '4px',
-                boxShadow: '3px 4px 0px rgba(7, 26, 56, 0.55)',
+                boxShadow: '0 14px 36px rgba(3, 10, 24, 0.48)',
                 zIndex: 980,
                 fontFamily: '"Plus Jakarta Sans", sans-serif',
               }}

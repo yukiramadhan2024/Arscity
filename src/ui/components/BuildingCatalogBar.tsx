@@ -177,7 +177,7 @@ export const BuildingCatalogBar: React.FC = () => {
   return (
     <div className="sub-dock-wrapper">
       <div
-        className="glass-surface interactive arscity-glass-bar"
+        className="glass-surface interactive arscity-hud-panel"
         style={{
           borderRadius: '24px',
           padding: '10px 16px',
@@ -203,7 +203,7 @@ export const BuildingCatalogBar: React.FC = () => {
                 border: mode === 'prefab' ? '1.5px solid #072D59' : '1.5px solid transparent',
                 background: mode === 'prefab' ? 'var(--accent)' : 'transparent',
                 color: mode === 'prefab' ? '#072D59' : 'var(--label)',
-                boxShadow: mode === 'prefab' ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                boxShadow: mode === 'prefab' ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                 fontWeight: mode === 'prefab' ? 700 : 600,
                 fontSize: '11px',
                 cursor: 'pointer',
@@ -224,7 +224,7 @@ export const BuildingCatalogBar: React.FC = () => {
                 border: mode === 'custom' ? '1.5px solid #072D59' : '1.5px solid transparent',
                 background: mode === 'custom' ? 'var(--accent)' : 'transparent',
                 color: mode === 'custom' ? '#072D59' : 'var(--label)',
-                boxShadow: mode === 'custom' ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                boxShadow: mode === 'custom' ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                 fontWeight: mode === 'custom' ? 700 : 600,
                 fontSize: '11px',
                 cursor: 'pointer',
@@ -252,7 +252,7 @@ export const BuildingCatalogBar: React.FC = () => {
                 background: 'var(--accent)',
                 color: '#072D59',
                 border: '1.5px solid #072D59',
-                boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+                boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
                 borderRadius: '9999px',
                 cursor: 'pointer'
               }}
@@ -334,7 +334,7 @@ export const BuildingCatalogBar: React.FC = () => {
                         border: isSel ? '1.5px solid #072D59' : '1px solid var(--border)',
                         background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
                         color: isSel ? '#072D59' : 'var(--label)',
-                        boxShadow: isSel ? '2px 2px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                        boxShadow: isSel ? '0 3px 10px rgba(3, 10, 24, 0.28)' : 'none',
                         fontWeight: isSel ? 700 : 500,
                         cursor: 'pointer'
                       }}
@@ -484,7 +484,7 @@ export const BuildingCatalogBar: React.FC = () => {
                         borderRadius: '12px',
                         border: isSel ? '2px solid #072D59' : '1px solid var(--border)',
                         background: isSel ? 'var(--accent)' : 'var(--surface-raised)',
-                        boxShadow: isSel ? '2px 3px 0px var(--btn-3d-shadow-color, #072D59)' : 'none',
+                        boxShadow: isSel ? '0 4px 12px rgba(3, 10, 24, 0.30)' : 'none',
                         color: isSel ? '#072D59' : 'var(--label)',
                         transition: 'all 120ms ease-out',
                         outline: 'none',

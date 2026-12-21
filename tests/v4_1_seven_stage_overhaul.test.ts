@@ -332,6 +332,7 @@ describe('Arscity V4.1 — 7-Stage Critical Overhaul Verification Suite', () => 
       expect(lotGroup.getObjectByName('ParkingPerimeterCurb')).toBeDefined();
       expect(lotGroup.getObjectByName('ParkingStallLines')).toBeDefined();
       expect(lotGroup.getObjectByName('ParkingEntranceApron')).toBeDefined();
+      expect(lotGroup.getObjectByName('ParkingWheelStops')).toBeDefined();
       expect(lotGroup.getObjectByName('ParkingInfoBadge')).toBeDefined();
 
       let carCount = 0;
@@ -342,7 +343,9 @@ describe('Arscity V4.1 — 7-Stage Critical Overhaul Verification Suite', () => 
         if (c.name === 'ParkingLightPole') lampCount++;
         if (c.name === 'CornerPlanterIsland') islandCount++;
       });
-      expect(carCount).toBeGreaterThan(0);
+      // Static 2-box gimmick silhouettes eliminated; real drivable GPU-instanced vehicles spawned
+      expect(carCount).toBe(0);
+      expect(lm.collectParkedVehicleSlots().length).toBeGreaterThan(0);
       expect(lampCount).toBeGreaterThan(0);
       expect(islandCount).toBeGreaterThan(0);
     });

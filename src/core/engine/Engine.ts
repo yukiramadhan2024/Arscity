@@ -433,12 +433,18 @@ export class Engine {
       this.syncLotParkedVehicles();
     };
 
-    // Non-blocking hydration of permanent IndexedDB Blender .glb overrides
+    // Non-blocking hydration of permanent IndexedDB Blender .glb overrides + bundled CC0 vehicle fleet
     blenderAssetManager
       .hydrateFromIndexedDB()
-      .then((count) => {
-        if (count > 0 && !this.isDisposed) {
-          this.reloadBlenderAssets();
+      .then(async (count) => {
+        if (this.isDisposed) return;
+        if (count > 0) {
+          await this.reloadBlenderAssets();
+        } else if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof fetch === 'function') {
+          await blenderAssetManager.loadManifest();
+          if (!this.isDisposed) {
+            await this.ambientTrafficSystem?.tryApplyBlenderVehicleOverrides();
+          }
         }
       })
       .catch(() => {});
@@ -1066,6 +1072,7 @@ export class Engine {
 
       this.set2DPlanMode(true);
       this.currentCameraMode = '2d';
+      this.lotManager?.setFirstPersonMode(false);
       this.cameraController.enabled = true;
       if (this.onCameraModeChanged) this.onCameraModeChanged('2d');
 
@@ -1101,6 +1108,7 @@ export class Engine {
     }
 
     this.currentCameraMode = mode;
+    this.lotManager?.setFirstPersonMode(mode === 'first_person');
     const isNowImmersive = mode === 'first_person' || mode === 'cinematic_drone';
     if (!wasImmersive && isNowImmersive) {
       this.gridVisibleBeforeImmersive = this.gridSystem.isVisible;

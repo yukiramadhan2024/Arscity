@@ -7,7 +7,8 @@ import { proceduralAudio } from '../../audio/ProceduralAudio';
 
 export const Minimap: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const { engine, activeTool, mapSize } = useUIStore();
+  const isDraggingRef = useRef<boolean>(false);
+  const { engine, mapSize } = useUIStore();
   const [isManuallyCollapsed, setIsManuallyCollapsed] = useState<boolean>(false);
 
   const isCollapsed = isManuallyCollapsed;
@@ -49,14 +50,13 @@ export const Minimap: React.FC = () => {
       }
       ctx.clip();
 
-      // Architectural map background
-      const isDark = typeof document !== 'undefined' && document.documentElement.getAttribute('data-theme') === 'dark';
-      ctx.fillStyle = isDark ? '#1C1C1E' : '#EEF4FA';
+      // Dark Cartographic Radar base (#061428 — harmonizes with Dark Navy Archviz Glass HUD)
+      ctx.fillStyle = '#061428';
       ctx.fillRect(0, 0, w, h);
 
-      // Subtle topographic map grid lines
-      ctx.strokeStyle = isDark ? 'rgba(255, 255, 255, 0.08)' : '#DCE5EF';
-      ctx.lineWidth = 0.5;
+      // Subtle Seal Blue cartographic grid lines
+      ctx.strokeStyle = 'rgba(211, 239, 250, 0.07)';
+      ctx.lineWidth = 0.6;
       const gridSize = 24;
       for (let x = gridSize; x < w; x += gridSize) {
         ctx.beginPath();
@@ -101,7 +101,7 @@ export const Minimap: React.FC = () => {
       if (engine.lotManager) {
         for (const lot of engine.lotManager.lots.values()) {
           const rule = ZONE_RULES[lot.zone];
-          const color = rule ? rule.color : '#007AFF';
+          const color = rule ? rule.color : '#38BDF8';
           ctx.fillStyle = `${color}28`;
           ctx.strokeStyle = `${color}77`;
           ctx.lineWidth = 0.8;
@@ -116,9 +116,9 @@ export const Minimap: React.FC = () => {
         }
       }
 
-      // 3. Render Roads (Theme-aware asphalt)
+      // 3. Render Roads (Cool Seal Blue slate)
       if (engine.roadManager) {
-        ctx.strokeStyle = isDark ? '#64748B' : '#475569';
+        ctx.strokeStyle = 'rgba(211, 239, 250, 0.42)';
         ctx.lineWidth = Math.max(2.5, 6.5 * scale);
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
@@ -160,11 +160,11 @@ export const Minimap: React.FC = () => {
           ctx.translate(bx, by);
           ctx.rotate(-bld.rotationY);
 
-          // Fill building with crisp dark/light fill and blue outline
-          ctx.fillStyle = isDark ? '#38BDF8' : '#0F172A';
+          // Architectural Navy footprint with crisp Seal Blue outline
+          ctx.fillStyle = '#0A2E5B';
           ctx.fillRect(-bw / 2, -bl / 2, bw, bl);
 
-          ctx.strokeStyle = isDark ? '#0284C7' : '#007AFF';
+          ctx.strokeStyle = 'rgba(211, 239, 250, 0.58)';
           ctx.lineWidth = 0.75;
           ctx.strokeRect(-bw / 2, -bl / 2, bw, bl);
 
@@ -172,25 +172,24 @@ export const Minimap: React.FC = () => {
         }
       }
 
-      // 5. Camera Target Focus Marker (Apple System Blue Dot with Outer White Ring)
+      // 5. Camera Target Focus Marker (Crimson Pink reticle with Seal Blue outer ring)
       ctx.save();
       ctx.translate(w / 2, h / 2);
 
-      // Camera Target Indicator (Apple System Blue Dot with Outer White Ring)
-      ctx.fillStyle = 'rgba(0, 122, 255, 0.25)';
+      ctx.fillStyle = 'rgba(253, 110, 142, 0.28)';
       ctx.beginPath();
-      ctx.arc(0, 0, 7, 0, Math.PI * 2);
+      ctx.arc(0, 0, 7.5, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.fillStyle = '#007AFF';
+      ctx.fillStyle = '#FD6E8E';
       ctx.beginPath();
-      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+      ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
       ctx.fill();
 
-      ctx.strokeStyle = '#FFFFFF';
-      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = '#D3EFFA';
+      ctx.lineWidth = 1.4;
       ctx.beginPath();
-      ctx.arc(0, 0, 3.5, 0, Math.PI * 2);
+      ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
       ctx.stroke();
 
       ctx.restore();
@@ -202,11 +201,11 @@ export const Minimap: React.FC = () => {
     return () => cancelAnimationFrame(animId);
   }, [engine, isCollapsed, mapSize]);
 
-  const handleMinimapClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
+  const panToPointer = (clientX: number, clientY: number, isClick: boolean) => {
     if (!engine || !canvasRef.current) return;
     const rect = canvasRef.current.getBoundingClientRect();
-    const clickX = e.clientX - rect.left;
-    const clickY = e.clientY - rect.top;
+    const clickX = clientX - rect.left;
+    const clickY = clientY - rect.top;
 
     const w = rect.width;
     const h = rect.height;
@@ -217,8 +216,24 @@ export const Minimap: React.FC = () => {
     const deltaX = (clickX - w / 2) / scale;
     const deltaZ = (clickY - h / 2) / scale;
 
-    proceduralAudio.playTaptic('light');
+    if (isClick) proceduralAudio.playTaptic('light');
     engine.cameraController.focusAt(new THREE.Vector3(cam.target.x + deltaX, 0, cam.target.z + deltaZ));
+  };
+
+  const handleMinimapPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    isDraggingRef.current = true;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    panToPointer(e.clientX, e.clientY, true);
+  };
+
+  const handleMinimapPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isDraggingRef.current) return;
+    panToPointer(e.clientX, e.clientY, false);
+  };
+
+  const handleMinimapPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    isDraggingRef.current = false;
+    e.currentTarget.releasePointerCapture?.(e.pointerId);
   };
 
   const handleResetNorth = (e: React.MouseEvent) => {
@@ -239,7 +254,7 @@ export const Minimap: React.FC = () => {
   if (isCollapsed) {
     return (
       <button
-        className="interactive arscity-glass-bar"
+        className="interactive arscity-hud-panel"
         onClick={() => {
           proceduralAudio.playTaptic('light');
           setIsManuallyCollapsed(false);
@@ -251,14 +266,9 @@ export const Minimap: React.FC = () => {
           gap: '8px',
           padding: '8px 14px',
           borderRadius: '9999px',
-          background: 'var(--surface)',
-          backdropFilter: 'blur(24px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-          border: '1px solid var(--border-glass)',
-          boxShadow: 'var(--shadow-card)',
           zIndex: 'var(--z-hud)' as any,
           cursor: 'pointer',
-          color: 'var(--accent)',
+          color: '#FD6E8E',
           transition: 'transform 0.15s ease',
           fontSize: '12px',
           fontWeight: 600,
@@ -269,24 +279,19 @@ export const Minimap: React.FC = () => {
         aria-label="Buka Peta Kota"
       >
         <Map size={16} strokeWidth={2} />
-        <span style={{ color: 'var(--label)', whiteSpace: 'nowrap' }}>Peta Kota</span>
+        <span style={{ color: '#D3EFFA', whiteSpace: 'nowrap' }}>Peta Kota</span>
       </button>
     );
   }
 
   return (
     <div
-      className="interactive arscity-glass-bar"
+      className="interactive arscity-hud-panel"
       style={{
         position: 'relative',
         width: '180px',
         height: '180px',
-        borderRadius: '24px',
-        background: 'var(--surface)',
-        backdropFilter: 'blur(24px) saturate(180%)',
-        WebkitBackdropFilter: 'blur(24px) saturate(180%)',
-        border: '1px solid var(--border-glass)',
-        boxShadow: 'var(--shadow-card)',
+        borderRadius: '22px',
         zIndex: 'var(--z-hud)' as any,
         padding: '6px',
         overflow: 'hidden',
@@ -304,8 +309,8 @@ export const Minimap: React.FC = () => {
           top: '10px',
           left: '50%',
           transform: 'translateX(-50%)',
-          background: 'var(--accent)',
-          border: '1.5px solid #072D59',
+          background: '#FD6E8E',
+          border: '1px solid rgba(7, 26, 56, 0.28)',
           borderRadius: '9999px',
           padding: '2px 10px',
           color: '#072D59',
@@ -314,7 +319,7 @@ export const Minimap: React.FC = () => {
           fontFamily: 'var(--font-mono)',
           zIndex: 15,
           cursor: 'pointer',
-          boxShadow: '2px 2px 0px var(--btn-3d-shadow-color, #072D59)',
+          boxShadow: '0 4px 12px rgba(3, 10, 24, 0.35)',
           transition: 'all 0.2s ease',
           lineHeight: '14px',
           display: 'flex',
@@ -413,18 +418,22 @@ export const Minimap: React.FC = () => {
         <RotateCw size={12} strokeWidth={2} />
       </button>
 
-      {/* 2D Interactive Canvas Viewport */}
+      {/* 2D Interactive Canvas Viewport (Click or Drag to Pan) */}
       <canvas
         ref={canvasRef}
-        onClick={handleMinimapClick}
+        onPointerDown={handleMinimapPointerDown}
+        onPointerMove={handleMinimapPointerMove}
+        onPointerUp={handleMinimapPointerUp}
+        onPointerCancel={handleMinimapPointerUp}
         style={{
           width: '100%',
           height: '100%',
-          borderRadius: '20px',
-          cursor: 'pointer',
+          borderRadius: '18px',
+          cursor: 'grab',
+          touchAction: 'none',
           display: 'block'
         }}
-        title="Klik di mana saja pada peta untuk memindahkan kamera"
+        title="Klik atau geser pada peta untuk memindahkan kamera"
         aria-label="Tampilan Peta Kota 2D"
       />
     </div>

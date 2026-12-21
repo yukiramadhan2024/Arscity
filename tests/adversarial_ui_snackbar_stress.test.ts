@@ -392,8 +392,8 @@ describe('Adversarial Stress Test: Milestone M1 (UI & Snackbar Queue)', () => {
 
       const html = renderToString(React.createElement(SnackbarHost));
 
-      expect(html).toContain('background:#072D59');
-      expect(html).toContain('border:1.5px solid #DBF2FC');
+      expect(html).toContain('rgba(7, 22, 46, 0.92)');
+      expect(html).toContain('rgba(211, 239, 250, 0.18)');
       expect(html).toContain('color:#DBF2FC');
     });
 
