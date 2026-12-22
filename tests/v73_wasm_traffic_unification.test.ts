@@ -66,11 +66,11 @@ describe('Arscity v7.3 Gate 2 — Unified C++20/WASM TrafficKernel (ABI 550)', (
     expect(ok).toBe(true);
   });
 
-  it('loads arscity_core.wasm at ABI 550 with stride-9 unified transforms and removes split-brain scooterAgents / reactive patch', () => {
-    expect(WasmCoreBridge.EXPECTED_ABI_VERSION).toBe(550);
-    const check = WasmCoreBridge.assertWasmAbiCompatibility(550);
+  it('loads arscity_core.wasm at ABI 560 with stride-9 unified transforms and removes split-brain scooterAgents / reactive patch', () => {
+    expect(WasmCoreBridge.EXPECTED_ABI_VERSION).toBe(560);
+    const check = WasmCoreBridge.assertWasmAbiCompatibility(560);
     expect(check.compatible).toBe(true);
-    expect(check.actualAbi).toBe(550);
+    expect(check.actualAbi).toBe(560);
     expect(check.fallbackActive).toBe(false);
 
     const core = WasmCoreBridge.getShared()!;

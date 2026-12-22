@@ -12,6 +12,20 @@ import type { RoadManager } from './RoadManager';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmPhase3Batch } from '../wasm/WasmPhase3Batch';
 
+export type LongSpanBridgeType = 'standard' | 'arch' | 'cable_stayed';
+
+/**
+ * Classifies automatic bridge structural typology by clear water-crossing span length:
+ * - < 30m: standard concrete box girder bridge
+ * - 30m..61.9m: Nusantara steel-concrete tied arch bridge (wide rivers)
+ * - >= 62m: landmark twin-pylon cable-stayed bridge (broad rivers & island straits)
+ */
+export function classifyLongSpanBridgeType(spanLengthM: number): LongSpanBridgeType {
+  if (spanLengthM >= 62.0) return 'cable_stayed';
+  if (spanLengthM >= 30.0) return 'arch';
+  return 'standard';
+}
+
 export class RoadGeometryBuilder {
   private static asphaltMaterial: THREE.MeshStandardMaterial | null = null;
   private static sidewalkMaterial: THREE.MeshStandardMaterial | null = null;
@@ -21,6 +35,44 @@ export class RoadGeometryBuilder {
   private static markingMaterial: THREE.MeshStandardMaterial | null = null;
   private static roadTextMaterial: THREE.MeshStandardMaterial | null = null;
   private static roadTextMaterials: Map<string, THREE.MeshStandardMaterial> = new Map();
+  private static longSpanMaterials: {
+    archRib: THREE.MeshStandardMaterial;
+    pylonAccent: THREE.MeshStandardMaterial;
+    cable: THREE.MeshStandardMaterial;
+    beacon: THREE.MeshStandardMaterial;
+  } | null = null;
+
+  private static getLongSpanBridgeMaterials() {
+    if (!this.longSpanMaterials) {
+      const archRib = new THREE.MeshStandardMaterial({
+        color: 0xd3effa, // Matte Seal Blue structural steel arch/pylon finish
+        roughness: 0.48,
+        metalness: 0.25,
+      });
+      const pylonAccent = new THREE.MeshStandardMaterial({
+        color: 0x0a2e5b, // Deep Nusantara Navy structural steel
+        roughness: 0.55,
+        metalness: 0.28,
+      });
+      const cable = new THREE.MeshStandardMaterial({
+        color: 0xe2e8f0,
+        roughness: 0.42,
+        metalness: 0.35,
+      });
+      const beacon = new THREE.MeshStandardMaterial({
+        color: 0xfc8296,
+        emissive: new THREE.Color(0xfc8296),
+        emissiveIntensity: 0.85,
+        roughness: 0.35,
+      });
+      archRib.userData.isSharedMaterial = true;
+      pylonAccent.userData.isSharedMaterial = true;
+      cable.userData.isSharedMaterial = true;
+      beacon.userData.isSharedMaterial = true;
+      this.longSpanMaterials = { archRib, pylonAccent, cable, beacon };
+    }
+    return this.longSpanMaterials;
+  }
 
   public static getRoadTextMaterial(roadName: string): THREE.MeshStandardMaterial {
     const key = (roadName || 'JL. KOTA').toUpperCase().trim();
@@ -1621,6 +1673,147 @@ export class RoadGeometryBuilder {
           }
         }
       }
+
+      // 5d. Automatic Long-Span Arch / Cable-Stayed Superstructure for Wide Rivers & Island Straits
+      let maxBridgeSpanM = 0;
+      let detectedLongSpanType: LongSpanBridgeType = 'standard';
+      let runStart = -1;
+      for (let i = 0; i <= segments; i++) {
+        const inSpan = i < segments && isBridgeSample[i];
+        if (inSpan && runStart < 0) {
+          runStart = i;
+        } else if ((!inSpan || i === segments) && runStart >= 0) {
+          const runEnd = Math.min(segments, i);
+          const spanLen = Math.max(0, (distances[runEnd] ?? 0) - (distances[runStart] ?? 0));
+          if (spanLen > maxBridgeSpanM) maxBridgeSpanM = spanLen;
+          const spanKind = classifyLongSpanBridgeType(spanLen);
+
+          if (spanKind === 'arch') {
+            const lsMats = this.getLongSpanBridgeMaterials();
+            if (detectedLongSpanType === 'standard') detectedLongSpanType = 'arch';
+            const archGroup = new THREE.Group();
+            archGroup.name = `LongSpanArchBridge_${runStart}`;
+            const archHeight = THREE.MathUtils.clamp(spanLen * 0.20, 6.5, 15.0);
+            const archSamples = Math.max(10, Math.min(24, runEnd - runStart + 2));
+
+            for (const side of [-1, 1] as const) {
+              const ribPts: THREE.Vector3[] = [];
+              for (let s = 0; s <= archSamples; s++) {
+                const u = s / archSamples;
+                const distAt = THREE.MathUtils.lerp(distances[runStart], distances[runEnd], u);
+                const samp = sampleAtDistance(distAt);
+                const deckY = Math.max(0.28, samp.gy) + 0.15;
+                const rise = Math.sin(u * Math.PI) * archHeight;
+                const p = samp.pt.clone().addScaledVector(samp.norm, side * (totalBridgeHalfW - 0.15));
+                p.y = deckY + rise;
+                ribPts.push(p);
+
+                // Vertical suspender hanger cables every other step
+                if (s > 0 && s < archSamples && s % 2 === 0 && rise > 1.2) {
+                  const hangerGeo = new THREE.CylinderGeometry(0.06, 0.06, rise, 6);
+                  const hanger = new THREE.Mesh(hangerGeo, lsMats.cable);
+                  hanger.position.set(p.x, deckY + rise * 0.5, p.z);
+                  archGroup.add(hanger);
+                }
+              }
+              const curve = new THREE.CatmullRomCurve3(ribPts);
+              const ribGeo = new THREE.TubeGeometry(curve, archSamples * 2, 0.38, 8, false);
+              const ribMesh = new THREE.Mesh(ribGeo, lsMats.archRib);
+              ribMesh.name = side === -1 ? 'ArchRib_Left' : 'ArchRib_Right';
+              archGroup.add(ribMesh);
+            }
+
+            // Transverse overhead bracing struts connecting left & right arch ribs
+            for (const uBrace of [0.3, 0.5, 0.7]) {
+              const distAt = THREE.MathUtils.lerp(distances[runStart], distances[runEnd], uBrace);
+              const samp = sampleAtDistance(distAt);
+              const rise = Math.sin(uBrace * Math.PI) * archHeight;
+              const yBrace = Math.max(0.28, samp.gy) + 0.15 + rise;
+              const pL = samp.pt.clone().addScaledVector(samp.norm, -(totalBridgeHalfW - 0.15));
+              const pR = samp.pt.clone().addScaledVector(samp.norm, totalBridgeHalfW - 0.15);
+              const strutLen = pL.distanceTo(pR);
+              const strutGeo = new THREE.BoxGeometry(strutLen, 0.36, 0.36);
+              const strut = new THREE.Mesh(strutGeo, lsMats.pylonAccent);
+              strut.position.set(samp.pt.x, yBrace, samp.pt.z);
+              strut.rotation.y = Math.atan2(-(pR.z - pL.z), pR.x - pL.x);
+              archGroup.add(strut);
+            }
+            group.add(archGroup);
+          } else if (spanKind === 'cable_stayed') {
+            const lsMats = this.getLongSpanBridgeMaterials();
+            detectedLongSpanType = 'cable_stayed';
+            const csGroup = new THREE.Group();
+            csGroup.name = `LongSpanCableStayedBridge_${runStart}`;
+            const pylonH = THREE.MathUtils.clamp(spanLen * 0.28, 16.0, 38.0);
+            const towerFractions = [0.28, 0.72];
+
+            for (let ti = 0; ti < towerFractions.length; ti++) {
+              const uTower = towerFractions[ti];
+              const dTower = THREE.MathUtils.lerp(distances[runStart], distances[runEnd], uTower);
+              const sampT = sampleAtDistance(dTower);
+              const deckY = Math.max(0.28, sampT.gy);
+              const towerOffset = totalBridgeHalfW + 0.35;
+
+              const pLeftBase = sampT.pt.clone().addScaledVector(sampT.norm, -towerOffset);
+              const pRightBase = sampT.pt.clone().addScaledVector(sampT.norm, towerOffset);
+              const crossSpan = pLeftBase.distanceTo(pRightBase);
+              const yawAngle = Math.atan2(-(pRightBase.z - pLeftBase.z), pRightBase.x - pLeftBase.x);
+
+              // Twin H-frame concrete/steel pylon legs (aligned to bridge deck yaw) + upper crossbeams
+              for (const basePt of [pLeftBase, pRightBase]) {
+                const leg = new THREE.Mesh(new THREE.BoxGeometry(1.15, pylonH + 4.0, 1.45), lsMats.pylonAccent);
+                leg.name = `CableStayedPylonLeg_${ti}`;
+                leg.position.set(basePt.x, deckY + pylonH * 0.5 - 1.5, basePt.z);
+                leg.rotation.y = yawAngle;
+                csGroup.add(leg);
+
+                // Warm Crimson Pink aviation crown beacon atop pylon
+                const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.32, 8, 6), lsMats.beacon);
+                beacon.position.set(basePt.x, deckY + pylonH + 0.75, basePt.z);
+                csGroup.add(beacon);
+              }
+
+              for (const yFrac of [0.55, 0.88]) {
+                const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(crossSpan, 0.95, 0.95), lsMats.archRib);
+                crossBeam.position.set(sampT.pt.x, deckY + pylonH * yFrac, sampT.pt.z);
+                crossBeam.rotation.y = yawAngle;
+                csGroup.add(crossBeam);
+              }
+
+              // Fanned stay cables anchoring pylon head to bridge deck along both directions
+              const cableOffsets = [-0.22, -0.15, -0.09, 0.09, 0.15, 0.22];
+              for (let ci = 0; ci < cableOffsets.length; ci++) {
+                const uAnchor = THREE.MathUtils.clamp(uTower + cableOffsets[ci], 0.04, 0.96);
+                const dAnchor = THREE.MathUtils.lerp(distances[runStart], distances[runEnd], uAnchor);
+                const sampA = sampleAtDistance(dAnchor);
+                const anchorDeckY = Math.max(0.28, sampA.gy) + 0.2;
+                const topFrac = 0.92 - (ci % 3) * 0.07;
+
+                for (const side of [-1, 1] as const) {
+                  const topPt = sampT.pt.clone().addScaledVector(sampT.norm, side * towerOffset);
+                  topPt.y = deckY + pylonH * topFrac;
+                  const botPt = sampA.pt.clone().addScaledVector(sampA.norm, side * (totalBridgeHalfW - 0.15));
+                  botPt.y = anchorDeckY;
+                  const cLen = topPt.distanceTo(botPt);
+                  if (cLen < 1.0) continue;
+                  const cGeo = new THREE.CylinderGeometry(0.055, 0.055, cLen, 5);
+                  const cMesh = new THREE.Mesh(cGeo, lsMats.cable);
+                  cMesh.name = `StayCable_${ti}_${ci}`;
+                  cMesh.position.copy(topPt).add(botPt).multiplyScalar(0.5);
+                  const cDir = new THREE.Vector3().subVectors(botPt, topPt).normalize();
+                  cMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), cDir);
+                  csGroup.add(cMesh);
+                }
+              }
+            }
+            group.add(csGroup);
+          }
+
+          runStart = -1;
+        }
+      }
+      group.userData.longSpanBridgeType = detectedLongSpanType;
+      group.userData.maxBridgeSpanM = Math.round(maxBridgeSpanM);
     }
 
     // Subsurface Drainage Group (Clean lightweight group with 0 heavy polygons)

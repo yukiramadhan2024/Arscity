@@ -15,10 +15,16 @@ import {
   CircleDot,
   Anchor,
   Trees,
+  Maximize2,
+  Map as MapIcon,
+  ShieldCheck,
+  Sparkles,
 } from 'lucide-react';
 import { useUIStore } from '../state/useUIStore';
 import type { CustomMapConfig } from '../../core/engine/Engine';
+import type { GeographicPresetMode } from '../../world/Terrain';
 import {
+  MAP_SIZE_PRESETS,
   RoadLayoutPattern,
   RiverPatternMode,
   TerrainContourMode,
@@ -27,7 +33,108 @@ import {
   sampleCubicBezierXZ,
   createCustomMapCityData,
   generateDeterministicTreeCandidates,
+  getMapSizePreset,
+  type MapSizeMeters,
+  type GameMode,
 } from '../../world/MapCustomGenerator';
+
+export { MAP_SIZE_PRESETS };
+
+export const INITIAL_GEOGRAPHY_PRESETS: ReadonlyArray<{
+  id: GeographicPresetMode;
+  label: string;
+  desc: string;
+}> = [
+  { id: 'mainland', label: 'Daratan', desc: 'Dataran luas + perbukitan tepi' },
+  { id: 'coastal_beach', label: 'Pantai Pesisir', desc: 'Teluk laut & pantai pasir keemasan' },
+  { id: 'island', label: 'Pulau', desc: 'Pulau tropis tunggal berbukit vulkanik' },
+  { id: 'archipelago', label: 'Kepulauan', desc: '5 pulau tropis terhubung selat' },
+  { id: 'mountain_valley', label: 'Lembah Gunung', desc: 'Lembah subur dikelilingi pegunungan' },
+  { id: 'caldera_lake', label: 'Danau Kaldera', desc: 'Danau kawah gunung & sabuk pinus' },
+];
+
+export const GAME_MODE_OPTIONS: ReadonlyArray<{
+  id: GameMode;
+  label: string;
+  desc: string;
+}> = [
+  {
+    id: 'sandbox',
+    label: 'Sandbox Bebas',
+    desc: 'Dunia 3D identik penuh tanpa notifikasi peringatan CityPulseAdvisor.',
+  },
+  {
+    id: 'simulation',
+    label: 'Simulasi Tata Ruang',
+    desc: 'Dunia 3D identik penuh dengan peringatan CityPulseAdvisor & tombol Fokus Lokasi.',
+  },
+];
+
+function previewGeographicElevation(
+  preset: GeographicPresetMode,
+  vx: number,
+  vz: number,
+  worldRadius: number
+): number {
+  const nx = vx / worldRadius;
+  const nz = vz / worldRadius;
+  const r = Math.hypot(nx, nz);
+  const angle = Math.atan2(nz, nx);
+
+  switch (preset) {
+    case 'coastal_beach': {
+      const coastZ = worldRadius * (0.22 + 0.09 * Math.sin(nx * Math.PI * 1.5));
+      const inland = coastZ - vz;
+      if (inland < 0) return -1.8;
+      if (inland < 22) return 0.6;
+      return Math.min(18, 2.0 + ((inland - 22) / worldRadius) * 14);
+    }
+    case 'island': {
+      const coastR = 0.68 + 0.08 * Math.sin(angle * 3.0 + 0.5);
+      if (r > coastR) return -1.8;
+      const inland = (coastR - r) * worldRadius;
+      if (inland < 16) return 0.6;
+      const dPeak = Math.hypot(nx, nz + 0.22);
+      const peak = dPeak < 0.38 ? (1 - dPeak / 0.38) * 16 : 0;
+      return 2.0 + peak;
+    }
+    case 'archipelago': {
+      const islands = [
+        { cx: 0.0, cz: 0.0, rad: 0.34, h: 5 },
+        { cx: -0.52, cz: -0.46, rad: 0.25, h: 14 },
+        { cx: 0.54, cz: -0.44, rad: 0.24, h: 13 },
+        { cx: -0.50, cz: 0.48, rad: 0.23, h: 10 },
+        { cx: 0.50, cz: 0.50, rad: 0.25, h: 7 },
+      ];
+      let best = -1.8;
+      for (const isl of islands) {
+        const d = Math.hypot(nx - isl.cx, nz - isl.cz);
+        if (d <= isl.rad) {
+          const elev = d > isl.rad * 0.72 ? 0.6 : 1.8 + (1 - d / (isl.rad * 0.72)) * isl.h;
+          if (elev > best) best = elev;
+        }
+      }
+      return best;
+    }
+    case 'mountain_valley': {
+      const vd = Math.hypot(nx * 0.85, nz * 1.05);
+      if (vd <= 0.34) return 2.2;
+      return Math.min(20, 2.2 + ((vd - 0.34) / 0.66) * 18);
+    }
+    case 'caldera_lake': {
+      if (r <= 0.22) return -1.6;
+      if (r <= 0.35) return 3.2;
+      if (r <= 0.76) {
+        const ring = Math.sin(((r - 0.35) / 0.41) * Math.PI);
+        return 4.0 + ring * 14.0;
+      }
+      return nz > 0.48 ? -1.4 : 1.5;
+    }
+    case 'mainland':
+    default:
+      return 0;
+  }
+}
 
 type PreviewProjectionMode = 'isometric' | 'plan2d';
 
@@ -66,6 +173,9 @@ export const NewMapCustomizerModal: React.FC = () => {
   const setActiveMap = useUIStore((s) => s.setActiveMap);
 
   const [cityName, setCityName] = useState('Kota Tropis Nusantara');
+  const [mapSize, setMapSize] = useState<MapSizeMeters>(800);
+  const [geographicPreset, setGeographicPreset] = useState<GeographicPresetMode>('mainland');
+  const [gameMode, setGameMode] = useState<GameMode>('simulation');
   const [layoutTemplate, setLayoutTemplate] = useState<RoadLayoutPattern>('malioboro_corridor');
   const [riverMode, setRiverMode] = useState<RiverPatternMode>('meander');
   const [riverWidth, setRiverWidth] = useState<number>(18);
@@ -79,6 +189,8 @@ export const NewMapCustomizerModal: React.FC = () => {
   const [previewProjection, setPreviewProjection] =
     useState<PreviewProjectionMode>('isometric');
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const selectedSizePreset = getMapSizePreset(mapSize);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -140,6 +252,9 @@ export const NewMapCustomizerModal: React.FC = () => {
 
     const previewConfig: CustomMapConfig = {
       cityName,
+      mapSize,
+      geographicPreset,
+      gameMode,
       layoutTemplate,
       topography,
       riverMode,
@@ -168,7 +283,9 @@ export const NewMapCustomizerModal: React.FC = () => {
 
         const getElev = (px: number, pz: number) => {
           let e = 0;
-          if (topography === 'hills') {
+          if (geographicPreset !== 'mainland') {
+            e = previewGeographicElevation(geographicPreset, px, pz, worldRadius);
+          } else if (topography === 'hills') {
             e = getHillElevationAt(px, pz, hillHeight);
           } else if (topography === 'river_valley' && riverCurves.length > 0) {
             const rDist = pointToRiverDist(px, pz, riverCurves);
@@ -177,7 +294,7 @@ export const NewMapCustomizerModal: React.FC = () => {
               e = t * t * 6.5;
             }
           }
-          if (riverCurves.length > 0) {
+          if (riverCurves.length > 0 && e > -0.5) {
             const rDist = pointToRiverDist(px, pz, riverCurves);
             if (rDist < riverWidth * 0.55) {
               e = -1.6;
@@ -197,9 +314,11 @@ export const NewMapCustomizerModal: React.FC = () => {
         const p11 = projectPoint(x1, e11, z1);
         const p01 = projectPoint(x0, e01, z1);
 
-        // Hypsometric grass / hill / water coloring
+        // Hypsometric grass / beach / hill / water coloring
         if (eAvg < -0.5) {
           ctx.fillStyle = '#0284C7';
+        } else if (geographicPreset !== 'mainland' && eAvg <= 0.9) {
+          ctx.fillStyle = '#EAD6B8';
         } else {
           const hillRatio = Math.min(1, Math.max(0, eAvg / 18));
           const r = Math.round(134 + hillRatio * 56);
@@ -431,6 +550,9 @@ export const NewMapCustomizerModal: React.FC = () => {
   }, [
     isNewMapCustomizerOpen,
     cityName,
+    mapSize,
+    geographicPreset,
+    gameMode,
     layoutTemplate,
     riverMode,
     riverWidth,
@@ -452,6 +574,9 @@ export const NewMapCustomizerModal: React.FC = () => {
 
     const config: CustomMapConfig = {
       cityName: cityName.trim() || 'Kota Tropis Nusantara',
+      mapSize,
+      geographicPreset,
+      gameMode,
       layoutTemplate,
       topography,
       riverMode,
@@ -586,6 +711,129 @@ export const NewMapCustomizerModal: React.FC = () => {
                   border: '1.5px solid rgba(7, 45, 89, 0.22)',
                 }}
               />
+            </div>
+
+            {/* a2. Ukuran Peta Dunia (5 Preset Resmi 400m - 2000m) */}
+            <div
+              className="p-4 rounded-2xl space-y-2.5"
+              style={{
+                background: 'rgba(219, 242, 252, 0.55)',
+                border: '1px solid rgba(7, 45, 89, 0.14)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Maximize2 className="w-4 h-4 text-[#FD6E8E]" />
+                  <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#072D59' }}>
+                    Ukuran Peta Dunia (400m - 2.000m)
+                  </span>
+                </div>
+                <span className="font-mono text-[11px] font-bold" style={{ color: '#072D59' }}>
+                  {selectedSizePreset.areaHa} ha • {selectedSizePreset.chunkCount} chunk 200m
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+                {MAP_SIZE_PRESETS.map((preset) => {
+                  const active = mapSize === preset.size;
+                  return (
+                    <button
+                      key={preset.size}
+                      type="button"
+                      onClick={() => setMapSize(preset.size)}
+                      className="p-2 rounded-xl text-left transition-all cursor-pointer flex flex-col gap-0.5"
+                      style={{
+                        background: active ? '#072D59' : '#FFFFFF',
+                        color: active ? '#DBF2FC' : '#072D59',
+                        border: active ? '1.5px solid #FD6E8E' : '1px solid rgba(7, 45, 89, 0.16)',
+                      }}
+                    >
+                      <span className="text-[11px] font-extrabold leading-tight">{preset.shortLabel}</span>
+                      <span className="font-mono text-[10px] font-bold" style={{ color: active ? '#FD6E8E' : '#072D59' }}>
+                        {preset.size}m ({preset.areaHa} ha)
+                      </span>
+                      <span className="text-[9px] leading-tight opacity-80">{preset.performanceLabel}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* a3. Bentuk Geografi Awal (6 Preset) */}
+            <div
+              className="p-4 rounded-2xl space-y-2.5"
+              style={{
+                background: 'rgba(219, 242, 252, 0.55)',
+                border: '1px solid rgba(7, 45, 89, 0.14)',
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <MapIcon className="w-4 h-4 text-[#FD6E8E]" />
+                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#072D59' }}>
+                  Geografi Awal (6 Bentuk Bentang Alam)
+                </span>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {INITIAL_GEOGRAPHY_PRESETS.map((geo) => {
+                  const active = geographicPreset === geo.id;
+                  return (
+                    <button
+                      key={geo.id}
+                      type="button"
+                      onClick={() => setGeographicPreset(geo.id)}
+                      className="p-2.5 rounded-xl text-left transition-all cursor-pointer flex flex-col gap-0.5"
+                      style={{
+                        background: active ? '#072D59' : '#FFFFFF',
+                        color: active ? '#DBF2FC' : '#072D59',
+                        border: active ? '1.5px solid #FD6E8E' : '1px solid rgba(7, 45, 89, 0.16)',
+                      }}
+                    >
+                      <span className="text-xs font-extrabold leading-tight">{geo.label}</span>
+                      <span className="text-[10px] leading-tight opacity-80">{geo.desc}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* a4. Mode Permainan (Sandbox Bebas vs Simulasi Tata Ruang) */}
+            <div
+              className="p-4 rounded-2xl space-y-2.5"
+              style={{
+                background: 'rgba(219, 242, 252, 0.55)',
+                border: '1px solid rgba(7, 45, 89, 0.14)',
+              }}
+            >
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#FD6E8E]" />
+                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#072D59' }}>
+                  Mode Permainan
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {GAME_MODE_OPTIONS.map((gm) => {
+                  const active = gameMode === gm.id;
+                  const Icon = gm.id === 'sandbox' ? Sparkles : ShieldCheck;
+                  return (
+                    <button
+                      key={gm.id}
+                      type="button"
+                      onClick={() => setGameMode(gm.id)}
+                      className="p-3 rounded-xl text-left transition-all cursor-pointer flex items-start gap-2.5"
+                      style={{
+                        background: active ? '#FD6E8E' : '#FFFFFF',
+                        color: '#072D59',
+                        border: active ? '1.5px solid #072D59' : '1px solid rgba(7, 45, 89, 0.16)',
+                      }}
+                    >
+                      <Icon className="w-4 h-4 mt-0.5 shrink-0" />
+                      <div>
+                        <div className="text-xs font-extrabold">{gm.label}</div>
+                        <div className="text-[10px] leading-snug opacity-85 mt-0.5">{gm.desc}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* b. Pola Jaringan Jalan Awal (5 Pola) */}
@@ -938,20 +1186,22 @@ export const NewMapCustomizerModal: React.FC = () => {
 
             <div className="mt-3 grid grid-cols-3 gap-2 text-center">
               <div className="p-2 rounded-xl" style={{ background: 'rgba(219, 242, 252, 0.10)' }}>
-                <div className="text-[10px] opacity-75">Sungai</div>
+                <div className="text-[10px] opacity-75">Ukuran &amp; Mode</div>
                 <div className="text-xs font-bold font-mono">
-                  {riverMode === 'none' ? 'Tidak Ada' : `${riverWidth}m • ${riverAngleDeg}°`}
+                  {mapSize}m • {gameMode === 'sandbox' ? 'Sandbox' : 'Simulasi'}
                 </div>
               </div>
               <div className="p-2 rounded-xl" style={{ background: 'rgba(219, 242, 252, 0.10)' }}>
-                <div className="text-[10px] opacity-75">Elevasi</div>
-                <div className="text-xs font-bold font-mono">
-                  {topography === 'hills' ? `Bukit ${hillHeight}m` : topography === 'river_valley' ? 'Lembah' : 'Rata 0m'}
+                <div className="text-[10px] opacity-75">Geografi</div>
+                <div className="text-xs font-bold truncate">
+                  {INITIAL_GEOGRAPHY_PRESETS.find((g) => g.id === geographicPreset)?.label ?? 'Daratan'}
                 </div>
               </div>
               <div className="p-2 rounded-xl" style={{ background: 'rgba(219, 242, 252, 0.10)' }}>
-                <div className="text-[10px] opacity-75">Vegetasi</div>
-                <div className="text-xs font-bold font-mono">{treeDensityPercent}% Pohon</div>
+                <div className="text-[10px] opacity-75">Sungai &amp; Pohon</div>
+                <div className="text-xs font-bold font-mono">
+                  {riverMode === 'none' ? '0m' : `${riverWidth}m`} • {treeDensityPercent}%
+                </div>
               </div>
             </div>
           </div>

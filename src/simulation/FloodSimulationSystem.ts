@@ -43,6 +43,7 @@ export class FloodSimulationSystem {
   private gridDim: number = 64;
   private hasSubsurfaceDrainage: boolean = false;
   private drainageCorridorCount: number = 0;
+  private drainageCapacityMultiplier: number = 1.0;
 
   // TS fallback grid (when WASM not initialized)
   private tsGround = new Float32Array(TS_CELLS);
@@ -221,6 +222,9 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
     const drainCorridors = subsurfaceUtilityManager ? subsurfaceUtilityManager.getDrainageCorridors() : [];
     this.drainageCorridorCount = drainCorridors.length;
     this.hasSubsurfaceDrainage = drainCorridors.length > 0;
+    this.drainageCapacityMultiplier = subsurfaceUtilityManager
+      ? subsurfaceUtilityManager.getDrainageCapacityMultiplier()
+      : 1.0;
 
     const core = this.resolveCore();
     if (core) {
@@ -376,7 +380,9 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
     }
 
     const core = this.resolveCore();
-    const drainMul = this.hasSubsurfaceDrainage ? 1.15 : 0.65;
+    const drainMul = this.hasSubsurfaceDrainage
+      ? 1.15 * Math.max(1.0, this.drainageCapacityMultiplier)
+      : 0.65;
 
     if (core) {
       const ex = core.exports;
@@ -539,7 +545,9 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
       totalVolumeM3: Math.round(this.lastTotalVolumeM3),
       floodedCellCount: this.lastFloodedCellCount,
       floodedBuildingCount: this.lastFloodedBuildingCount,
-      drainagePipeReliefPct: this.hasSubsurfaceDrainage ? Math.min(68, 22 + this.drainageCorridorCount * 3) : 0,
+      drainagePipeReliefPct: this.hasSubsurfaceDrainage
+        ? Math.min(92, Math.round((22 + this.drainageCorridorCount * 3) * (0.75 + 0.25 * this.drainageCapacityMultiplier)))
+        : 0,
       isActive: this.lastFloodedCellCount > 0,
       riskStatus,
     };

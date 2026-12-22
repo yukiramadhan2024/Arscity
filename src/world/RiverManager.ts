@@ -715,6 +715,40 @@ export class RiverManager {
     this.onRiverUpdated?.();
   }
 
+  public getNavigableWaterRoutes(): Array<{
+    id: string;
+    type: RiverType;
+    points: THREE.Vector3[];
+    width: number;
+    length: number;
+  }> {
+    const routes: Array<{
+      id: string;
+      type: RiverType;
+      points: THREE.Vector3[];
+      width: number;
+      length: number;
+    }> = [];
+    for (const seg of this.segments.values()) {
+      const profile = RIVER_PROFILES[seg.type] || RIVER_PROFILES.urban_river;
+      if (!seg.controlPoints || seg.controlPoints.length < 2 || seg.length < 18) continue;
+      const sampleCount = Math.max(8, Math.min(36, Math.ceil(seg.length / 12)));
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i <= sampleCount; i++) {
+        const pt = this.sampleBezier(seg.controlPoints, i / sampleCount);
+        pts.push(new THREE.Vector3(pt.x, -0.42, pt.z));
+      }
+      routes.push({
+        id: seg.id,
+        type: seg.type,
+        points: pts,
+        width: profile.width,
+        length: seg.length,
+      });
+    }
+    return routes;
+  }
+
   public dispose(): void {
     for (const segId of Array.from(this.segments.keys())) {
       this.removeRiverSegment(segId);

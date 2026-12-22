@@ -6,6 +6,7 @@ import { HudLayout } from '../ui/components/HudLayout';
 import { LoginPage } from '../ui/components/LoginPage';
 import { WorldHubModal } from '../ui/components/WorldHubModal';
 import { FirstPersonHUD } from '../ui/components/FirstPersonHUD';
+import { CinematicDroneHUD } from '../ui/components/CinematicDroneHUD';
 import { SnackbarHost } from '../ui/components/SnackbarHost';
 import { saveActiveCity } from '../io/LocalStorageManager';
 import { useSnackbarStore } from '../ui/state/useSnackbarStore';
@@ -154,13 +155,30 @@ export const App: React.FC = () => {
       } else if (e.key === '?' || (e.shiftKey && e.key === '/')) {
         setShowHelp(!useUIStore.getState().showHelp);
       } else if (e.key === 'Escape') {
+        const uiState = useUIStore.getState();
+        // Guaranteed 1x Esc exit from Cinematic / Drone mode back to Orbit Mode
+        if (uiState.cameraMode === 'cinematic_drone' || uiState.cameraMode === 'drone') {
+          e.preventDefault();
+          engine.exitCinematicDroneToOrbit();
+          return;
+        }
         setShowHelp(false);
-        if (useUIStore.getState().isPhotoMode) {
+        if (uiState.isPhotoMode) {
           setIsPhotoMode(false);
           return;
         }
-        if (useUIStore.getState().activeTool !== 'select') {
-          useUIStore.getState().setActiveTool('select');
+        const hasAnySel = Boolean(
+          engine.buildingManager.getSelectedBuilding() ||
+            engine.lotManager.getSelectedLot() ||
+            engine.roadManager.selectedEdgeId ||
+            uiState.inspectorVisible
+        );
+        if (hasAnySel) {
+          engine.clearSelection();
+          uiState.setInspectorVisible(false);
+        }
+        if (uiState.activeTool !== 'select') {
+          uiState.setActiveTool('select');
         }
       } else if (
         !e.ctrlKey &&
@@ -219,6 +237,7 @@ export const App: React.FC = () => {
       {isLoggedIn && currentScreen === 'game' && !isMapHubOpen && (
         <>
           <FirstPersonHUD />
+          <CinematicDroneHUD />
 
           {!isPhotoMode && (cameraMode === 'orbit' || cameraMode === '2d') && (
             <HudLayout onOpenHelp={() => setShowHelp(true)} />

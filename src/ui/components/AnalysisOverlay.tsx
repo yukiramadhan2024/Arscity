@@ -55,7 +55,12 @@ export const AnalysisOverlay: React.FC = () => {
   const [runoffOn, setRunoffOn] = useState<boolean>(false);
   const [isExtremeStorm, setIsExtremeStorm] = useState<boolean>(false);
   const [isShakingSim, setIsShakingSim] = useState<boolean>(false);
-  const [isSubsurfaceXRay, setIsSubsurfaceXRay] = useState<boolean>(false);
+  const isSubsurfaceXRay = useUIStore((s) => s.isSubsurfaceXRay);
+  const setSubsurfaceXRay = useUIStore((s) => s.setSubsurfaceXRay);
+  const drainageCapacityTier = useUIStore((s) => s.drainageCapacityTier);
+  const upgradeDrainageCapacity = useUIStore((s) => s.upgradeDrainageCapacity);
+  const rooftopSolarEnabled = useUIStore((s) => s.rooftopSolarEnabled);
+  const toggleRooftopSolar = useUIStore((s) => s.toggleRooftopSolar);
   const [runoffReport, setRunoffReport] = useState<CityRunoffReport | null>(null);
   const [acousticReport, setAcousticReport] = useState<CityAcousticReport | null>(null);
   const [cutMode, setCutMode] = useState<CutMode>('none');
@@ -631,17 +636,15 @@ export const AnalysisOverlay: React.FC = () => {
 
             <button
               onClick={() => {
-                const next = !isSubsurfaceXRay;
-                setIsSubsurfaceXRay(next);
-                engine?.setSubsurfaceXRay(next);
+                setSubsurfaceXRay(!isSubsurfaceXRay);
               }}
               style={{
                 width: '100%',
                 padding: '7px 10px',
                 borderRadius: '10px',
-                background: isSubsurfaceXRay ? '#FD6E8E' : 'rgba(7, 45, 89, 0.08)',
-                border: isSubsurfaceXRay ? '1px solid #F45579' : '1px solid rgba(7, 45, 89, 0.16)',
-                color: '#072D59',
+                background: isSubsurfaceXRay ? '#FD6E8E' : 'rgba(211, 239, 250, 0.14)',
+                border: isSubsurfaceXRay ? '1px solid #F45579' : '1px solid rgba(211, 239, 250, 0.24)',
+                color: isSubsurfaceXRay ? '#072D59' : '#D3EFFA',
                 fontSize: '11px',
                 fontWeight: 700,
                 display: 'flex',
@@ -655,6 +658,61 @@ export const AnalysisOverlay: React.FC = () => {
               <Layers size={13} strokeWidth={2} />
               <span>{isSubsurfaceXRay ? 'X-Ray Bawah Tanah Aktif' : 'X-Ray Struktur & Bawah Tanah'}</span>
             </button>
+
+            {/* Interactive Subsurface Utility Controls: Upgrade Kapasitas Drainase & Panel Surya Atap */}
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginBottom: '8px' }}>
+              <button
+                type="button"
+                onClick={() => {
+                  proceduralAudio.playTaptic('medium');
+                  upgradeDrainageCapacity();
+                }}
+                disabled={drainageCapacityTier >= 3}
+                title="Tingkatkan diameter box culvert bawah tanah untuk mempercepat surutnya banjir"
+                style={{
+                  padding: '7px 8px',
+                  borderRadius: '10px',
+                  background: drainageCapacityTier >= 3 ? 'rgba(52, 211, 153, 0.22)' : '#D3EFFA',
+                  border: '1px solid rgba(7, 45, 89, 0.24)',
+                  color: drainageCapacityTier >= 3 ? '#A7F3D0' : '#072D59',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '5px',
+                  cursor: drainageCapacityTier >= 3 ? 'default' : 'pointer',
+                }}
+              >
+                <Droplets size={12} strokeWidth={2} />
+                <span>{drainageCapacityTier >= 3 ? 'Drainase Maks (T3)' : `Upgrade Kapasitas Drainase (T${drainageCapacityTier})`}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  proceduralAudio.playTaptic('selection');
+                  toggleRooftopSolar();
+                }}
+                title="Aktifkan Panel Surya Atap distrik untuk memangkas beban grid listrik & naikkan skor keberlanjutan"
+                style={{
+                  padding: '7px 8px',
+                  borderRadius: '10px',
+                  background: rooftopSolarEnabled ? '#FC8296' : 'rgba(211, 239, 250, 0.14)',
+                  border: rooftopSolarEnabled ? '1px solid #072D59' : '1px solid rgba(211, 239, 250, 0.24)',
+                  color: rooftopSolarEnabled ? '#072D59' : '#D3EFFA',
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: '5px',
+                  cursor: 'pointer',
+                }}
+              >
+                <Sun size={12} strokeWidth={2} />
+                <span>{rooftopSolarEnabled ? 'Panel Surya Atap Aktif' : 'Panel Surya Atap'}</span>
+              </button>
+            </div>
 
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '6px', marginBottom: '8px' }}>
               <div style={{ background: 'rgba(16, 185, 129, 0.14)', border: '1px solid rgba(16, 185, 129, 0.35)', borderRadius: '8px', padding: '6px', textAlign: 'center' }}>

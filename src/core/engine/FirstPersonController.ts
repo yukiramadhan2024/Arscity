@@ -2725,7 +2725,11 @@ export class FirstPersonController {
           targets.push(nearbyBlds[i]);
         }
       }
-      if (this.terrain?.mesh && this.terrain.mesh.visible) targets.push(this.terrain.mesh);
+      if (this.terrain?.chunkGroup && this.terrain.chunkGroup.visible && this.terrain.chunkMeshes?.length > 0) {
+        targets.push(this.terrain.chunkGroup);
+      } else if (this.terrain?.mesh && this.terrain.mesh.visible) {
+        targets.push(this.terrain.mesh);
+      }
       const hits = targets.length > 0
         ? this.centerRaycaster.intersectObjects(targets, true)
             .filter((h) => isObjectHierarchyVisible(h.object))

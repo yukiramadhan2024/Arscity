@@ -17,11 +17,19 @@ constexpr int32_t MAX_PED_YIELDS = 256;
 constexpr int32_t VEHICLE_ARCHETYPE_COUNT = 6; // 0=hatchback, 1=mpv, 2=sedan, 3=shuttle, 4=compact_scooter, 5=maxi_scooter
 constexpr int32_t TRAFFIC_TRANSFORM_STRIDE = 9; // [x, y, z, yaw, pitch, rollLean, speed, flags, archetypeId]
 
-constexpr uint8_t TRAFFIC_FLAG_BRAKING      = 1u << 0;
-constexpr uint8_t TRAFFIC_FLAG_IN_FLOOD     = 1u << 1;
-constexpr uint8_t TRAFFIC_FLAG_YIELDING_PED = 1u << 2;
-constexpr uint8_t TRAFFIC_FLAG_TURNING      = 1u << 3;
-constexpr uint8_t TRAFFIC_FLAG_IS_SCOOTER   = 1u << 4;
+constexpr uint8_t TRAFFIC_FLAG_BRAKING         = 1u << 0;
+constexpr uint8_t TRAFFIC_FLAG_IN_FLOOD        = 1u << 1;
+constexpr uint8_t TRAFFIC_FLAG_YIELDING_PED    = 1u << 2;
+constexpr uint8_t TRAFFIC_FLAG_TURNING         = 1u << 3;
+constexpr uint8_t TRAFFIC_FLAG_IS_SCOOTER      = 1u << 4;
+constexpr uint8_t TRAFFIC_FLAG_YIELDING_SIGNAL = 1u << 5;
+
+enum ApillSignalPhase : uint8_t {
+    APILL_EW_GREEN  = 0, // E-W green, N-S red
+    APILL_EW_YELLOW = 1, // E-W yellow (2.5s clearance), N-S red
+    APILL_NS_GREEN  = 2, // N-S green, E-W red
+    APILL_NS_YELLOW = 3  // N-S yellow (2.5s clearance), E-W red
+};
 
 struct TrafficRoadEdge {
     int32_t id = 0;
@@ -86,6 +94,8 @@ public:
     static constexpr float SCOOTER_MAX_LEAN_RAD = 0.24f;
     static constexpr float SCOOTER_WET_SPEED_MULT = 0.78f;
     static constexpr float CAR_WET_SPEED_MULT = 0.90f;
+    static constexpr float DEFAULT_SIGNAL_GREEN_SEC = 6.0f;
+    static constexpr float DEFAULT_SIGNAL_YELLOW_SEC = 2.5f;
 
     int32_t nodeCount = 0;
     int32_t edgeCount = 0;
@@ -94,7 +104,10 @@ public:
     float timeOfDay = 12.0f;
     float wetnessFactor = 0.0f;
     float signalClock = 0.0f;
+    float signalGreenSec = DEFAULT_SIGNAL_GREEN_SEC;
+    float signalYellowSec = DEFAULT_SIGNAL_YELLOW_SEC;
     int32_t signalsEnabled = 1;
+    int32_t outYieldingSignalCount = 0;
 
     int32_t hasPlayerObstacle = 0;
     float playerObsX = 0.0f;
@@ -110,7 +123,9 @@ public:
     float pedYieldX[MAX_PED_YIELDS];
     float pedYieldZ[MAX_PED_YIELDS];
 
-    uint8_t nodeSignalPhase[MAX_ROAD_NODES]; // 0 = EW green / NS red, 1 = NS green / EW red
+    uint8_t nodeSignalPhase[MAX_ROAD_NODES]; // 0=EW_GREEN, 1=EW_YELLOW(2.5s), 2=NS_GREEN, 3=NS_YELLOW(2.5s)
+    uint8_t nodeSignalOverrideActive[MAX_ROAD_NODES];
+    uint8_t nodeSignalOverridePhase[MAX_ROAD_NODES];
 
     TrafficRoadNode nodes[MAX_ROAD_NODES];
     TrafficRoadEdge edges[MAX_ROAD_EDGES];
@@ -192,6 +207,29 @@ public:
     void setWetness(float wetness) noexcept { wetnessFactor = math::clampf(wetness, 0.0f, 1.0f); }
     void setTimeOfDay(float hour) noexcept { timeOfDay = hour; }
     void setSignalsEnabled(int32_t enabled) noexcept { signalsEnabled = enabled ? 1 : 0; }
+    void setSignalClock(float clockSec) noexcept { signalClock = clockSec >= 0.0f ? clockSec : 0.0f; }
+    void setSignalTiming(float greenSec, float yellowSec) noexcept {
+        signalGreenSec = math::clampf(greenSec, 3.0f, 60.0f);
+        signalYellowSec = math::clampf(yellowSec, 1.0f, 6.0f);
+    }
+    void setNodeSignalOverride(int32_t nodeIdx, int32_t phase) noexcept {
+        if (nodeIdx < 0 || nodeIdx >= MAX_ROAD_NODES) return;
+        if (phase < 0 || phase > 3) {
+            nodeSignalOverrideActive[nodeIdx] = 0;
+            return;
+        }
+        nodeSignalOverrideActive[nodeIdx] = 1;
+        nodeSignalOverridePhase[nodeIdx] = static_cast<uint8_t>(phase);
+        nodeSignalPhase[nodeIdx] = static_cast<uint8_t>(phase);
+    }
+    void clearSignalOverrides() noexcept {
+        for (int32_t n = 0; n < MAX_ROAD_NODES; ++n) {
+            nodeSignalOverrideActive[n] = 0;
+            nodeSignalOverridePhase[n] = 0;
+        }
+    }
+    bool isSignalizedIntersectionNode(int32_t nodeIdx) const noexcept;
+    uint8_t evaluateNodeSignalPhase(int32_t nodeIdx) const noexcept;
     void step(
         float deltaTime,
         const terrain::TerrainKernel* terrain,

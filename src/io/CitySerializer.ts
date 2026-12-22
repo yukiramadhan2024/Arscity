@@ -7,6 +7,13 @@ import { CustomBuildingMeshBuilder } from '../buildings/CustomBuildingMeshBuilde
 import { LotParcel, ZoneType } from '../zones/ZoneTypes';
 import { WeatherType } from '../world/WeatherSystem';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import type { GameMode } from '../world/MapCustomGenerator';
+import type { SerializedManualTransitStop } from '../simulation/TransitWalkabilitySystem';
+import type { SerializedCinematicKeyframe } from '../core/engine/CinematicDroneController';
+import {
+  blenderAssetManager,
+  type BlenderAssetManifest,
+} from '../assets/BlenderAssetManager';
 
 export interface SerializedRoadNode {
   id: string;
@@ -192,8 +199,10 @@ export interface CitySaveData {
   lots: SerializedLot[];
   landscape?: SerializedLandscapeItem[];
   mapSize?: number;
+  gameMode?: GameMode;
   terrain?: SerializedTerrainData;
   rivers?: SerializedRiverSegment[];
+  manualBrtStops?: SerializedManualTransitStop[];
   displaySettings?: SerializedDisplaySettings;
 }
 
@@ -204,6 +213,27 @@ export interface ValidationResult {
 
 export interface DeserializationResult {
   success: boolean;
+  error?: string;
+}
+
+export interface ArscityPortableBundle {
+  format: 'arscity-bundle';
+  bundleVersion: '8.0.0';
+  exportedAt: string;
+  abiVersion: number;
+  city: CitySaveData;
+  cinematicKeyframes: SerializedCinematicKeyframe[];
+  blenderManifest: BlenderAssetManifest;
+  utilities?: {
+    drainageCapacityTier: 1 | 2 | 3;
+    rooftopSolarEnabled: boolean;
+  };
+}
+
+export interface BundleImportResult {
+  success: boolean;
+  restoredKeyframes: number;
+  manifestSlotCount: number;
   error?: string;
 }
 
@@ -239,8 +269,10 @@ export class CitySerializer {
       lots: Array.isArray(data.lots) ? data.lots : [],
       landscape: Array.isArray(data.landscape) ? data.landscape : [],
       mapSize: typeof data.mapSize === 'number' ? data.mapSize : data.terrain?.size,
+      gameMode: data.gameMode === 'sandbox' || data.gameMode === 'simulation' ? data.gameMode : 'simulation',
       terrain: data.terrain,
       rivers: Array.isArray(data.rivers) ? data.rivers : undefined,
+      manualBrtStops: Array.isArray(data.manualBrtStops) ? data.manualBrtStops : undefined,
       displaySettings: data.displaySettings || {},
     };
 
@@ -495,8 +527,10 @@ export class CitySerializer {
       lots,
       landscape,
       mapSize: engine.terrain?.size || 400,
+      gameMode: (engine as any).gameMode === 'sandbox' ? 'sandbox' : 'simulation',
       terrain: CitySerializer.serializeTerrain(engine.terrain),
       rivers: CitySerializer.serializeRivers(engine.riverManager),
+      manualBrtStops: engine.transitWalkabilitySystem?.serializeManualStops?.() ?? [],
       displaySettings: {},
     };
   }
@@ -1155,10 +1189,30 @@ export class CitySerializer {
         engine.landscapeManager.resnapAllPropsToTerrain(engine.terrain, engine.roadManager);
       }
 
-      // Restore Environment
+      // Restore Environment & Game Mode
+      if (data.gameMode === 'sandbox' || data.gameMode === 'simulation') {
+        if (typeof (engine as any).setGameMode === 'function') {
+          (engine as any).setGameMode(data.gameMode);
+        } else {
+          (engine as any).gameMode = data.gameMode;
+        }
+      }
       if (data.environment) {
         engine.setTimeOfDay(data.environment.timeOfDay, data.environment.dayOfYear);
         engine.setWeather(data.environment.weather);
+      }
+
+      // Restore manual BRT Halte stops (or clear stale stops from prior city)
+      if (Array.isArray(data.manualBrtStops) && data.manualBrtStops.length > 0) {
+        engine.transitWalkabilitySystem?.deserializeManualStops?.(
+          data.manualBrtStops,
+          engine.roadManager,
+          engine.buildingManager,
+          engine.lotManager,
+          engine.terrain
+        );
+      } else {
+        engine.transitWalkabilitySystem?.clearManualStops?.();
       }
 
       // Evaluate lots & missions
@@ -1286,5 +1340,189 @@ export class CitySerializer {
       buildingCount: ex.city_bin_bld_count(),
       checksum: ex.city_bin_checksum(),
     };
+  }
+
+  /**
+   * Arscity v8.0 Gate 10: Exports a single portable `.arscity` bundle JSON containing:
+   * - Complete city state (`CitySaveData`: terrain, roads, lots, buildings, rivers, manual BRT stops)
+   * - Cinematic Director Keyframe timeline (`cinematicKeyframes`)
+   * - Blender 3D GLB asset manifest & calibrations (`blenderManifest`)
+   * - Subsurface utility upgrade tier & rooftop solar configuration
+   */
+  public static exportPortableBundle(
+    engine: Engine,
+    cityTitle?: string
+  ): ArscityPortableBundle {
+    const city = this.serialize(engine);
+    if (cityTitle && cityTitle.trim().length > 0) {
+      city.cityTitle = cityTitle.trim();
+    }
+    const cinematicKeyframes =
+      engine.cinematicDroneController?.serializeKeyframes?.() ?? [];
+
+    let blenderManifest: BlenderAssetManifest;
+    try {
+      const rawManifest = blenderAssetManager.exportUpdatedManifestJson();
+      blenderManifest = JSON.parse(rawManifest) as BlenderAssetManifest;
+    } catch {
+      blenderManifest = { version: '1.0', categories: {} };
+    }
+
+    return {
+      format: 'arscity-bundle',
+      bundleVersion: '8.0.0',
+      exportedAt: new Date().toISOString(),
+      abiVersion: WasmCoreBridge.EXPECTED_ABI_VERSION,
+      city,
+      cinematicKeyframes,
+      blenderManifest,
+      utilities: {
+        drainageCapacityTier: engine.subsurfaceUtilityManager?.getDrainageCapacityTier?.() ?? 1,
+        rooftopSolarEnabled: engine.subsurfaceUtilityManager?.rooftopSolarEnabled ?? false,
+      },
+    };
+  }
+
+  public static stringifyPortableBundle(engine: Engine, cityTitle?: string): string {
+    return JSON.stringify(this.exportPortableBundle(engine, cityTitle), null, 2);
+  }
+
+  public static parsePortableBundle(rawJson: string): {
+    valid: boolean;
+    bundle?: ArscityPortableBundle;
+    error?: string;
+  } {
+    if (!rawJson || typeof rawJson !== 'string') {
+      return { valid: false, error: 'Berkas .arscity kosong atau tidak valid.' };
+    }
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (!parsed || typeof parsed !== 'object') {
+        return { valid: false, error: 'Format JSON .arscity rusak.' };
+      }
+      if (parsed.format === 'arscity-bundle' && parsed.city) {
+        const val = this.validateCityData(parsed.city);
+        if (!val.valid) {
+          return { valid: false, error: `Data kota dalam bundel tidak valid: ${val.errors.join('; ')}` };
+        }
+        const bundle: ArscityPortableBundle = {
+          format: 'arscity-bundle',
+          bundleVersion: parsed.bundleVersion || '8.0.0',
+          exportedAt: parsed.exportedAt || new Date().toISOString(),
+          abiVersion: typeof parsed.abiVersion === 'number' ? parsed.abiVersion : WasmCoreBridge.EXPECTED_ABI_VERSION,
+          city: parsed.city,
+          cinematicKeyframes: Array.isArray(parsed.cinematicKeyframes) ? parsed.cinematicKeyframes : [],
+          blenderManifest: parsed.blenderManifest && typeof parsed.blenderManifest === 'object'
+            ? parsed.blenderManifest
+            : { version: '1.0', categories: {} },
+          utilities: parsed.utilities,
+        };
+        return { valid: true, bundle };
+      }
+
+      // Backward-compatible import of raw legacy CitySaveData JSON files
+      const legacyVal = this.validateCityData(parsed);
+      if (legacyVal.valid) {
+        return {
+          valid: true,
+          bundle: {
+            format: 'arscity-bundle',
+            bundleVersion: '8.0.0',
+            exportedAt: new Date().toISOString(),
+            abiVersion: WasmCoreBridge.EXPECTED_ABI_VERSION,
+            city: parsed as CitySaveData,
+            cinematicKeyframes: [],
+            blenderManifest: { version: '1.0', categories: {} },
+          },
+        };
+      }
+      return { valid: false, error: `Format berkas tidak dikenali: ${legacyVal.errors.join('; ')}` };
+    } catch (err: any) {
+      return { valid: false, error: `Gagal mengurai JSON .arscity: ${err?.message || 'Sintaks salah'}` };
+    }
+  }
+
+  public static importPortableBundle(
+    engine: Engine,
+    rawJsonOrBundle: string | ArscityPortableBundle
+  ): BundleImportResult {
+    let bundle: ArscityPortableBundle;
+    if (typeof rawJsonOrBundle === 'string') {
+      const parsed = this.parsePortableBundle(rawJsonOrBundle);
+      if (!parsed.valid || !parsed.bundle) {
+        return {
+          success: false,
+          restoredKeyframes: 0,
+          manifestSlotCount: 0,
+          error: parsed.error || 'Bundel .arscity tidak valid.',
+        };
+      }
+      bundle = parsed.bundle;
+    } else {
+      bundle = rawJsonOrBundle;
+    }
+
+    const res = this.deserialize(engine, bundle.city);
+    if (!res.success) {
+      return {
+        success: false,
+        restoredKeyframes: 0,
+        manifestSlotCount: 0,
+        error: res.error,
+      };
+    }
+
+    // Restore Cinematic Director Keyframes
+    const kfs = Array.isArray(bundle.cinematicKeyframes) ? bundle.cinematicKeyframes : [];
+    if (engine.cinematicDroneController && typeof engine.cinematicDroneController.loadKeyframes === 'function') {
+      engine.cinematicDroneController.loadKeyframes(kfs);
+    }
+
+    // Sync derived urban v8.0 subsystems (BRT, APILL signals, City Events, Marine/Sky, Utilities)
+    if (typeof engine.syncUrbanV6Systems === 'function') {
+      engine.syncUrbanV6Systems();
+    }
+
+    // Restore Subsurface Utility upgrades & Rooftop Solar state after subsystem rebuild
+    if (bundle.utilities) {
+      if (typeof engine.setDrainageCapacityTier === 'function') {
+        engine.setDrainageCapacityTier(bundle.utilities.drainageCapacityTier);
+      }
+      if (typeof engine.setRooftopSolarEnabled === 'function') {
+        engine.setRooftopSolarEnabled(bundle.utilities.rooftopSolarEnabled);
+      }
+    }
+
+    // Count manifest slots included in bundle
+    let manifestSlotCount = 0;
+    if (bundle.blenderManifest?.categories) {
+      for (const catMap of Object.values(bundle.blenderManifest.categories)) {
+        if (catMap && typeof catMap === 'object') {
+          manifestSlotCount += Object.keys(catMap).length;
+        }
+      }
+    }
+
+    return {
+      success: true,
+      restoredKeyframes: kfs.length,
+      manifestSlotCount,
+    };
+  }
+
+  public static downloadPortableBundle(engine: Engine, filename?: string): string {
+    const json = this.stringifyPortableBundle(engine);
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+      const blob = new Blob([json], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || `proyek_kota_${Date.now()}.arscity`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+    return json;
   }
 }

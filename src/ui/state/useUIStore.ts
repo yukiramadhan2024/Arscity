@@ -2,6 +2,8 @@ import { create } from 'zustand';
 import { Engine } from '../../core/engine/Engine';
 import { WeatherType } from '../../world/WeatherSystem';
 import type { GeographicPresetMode, TerrainSculptMode } from '../../world/Terrain';
+import type { GameMode } from '../../world/MapCustomGenerator';
+import type { DataLensType } from '../../analysis/DataOverlayManager';
 import type { GeographicAtmospherePreset } from '../../core/engine/LightingSystem';
 import type { PresentationMaquetteMode } from '../../core/engine/MaquetteModeController';
 import { SolarSeason, getSolarSeasonDayOfYear } from '../../core/math/SolarPosition';
@@ -118,6 +120,9 @@ interface UIState {
   showLODOverlay: boolean;
   setShowLODOverlay: (show: boolean) => void;
   toggleShowLODOverlay: () => void;
+  showPerformanceProfiler: boolean;
+  setShowPerformanceProfiler: (show: boolean) => void;
+  toggleShowPerformanceProfiler: () => void;
   lodZoneCounts: {
     zone0: number;
     zone1: number;
@@ -234,6 +239,24 @@ interface UIState {
   mapSize: number;
   setMapSize: (size: number) => void;
   expandMapBounds: (newSize: number) => void;
+  gameMode: GameMode;
+  setGameMode: (mode: GameMode) => void;
+  activeDataLens: DataLensType;
+  setActiveDataLens: (lens: DataLensType) => void;
+  brtTransitEnabled: boolean;
+  setBrtTransitEnabled: (enabled: boolean) => void;
+  isPlacingBrtHalte: boolean;
+  setIsPlacingBrtHalte: (active: boolean) => void;
+  carFreeDayActive: boolean;
+  pasarMalamActive: boolean;
+  toggleCarFreeDay: () => void;
+  togglePasarMalam: () => void;
+  isSubsurfaceXRay: boolean;
+  setSubsurfaceXRay: (enabled: boolean) => void;
+  drainageCapacityTier: 1 | 2 | 3;
+  upgradeDrainageCapacity: () => void;
+  rooftopSolarEnabled: boolean;
+  toggleRooftopSolar: () => void;
 
   // Milestone T6: Real-World CAD/3D Exporter & Underlay modal
   showRealWorldExport: boolean;
@@ -935,7 +958,7 @@ export const useUIStore = create<UIState>((set, get) => {
       saveSettings();
     },
 
-    inspectorVisible: true,
+    inspectorVisible: false,
     setInspectorVisible: (inspectorVisible) => set({ inspectorVisible }),
 
     isSideDockExpanded: false,
@@ -1078,13 +1101,98 @@ export const useUIStore = create<UIState>((set, get) => {
       set({ mapSize });
     },
     expandMapBounds: (newSize) => {
-      const safeSize = Math.max(400, Math.round(newSize));
+      const safeSize = Math.min(2000, Math.max(400, Math.round(newSize)));
       set({ mapSize: safeSize });
       const engine = get().engine;
       if (engine && typeof engine.expandMapBounds === 'function') {
         const res = engine.expandMapBounds(safeSize);
         set({ mapSize: res.newSize });
       }
+    },
+    gameMode: 'simulation',
+    setGameMode: (gameMode) => {
+      set({ gameMode });
+      const engine = get().engine;
+      if (engine && typeof engine.setGameMode === 'function') {
+        engine.setGameMode(gameMode);
+      }
+    },
+    activeDataLens: 'none',
+    setActiveDataLens: (activeDataLens) => {
+      set({ activeDataLens });
+      const engine = get().engine;
+      if (engine && typeof engine.setDataLens === 'function') {
+        engine.setDataLens(activeDataLens);
+      }
+    },
+    brtTransitEnabled: true,
+    setBrtTransitEnabled: (brtTransitEnabled) => {
+      set({ brtTransitEnabled });
+      const engine = get().engine;
+      if (engine && typeof engine.setBrtTransitEnabled === 'function') {
+        engine.setBrtTransitEnabled(brtTransitEnabled);
+      }
+    },
+    isPlacingBrtHalte: false,
+    setIsPlacingBrtHalte: (isPlacingBrtHalte) => {
+      set({ isPlacingBrtHalte });
+      const engine = get().engine;
+      if (engine && typeof engine.setPlaceBrtHalteMode === 'function') {
+        engine.setPlaceBrtHalteMode(isPlacingBrtHalte);
+      }
+    },
+    carFreeDayActive: false,
+    pasarMalamActive: false,
+    toggleCarFreeDay: () => {
+      const engine = get().engine;
+      if (engine && typeof engine.toggleCarFreeDay === 'function') {
+        const next = engine.toggleCarFreeDay();
+        set({ carFreeDayActive: next });
+      } else {
+        set({ carFreeDayActive: !get().carFreeDayActive });
+      }
+    },
+    togglePasarMalam: () => {
+      const engine = get().engine;
+      if (engine && typeof engine.togglePasarMalam === 'function') {
+        const next = engine.togglePasarMalam();
+        set({ pasarMalamActive: next });
+      } else {
+        set({ pasarMalamActive: !get().pasarMalamActive });
+      }
+    },
+    isSubsurfaceXRay: false,
+    setSubsurfaceXRay: (enabled) => {
+      set({ isSubsurfaceXRay: enabled });
+      get().engine?.setSubsurfaceXRay?.(enabled);
+    },
+    drainageCapacityTier: 1,
+    upgradeDrainageCapacity: () => {
+      const engine = get().engine;
+      if (engine && typeof engine.upgradeDrainageCapacity === 'function') {
+        const next = engine.upgradeDrainageCapacity();
+        set({ drainageCapacityTier: next });
+      } else {
+        const cur = get().drainageCapacityTier;
+        set({ drainageCapacityTier: (Math.min(3, cur + 1) as 1 | 2 | 3) });
+      }
+    },
+    rooftopSolarEnabled: false,
+    toggleRooftopSolar: () => {
+      const engine = get().engine;
+      if (engine && typeof engine.toggleRooftopSolar === 'function') {
+        const next = engine.toggleRooftopSolar();
+        set({ rooftopSolarEnabled: next });
+      } else {
+        set({ rooftopSolarEnabled: !get().rooftopSolarEnabled });
+      }
+    },
+    showPerformanceProfiler: false,
+    setShowPerformanceProfiler: (showPerformanceProfiler) => {
+      set({ showPerformanceProfiler });
+    },
+    toggleShowPerformanceProfiler: () => {
+      set((s) => ({ showPerformanceProfiler: !s.showPerformanceProfiler }));
     },
 
     showRealWorldExport: false,

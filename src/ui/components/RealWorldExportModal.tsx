@@ -2,9 +2,10 @@ import React, { useState } from 'react';
 import { useUIStore } from '../state/useUIStore';
 import { RealWorldExporter } from '../../io/RealWorldExporter';
 import { GeoJSONImporter, REAL_WORLD_INDONESIA_DISTRICTS, RealWorldDistrictId } from '../../io/GeoJSONImporter';
-import { ScreenshotExporter } from '../../io/ScreenshotExporter';
+import { MasterplanSheetExporter } from '../../io/MasterplanSheetExporter';
+import { CitySerializer } from '../../io/CitySerializer';
 import { UnderlaySettings } from '../../world/UnderlayPlanManager';
-import { X, FileCode, Box, Image, Download, Upload, Check, Eye, Layout, MapPin, FileText, Share2 } from 'lucide-react';
+import { X, FileCode, Box, Image, Download, Upload, Check, Eye, Layout, MapPin, FileText, Share2, Package } from 'lucide-react';
 import { useSnackbarStore } from '../state/useSnackbarStore';
 import { useModalA11y } from '../hooks/useModalA11y';
 
@@ -47,7 +48,62 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
   };
 
   const handleExportA3Sheet = () => {
-    ScreenshotExporter.downloadA3PresentationSheet(engine, 'Masterplan Kawasan Studio');
+    MasterplanSheetExporter.downloadA3Png(engine, 'Masterplan Kawasan Nusantara');
+    useSnackbarStore.getState().showSnackbar({
+      variant: 'success',
+      title: 'Lembar Presentasi A3 PNG Diunduh',
+      detail: 'Perspektif 3D, skor KDB/KDH/BRT/Utilitas, A1-A10, dan kop gambar studio tersimpan.',
+      durationMs: 2600,
+    });
+  };
+
+  const handleOpenPrintableA3Pdf = () => {
+    MasterplanSheetExporter.openPrintableA3Pdf(engine, 'Masterplan Kawasan Nusantara');
+  };
+
+  const handleExportArscityBundle = () => {
+    const json = CitySerializer.downloadPortableBundle(engine, 'kota_nusantara.arscity');
+    useSnackbarStore.getState().showSnackbar({
+      variant: 'success',
+      title: 'Bundel .arscity Diekspor',
+      detail: `${(json.length / 1024).toFixed(1)} KB (Kota + Keyframe Sinematik + Manifest Blender GLB).`,
+      durationMs: 2800,
+    });
+  };
+
+  const handleImportArscityBundle = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const res = CitySerializer.importPortableBundle(engine, text);
+      if (res.success) {
+        engine.syncUrbanV6Systems?.();
+        useSnackbarStore.getState().showSnackbar({
+          variant: 'success',
+          title: 'Bundel .arscity Berhasil Dimuat',
+          detail: `${res.restoredKeyframes} keyframe sinematik & ${res.manifestSlotCount} slot manifest GLB dipulihkan.`,
+          durationMs: 3000,
+        });
+        onClose();
+      } else {
+        useSnackbarStore.getState().showSnackbar({
+          variant: 'destructive',
+          title: 'Gagal Memuat .arscity',
+          detail: res.error || 'Berkas tidak valid.',
+          durationMs: 3200,
+        });
+      }
+    } catch (err: any) {
+      useSnackbarStore.getState().showSnackbar({
+        variant: 'destructive',
+        title: 'Gagal Membaca Berkas',
+        detail: err?.message || 'Tidak dapat membaca berkas .arscity.',
+        durationMs: 3000,
+      });
+    } finally {
+      e.target.value = '';
+    }
   };
 
   const handleExportSectionDXF = () => {
@@ -237,24 +293,84 @@ export const RealWorldExportModal: React.FC<RealWorldExportModalProps> = ({ isOp
               </button>
             </div>
 
-            {/* Lembar Presentasi Studio A3 (2400x1697 px) */}
-            <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center', background: 'var(--accent-subtle)' }}>
+            {/* Lembar Presentasi Studio A3 (PNG + Cetak/PDF) */}
+            <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px', background: 'var(--accent-subtle)' }}>
               <div>
                 <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
-                  Papan Presentasi Studio Arsitektur (A3 Landscape PNG)
+                  Lembar Presentasi Masterplan A3 (PNG &amp; Cetak PDF)
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
-                  Resolusi 2400x1697 px: render 3D perspektif, data sains kota, dan kop gambar standar studio
+                  Perspektif 3D, denah vektor 2D, scorecard KDB/KDH/BRT/Utilitas/A1-A10, &amp; kop Matte Pastel
                 </div>
               </div>
-              <button
-                onClick={handleExportA3Sheet}
-                className="ios-btn ios-btn-primary"
-                style={{ fontSize: '12px', padding: '5px 12px', gap: '6px' }}
-              >
-                <Layout size={13} strokeWidth={1.75} />
-                <span>Unduh A3 PNG</span>
-              </button>
+              <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                <button
+                  onClick={handleExportA3Sheet}
+                  className="ios-btn ios-btn-primary"
+                  style={{ fontSize: '12px', padding: '5px 10px', gap: '5px' }}
+                >
+                  <Layout size={13} strokeWidth={1.75} />
+                  <span>A3 PNG</span>
+                </button>
+                <button
+                  onClick={handleOpenPrintableA3Pdf}
+                  className="ios-btn"
+                  style={{
+                    fontSize: '12px',
+                    padding: '5px 10px',
+                    gap: '5px',
+                    background: 'var(--surface-raised)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--label)',
+                  }}
+                >
+                  <FileText size={13} strokeWidth={1.75} />
+                  <span>Cetak PDF A3</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Bundel Portabel .arscity (Ekspor & Impor 1-Klik) */}
+            <div className="inset-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+              <div>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>
+                  Bundel Kota Portabel (.arscity)
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
+                  1-klik ekspor/impor kota utuh + Keyframe Drone Sinematik + Manifest GLB Blender
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
+                <button
+                  onClick={handleExportArscityBundle}
+                  className="ios-btn ios-btn-primary"
+                  style={{ fontSize: '12px', padding: '5px 10px', gap: '5px' }}
+                >
+                  <Package size={13} strokeWidth={1.75} />
+                  <span>Ekspor .arscity</span>
+                </button>
+                <label
+                  className="ios-btn"
+                  style={{
+                    fontSize: '12px',
+                    padding: '5px 10px',
+                    gap: '5px',
+                    background: 'var(--surface-raised)',
+                    border: '1px solid var(--border)',
+                    color: 'var(--label)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Upload size={13} strokeWidth={1.75} />
+                  <span>Impor .arscity</span>
+                  <input
+                    type="file"
+                    accept=".arscity,.json"
+                    onChange={handleImportArscityBundle}
+                    style={{ display: 'none' }}
+                  />
+                </label>
+              </div>
             </div>
 
             {/* Section Cut 2D DXF */}

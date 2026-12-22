@@ -19,6 +19,8 @@ import {
   type VehicleVisualHandle,
 } from './DrivableVehicleController';
 import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import type { TrafficSignalSystem } from './TrafficSignalSystem';
+import { computeApillPhaseState, APILL_PHASE } from './TrafficSignalSystem';
 import { blenderAssetManager } from '../assets/BlenderAssetManager';
 import {
   applySelectiveVehiclePaintTint,
@@ -304,6 +306,8 @@ export class AmbientTrafficSystem {
   public wasmCore: WasmCoreInstance | null = null;
   private readonly capacity: number;
   private wasmSynced: boolean = false;
+  private wasmEdgeIds: string[] = [];
+  private lastWasmTickMs: number = 0;
 
   public agents: VehicleAgentState[] = [];
   public parkedVehicles: ParkedVehicleState[] = [];
@@ -328,6 +332,19 @@ export class AmbientTrafficSystem {
   public isRainActive: boolean = false;
   public currentWetness: number = 0.0;
   public isNightLightsActive: boolean = false;
+
+  // Arscity v8.0 Gate 5: Active BRT Trans-Nusantara private car density reduction (up to 25% within 250m)
+  private brtTransitStops: Array<{ x: number; z: number }> = [];
+  private brtTransitActive: boolean = false;
+  public brtCarReductionRatio: number = 0; // 0.0 .. 0.25
+  public brtCarReductionPct: number = 0;   // 0 .. 25
+
+  // Arscity v8.0 Gate 6: Coordinated APILL 3-color traffic light controller (ABI 560 parity)
+  private trafficSignalSystem: TrafficSignalSystem | null = null;
+  public yieldingSignalCount: number = 0;
+
+  // Arscity v8.0 Gate 7: Car Free Day frees main arterial corridor from motor vehicles
+  public carFreeDayActive: boolean = false;
 
   public readonly trafficSignalGroup: THREE.Group;
   private signalNodes: Array<{
@@ -646,6 +663,10 @@ export class AmbientTrafficSystem {
     return this.wasmCore !== null && this.wasmSynced;
   }
 
+  public getLastWasmTickMs(): number {
+    return this.lastWasmTickMs;
+  }
+
   private roadTypeToCode(type: string): number {
     if (type === 'arterial') return 0;
     if (type === 'collector') return 1;
@@ -667,6 +688,7 @@ export class AmbientTrafficSystem {
     }
 
     let numericEdgeId = 1;
+    this.wasmEdgeIds = [];
     for (const edge of this.getVehicularEdges()) {
       const sIdx = nodeIdxMap.get(edge.startNodeId);
       const eIdx = nodeIdxMap.get(edge.endNodeId);
@@ -677,7 +699,7 @@ export class AmbientTrafficSystem {
       const p1 = cps[1] ?? p0;
       const p2 = cps[2] ?? p1;
       const p3 = cps[3] ?? p2;
-      ex.traffic_add_edge(
+      const addedIdx = ex.traffic_add_edge(
         numericEdgeId++,
         sIdx,
         eIdx,
@@ -689,6 +711,9 @@ export class AmbientTrafficSystem {
         p2.x, p2.y, p2.z,
         p3.x, p3.y, p3.z
       );
+      if (addedIdx >= 0) {
+        this.wasmEdgeIds[addedIdx] = edge.id;
+      }
     }
 
     const useTerrain = this.terrain && typeof this.terrain.syncHeightsToWasm === 'function'
@@ -737,6 +762,9 @@ export class AmbientTrafficSystem {
     const idArr = typeof ex.traffic_id_ptr === 'function'
       ? core.i32View(ex.traffic_id_ptr(), count)
       : null;
+    const edgeIdxArr = typeof ex.traffic_edge_idx_ptr === 'function'
+      ? core.i32View(ex.traffic_edge_idx_ptr(), count)
+      : null;
     const archetypes = ALL_TRAFFIC_ARCHETYPES;
 
     if (this.agents.length !== count) {
@@ -756,10 +784,11 @@ export class AmbientTrafficSystem {
         const lean0 = transformsView ? transformsView[base + 5] : 0;
         const spd0 = transformsView ? transformsView[base + 6] : 8.0;
         const flags0 = transformsView ? Math.round(transformsView[base + 7]) : 0;
+        const realEdgeId = (edgeIdxArr && this.wasmEdgeIds[edgeIdxArr[i]]) || 'wasm';
         this.agents[i] = {
           id: idArr ? idArr[i] : i + 1,
           kind: k,
-          edgeId: 'wasm',
+          edgeId: realEdgeId,
           t: 0.5,
           direction: dir[i] >= 0 ? 1 : -1,
           maxSpeed: 10.0,
@@ -790,6 +819,9 @@ export class AmbientTrafficSystem {
         const base = i * stride;
         const rawKind = transformsView ? Math.round(transformsView[base + 8]) : kindArr[i];
         if (idArr) a.id = idArr[i];
+        if (edgeIdxArr && this.wasmEdgeIds[edgeIdxArr[i]]) {
+          a.edgeId = this.wasmEdgeIds[edgeIdxArr[i]];
+        }
         a.kind = archetypes[Math.max(0, Math.min(archetypes.length - 1, rawKind))];
         if (transformsView) {
           a.position.set(transformsView[base + 0], transformsView[base + 1], transformsView[base + 2]);
@@ -1005,8 +1037,22 @@ export class AmbientTrafficSystem {
     this.wasmCore?.exports?.traffic_set_signals_enabled?.(enabled ? 1 : 0);
   }
 
+  public setTrafficSignalSystem(signalSystem: TrafficSignalSystem | null): void {
+    this.trafficSignalSystem = signalSystem;
+    if (signalSystem) {
+      // Avoid duplicate mini-poles when IntersectionBuilder + TrafficSignalSystem render full 3-color APILL rigs
+      this.trafficSignalGroup.visible = false;
+    } else {
+      this.trafficSignalGroup.visible = this.signalsEnabled && this.enabled && this.signalNodes.length > 0;
+    }
+  }
+
+  public getYieldingSignalCount(): number {
+    return this.yieldingSignalCount;
+  }
+
   public getSignalClock(): number {
-    return this.signalClock;
+    return this.trafficSignalSystem ? this.trafficSignalSystem.signalClock : this.signalClock;
   }
 
   public getSignalPoleCount(): number {
@@ -1075,11 +1121,12 @@ export class AmbientTrafficSystem {
       });
       created++;
     }
-    this.trafficSignalGroup.visible = this.signalsEnabled && this.enabled && this.signalNodes.length > 0;
+    this.trafficSignalGroup.visible =
+      !this.trafficSignalSystem && this.signalsEnabled && this.enabled && this.signalNodes.length > 0;
   }
 
   private updateTrafficSignalVisuals(): void {
-    if (!this.signalsEnabled || this.signalNodes.length === 0) return;
+    if (!this.signalsEnabled || this.signalNodes.length === 0 || this.trafficSignalSystem) return;
     const core = this.isUsingWasm() ? this.wasmCore : null;
     const wasmPhases =
       core && this.graph && typeof core.exports.traffic_node_signal_ptr === 'function'
@@ -1091,11 +1138,10 @@ export class AmbientTrafficSystem {
       const phase =
         wasmPhases && s.nodeIdx < wasmPhases.length
           ? wasmPhases[s.nodeIdx]
-          : Math.floor((this.signalClock + (s.nodeIdx % 4) * 1.5) / 6.0) & 1;
+          : computeApillPhaseState(this.signalClock, (s.nodeIdx % 4) * 1.5).phaseCode;
 
-      const ewGreen = phase === 0;
-      const ewHex = ewGreen ? 0x22c55e : 0xef4444;
-      const nsHex = ewGreen ? 0xef4444 : 0x22c55e;
+      const ewHex = phase === APILL_PHASE.EW_GREEN ? 0x22c55e : phase === APILL_PHASE.EW_YELLOW ? 0xf59e0b : 0xef4444;
+      const nsHex = phase === APILL_PHASE.NS_GREEN ? 0x22c55e : phase === APILL_PHASE.NS_YELLOW ? 0xf59e0b : 0xef4444;
       s.ewBulbMat.color.setHex(ewHex);
       s.ewBulbMat.emissive.setHex(ewHex);
       s.nsBulbMat.color.setHex(nsHex);
@@ -1165,10 +1211,29 @@ export class AmbientTrafficSystem {
     }
   }
 
+  public setCarFreeDayActive(active: boolean): void {
+    if (this.carFreeDayActive === active) return;
+    this.carFreeDayActive = active;
+    if (this.graph && this.enabled) {
+      this.rebuildAgents();
+    }
+  }
+
+  public getArterialVehicleCount(): number {
+    if (!this.graph) return 0;
+    let count = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const edge = this.graph.edges.get(this.agents[i].edgeId);
+      if (edge?.type === 'arterial') count++;
+    }
+    return count;
+  }
+
   public getVehicularEdges(): RoadEdge[] {
     if (!this.graph) return [];
     const out: RoadEdge[] = [];
     for (const edge of this.graph.edges.values()) {
+      if (this.carFreeDayActive && edge.type === 'arterial') continue;
       if (VEHICULAR_ROAD_TYPES.has(edge.type) && edge.length >= 12.0 && edge.controlPoints?.length >= 2) {
         out.push(edge);
       }
@@ -1302,6 +1367,54 @@ export class AmbientTrafficSystem {
     return true;
   }
 
+  public setBrtTransitStops(
+    stops: ReadonlyArray<{ x: number; z: number }>,
+    active: boolean,
+    rebuildIfChanged: boolean = true
+  ): number {
+    this.brtTransitStops = stops.map((s) => ({ x: s.x, z: s.z }));
+    this.brtTransitActive = active && this.brtTransitStops.length > 0;
+
+    let nextRatio = 0;
+    if (this.brtTransitActive && this.graph) {
+      const edges = this.getVehicularEdges();
+      if (edges.length > 0) {
+        const radiusSq = 250.0 * 250.0;
+        let covered = 0;
+        for (const edge of edges) {
+          const mid = this.graph.sampleBezier(edge.controlPoints, 0.5);
+          for (let j = 0; j < this.brtTransitStops.length; j++) {
+            const dx = mid.x - this.brtTransitStops[j].x;
+            const dz = mid.z - this.brtTransitStops[j].z;
+            if (dx * dx + dz * dz <= radiusSq) {
+              covered++;
+              break;
+            }
+          }
+        }
+        const coveredRatio = covered / edges.length;
+        nextRatio = Math.min(0.25, Math.max(0, coveredRatio * 0.25));
+      }
+    }
+
+    const prevPct = this.brtCarReductionPct;
+    this.brtCarReductionRatio = nextRatio;
+    this.brtCarReductionPct = Math.round(nextRatio * 100);
+
+    if (rebuildIfChanged && prevPct !== this.brtCarReductionPct && this.graph && this.enabled) {
+      this.rebuildAgents();
+    }
+    return this.brtCarReductionPct;
+  }
+
+  public getBrtPrivateCarReductionPct(): number {
+    return this.brtCarReductionPct;
+  }
+
+  public getActiveBrtStopCount(): number {
+    return this.brtTransitActive ? this.brtTransitStops.length : 0;
+  }
+
   public rebuildAgents(): void {
     this.agents = [];
     this.intersectionLocks.clear();
@@ -1318,7 +1431,12 @@ export class AmbientTrafficSystem {
       : DENSITY_VEHICLE_TARGETS[this.density];
     // Proportional fleet cap (~1 vehicle per 22m of bidirectional corridor, bounded by density target)
     const lengthBasedCap = Math.max(Math.min(edges.length * 2, maxTarget), Math.floor(totalLen / 22));
-    const targetCount = Math.min(this.capacity, maxTarget, Math.max(2, lengthBasedCap));
+    const baseTargetCount = Math.min(this.capacity, maxTarget, Math.max(2, lengthBasedCap));
+    // Active BRT Trans-Nusantara cuts private car fleet density up to 25% within 250m of Halte stops
+    const brtScale = 1.0 - THREE.MathUtils.clamp(this.brtCarReductionRatio, 0, 0.25);
+    const targetCount = this.brtCarReductionRatio > 0
+      ? Math.max(2, Math.round(baseTargetCount * brtScale))
+      : baseTargetCount;
 
     // Unified C++20/WASM SIMD128 path (ABI 550): ALL 6 archetypes (cars + scooters) in ONE solver!
     if (this.wasmCore) {
@@ -1798,11 +1916,25 @@ export class AmbientTrafficSystem {
     if (dt <= 0) return;
     this.signalClock += dt;
 
-    // Unified C++20/WASM SIMD128 single-call solver for ALL 6 archetypes (cars + scooters, ABI 550)
+    // Unified C++20/WASM SIMD128 single-call solver for ALL 6 archetypes (cars + scooters, ABI 560)
     if (this.isUsingWasm() && this.wasmCore) {
       const ex = this.wasmCore.exports;
       const useTerrain = this.terrain && this.terrain.wasmCore === this.wasmCore ? 1 : 0;
       ex.traffic_set_wetness?.(this.currentWetness);
+      if (this.trafficSignalSystem) {
+        const effectiveSigEnabled = this.signalsEnabled && this.trafficSignalSystem.enabled ? 1 : 0;
+        ex.traffic_set_signals_enabled?.(effectiveSigEnabled);
+        ex.traffic_set_signal_timing?.(
+          this.trafficSignalSystem.greenDurationSec,
+          this.trafficSignalSystem.yellowClearanceSec
+        );
+        ex.traffic_set_signal_clock?.(this.trafficSignalSystem.signalClock);
+        if (typeof ex.traffic_set_node_signal_phase === 'function') {
+          for (const j of this.trafficSignalSystem.junctions.values()) {
+            ex.traffic_set_node_signal_phase(j.nodeIdx, j.overridePhase !== null ? j.overridePhase : -1);
+          }
+        }
+      }
       if (typeof ex.traffic_clear_pedestrian_yields === 'function' && typeof ex.traffic_add_pedestrian_yield === 'function') {
         ex.traffic_clear_pedestrian_yields();
         const peds = this.pedestrianYieldSource?.agents;
@@ -1813,16 +1945,22 @@ export class AmbientTrafficSystem {
           }
         }
       }
+      const tWasm0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
       ex.traffic_step(dt, useTerrain, this.isNightLightsActive ? 1 : 0);
+      const tWasm1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      this.lastWasmTickMs = Number(Math.max(0.01, tWasm1 - tWasm0).toFixed(3));
       if (typeof ex.traffic_signal_clock === 'function') {
         this.signalClock = ex.traffic_signal_clock();
+      }
+      if (typeof ex.traffic_yielding_signal_count === 'function') {
+        this.yieldingSignalCount = ex.traffic_yielding_signal_count();
       }
       this.updateTrafficSignalVisuals();
       this.pullWasmStateAndMatrices(false);
       return;
     }
 
-    // Unified TypeScript fallback solver (100% parity with C++ TrafficKernel ABI 550)
+    // Unified TypeScript fallback solver (100% parity with C++ TrafficKernel ABI 560)
     this.updateTrafficSignalVisuals();
     this.stepAgentListTS(this.agents, dt);
     this.syncInstanceMatrices(false);
@@ -1831,6 +1969,7 @@ export class AmbientTrafficSystem {
   private stepAgentListTS(list: VehicleAgentState[], dt: number): void {
     if (!this.graph) return;
     this.simTick++;
+    this.yieldingSignalCount = 0;
 
     // 1. Maintain Intersection Slot Locks: release locks once owner has cleared > 6.8m past node
     for (const [nodeId, ownerId] of Array.from(this.intersectionLocks.entries())) {
@@ -1931,28 +2070,54 @@ export class AmbientTrafficSystem {
         const lockR = AmbientTrafficSystem.INTERSECTION_LOCK_RADIUS_M;
         const stopLine = AmbientTrafficSystem.STOP_LINE_OFFSET_M;
 
-        if (distToNode <= stopLine + 3.5) {
+        if (distToNode <= stopLine + 6.0) {
           const currentOwner = this.intersectionLocks.get(arrivalNodeId);
-          let otherInsideJunction = false;
-          for (let j = 0; j < this.agents.length; j++) {
-            const other = this.agents[j];
-            if (other.id === a.id) continue;
-            const dOther = Math.hypot(
-              other.position.x - arrivalNode.position.x,
-              other.position.z - arrivalNode.position.z
-            );
-            if (dOther <= lockR) {
-              otherInsideJunction = true;
-              break;
+          let signalHold = false;
+          if (this.signalsEnabled && currentOwner !== a.id && distToNode >= stopLine - 0.5) {
+            const fwdX = Math.sin(a.headingYaw);
+            const fwdZ = Math.cos(a.headingYaw);
+            if (this.trafficSignalSystem) {
+              signalHold = this.trafficSignalSystem.isVehicleApproachingStopSignal(
+                a.position.x,
+                a.position.z,
+                fwdX,
+                fwdZ,
+                stopLine
+              );
+            } else if (arrivalNode.connectedEdgeIds.length >= 3) {
+              const approachIsEW = Math.abs(fwdX) >= Math.abs(fwdZ);
+              const ev = computeApillPhaseState(this.signalClock, 0);
+              const col = approachIsEW ? ev.ewColor : ev.nsColor;
+              signalHold = col === 'red' || (col === 'yellow' && distToNode >= stopLine + 0.25);
             }
           }
-          if ((currentOwner !== undefined && currentOwner !== a.id) || (currentOwner !== a.id && otherInsideJunction)) {
-            // Another vehicle holds or occupies the intersection: stop cleanly behind stopLineOffset = 7.5m
-            if (distToNode <= stopLine + 0.6) {
+
+          let otherInsideJunction = false;
+          if (!signalHold) {
+            for (let j = 0; j < this.agents.length; j++) {
+              const other = this.agents[j];
+              if (other.id === a.id) continue;
+              const dOther = Math.hypot(
+                other.position.x - arrivalNode.position.x,
+                other.position.z - arrivalNode.position.z
+              );
+              if (dOther <= lockR) {
+                otherInsideJunction = true;
+                break;
+              }
+            }
+          }
+
+          if (signalHold) {
+            this.yieldingSignalCount++;
+          }
+          if (signalHold || (currentOwner !== undefined && currentOwner !== a.id) || (currentOwner !== a.id && otherInsideJunction)) {
+            // Red/yellow APILL signal or occupied junction: stop cleanly behind stopLineOffset = 7.5m
+            if (distToNode <= stopLine + 0.8) {
               targetSpeed = 0;
               isBraking = true;
             } else {
-              const ramp = (distToNode - stopLine) / 3.5;
+              const ramp = (distToNode - stopLine) / 5.5;
               targetSpeed = Math.min(targetSpeed, a.maxSpeed * THREE.MathUtils.clamp(ramp, 0, 1));
               isBraking = true;
             }

@@ -6,6 +6,11 @@ import { RoadMaterialHelper } from './RoadMaterialHelper';
 import type { Terrain } from '../world/Terrain';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
+import {
+  createApillPoleAssembly,
+  isEligibleApillIntersection,
+  type ApillBulbMaterialSet,
+} from '../simulation/TrafficSignalSystem';
 
 export interface CulDeSacMetrics {
   asphaltRadius: number;
@@ -922,6 +927,10 @@ export class IntersectionBuilder {
     // Add crisp white zebra crosswalk markings on multi-way vehicular intersections (>= 3 branches)
     if (edgeData.length >= 3) {
       this.addZebraCrosswalks(mesh, node, edgeData, radius, terrain, intersectionAsphaltY);
+      // Automatic 3-color APILL traffic-light poles at arterial/collector 3-way & 4-way intersections
+      if (isEligibleApillIntersection(node, graph)) {
+        this.addApillTrafficLightPoles(mesh, node, edgeData, radius, terrain, intersectionAsphaltY);
+      }
     }
 
     // Freeze static matrix for road intersections
@@ -1015,5 +1024,110 @@ export class IntersectionBuilder {
 
       parentMesh.add(zebraMesh);
     }
+  }
+
+  /**
+   * Places automatic 3-color Nusantara APILL traffic-light poles on sidewalk corners of
+   * arterial/collector 3-way and 4-way intersections (with frozen static matrices and shared
+   * live bulb materials bound automatically by TrafficSignalSystem).
+   */
+  private static addApillTrafficLightPoles(
+    parentMesh: THREE.Mesh,
+    node: RoadNode,
+    edgeData: { edgeId: string; dir: THREE.Vector3; width: number; type: RoadType }[],
+    radius: number,
+    terrain?: Terrain,
+    intersectionAsphaltY?: number
+  ): void {
+    const rigGroup = new THREE.Group();
+    rigGroup.name = `ApillSignalRig_${node.id}`;
+
+    const cornerDist = Math.max(radius * 0.78, 5.8);
+    const sampleY = (wx: number, wz: number): number => {
+      if (terrain) {
+        const y = terrain.getHeightAt(wx, wz);
+        if (Number.isFinite(y)) return Math.max(intersectionAsphaltY ?? 0.06, y);
+      }
+      return intersectionAsphaltY ?? node.position.y;
+    };
+
+    const ewPos = new THREE.Vector3(
+      node.position.x + cornerDist,
+      sampleY(node.position.x + cornerDist, node.position.z + cornerDist),
+      node.position.z + cornerDist
+    );
+    const nsPos = new THREE.Vector3(
+      node.position.x - cornerDist,
+      sampleY(node.position.x - cornerDist, node.position.z - cornerDist),
+      node.position.z - cornerDist
+    );
+
+    const ewPole = createApillPoleAssembly(`ApillPole_EW_${node.id}`, ewPos, -Math.PI * 0.5, 'ew', true);
+    const nsPole = createApillPoleAssembly(`ApillPole_NS_${node.id}`, nsPos, 0, 'ns', true);
+    rigGroup.add(ewPole.group, nsPole.group);
+
+    // Optional 3rd/4th corner pole on wide 4-way arterial intersections for full visual realism
+    const hasWideArterial = edgeData.some((e) => e.type === 'arterial');
+    if (edgeData.length >= 4 && hasWideArterial) {
+      const ewPos2 = new THREE.Vector3(
+        node.position.x - cornerDist,
+        sampleY(node.position.x - cornerDist, node.position.z + cornerDist),
+        node.position.z + cornerDist
+      );
+      const nsPos2 = new THREE.Vector3(
+        node.position.x + cornerDist,
+        sampleY(node.position.x + cornerDist, node.position.z - cornerDist),
+        node.position.z - cornerDist
+      );
+      const ewPole2 = createApillPoleAssembly(
+        `ApillPole_EW2_${node.id}`,
+        ewPos2,
+        Math.PI * 0.5,
+        'ew',
+        true,
+        {
+          redMat: ewPole.redMat,
+          yellowMat: ewPole.yellowMat,
+          greenMat: ewPole.greenMat,
+          pedWalkMat: ewPole.pedWalkMat,
+        }
+      );
+      const nsPole2 = createApillPoleAssembly(
+        `ApillPole_NS2_${node.id}`,
+        nsPos2,
+        Math.PI,
+        'ns',
+        true,
+        {
+          redMat: nsPole.redMat,
+          yellowMat: nsPole.yellowMat,
+          greenMat: nsPole.greenMat,
+          pedWalkMat: nsPole.pedWalkMat,
+        }
+      );
+      rigGroup.add(ewPole2.group, nsPole2.group);
+    }
+
+    const bulbSet: ApillBulbMaterialSet = {
+      ewRed: ewPole.redMat,
+      ewYellow: ewPole.yellowMat,
+      ewGreen: ewPole.greenMat,
+      nsRed: nsPole.redMat,
+      nsYellow: nsPole.yellowMat,
+      nsGreen: nsPole.greenMat,
+      pedEwWalk: ewPole.pedWalkMat,
+      pedNsWalk: nsPole.pedWalkMat,
+    };
+
+    rigGroup.userData = {
+      nodeId: node.id,
+      type: 'apill_signal_rig',
+      degree: edgeData.length,
+      bulbSet,
+    };
+    rigGroup.matrixAutoUpdate = false;
+    rigGroup.updateMatrix();
+    rigGroup.updateMatrixWorld(true);
+    parentMesh.add(rigGroup);
   }
 }

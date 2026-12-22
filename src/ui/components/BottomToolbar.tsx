@@ -41,6 +41,7 @@ import {
   HeartPulse,
   Factory,
   Bus,
+  MapPin,
   Zap,
   Church,
   Trash2,
@@ -136,6 +137,10 @@ export const BottomToolbar: React.FC = React.memo(() => {
   const recordRecentBuilding = useUIStore((s) => s.recordRecentBuilding);
   const favoriteBuildingKeys = useUIStore((s) => s.favoriteBuildingKeys);
   const toggleFavoriteBuilding = useUIStore((s) => s.toggleFavoriteBuilding);
+  const brtTransitEnabled = useUIStore((s) => s.brtTransitEnabled);
+  const setBrtTransitEnabled = useUIStore((s) => s.setBrtTransitEnabled);
+  const isPlacingBrtHalte = useUIStore((s) => s.isPlacingBrtHalte);
+  const setIsPlacingBrtHalte = useUIStore((s) => s.setIsPlacingBrtHalte);
 
   // Building Catalog Sub-tier state
   const [activeCategory, setActiveCategory] = useState<'all' | 'recent' | 'favorites' | BuildingCategory>('all');
@@ -866,14 +871,17 @@ export const BottomToolbar: React.FC = React.memo(() => {
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', overflowX: 'auto' }}>
               {(Object.keys(ROAD_PROFILES) as RoadType[]).map((rt) => {
                 const prof = ROAD_PROFILES[rt];
-                const isSel = roadType === rt;
+                const isSel = roadType === rt && !isPlacingBrtHalte;
 
                 return (
                   <motion.button
                     key={rt}
                     whileTap={{ scale: 0.95 }}
                     onPointerDown={() => proceduralAudio.playTaptic('selection')}
-                    onClick={() => handleRoadTypeSelect(rt)}
+                    onClick={() => {
+                      if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
+                      handleRoadTypeSelect(rt);
+                    }}
                     style={{
                       padding: '4px 10px',
                       borderRadius: '9999px',
@@ -893,8 +901,63 @@ export const BottomToolbar: React.FC = React.memo(() => {
               })}
             </div>
 
+            <div style={{ width: '1px', height: '20px', background: 'var(--hairline)' }} />
+
+            {/* BRT Trans-Nusantara Active Transit & Manual Halte Stop Placement */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+              <motion.button
+                whileTap={{ scale: 0.95 }}
+                onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                onClick={() => setBrtTransitEnabled(!brtTransitEnabled)}
+                title="Aktifkan koridor & armada Bus BRT Trans-Nusantara (-25% mobil pribadi radius 250m)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 10px',
+                  borderRadius: '9999px',
+                  border: brtTransitEnabled ? '1.5px solid #072D59' : '1px solid var(--border)',
+                  background: brtTransitEnabled ? '#D3EFFA' : 'var(--surface-raised)',
+                  color: brtTransitEnabled ? '#072D59' : 'var(--label)',
+                  fontSize: '11px',
+                  fontWeight: brtTransitEnabled ? 700 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <Bus size={13} />
+                <span>BRT</span>
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.95 }}
+                onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                onClick={() => setIsPlacingBrtHalte(!isPlacingBrtHalte)}
+                title="Klik jalan untuk memasang Halte BRT Trans-Nusantara manual"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 10px',
+                  borderRadius: '9999px',
+                  border: isPlacingBrtHalte ? '1.5px solid #072D59' : '1px solid var(--border)',
+                  background: isPlacingBrtHalte ? 'var(--accent)' : 'var(--surface-raised)',
+                  color: isPlacingBrtHalte ? 'var(--on-accent)' : 'var(--label)',
+                  fontSize: '11px',
+                  fontWeight: isPlacingBrtHalte ? 800 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <MapPin size={13} />
+                <span>+ Halte BRT</span>
+              </motion.button>
+            </div>
+
             <button
-              onClick={() => setActiveTool('select')}
+              onClick={() => {
+                if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
+                setActiveTool('select');
+              }}
               onPointerDown={() => proceduralAudio.playTaptic('light')}
               style={{ width: '22px', height: '22px', borderRadius: '50%', background: 'var(--fill-control)', border: 'none', color: 'var(--label-secondary)', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
             >

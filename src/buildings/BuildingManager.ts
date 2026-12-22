@@ -23,6 +23,127 @@ import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmPhase3Batch, WasmLodBuildingInput } from '../wasm/WasmPhase3Batch';
 import { blenderAssetManager } from '../assets/BlenderAssetManager';
 
+export type BuildingNightZoneClass = 'office' | 'ruko_cafe' | 'residential' | 'landmark_public';
+
+export interface ZoneNightOccupancy {
+  zoneClass: BuildingNightZoneClass;
+  litRatio: number; // 0..1 fraction of windows illuminated
+  warmSoftBias: number; // fraction of lit windows using softer 3200K vs 2700K
+}
+
+/**
+ * Classifies a building into a nightlife occupancy archetype (office, ruko/cafe, residential, landmark/public).
+ */
+export function classifyBuildingNightZone(
+  category?: string,
+  presetKey?: string,
+  name?: string,
+  floorCount: number = 1
+): BuildingNightZoneClass {
+  const cat = (category || '').toLowerCase();
+  const pk = (presetKey || '').toLowerCase();
+  const nm = (name || '').toLowerCase();
+  const combined = `${pk} ${nm}`;
+
+  if (
+    combined.includes('pendopo') ||
+    combined.includes('joglo') ||
+    combined.includes('monumen') ||
+    combined.includes('tugu') ||
+    combined.includes('museum') ||
+    combined.includes('masjid') ||
+    combined.includes('candi') ||
+    combined.includes('landmark') ||
+    combined.includes('balai') ||
+    combined.includes('galeri') ||
+    cat === 'public' ||
+    cat === 'cultural' ||
+    cat === 'civic' ||
+    cat === 'landmark'
+  ) {
+    return 'landmark_public';
+  }
+  if (
+    combined.includes('office') ||
+    combined.includes('kantor') ||
+    combined.includes('menara') ||
+    combined.includes('bank') ||
+    combined.includes('cowork') ||
+    combined.includes('perkantoran') ||
+    (cat === 'commercial' && floorCount >= 4 && !combined.includes('ruko') && !combined.includes('hotel') && !combined.includes('cafe') && !combined.includes('kafe'))
+  ) {
+    return 'office';
+  }
+  if (
+    combined.includes('ruko') ||
+    combined.includes('cafe') ||
+    combined.includes('kafe') ||
+    combined.includes('kopi') ||
+    combined.includes('warung') ||
+    combined.includes('resto') ||
+    combined.includes('mie') ||
+    combined.includes('toko') ||
+    combined.includes('kuliner') ||
+    combined.includes('retail') ||
+    combined.includes('hotel') ||
+    combined.includes('pasar') ||
+    cat === 'commercial'
+  ) {
+    return 'ruko_cafe';
+  }
+  return 'residential';
+}
+
+/**
+ * Zone-based Nusantara night window occupancy schedule (Arscity v8.0 Gate 7):
+ * - Offices: active evening (18:00-21:00), dim sharply after 21:00
+ * - Ruko / Cafes: stay warmly lit until 23:00
+ * - Residential: staggered natural household schedule across evening & late night
+ * - Landmarks / Public: evening civic glow until 23:30
+ */
+export function getZoneNightWindowOccupancy(
+  category: string | undefined,
+  presetKey: string | undefined,
+  name: string | undefined,
+  floorCount: number,
+  hour: number
+): ZoneNightOccupancy {
+  const zoneClass = classifyBuildingNightZone(category, presetKey, name, floorCount);
+  const h = ((hour % 24) + 24) % 24;
+
+  if (h >= 6.0 && h < 17.5) {
+    return { zoneClass, litRatio: 0, warmSoftBias: 0.3 };
+  }
+
+  if (zoneClass === 'office') {
+    if (h >= 17.5 && h < 21.0) return { zoneClass, litRatio: 0.76, warmSoftBias: 0.45 };
+    if (h >= 21.0 && h < 22.5) return { zoneClass, litRatio: 0.16, warmSoftBias: 0.60 };
+    return { zoneClass, litRatio: 0.08, warmSoftBias: 0.65 };
+  }
+
+  if (zoneClass === 'ruko_cafe') {
+    if (h >= 17.5 && h < 23.0) return { zoneClass, litRatio: 0.84, warmSoftBias: 0.25 };
+    if (h >= 23.0 || h < 0.5) return { zoneClass, litRatio: 0.34, warmSoftBias: 0.45 };
+    return { zoneClass, litRatio: 0.12, warmSoftBias: 0.50 };
+  }
+
+  if (zoneClass === 'landmark_public') {
+    if (h >= 17.5 && h < 23.5) return { zoneClass, litRatio: 0.72, warmSoftBias: 0.30 };
+    return { zoneClass, litRatio: 0.24, warmSoftBias: 0.40 };
+  }
+
+  // Residential: staggered household lighting across evening -> bedtime -> early dawn
+  if (h >= 17.5 && h < 20.5) return { zoneClass, litRatio: 0.78, warmSoftBias: 0.35 };
+  if (h >= 20.5 && h < 22.5) return { zoneClass, litRatio: 0.50, warmSoftBias: 0.45 };
+  if (h >= 22.5 || h < 0.5) return { zoneClass, litRatio: 0.22, warmSoftBias: 0.55 };
+  if (h >= 4.5 && h < 6.0) return { zoneClass, litRatio: 0.42, warmSoftBias: 0.40 };
+  return { zoneClass, litRatio: 0.08, warmSoftBias: 0.60 };
+}
+
+export function isArchitecturalLandmarkOrPendopo(building: Pick<BuildingInstance, 'category' | 'presetKey' | 'name'>): boolean {
+  return classifyBuildingNightZone(building.category, building.presetKey, building.name, 1) === 'landmark_public';
+}
+
 export class BuildingManager {
   public buildings: Map<string, BuildingInstance> = new Map();
   public masterGroup: THREE.Group;
@@ -74,6 +195,8 @@ export class BuildingManager {
   private xrayAppliedMeshes: Set<THREE.Mesh> = new Set();
   private xrayMaterialPool: Map<string, THREE.Material> = new Map();
   private batchDepth: number = 0;
+  private currentNightHour: number = 20.0;
+  private activeFacadeUplightCount: number = 0;
 
   public beginBatch(): void {
     this.batchDepth++;
@@ -485,6 +608,9 @@ export class BuildingManager {
       const grp = CustomBuildingMeshBuilder.buildCustomBuilding(customModel);
       grp.userData = { ...grp.userData, buildingId: building.id, type: 'building' };
       grp.name = `Building_${building.id}`;
+      if (isArchitecturalLandmarkOrPendopo(building)) {
+        this.attachArchitecturalFacadeUplights(grp, building);
+      }
       return grp;
     }
     const blenderClone = blenderAssetManager.buildCalibratedSceneClone('buildings', building.presetKey);
@@ -502,12 +628,19 @@ export class BuildingManager {
         }
       });
       grp.add(blenderClone);
+      if (isArchitecturalLandmarkOrPendopo(building)) {
+        this.attachArchitecturalFacadeUplights(grp, building);
+      }
       return grp;
     }
 
-    return PrefabMeshBuilder.buildBuildingGroup(building, {
+    const prefabGrp = PrefabMeshBuilder.buildBuildingGroup(building, {
       roadManager: this.roadManager,
     });
+    if (isArchitecturalLandmarkOrPendopo(building)) {
+      this.attachArchitecturalFacadeUplights(prefabGrp, building);
+    }
+    return prefabGrp;
   }
 
   /**
@@ -2201,21 +2334,107 @@ export class BuildingManager {
     }
   }
 
+  private attachArchitecturalFacadeUplights(group: THREE.Group, building: BuildingInstance): void {
+    const existing = group.getObjectByName(`FacadeUplightRig_${building.id}`);
+    if (existing) return;
+
+    const rig = new THREE.Group();
+    rig.name = `FacadeUplightRig_${building.id}`;
+    rig.userData = { isFacadeUplightRig: true, buildingId: building.id };
+
+    const halfW = Math.max(2.0, (building.width || 8) * 0.5);
+    const halfL = Math.max(2.0, (building.length || 8) * 0.5);
+    const wallH = Math.max(3.2, (building.floorCount || 1) * (building.floorHeight || 3.4));
+    const coneH = Math.min(9.5, wallH * 0.88);
+    const coneR = Math.min(2.6, Math.max(1.1, Math.min(halfW, halfL) * 0.34));
+
+    const fixtureMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.7,
+      metalness: 0.35,
+    });
+    const washMat = new THREE.MeshBasicMaterial({
+      color: 0xffd599, // Warm architectural 2700K facade graze (zero neon)
+      transparent: true,
+      opacity: 0.24,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+
+    const fixtureGeo = new THREE.CylinderGeometry(0.14, 0.18, 0.22, 8);
+    const coneGeo = new THREE.CylinderGeometry(coneR, 0.16, coneH, 10, 1, true);
+
+    const anchorOffsets: Array<[number, number]> = [
+      [-halfW * 0.65, halfL + 0.35],
+      [halfW * 0.65, halfL + 0.35],
+      [-halfW * 0.65, -halfL - 0.35],
+      [halfW * 0.65, -halfL - 0.35],
+    ];
+
+    for (let i = 0; i < anchorOffsets.length; i++) {
+      const [ox, oz] = anchorOffsets[i];
+      const baseFix = new THREE.Mesh(fixtureGeo, fixtureMat);
+      baseFix.position.set(ox, 0.14, oz);
+      rig.add(baseFix);
+
+      const washCone = new THREE.Mesh(coneGeo, washMat);
+      washCone.name = `FacadeUplightWash_${i}`;
+      washCone.position.set(ox, 0.24 + coneH * 0.5, oz);
+      washCone.renderOrder = 3;
+      rig.add(washCone);
+    }
+
+    const isNightNow = MaterialLibrary.getInstance().getNightGlowFactor() > 0.01;
+    rig.visible = isNightNow;
+    rig.userData.washMat = washMat;
+    group.userData.facadeUplightRig = rig;
+    group.add(rig);
+  }
+
+  public getActiveFacadeUplightCount(): number {
+    return this.activeFacadeUplightCount;
+  }
+
+  public getLandmarkPositions(): Array<{ id: string; position: THREE.Vector3; height: number }> {
+    const out: Array<{ id: string; position: THREE.Vector3; height: number }> = [];
+    for (const b of this.buildings.values()) {
+      if (isArchitecturalLandmarkOrPendopo(b)) {
+        out.push({
+          id: b.id,
+          position: b.position.clone(),
+          height: Math.max(3.5, (b.floorCount || 1) * (b.floorHeight || 3.4)),
+        });
+      }
+    }
+    return out;
+  }
+
   private resolveNightWindowVariant(
     gm: THREE.Mesh,
     index: number,
-    bldId: string
+    bldId: string,
+    occupancy?: ZoneNightOccupancy
   ): 'glass_lit' | 'glass_lit_soft' | 'glass_dark' {
+    let h = index * 37 + 13;
+    for (let i = 0; i < bldId.length; i++) {
+      h = (h * 31 + bldId.charCodeAt(i)) | 0;
+    }
+    const unit = (((h % 100) + 100) % 100) / 100;
+
+    if (occupancy) {
+      if (unit >= occupancy.litRatio) {
+        return 'glass_dark';
+      }
+      const litPos = occupancy.litRatio > 1e-4 ? unit / occupancy.litRatio : 0;
+      return litPos < occupancy.warmSoftBias ? 'glass_lit_soft' : 'glass_lit';
+    }
+
     const tagged = gm.userData?.nightGlassVariant;
     if (tagged === 'glass_lit' || tagged === 'glass_lit_soft' || tagged === 'glass_dark') {
       return tagged;
     }
-    let h = index * 37;
-    for (let i = 0; i < bldId.length; i++) {
-      h = (h * 31 + bldId.charCodeAt(i)) | 0;
-    }
     const bucket = ((h % 4) + 4) % 4;
-    // 50% 2700K (#FFCC80), 25% 3200K (#FFF0C2), 25% dim room (#1E293B)
     if (bucket === 0 || bucket === 1) return 'glass_lit';
     if (bucket === 2) return 'glass_lit_soft';
     return 'glass_dark';
@@ -2226,12 +2445,13 @@ export class BuildingManager {
     bldId: string,
     dayTargetGlass: THREE.Material,
     isNightLit: boolean,
-    matLib: MaterialLibrary
+    matLib: MaterialLibrary,
+    occupancy?: ZoneNightOccupancy
   ): void {
     for (let i = 0; i < glassMeshes.length; i++) {
       const gm = glassMeshes[i];
       const targetMat = isNightLit
-        ? matLib.getMaterial(this.resolveNightWindowVariant(gm, i, bldId))
+        ? matLib.getMaterial(this.resolveNightWindowVariant(gm, i, bldId, occupancy))
         : dayTargetGlass;
       if (gm.material !== targetMat) {
         gm.material = targetMat;
@@ -2239,22 +2459,81 @@ export class BuildingManager {
     }
   }
 
-  public refreshNightLighting(nightGlowFactor?: number): void {
+  public getNightWindowLightingStats(): {
+    totalWindows: number;
+    litWindows: number;
+    darkWindows: number;
+    byZone: Record<BuildingNightZoneClass, { total: number; lit: number }>;
+  } {
+    const byZone: Record<BuildingNightZoneClass, { total: number; lit: number }> = {
+      office: { total: 0, lit: 0 },
+      ruko_cafe: { total: 0, lit: 0 },
+      residential: { total: 0, lit: 0 },
+      landmark_public: { total: 0, lit: 0 },
+    };
+    let totalWindows = 0;
+    let litWindows = 0;
+    let darkWindows = 0;
+    for (const [id, grp] of this.buildingGroups.entries()) {
+      const b = this.buildings.get(id);
+      const zc = classifyBuildingNightZone(b?.category, b?.presetKey, b?.name, b?.floorCount ?? 1);
+      const glassMeshes: THREE.Mesh[] = grp.userData.windowGlassMeshes || [];
+      for (let i = 0; i < glassMeshes.length; i++) {
+        totalWindows++;
+        byZone[zc].total++;
+        const matName = (glassMeshes[i].material as THREE.Material)?.name || '';
+        if (matName === 'glass_lit' || matName === 'glass_lit_soft') {
+          litWindows++;
+          byZone[zc].lit++;
+        } else {
+          darkWindows++;
+        }
+      }
+    }
+    return { totalWindows, litWindows, darkWindows, byZone };
+  }
+
+  public refreshNightLighting(nightGlowFactor?: number, hour?: number): void {
     const matLib = MaterialLibrary.getInstance();
     const effectiveGlow = typeof nightGlowFactor === 'number' ? nightGlowFactor : matLib.getNightGlowFactor();
     const isNightLit = effectiveGlow > 0.01;
+    if (typeof hour === 'number' && Number.isFinite(hour)) {
+      this.currentNightHour = hour;
+    }
+    const scheduleHour = typeof hour === 'number' && Number.isFinite(hour) ? hour : this.currentNightHour;
 
+    let uplightCount = 0;
     for (const [id, grp] of this.buildingGroups.entries()) {
+      const b = this.buildings.get(id);
+      const occupancy =
+        isNightLit && b
+          ? getZoneNightWindowOccupancy(b.category, b.presetKey, b.name, b.floorCount || 1, scheduleHour)
+          : undefined;
+
+      const uplightRig = grp.userData.facadeUplightRig as THREE.Group | undefined;
+      if (uplightRig) {
+        const showUplight = isNightLit && (scheduleHour >= 17.5 || scheduleHour < 5.75);
+        uplightRig.visible = showUplight;
+        const washMat = uplightRig.userData?.washMat as THREE.MeshBasicMaterial | undefined;
+        if (washMat) {
+          washMat.opacity = showUplight ? THREE.MathUtils.clamp(effectiveGlow * 0.26, 0.08, 0.28) : 0;
+        }
+        if (showUplight) uplightCount++;
+      }
+
       let glassMeshes: THREE.Mesh[] | undefined = grp.userData.windowGlassMeshes;
       if (!glassMeshes) {
         const zone = (typeof grp.userData.currentZone === 'number' ? grp.userData.currentZone : 0) as 0 | 1 | 2;
         this.applyBuildingZoneVisibility(grp, zone, null, false, matLib.kacaDekat, matLib.kacaJauh);
-        continue;
+        glassMeshes = grp.userData.windowGlassMeshes;
       }
-      const zone = typeof grp.userData.currentZone === 'number' ? grp.userData.currentZone : 0;
-      const dayGlass = zone === 0 ? matLib.kacaDekat : matLib.kacaJauh;
-      this.applyWindowGlassMaterialSet(glassMeshes, String(id), dayGlass, isNightLit, matLib);
+      if (glassMeshes && glassMeshes.length > 0) {
+        const zone = typeof grp.userData.currentZone === 'number' ? grp.userData.currentZone : 0;
+        const dayGlass = zone === 0 ? matLib.kacaDekat : matLib.kacaJauh;
+        this.applyWindowGlassMaterialSet(glassMeshes, String(id), dayGlass, isNightLit, matLib, occupancy);
+      }
     }
+    this.activeFacadeUplightCount = uplightCount;
   }
 
   /**

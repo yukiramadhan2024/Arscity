@@ -9,8 +9,12 @@ import { BottomToolbar } from './BottomToolbar';
 import { SpatialCursorTooltip } from './SpatialCursorTooltip';
 import { CommandPaletteModal } from './CommandPaletteModal';
 import { ActiveToolHintStrip } from './ActiveToolHintStrip';
+import { ContextualObjectPill } from './ContextualObjectPill';
+import { QuickOnboardingToast } from './QuickOnboardingToast';
+import { PerformanceProfilerPanel } from './PerformanceProfilerPanel';
 import { useUIStore } from '../state/useUIStore';
 import type { CityPulseAlert } from '../../simulation/CityPulseAdvisor';
+import { DATA_LENS_META } from '../../analysis/DataOverlayManager';
 
 export interface HudLayoutProps {
   onOpenHelp: () => void;
@@ -28,8 +32,9 @@ export interface HudLayoutProps {
  * - Bottom Center: Bottom Toolbar and contextual sub-toolbars
  */
 export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
-  const { activeTool, isSideDockExpanded, isCanvasDragging, engine, isPhotoMode } = useUIStore();
+  const { activeTool, isSideDockExpanded, isCanvasDragging, engine, isPhotoMode, gameMode, activeDataLens, setActiveDataLens } = useUIStore();
   const isAnalyzeActive = activeTool === 'analyze';
+  const activeLensMeta = DATA_LENS_META[activeDataLens];
   const [cityPulse, setCityPulse] = useState<CityPulseAlert | null>(null);
   const [gizmoTelemetry, setGizmoTelemetry] = useState<{
     active: boolean;
@@ -98,6 +103,12 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
       {/* 3D World Spatial Cursor Tooltip */}
       <SpatialCursorTooltip />
 
+      {/* Projected 3D->2D Viewport-Clamped Object Action Pill */}
+      <ContextualObjectPill />
+
+      {/* Non-Blocking 3-Step Empty New City Micro-Guide */}
+      <QuickOnboardingToast />
+
       {/* Quick Search / Command Palette (Ctrl+K or /) */}
       <CommandPaletteModal />
 
@@ -135,7 +146,65 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
           zIndex: 15,
         }}
       >
-        {cityPulse && !isPhotoMode && !isCanvasDragging && !gizmoTelemetry.active && (
+        {activeDataLens !== 'none' && !isPhotoMode && !isCanvasDragging && (
+          <div
+            role="status"
+            aria-label="Legenda Lensa Data 3D"
+            className="arscity-hud-panel"
+            style={{
+              pointerEvents: 'auto',
+              display: 'flex',
+              alignItems: 'center',
+              gap: '10px',
+              padding: '5px 12px',
+              borderRadius: '9999px',
+              color: '#D3EFFA',
+              fontFamily: '"Plus Jakarta Sans", sans-serif',
+              fontSize: '11px',
+              maxWidth: 'min(560px, 88vw)',
+            }}
+          >
+            <span style={{ fontWeight: 800, color: '#FC8296', whiteSpace: 'nowrap' }}>
+              {activeLensMeta.label}
+            </span>
+            {activeLensMeta.legend.map((stop) => (
+              <span
+                key={stop.label}
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', whiteSpace: 'nowrap' }}
+              >
+                <span
+                  style={{
+                    width: '9px',
+                    height: '9px',
+                    borderRadius: '9999px',
+                    background: stop.color,
+                    border: '1px solid rgba(7, 26, 56, 0.45)',
+                    display: 'inline-block',
+                  }}
+                />
+                <span style={{ fontSize: '10.5px', fontWeight: 600 }}>{stop.label}</span>
+              </span>
+            ))}
+            <button
+              type="button"
+              aria-label="Matikan Lensa Data"
+              onClick={() => setActiveDataLens('none')}
+              style={{
+                border: 'none',
+                background: 'rgba(211, 239, 250, 0.14)',
+                color: '#D3EFFA',
+                borderRadius: '9999px',
+                cursor: 'pointer',
+                fontWeight: 700,
+                fontSize: '10px',
+                padding: '2px 7px',
+              }}
+            >
+              Normal
+            </button>
+          </div>
+        )}
+        {gameMode === 'simulation' && cityPulse && !isPhotoMode && !isCanvasDragging && !gizmoTelemetry.active && (
           <div
             role="status"
             className="arscity-hud-panel"
@@ -155,7 +224,7 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
                     : '1px solid rgba(211, 239, 250, 0.18)',
               fontFamily: '"Plus Jakarta Sans", sans-serif',
               fontSize: '11.5px',
-              maxWidth: 'min(520px, 86vw)',
+              maxWidth: 'min(620px, 90vw)',
             }}
           >
             <span
@@ -190,6 +259,31 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
             >
               {cityPulse.metricTag}
             </span>
+            {cityPulse.focusPosition && (
+              <button
+                type="button"
+                aria-label="Fokus Lokasi Masalah"
+                onClick={() => {
+                  if (engine && cityPulse.focusPosition) {
+                    engine.cameraController.focusAt(cityPulse.focusPosition, 48);
+                  }
+                }}
+                style={{
+                  border: '1px solid rgba(211, 239, 250, 0.28)',
+                  background: '#FC8296',
+                  color: '#072D59',
+                  borderRadius: '9999px',
+                  cursor: 'pointer',
+                  fontWeight: 800,
+                  fontSize: '10.5px',
+                  padding: '3px 9px',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                Fokus Lokasi
+              </button>
+            )}
             <button
               type="button"
               aria-label="Tutup pemberitahuan kondisi kota"
@@ -377,6 +471,9 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
           <BottomToolbar />
         </div>
       </div>
+
+      {/* In-Game Performance Profiler Panel (toggleable from Settings & TopHeader) */}
+      <PerformanceProfilerPanel />
     </div>
   );
 };

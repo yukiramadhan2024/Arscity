@@ -7,10 +7,93 @@ import {
 } from '../io/CitySerializer';
 import { createMalioboroMapData } from './MalioboroPreset';
 import { createModernGridMapData } from './ModernGridPreset';
-import type { Terrain } from './Terrain';
+import type { Terrain, GeographicPresetMode } from './Terrain';
 import type { RoadManager } from '../roads/RoadManager';
 import type { LandscapeManager } from './LandscapeManager';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+
+export type MapSizeMeters = 400 | 800 | 1200 | 1600 | 2000;
+export type GameMode = 'sandbox' | 'simulation';
+
+export const TERRAIN_CHUNK_SIZE_METERS = 200;
+export const MAX_MAP_SIZE_METERS = 2000;
+
+export interface MapSizePreset {
+  size: MapSizeMeters;
+  label: string;
+  shortLabel: string;
+  areaHa: number;
+  chunksPerSide: number;
+  chunkCount: number;
+  recommendedSegments: number;
+  performanceLabel: string;
+}
+
+export const MAP_SIZE_PRESETS: readonly MapSizePreset[] = [
+  {
+    size: 400,
+    label: 'Kompak — 400×400m',
+    shortLabel: 'Kompak',
+    areaHa: 16,
+    chunksPerSide: 2,
+    chunkCount: 4,
+    recommendedSegments: 128,
+    performanceLabel: 'Ultra Ringan (144 FPS)',
+  },
+  {
+    size: 800,
+    label: 'Menengah — 800×800m',
+    shortLabel: 'Menengah',
+    areaHa: 64,
+    chunksPerSide: 4,
+    chunkCount: 16,
+    recommendedSegments: 192,
+    performanceLabel: 'Seimbang (90-120 FPS)',
+  },
+  {
+    size: 1200,
+    label: 'Besar — 1.200×1.200m',
+    shortLabel: 'Besar',
+    areaHa: 144,
+    chunksPerSide: 6,
+    chunkCount: 36,
+    recommendedSegments: 240,
+    performanceLabel: 'Distrik Luas (60-90 FPS)',
+  },
+  {
+    size: 1600,
+    label: 'Luas — 1.600×1.600m',
+    shortLabel: 'Luas',
+    areaHa: 256,
+    chunksPerSide: 8,
+    chunkCount: 64,
+    recommendedSegments: 256,
+    performanceLabel: 'Skala Kota (60 FPS)',
+  },
+  {
+    size: 2000,
+    label: 'Metropolitan — 2.000×2.000m',
+    shortLabel: 'Metropolitan',
+    areaHa: 400,
+    chunksPerSide: 10,
+    chunkCount: 100,
+    recommendedSegments: 300,
+    performanceLabel: 'Skala Metropolitan (GPU Menengah+)',
+  },
+];
+
+export function getMapSizePreset(size: number): MapSizePreset {
+  let closest = MAP_SIZE_PRESETS[0];
+  let bestDiff = Math.abs(size - closest.size);
+  for (const preset of MAP_SIZE_PRESETS) {
+    const diff = Math.abs(size - preset.size);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      closest = preset;
+    }
+  }
+  return closest;
+}
 
 export type RoadLayoutPattern =
   | 'blank_canvas'
@@ -38,6 +121,9 @@ export type DominantArchitectureStyle =
 
 export interface CustomMapConfig {
   cityName: string;
+  mapSize?: MapSizeMeters | number;
+  geographicPreset?: GeographicPresetMode;
+  gameMode?: GameMode;
   layoutTemplate: RoadLayoutPattern;
   topography: TerrainContourMode | 'tropical_river_valley' | 'natural_hills';
   riverMode?: RiverPatternMode;
@@ -561,6 +647,14 @@ export function createCustomMapCityData(
     result = buildWaterfrontCoastalData({ ...config, cityName: title });
   }
 
+  if (result) {
+    if (typeof config.mapSize === 'number' && config.mapSize >= 400) {
+      result.mapSize = Math.min(MAX_MAP_SIZE_METERS, Math.round(config.mapSize));
+    }
+    if (config.gameMode) {
+      result.gameMode = config.gameMode;
+    }
+  }
   if (result && result.landscape && terrain && typeof terrain.getHeightAt === 'function') {
     for (const item of result.landscape) {
       item.position = [

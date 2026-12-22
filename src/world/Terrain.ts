@@ -1,6 +1,34 @@
 import * as THREE from 'three';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import type { WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import {
+  MAP_SIZE_PRESETS,
+  MAX_MAP_SIZE_METERS,
+  TERRAIN_CHUNK_SIZE_METERS,
+  type MapSizePreset,
+  type MapSizeMeters,
+  type GameMode,
+} from './MapCustomGenerator';
+
+export {
+  MAP_SIZE_PRESETS,
+  MAX_MAP_SIZE_METERS,
+  TERRAIN_CHUNK_SIZE_METERS,
+  type MapSizePreset,
+  type MapSizeMeters,
+  type GameMode,
+};
+
+export interface TerrainChunkMeta {
+  cx: number;
+  cz: number;
+  rowStart: number;
+  rowEnd: number;
+  colStart: number;
+  colEnd: number;
+  widthM: number;
+  lengthM: number;
+}
 
 export type GeographicPresetMode =
   | 'mainland'
@@ -31,7 +59,16 @@ export interface LakeBasinInstance {
 }
 
 export class Terrain {
+  public static readonly CHUNK_SIZE_M = TERRAIN_CHUNK_SIZE_METERS;
+  public static readonly MAX_MAP_SIZE_M = MAX_MAP_SIZE_METERS;
+
   public mesh: THREE.Mesh;
+  public chunkGroup: THREE.Group;
+  public chunkMeshes: THREE.Mesh[] = [];
+  public chunkGridSize: number = 2;
+  public unifiedHeightmap: Float32Array;
+  public expansionPreviewGroup: THREE.Group;
+  public activeExpansionPreviewSize: number | null = null;
   public waterMesh: THREE.Mesh;
   public riverLinerGroup: THREE.Group;
   public lakeWaterGroup: THREE.Group;
@@ -48,6 +85,7 @@ export class Terrain {
   public segments: number;
   public contourUniforms: Record<string, { value: any }>;
   public material: THREE.MeshStandardMaterial;
+  private overrideMaterial: THREE.Material | null = null;
   private roadDesignHeightMap: Map<number, number> = new Map();
   private roadBedIndices: Set<number> = new Set();
 
@@ -263,9 +301,20 @@ export class Terrain {
 
     this.mesh = new THREE.Mesh(geometry, this.material);
     this.mesh.receiveShadow = true;
+    this.mesh.visible = false; // Visual rendering handled by frustum-culled 200m x 200m chunks below
     this.mesh.name = 'Terrain';
-
     scene.add(this.mesh);
+
+    this.unifiedHeightmap = new Float32Array((segments + 1) * (segments + 1));
+
+    this.chunkGroup = new THREE.Group();
+    this.chunkGroup.name = 'TerrainChunkGroup';
+    scene.add(this.chunkGroup);
+
+    this.expansionPreviewGroup = new THREE.Group();
+    this.expansionPreviewGroup.name = 'TerrainExpansionPreviewGroup';
+    this.expansionPreviewGroup.visible = false;
+    scene.add(this.expansionPreviewGroup);
 
     // Continuous tropical river/sea water plane at Y = -0.45m using real Fresnel animated water shader
     const waterGeom = new THREE.PlaneGeometry(size, size);
@@ -290,6 +339,334 @@ export class Terrain {
     scene.add(this.lakeWaterGroup);
 
     this.updateTerrainBiomeColors();
+    this.rebuildChunkMeshes();
+  }
+
+  private clearChunkMeshes(): void {
+    for (const chunkMesh of this.chunkMeshes) {
+      const g = chunkMesh.geometry;
+      // Detach shared attributes from master geometry before disposing chunk's index buffer
+      g.deleteAttribute('position');
+      g.deleteAttribute('normal');
+      g.deleteAttribute('color');
+      g.deleteAttribute('uv');
+      g.dispose();
+      this.chunkGroup.remove(chunkMesh);
+    }
+    this.chunkMeshes = [];
+  }
+
+  /**
+   * Rebuilds modular 200m x 200m frustum-culled visual terrain chunks backed by the
+   * unified heightmap geometry attributes so WASM TerrainKernel and terrain.mesh callers stay 100% synced.
+   */
+  public rebuildChunkMeshes(): void {
+    this.clearChunkMeshes();
+    const masterGeom = this.mesh?.geometry;
+    const pos = masterGeom?.attributes?.position as THREE.BufferAttribute | undefined;
+    if (!masterGeom || !pos || pos.count === 0) return;
+
+    const stride = this.segments + 1;
+    if (this.unifiedHeightmap.length !== pos.count) {
+      this.unifiedHeightmap = new Float32Array(pos.count);
+    }
+    for (let i = 0; i < pos.count; i++) {
+      this.unifiedHeightmap[i] = pos.getY(i);
+    }
+
+    const chunksPerSide = Math.max(1, Math.round(this.size / Terrain.CHUNK_SIZE_M));
+    this.chunkGridSize = chunksPerSide;
+
+    const normAttr = masterGeom.attributes.normal as THREE.BufferAttribute | undefined;
+    const colorAttr = masterGeom.attributes.color as THREE.BufferAttribute | undefined;
+    const uvAttr = masterGeom.attributes.uv as THREE.BufferAttribute | undefined;
+    const activeMat = this.overrideMaterial ?? this.material;
+
+    for (let cz = 0; cz < chunksPerSide; cz++) {
+      const rowStart = Math.round((cz * this.segments) / chunksPerSide);
+      const rowEnd = Math.round(((cz + 1) * this.segments) / chunksPerSide);
+      if (rowEnd <= rowStart) continue;
+
+      for (let cx = 0; cx < chunksPerSide; cx++) {
+        const colStart = Math.round((cx * this.segments) / chunksPerSide);
+        const colEnd = Math.round(((cx + 1) * this.segments) / chunksPerSide);
+        if (colEnd <= colStart) continue;
+
+        const cellCount = (rowEnd - rowStart) * (colEnd - colStart);
+        const maxVertexIndex = rowEnd * stride + colEnd;
+        const indices =
+          maxVertexIndex > 65535
+            ? new Uint32Array(cellCount * 6)
+            : new Uint16Array(cellCount * 6);
+
+        let ptr = 0;
+        for (let r = rowStart; r < rowEnd; r++) {
+          for (let c = colStart; c < colEnd; c++) {
+            const a = r * stride + c;
+            const b = (r + 1) * stride + c;
+            const d = r * stride + (c + 1);
+            const e = (r + 1) * stride + (c + 1);
+            // Match Three.js PlaneGeometry rotated -PI/2 winding order (upward +Y normal)
+            indices[ptr++] = a;
+            indices[ptr++] = b;
+            indices[ptr++] = d;
+            indices[ptr++] = b;
+            indices[ptr++] = e;
+            indices[ptr++] = d;
+          }
+        }
+
+        const chunkGeom = new THREE.BufferGeometry();
+        chunkGeom.setAttribute('position', pos);
+        if (normAttr) chunkGeom.setAttribute('normal', normAttr);
+        if (colorAttr) chunkGeom.setAttribute('color', colorAttr);
+        if (uvAttr) chunkGeom.setAttribute('uv', uvAttr);
+        chunkGeom.setIndex(new THREE.BufferAttribute(indices, 1));
+
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+
+        for (let r = rowStart; r <= rowEnd; r++) {
+          for (let c = colStart; c <= colEnd; c++) {
+            const idx = r * stride + c;
+            const vx = pos.getX(idx);
+            const vy = this.unifiedHeightmap[idx];
+            const vz = pos.getZ(idx);
+            if (vx < minX) minX = vx;
+            if (vx > maxX) maxX = vx;
+            if (vy < minY) minY = vy;
+            if (vy > maxY) maxY = vy;
+            if (vz < minZ) minZ = vz;
+            if (vz > maxZ) maxZ = vz;
+          }
+        }
+
+        chunkGeom.boundingBox = new THREE.Box3(
+          new THREE.Vector3(minX, minY, minZ),
+          new THREE.Vector3(maxX, maxY, maxZ)
+        );
+        chunkGeom.boundingSphere = new THREE.Sphere();
+        chunkGeom.boundingBox.getBoundingSphere(chunkGeom.boundingSphere);
+
+        const chunkMesh = new THREE.Mesh(chunkGeom, activeMat);
+        chunkMesh.name = `TerrainChunk_${cx}_${cz}`;
+        chunkMesh.frustumCulled = true;
+        chunkMesh.receiveShadow = true;
+        chunkMesh.userData.chunkMeta = {
+          cx,
+          cz,
+          rowStart,
+          rowEnd,
+          colStart,
+          colEnd,
+          widthM: maxX - minX,
+          lengthM: maxZ - minZ,
+        } satisfies TerrainChunkMeta;
+
+        this.chunkGroup.add(chunkMesh);
+        this.chunkMeshes.push(chunkMesh);
+      }
+    }
+  }
+
+  /**
+   * Synchronizes unifiedHeightmap Float32Array and updates per-chunk boundingBox/boundingSphere
+   * and shared normal/color attribute references after heightmap or biome edits.
+   */
+  public syncChunksFromHeightmap(
+    minRow?: number,
+    maxRow?: number,
+    minCol?: number,
+    maxCol?: number
+  ): void {
+    const masterGeom = this.mesh?.geometry;
+    const pos = masterGeom?.attributes?.position as THREE.BufferAttribute | undefined;
+    if (!masterGeom || !pos || pos.count === 0) return;
+
+    if (this.unifiedHeightmap.length !== pos.count) {
+      this.unifiedHeightmap = new Float32Array(pos.count);
+    }
+
+    const stride = this.segments + 1;
+    const r0 = minRow !== undefined ? Math.max(0, minRow) : 0;
+    const r1 = maxRow !== undefined ? Math.min(this.segments, maxRow) : this.segments;
+    const c0 = minCol !== undefined ? Math.max(0, minCol) : 0;
+    const c1 = maxCol !== undefined ? Math.min(this.segments, maxCol) : this.segments;
+
+    for (let r = r0; r <= r1; r++) {
+      const rowBase = r * stride;
+      for (let c = c0; c <= c1; c++) {
+        const idx = rowBase + c;
+        if (idx < pos.count) {
+          this.unifiedHeightmap[idx] = pos.getY(idx);
+        }
+      }
+    }
+
+    const normAttr = masterGeom.attributes.normal as THREE.BufferAttribute | undefined;
+    const colorAttr = masterGeom.attributes.color as THREE.BufferAttribute | undefined;
+
+    for (let i = 0; i < this.chunkMeshes.length; i++) {
+      const chunkMesh = this.chunkMeshes[i];
+      const meta = chunkMesh.userData.chunkMeta as TerrainChunkMeta | undefined;
+      if (!meta) continue;
+
+      if (chunkMesh.geometry.attributes.position !== pos) {
+        chunkMesh.geometry.setAttribute('position', pos);
+      }
+      if (normAttr && chunkMesh.geometry.attributes.normal !== normAttr) {
+        chunkMesh.geometry.setAttribute('normal', normAttr);
+      }
+      if (colorAttr && chunkMesh.geometry.attributes.color !== colorAttr) {
+        chunkMesh.geometry.setAttribute('color', colorAttr);
+      }
+
+      if (
+        meta.rowEnd < r0 ||
+        meta.rowStart > r1 ||
+        meta.colEnd < c0 ||
+        meta.colStart > c1
+      ) {
+        continue;
+      }
+
+      let minY = Infinity;
+      let maxY = -Infinity;
+      for (let r = meta.rowStart; r <= meta.rowEnd; r++) {
+        const rowBase = r * stride;
+        for (let c = meta.colStart; c <= meta.colEnd; c++) {
+          const h = this.unifiedHeightmap[rowBase + c];
+          if (h < minY) minY = h;
+          if (h > maxY) maxY = h;
+        }
+      }
+
+      if (chunkMesh.geometry.boundingBox) {
+        chunkMesh.geometry.boundingBox.min.y = minY;
+        chunkMesh.geometry.boundingBox.max.y = maxY;
+        if (!chunkMesh.geometry.boundingSphere) {
+          chunkMesh.geometry.boundingSphere = new THREE.Sphere();
+        }
+        chunkMesh.geometry.boundingBox.getBoundingSphere(chunkMesh.geometry.boundingSphere);
+      }
+    }
+  }
+
+  public getUnifiedHeightmap(): Float32Array {
+    this.syncChunksFromHeightmap();
+    return this.unifiedHeightmap;
+  }
+
+  public setMaterialOverride(mat: THREE.Material | null): void {
+    this.overrideMaterial = mat;
+    const targetMat = mat ?? this.material;
+    this.mesh.material = targetMat;
+    for (const chunkMesh of this.chunkMeshes) {
+      chunkMesh.material = targetMat;
+    }
+  }
+
+  /**
+   * Live Expansion Boundary Preview (Matte Pastel Crimson Pink perimeter + Seal Blue belt, 0 neon)
+   * shown when hovering over larger map presets in TerraformSubToolbar.
+   */
+  public setExpansionPreviewBounds(previewSize: number | null): void {
+    while (this.expansionPreviewGroup.children.length > 0) {
+      const child = this.expansionPreviewGroup.children[0];
+      child.traverse((obj) => {
+        const m = obj as THREE.Mesh | THREE.Line;
+        if (m.geometry) m.geometry.dispose();
+        if (Array.isArray(m.material)) {
+          m.material.forEach((mat) => mat.dispose());
+        } else if (m.material) {
+          m.material.dispose();
+        }
+      });
+      this.expansionPreviewGroup.remove(child);
+    }
+
+    if (
+      previewSize === null ||
+      !Number.isFinite(previewSize) ||
+      previewSize <= this.size ||
+      previewSize > Terrain.MAX_MAP_SIZE_M
+    ) {
+      this.activeExpansionPreviewSize = null;
+      this.expansionPreviewGroup.visible = false;
+      return;
+    }
+
+    const safeTarget = Math.min(Terrain.MAX_MAP_SIZE_M, Math.round(previewSize));
+    const curHalf = this.size * 0.5;
+    const nextHalf = safeTarget * 0.5;
+    const previewY = 0.65;
+
+    // 1. Crisp Crimson Pink (#FD6E8E) outer perimeter border
+    const outerPts = [
+      new THREE.Vector3(-nextHalf, previewY, -nextHalf),
+      new THREE.Vector3(nextHalf, previewY, -nextHalf),
+      new THREE.Vector3(nextHalf, previewY, nextHalf),
+      new THREE.Vector3(-nextHalf, previewY, nextHalf),
+    ];
+    const outerLineGeom = new THREE.BufferGeometry().setFromPoints(outerPts);
+    const outerLineMat = new THREE.LineBasicMaterial({
+      color: 0xfd6e8e,
+      transparent: true,
+      opacity: 0.92,
+      depthWrite: false,
+    });
+    const outerLine = new THREE.LineLoop(outerLineGeom, outerLineMat);
+    outerLine.name = 'ExpansionPreviewOuterBorder';
+    this.expansionPreviewGroup.add(outerLine);
+
+    // 2. Current boundary reference line in Seal Blue (#D3EFFA)
+    const innerPts = [
+      new THREE.Vector3(-curHalf, previewY, -curHalf),
+      new THREE.Vector3(curHalf, previewY, -curHalf),
+      new THREE.Vector3(curHalf, previewY, curHalf),
+      new THREE.Vector3(-curHalf, previewY, curHalf),
+    ];
+    const innerLineGeom = new THREE.BufferGeometry().setFromPoints(innerPts);
+    const innerLineMat = new THREE.LineBasicMaterial({
+      color: 0xd3effa,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+    });
+    const innerLine = new THREE.LineLoop(innerLineGeom, innerLineMat);
+    innerLine.name = 'ExpansionPreviewInnerBorder';
+    this.expansionPreviewGroup.add(innerLine);
+
+    // 3. Translucent matte pastel outer expansion belt (4 rectangular strips)
+    const beltMat = new THREE.MeshBasicMaterial({
+      color: 0xd3effa,
+      transparent: true,
+      opacity: 0.16,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const beltThick = nextHalf - curHalf;
+    const strips: Array<[number, number, number, number]> = [
+      [0, -(curHalf + beltThick * 0.5), safeTarget, beltThick],
+      [0, curHalf + beltThick * 0.5, safeTarget, beltThick],
+      [-(curHalf + beltThick * 0.5), 0, beltThick, this.size],
+      [curHalf + beltThick * 0.5, 0, beltThick, this.size],
+    ];
+    strips.forEach(([sx, sz, sw, sl], idx) => {
+      const stripGeom = new THREE.PlaneGeometry(sw, sl);
+      stripGeom.rotateX(-Math.PI / 2);
+      const stripMesh = new THREE.Mesh(stripGeom, beltMat);
+      stripMesh.position.set(sx, previewY - 0.12, sz);
+      stripMesh.name = `ExpansionPreviewBelt_${idx}`;
+      this.expansionPreviewGroup.add(stripMesh);
+    });
+
+    this.activeExpansionPreviewSize = safeTarget;
+    this.expansionPreviewGroup.visible = true;
   }
 
   public setDependencies(deps: {
@@ -513,6 +890,7 @@ export class Terrain {
       const colorsView = this.wasmCore.f32View(ex.terrain_colors_ptr(), pos.count * 3);
       (colorAttr.array as Float32Array).set(colorsView);
       colorAttr.needsUpdate = true;
+      this.syncChunksFromHeightmap();
       return;
     }
 
@@ -638,6 +1016,7 @@ export class Terrain {
     }
 
     colorAttr.needsUpdate = true;
+    this.syncChunksFromHeightmap();
   }
 
   public clearRiverLiners(): void {
@@ -660,28 +1039,31 @@ export class Terrain {
   }
 
   public resize(newSize: number): void {
+    this.setExpansionPreviewBounds(null);
     this.clearRiverLiners();
     this.roadDesignHeightMap.clear();
     this.roadBedIndices.clear();
-    this.size = newSize;
+    this.size = Math.min(Terrain.MAX_MAP_SIZE_M, Math.max(100, Math.round(newSize)));
     this.mesh.geometry.dispose();
-    const newGeom = new THREE.PlaneGeometry(newSize, newSize, this.segments, this.segments);
+    const newGeom = new THREE.PlaneGeometry(this.size, this.size, this.segments, this.segments);
     newGeom.rotateX(-Math.PI / 2);
     this.mesh.geometry = newGeom;
 
     if (this.waterMesh) {
       this.waterMesh.geometry.dispose();
-      const newWaterGeom = new THREE.PlaneGeometry(newSize, newSize);
+      const newWaterGeom = new THREE.PlaneGeometry(this.size, this.size);
       newWaterGeom.rotateX(-Math.PI / 2);
       this.waterMesh.geometry = newWaterGeom;
     }
 
     if (this.material.map) {
-      this.material.map.repeat.set(newSize / 8, newSize / 8);
+      this.material.map.repeat.set(this.size / 8, this.size / 8);
       if (this.material.map.image) {
         this.material.map.needsUpdate = true;
       }
     }
+    this.updateTerrainBiomeColors();
+    this.rebuildChunkMeshes();
   }
 
   public setContourLinesVisible(enabled: boolean): void {
@@ -1303,6 +1685,7 @@ export class Terrain {
       this.appendSmoothRiverbankLiners(bankSnapshot, halfW, Math.max(trenchRadius + 1.0, halfW + step * 0.85));
     }
 
+    this.syncChunksFromHeightmap(minRow, maxRow, minCol, maxCol);
     return { indices: modifiedIndices, oldHeights };
   }
 
@@ -1560,6 +1943,7 @@ export class Terrain {
         (normalAttr.array as Float32Array).set(normalsView);
         normalAttr.needsUpdate = true;
         pos.needsUpdate = true;
+        this.syncChunksFromHeightmap(minRow, maxRow, minCol, maxCol);
       }
       return { modifiedCount };
     }
@@ -1650,6 +2034,7 @@ export class Terrain {
     if (modifiedCount > 0) {
       pos.needsUpdate = true;
       this.mesh.geometry.computeVertexNormals();
+      this.syncChunksFromHeightmap(minRow, maxRow, minCol, maxCol);
     }
 
     return { modifiedCount };
@@ -1722,6 +2107,7 @@ export class Terrain {
         (normalAttr.array as Float32Array).set(normalsView);
         normalAttr.needsUpdate = true;
         pos.needsUpdate = true;
+        this.syncChunksFromHeightmap(minRow, maxRow, minCol, maxCol);
       }
       return;
     }
@@ -1772,6 +2158,7 @@ export class Terrain {
     if (changed) {
       pos.needsUpdate = true;
       this.mesh.geometry.computeVertexNormals();
+      this.syncChunksFromHeightmap(minRow, maxRow, minCol, maxCol);
     }
   }
 
@@ -1874,6 +2261,7 @@ export class Terrain {
     if (modifiedCount > 0) {
       pos.needsUpdate = true;
       this.mesh.geometry.computeVertexNormals();
+      this.syncChunksFromHeightmap(minRow, maxRow, minCol, maxCol);
     }
 
     return { indices, previousHeights, modifiedCount };
@@ -2266,7 +2654,8 @@ export class Terrain {
     preservedCenterHeight: number;
     plantedInNewBelt: number;
   } {
-    const safeNewSize = Math.max(this.size, Math.round(newSize));
+    this.setExpansionPreviewBounds(null);
+    const safeNewSize = Math.min(Terrain.MAX_MAP_SIZE_M, Math.max(this.size, Math.round(newSize)));
     const oldSize = this.size;
     const oldHalf = oldSize * 0.5;
     const oldSegments = this.segments;
@@ -2335,9 +2724,13 @@ export class Terrain {
       return h0 * (1 - tz) + h1 * tz;
     };
 
-    // 2. Keep even segment count so (0, 0) is an exact vertex and grid resolution remains sharp
-    const scaledSegs = Math.round((oldSegments * (safeNewSize / oldSize)) / 2) * 2;
-    const newSegments = Math.min(320, Math.max(oldSegments, scaledSegs));
+    // 2. Keep even, chunk-aligned segment count (<= 320 for WASM TerrainKernel ABI) so (0, 0) is an exact vertex and every 200m chunk stitches cleanly
+    const chunksPerSide = Math.max(1, Math.round(safeNewSize / Terrain.CHUNK_SIZE_M));
+    const alignStep = Math.max(2, chunksPerSide * (chunksPerSide % 2 === 0 ? 1 : 2));
+    const maxAlignedSegs = Math.max(alignStep, Math.floor(320 / alignStep) * alignStep);
+    const scaledSegs = Math.round((oldSegments * (safeNewSize / oldSize)) / alignStep) * alignStep;
+    const minAlignedSegs = Math.ceil(oldSegments / alignStep) * alignStep;
+    const newSegments = Math.min(maxAlignedSegs, Math.max(minAlignedSegs, scaledSegs));
 
     const canUseWasm = Boolean(
       this.wasmCore &&
@@ -2474,6 +2867,7 @@ export class Terrain {
     }
 
     this.updateTerrainBiomeColors();
+    this.rebuildChunkMeshes();
 
     // 4. Populate biome flora (Coconut Palms on new sandy beaches & Pines on new mountain slopes) strictly in the 4 new outer belt strips
     let plantedInNewBelt = 0;
@@ -2639,9 +3033,138 @@ export class Terrain {
     }
   }
 
+  /**
+   * Samples sandy shoreline contours and navigable open-water coastal/strait routes across
+   * the current terrain heightmap (supports 400m to 2000m scale) for MarineAndSkyEcosystem.
+   */
+  public sampleWaterAndShorelineZones(stepM?: number): {
+    shorelinePoints: Array<{ x: number; y: number; z: number; nx: number; nz: number }>;
+    openWaterPaths: Array<THREE.Vector3[]>;
+    hasCoastOrStrait: boolean;
+    waterCellRatio: number;
+  } {
+    const half = this.size * 0.5;
+    const gridStep = Math.max(12, Math.min(48, Math.round(stepM ?? this.size / 36)));
+    const shorelinePoints: Array<{ x: number; y: number; z: number; nx: number; nz: number }> = [];
+    const deepWaterPoints: Array<{ x: number; z: number }> = [];
+    let totalSamples = 0;
+    let waterSamples = 0;
+
+    for (let z = -half + gridStep; z <= half - gridStep; z += gridStep) {
+      for (let x = -half + gridStep; x <= half - gridStep; x += gridStep) {
+        totalSamples++;
+        const h = this.getHeightAt(x, z);
+        if (h < -0.50) {
+          waterSamples++;
+          if (h < -0.65) {
+            deepWaterPoints.push({ x, z });
+          }
+          continue;
+        }
+        // Detect sandy shoreline boundary where land sits near water level (-0.50..+0.90) next to submerged water
+        if (h >= -0.50 && h <= 0.95) {
+          const hE = this.getHeightAt(Math.min(half, x + gridStep * 0.75), z);
+          const hW = this.getHeightAt(Math.max(-half, x - gridStep * 0.75), z);
+          const hS = this.getHeightAt(x, Math.min(half, z + gridStep * 0.75));
+          const hN = this.getHeightAt(x, Math.max(-half, z - gridStep * 0.75));
+          const touchesWater = hE < -0.48 || hW < -0.48 || hS < -0.48 || hN < -0.48;
+          if (touchesWater) {
+            // Normal pointing from land outward toward deeper water
+            const gx = hW - hE;
+            const gz = hN - hS;
+            const gLen = Math.hypot(gx, gz) || 1;
+            shorelinePoints.push({
+              x,
+              y: -0.40,
+              z,
+              nx: gx / gLen,
+              nz: gz / gLen,
+            });
+          }
+        }
+      }
+    }
+
+    const openWaterPaths: Array<THREE.Vector3[]> = [];
+    const isSegmentOverWater = (ax: number, az: number, bx: number, bz: number): boolean => {
+      const checks = 6;
+      for (let c = 1; c < checks; c++) {
+        const u = c / checks;
+        const mx = ax + (bx - ax) * u;
+        const mz = az + (bz - az) * u;
+        if (this.getHeightAt(mx, mz) >= -0.45) return false;
+      }
+      return true;
+    };
+
+    if (deepWaterPoints.length >= 6) {
+      // Group deep water cells into contiguous open-water shipping/ferry lanes that never cross dry land
+      const safeWater = deepWaterPoints.filter((p) => (
+        this.getHeightAt(p.x + 8, p.z) < -0.48 &&
+        this.getHeightAt(p.x - 8, p.z) < -0.48 &&
+        this.getHeightAt(p.x, p.z + 8) < -0.48 &&
+        this.getHeightAt(p.x, p.z - 8) < -0.48
+      ));
+
+      const sortedByAngle = [...safeWater].sort(
+        (a, b) => Math.atan2(a.z, a.x) - Math.atan2(b.z, b.x)
+      );
+
+      if (sortedByAngle.length >= 4) {
+        const stride = Math.max(1, Math.floor(sortedByAngle.length / 22));
+        const chains: Array<THREE.Vector3[]> = [];
+        let currentChain: THREE.Vector3[] = [];
+        for (let i = 0; i < sortedByAngle.length; i += stride) {
+          const pt = sortedByAngle[i];
+          const v = new THREE.Vector3(pt.x, -0.42, pt.z);
+          if (currentChain.length === 0) {
+            currentChain.push(v);
+            continue;
+          }
+          const prev = currentChain[currentChain.length - 1];
+          const d = prev.distanceTo(v);
+          if (d < 18) continue;
+          if (d <= Math.max(160, this.size * 0.28) && isSegmentOverWater(prev.x, prev.z, v.x, v.z)) {
+            currentChain.push(v);
+          } else {
+            if (currentChain.length >= 3) chains.push(currentChain);
+            currentChain = [v];
+          }
+        }
+        if (currentChain.length >= 3) chains.push(currentChain);
+        chains.sort((a, b) => b.length - a.length);
+        for (let ci = 0; ci < Math.min(3, chains.length); ci++) {
+          openWaterPaths.push(chains[ci]);
+        }
+      }
+    }
+
+    const waterCellRatio = totalSamples > 0 ? waterSamples / totalSamples : 0;
+    const isCoastalMode =
+      this.activeGeographicPreset === 'coastal_beach' ||
+      this.activeGeographicPreset === 'island' ||
+      this.activeGeographicPreset === 'archipelago';
+    const hasCoastOrStrait = isCoastalMode || shorelinePoints.length >= 4 || waterCellRatio >= 0.08;
+
+    return {
+      shorelinePoints,
+      openWaterPaths,
+      hasCoastOrStrait,
+      waterCellRatio,
+    };
+  }
+
   public dispose(): void {
+    this.setExpansionPreviewBounds(null);
+    this.clearChunkMeshes();
     this.clearRiverLiners();
     this.clearLakeBasins();
+    if (this.chunkGroup?.parent) {
+      this.chunkGroup.parent.remove(this.chunkGroup);
+    }
+    if (this.expansionPreviewGroup?.parent) {
+      this.expansionPreviewGroup.parent.remove(this.expansionPreviewGroup);
+    }
     if (this.riverLinerGroup?.parent) {
       this.riverLinerGroup.parent.remove(this.riverLinerGroup);
     }
@@ -2650,6 +3173,9 @@ export class Terrain {
     }
     MaterialLibrary.getInstance().unregisterExternalEnvMapMaterial(this.material);
     this.mesh.geometry.dispose();
+    if (this.mesh.parent) {
+      this.mesh.parent.remove(this.mesh);
+    }
     this.material.dispose();
     if (this.waterMesh) {
       this.waterMesh.geometry.dispose();

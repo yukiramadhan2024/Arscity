@@ -63,6 +63,9 @@ void TrafficKernel::resetRoadNetwork() noexcept {
     agentCount = 0;
     simTick = 0;
     signalClock = 0.0f;
+    signalGreenSec = DEFAULT_SIGNAL_GREEN_SEC;
+    signalYellowSec = DEFAULT_SIGNAL_YELLOW_SEC;
+    outYieldingSignalCount = 0;
     wetnessFactor = 0.0f;
     pedYieldCount = 0;
     hasPlayerObstacle = 0;
@@ -75,7 +78,9 @@ void TrafficKernel::resetRoadNetwork() noexcept {
     playerObsHalfLen = 2.25f;
     playerObsHalfWid = 0.90f;
     for (int32_t n = 0; n < MAX_ROAD_NODES; ++n) {
-        nodeSignalPhase[n] = 0;
+        nodeSignalPhase[n] = APILL_EW_GREEN;
+        nodeSignalOverrideActive[n] = 0;
+        nodeSignalOverridePhase[n] = APILL_EW_GREEN;
     }
     for (int32_t k = 0; k < VEHICLE_ARCHETYPE_COUNT; ++k) {
         archetypeCounts[k] = 0;
@@ -634,6 +639,40 @@ bool TrafficKernel::relocateDeadlocked(int32_t idx, const terrain::TerrainKernel
     return true;
 }
 
+bool TrafficKernel::isSignalizedIntersectionNode(int32_t nodeIdx) const noexcept {
+    if (nodeIdx < 0 || nodeIdx >= nodeCount) return false;
+    if (nodeSignalOverrideActive[nodeIdx] != 0) return true;
+    const TrafficRoadNode& node = nodes[nodeIdx];
+    if (node.degree < 3) return false;
+    for (int32_t c = 0; c < node.degree; ++c) {
+        const int32_t eIdx = node.connectedEdgeIndices[c];
+        if (eIdx >= 0 && eIdx < edgeCount && edges[eIdx].roadTypeCode <= 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
+uint8_t TrafficKernel::evaluateNodeSignalPhase(int32_t nodeIdx) const noexcept {
+    if (nodeIdx < 0 || nodeIdx >= nodeCount) return APILL_EW_GREEN;
+    if (nodeSignalOverrideActive[nodeIdx] != 0) {
+        return nodeSignalOverridePhase[nodeIdx];
+    }
+    if (!isSignalizedIntersectionNode(nodeIdx)) return APILL_EW_GREEN;
+
+    const float green = maxf(3.0f, signalGreenSec);
+    const float yellow = maxf(1.0f, signalYellowSec);
+    const float halfCycle = green + yellow;
+    const float fullCycle = halfCycle * 2.0f;
+    const float phaseTime = signalClock + static_cast<float>(nodeIdx % 4) * 1.5f;
+    const float modT = phaseTime - floorf_fast(phaseTime / fullCycle) * fullCycle;
+
+    if (modT < green) return APILL_EW_GREEN;
+    if (modT < halfCycle) return APILL_EW_YELLOW;
+    if (modT < halfCycle + green) return APILL_NS_GREEN;
+    return APILL_NS_YELLOW;
+}
+
 void TrafficKernel::step(
     float deltaTime,
     const terrain::TerrainKernel* terrain,
@@ -645,15 +684,11 @@ void TrafficKernel::step(
     if (dt <= 0.0f) return;
     simTick++;
     signalClock += dt;
+    outYieldingSignalCount = 0;
 
-    // 0. Update intersection traffic signal phases (alternates every 6.0s per multi-way junction)
+    // 0. Update ABI 560 4-phase APILL intersection traffic signals (N-S vs E-W + 2.5s yellow clearance)
     for (int32_t n = 0; n < nodeCount; ++n) {
-        if (nodes[n].degree >= 3) {
-            const float phaseTime = signalClock + static_cast<float>(n % 4) * 1.5f;
-            nodeSignalPhase[n] = static_cast<uint8_t>(static_cast<int32_t>(floorf_fast(phaseTime / 6.0f)) & 1);
-        } else {
-            nodeSignalPhase[n] = 0;
-        }
+        nodeSignalPhase[n] = evaluateNodeSignalPhase(n);
     }
 
     // Daily activity schedule speed factor (morning/evening commute vs late night)
@@ -843,17 +878,28 @@ void TrafficKernel::step(
             TrafficRoadNode& node = nodes[arrivalNodeIdx];
             const float distToNode = hypot2f(posA.x - node.pos.x, posA.z - node.pos.z);
 
-            if (distToNode <= STOP_LINE_OFFSET_M + 4.5f) {
+            if (distToNode <= STOP_LINE_OFFSET_M + 6.0f) {
                 const int32_t curOwner = node.lockOwnerAgentIdx;
-                bool redLightHold = false;
-                if (signalsEnabled != 0 && node.degree >= 3 && curOwner != i && distToNode >= STOP_LINE_OFFSET_M - 0.5f) {
+                bool signalHold = false;
+                const bool hasSignalControl = signalsEnabled != 0 && isSignalizedIntersectionNode(arrivalNodeIdx);
+                if (hasSignalControl && curOwner != i && distToNode >= STOP_LINE_OFFSET_M - 0.5f) {
                     const bool approachIsEW = absf(fwdA.x) >= absf(fwdA.z);
                     const uint8_t phase = nodeSignalPhase[arrivalNodeIdx];
-                    redLightHold = (phase == 0 && !approachIsEW) || (phase == 1 && approachIsEW);
+                    if (approachIsEW) {
+                        // E-W holds on NS_GREEN (red), NS_YELLOW (red), and stops before stop-line on EW_YELLOW (2.5s clearance)
+                        const bool isRedForEW = (phase == APILL_NS_GREEN || phase == APILL_NS_YELLOW);
+                        const bool isYellowYieldForEW = (phase == APILL_EW_YELLOW && distToNode >= STOP_LINE_OFFSET_M + 0.25f);
+                        signalHold = isRedForEW || isYellowYieldForEW;
+                    } else {
+                        // N-S holds on EW_GREEN (red), EW_YELLOW (red), and stops before stop-line on NS_YELLOW (2.5s clearance)
+                        const bool isRedForNS = (phase == APILL_EW_GREEN || phase == APILL_EW_YELLOW);
+                        const bool isYellowYieldForNS = (phase == APILL_NS_YELLOW && distToNode >= STOP_LINE_OFFSET_M + 0.25f);
+                        signalHold = isRedForNS || isYellowYieldForNS;
+                    }
                 }
 
                 bool otherInside = false;
-                if (curOwner != i && !redLightHold) {
+                if (curOwner != i && !signalHold) {
                     spatialGrid.queryRadius(node.pos.x, node.pos.z, INTERSECTION_LOCK_RADIUS_M, [&](int32_t j) -> bool {
                         if (j != i) {
                             otherInside = true;
@@ -863,13 +909,17 @@ void TrafficKernel::step(
                     });
                 }
 
-                if (redLightHold || (curOwner >= 0 && curOwner != i) || (curOwner != i && otherInside)) {
-                    holdingAtRedSignal = redLightHold;
-                    if (distToNode <= STOP_LINE_OFFSET_M + 0.6f) {
+                if (signalHold || (curOwner >= 0 && curOwner != i) || (curOwner != i && otherInside)) {
+                    holdingAtRedSignal = signalHold;
+                    if (signalHold) {
+                        flags |= TRAFFIC_FLAG_YIELDING_SIGNAL;
+                        outYieldingSignalCount++;
+                    }
+                    if (distToNode <= STOP_LINE_OFFSET_M + 0.8f) {
                         targetSpeed = 0.0f;
                         isBraking = true;
                     } else {
-                        const float ramp = clampf((distToNode - STOP_LINE_OFFSET_M) / 4.5f, 0.0f, 1.0f);
+                        const float ramp = clampf((distToNode - STOP_LINE_OFFSET_M) / 5.5f, 0.0f, 1.0f);
                         targetSpeed = minf(targetSpeed, agentMaxSpeed[i] * ramp);
                         isBraking = true;
                     }

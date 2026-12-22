@@ -174,21 +174,22 @@ export class RaycastManager {
   private intersectTerrainHeightfield(ray: THREE.Ray, out: THREE.Vector3): boolean {
     if (!this.terrain || ray.direction.y > 0.25) return false;
 
-    const halfSize = (this.terrain.size || 1600) * 0.5;
+    const halfSize = (this.terrain.size || 2000) * 0.5;
     const minY = -20;
     const maxY = 85;
+    const maxRayDist = Math.max(1800, (this.terrain.size || 2000) * 1.8);
 
     let tStart = 0;
-    let tEnd = 1800;
+    let tEnd = maxRayDist;
 
     if (ray.direction.y < -1e-4) {
       tStart = Math.max(0, (maxY - ray.origin.y) / ray.direction.y);
-      tEnd = Math.min(1800, (minY - ray.origin.y) / ray.direction.y);
+      tEnd = Math.min(maxRayDist, (minY - ray.origin.y) / ray.direction.y);
     } else {
       if (ray.origin.y > maxY) return false;
       tStart = 0;
       const tMaxUp = ray.direction.y > 1e-4 ? (maxY - ray.origin.y) / ray.direction.y : 600;
-      tEnd = Math.min(600, Math.max(0, tMaxUp));
+      tEnd = Math.min(maxRayDist, Math.max(0, tMaxUp));
     }
 
     const clipAxis = (origin: number, dir: number, minB: number, maxB: number): boolean => {

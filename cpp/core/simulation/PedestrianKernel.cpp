@@ -1,4 +1,5 @@
 #include "core/simulation/PedestrianKernel.hpp"
+#include "core/simulation/TrafficKernel.hpp"
 
 namespace arscity::simulation {
 
@@ -222,6 +223,8 @@ int32_t PedestrianKernel::rebuildAgents(
         agentPauseTimer[slot] = startIdle ? (3.5f + seededHashPed(static_cast<float>(i * 31 + 2)) * 3.5f) : 0.0f;
         agentNextPauseTimer[slot] = 6.0f + seededHashPed(static_cast<float>(i * 37 + 11)) * 14.0f;
         agentHasUmbrella[slot] = seededHashPed(static_cast<float>(i * 43 + 19)) < 0.68f ? 1 : 0;
+        agentGathering[slot] = 0;
+        agentWaitingSignal[slot] = 0;
         agentShirtColorIdx[slot] = i % 7;
         agentPantsColorIdx[slot] = i % 3;
         agentUmbrellaColorIdx[slot] = i % 6;
@@ -293,6 +296,7 @@ int32_t PedestrianKernel::rebuildAgents(
         agentNextPauseTimer[slot] = 5.0f + seededHashPed(static_cast<float>(i * 41 + 7)) * 10.0f;
         agentHasUmbrella[slot] = seededHashPed(static_cast<float>((sidewalkShare + i) * 47 + 13)) < 0.68f ? 1 : 0;
         agentGathering[slot] = (startIdle && timeOfDay >= 11.0f && timeOfDay <= 20.5f) ? 1 : 0;
+        agentWaitingSignal[slot] = 0;
         agentShirtColorIdx[slot] = (sidewalkShare + i) % 7;
         agentPantsColorIdx[slot] = (sidewalkShare + i) % 3;
         agentUmbrellaColorIdx[slot] = (sidewalkShare + i) % 6;
@@ -302,7 +306,12 @@ int32_t PedestrianKernel::rebuildAgents(
     return agentCount;
 }
 
-void PedestrianKernel::step(float deltaTime, const terrain::TerrainKernel* terrain, bool umbrellasActive) noexcept {
+void PedestrianKernel::step(
+    float deltaTime,
+    const terrain::TerrainKernel* terrain,
+    bool umbrellasActive,
+    const TrafficKernel* traffic
+) noexcept {
     if (agentCount == 0) return;
     const float dt = clampf(deltaTime, 0.0f, 0.08f);
     if (dt <= 0.0f) return;
@@ -311,8 +320,40 @@ void PedestrianKernel::step(float deltaTime, const terrain::TerrainKernel* terra
     signalClock += dt;
 
     const bool isPlazaSocialHours = (timeOfDay >= 11.0f && timeOfDay <= 20.5f);
+    const bool checkZebraSignals = (traffic != nullptr) && (traffic->signalsEnabled != 0) && (traffic->nodeCount > 0);
+    constexpr float CROSSWALK_RADIUS_SQ = 11.5f * 11.5f;
 
     for (int32_t i = 0; i < agentCount; ++i) {
+        agentWaitingSignal[i] = 0;
+
+        // Synchronized APILL Zebra Cross phase obedience in C++20/WASM (ABI 560)
+        if (checkZebraSignals && agentZoneKind[i] == 0) {
+            const float wx = sinf_det(agentYaw[i]);
+            const float wz = cosf_det(agentYaw[i]);
+            const bool walkIsEW = absf(wx) >= absf(wz);
+            bool blockedBySignal = false;
+            for (int32_t n = 0; n < traffic->nodeCount; ++n) {
+                if (!traffic->isSignalizedIntersectionNode(n)) continue;
+                const float dx = agentPosX[i] - traffic->nodes[n].pos.x;
+                const float dz = agentPosZ[i] - traffic->nodes[n].pos.z;
+                if (dx * dx + dz * dz <= CROSSWALK_RADIUS_SQ) {
+                    const uint8_t phase = traffic->evaluateNodeSignalPhase(n);
+                    const bool allowed = walkIsEW
+                        ? (phase == APILL_EW_GREEN)
+                        : (phase == APILL_NS_GREEN);
+                    if (!allowed) {
+                        blockedBySignal = true;
+                    }
+                    break;
+                }
+            }
+            if (blockedBySignal) {
+                agentWaitingSignal[i] = 1;
+                agentCurSpeed[i] = 0.0f;
+                agentGathering[i] = 0;
+                continue;
+            }
+        }
         if (agentPauseTimer[i] > 0.0f) {
             agentPauseTimer[i] = maxf(0.0f, agentPauseTimer[i] - dt);
             agentCurSpeed[i] = dampf(agentCurSpeed[i], 0.0f, 10.0f, dt);

@@ -373,7 +373,17 @@ export class LightingSystem {
   public starPoints: THREE.Points | null = null;
 
   public static readonly STREET_POINT_LIGHT_COUNT = 16;
+  public static readonly FACADE_UPLIGHT_POOL_COUNT = 4;
+  public static readonly FP_SHADOW_FRUSTUM_RADIUS = 110;
+  public static readonly ORBIT_SHADOW_FRUSTUM_RADIUS = 180;
+  public static readonly MAX_SHADOW_FRUSTUM_RADIUS = 215;
+
   public streetPointLights: THREE.PointLight[] = [];
+  public facadeUplights: THREE.PointLight[] = [];
+  public shadowCameraMode: 'orbit' | 'first_person' | 'cinematic_drone' | '2d' = 'orbit';
+  public lastSnappedShadowTarget: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
+  public lastTexelSize: number = 180 / 2048;
+  private cameraAnchoredShadowEnabled: boolean = false;
   private attachedRoadManager: { masterGroup?: THREE.Group } | null = null;
   private lastPointLightUpdateMs: number = -1;
   private lastPointLightCamPos: THREE.Vector3 = new THREE.Vector3();
@@ -499,6 +509,16 @@ export class LightingSystem {
       ptLight.name = `StreetPointLightPool_${i}`;
       scene.add(ptLight);
       this.streetPointLights.push(ptLight);
+    }
+
+    // 4-instance Pooled Architectural Facade Uplights for Landmarks & Pendopos (2700K warm graze, castShadow = false)
+    for (let i = 0; i < LightingSystem.FACADE_UPLIGHT_POOL_COUNT; i++) {
+      const fl = new THREE.PointLight(0xffce8a, 0.0, 26.0, 1.5);
+      fl.castShadow = false;
+      fl.visible = false;
+      fl.name = `LandmarkFacadeUplightPool_${i}`;
+      scene.add(fl);
+      this.facadeUplights.push(fl);
     }
 
     // Initial update for 16:15 WIB (16.25)
@@ -1070,21 +1090,73 @@ export class LightingSystem {
     this.starPoints.position.copy(camera.position);
   }
 
+  /**
+   * Configures camera-anchored directional shadow frustum for large scalable maps (400m - 2000m):
+   * - First-Person mode: +-110m tight frustum around player
+   * - Orbit / Drone / 2D mode: +-180m frustum around camera target
+   * - Always capped strictly below 220m (<= 215m) even on 2000m metropolitan maps so shadow texel
+   *   density never degrades across giant worlds.
+   */
+  public setCameraAnchoredShadowMode(
+    mode: 'orbit' | 'first_person' | 'cinematic_drone' | '2d',
+    _mapSize: number = 400
+  ): number {
+    this.shadowCameraMode = mode;
+    this.cameraAnchoredShadowEnabled = true;
+    const rawRadius =
+      mode === 'first_person'
+        ? LightingSystem.FP_SHADOW_FRUSTUM_RADIUS
+        : LightingSystem.ORBIT_SHADOW_FRUSTUM_RADIUS;
+    const clampedRadius = Math.min(LightingSystem.MAX_SHADOW_FRUSTUM_RADIUS, rawRadius);
+
+    const cam = this.sunLight.shadow.camera;
+    const changed =
+      Math.abs(cam.right - clampedRadius) > 0.01 ||
+      Math.abs(cam.left + clampedRadius) > 0.01;
+    if (changed) {
+      cam.left = -clampedRadius;
+      cam.right = clampedRadius;
+      cam.top = clampedRadius;
+      cam.bottom = -clampedRadius;
+      cam.far = Math.max(520, clampedRadius * 3.2);
+      cam.updateProjectionMatrix();
+      this.markShadowsDirty();
+    }
+    return clampedRadius;
+  }
+
+  /**
+   * Updates camera-anchored directional shadow frustum & texel-snapped anchor center per frame.
+   */
+  public updateCameraAnchoredShadow(
+    targetCenter: THREE.Vector3,
+    mode: 'orbit' | 'first_person' | 'cinematic_drone' | '2d',
+    mapSize: number = 400,
+    skipShadowDirty: boolean = false
+  ): void {
+    if (!this.cameraAnchoredShadowEnabled || this.shadowCameraMode !== mode) {
+      this.setCameraAnchoredShadowMode(mode, mapSize);
+    }
+    this.updateCenter(targetCenter, skipShadowDirty);
+  }
+
   public updateCenter(targetCenter: THREE.Vector3, skipShadowDirty: boolean = false): void {
     const distSq = this.lastShadowCenter.distanceToSquared(targetCenter);
     if (distSq > 1.0) { // Snappier threshold for texel pinning
       this.lastShadowCenter.copy(targetCenter);
-      const sunDistance = 220;
+      const sunDistance = 260;
       const coords = this.currentSolarCoords;
 
       // Shadow camera texel snapping:
-      // Snapping the light position & target to texel increments prevents crawling shadow shimmering
+      // Snapping target to exact shadow-map world texel increments eliminates crawling shadow shimmer
       const mapSize = this.sunLight.shadow.mapSize.width || 2048;
-      const frustumSpan = (this.sunLight.shadow.camera.right - this.sunLight.shadow.camera.left) || 150;
+      const frustumSpan = (this.sunLight.shadow.camera.right - this.sunLight.shadow.camera.left) || 180;
       const texelSize = Math.max(0.01, frustumSpan / mapSize);
       const snappedX = Math.round(targetCenter.x / texelSize) * texelSize;
       const snappedZ = Math.round(targetCenter.z / texelSize) * texelSize;
       const snappedTarget = new THREE.Vector3(snappedX, targetCenter.y, snappedZ);
+      this.lastTexelSize = texelSize;
+      this.lastSnappedShadowTarget.copy(snappedTarget);
 
       const sunX = snappedTarget.x + coords.direction.x * sunDistance;
       const sunY = Math.max(2, snappedTarget.y + coords.direction.y * sunDistance);
@@ -1194,6 +1266,48 @@ export class LightingSystem {
     return cfg;
   }
 
+  /**
+   * Positions up to 4 warm 2700K architectural facade uplights on the nearest Landmarks & Pendopos
+   * during night hours (17:45 - 05:45), completely disabled during daylight.
+   */
+  public updateFacadeUplights(
+    landmarks: ReadonlyArray<{ id: string; position: THREE.Vector3; height: number }>,
+    cameraPos: THREE.Vector3
+  ): number {
+    const glow = this.currentNightGlowFactor;
+    if (glow <= 0.02 || landmarks.length === 0) {
+      for (const fl of this.facadeUplights) {
+        fl.intensity = 0;
+        fl.visible = false;
+      }
+      return 0;
+    }
+
+    const sorted = landmarks
+      .map((lm) => ({
+        lm,
+        distSq:
+          (lm.position.x - cameraPos.x) ** 2 + (lm.position.z - cameraPos.z) ** 2,
+      }))
+      .sort((a, b) => a.distSq - b.distSq);
+
+    let activeCount = 0;
+    for (let i = 0; i < this.facadeUplights.length; i++) {
+      const fl = this.facadeUplights[i];
+      if (i < sorted.length && sorted[i].distSq <= 260 * 260) {
+        const lm = sorted[i].lm;
+        fl.position.set(lm.position.x, lm.position.y + Math.min(4.2, lm.height * 0.45), lm.position.z + 2.5);
+        fl.intensity = Number((glow * 2.2).toFixed(2));
+        fl.visible = true;
+        activeCount++;
+      } else {
+        fl.intensity = 0;
+        fl.visible = false;
+      }
+    }
+    return activeCount;
+  }
+
   public dispose(): void {
     this.scene.remove(this.sunLight);
     this.scene.remove(this.sunLight.target);
@@ -1237,6 +1351,10 @@ export class LightingSystem {
       this.scene.remove(pl);
     }
     this.streetPointLights = [];
+    for (const fl of this.facadeUplights) {
+      this.scene.remove(fl);
+    }
+    this.facadeUplights = [];
     this.attachedRoadManager = null;
   }
 

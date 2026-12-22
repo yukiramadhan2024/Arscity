@@ -28,7 +28,7 @@ describe('Arscity v5.2 C++20 / WebAssembly SIMD128 Core: Parity, Scale & Benchma
   it('loads public/wasm/arscity_core.wasm with SIMD128 enabled and high-capacity SoA arenas (512 veh, 1024 NPC, 320x320 terrain)', () => {
     const caps = WasmCoreBridge.getCapabilities();
     expect(caps.ready).toBe(true);
-    expect(caps.version).toBe(550);
+    expect(caps.version).toBe(560);
     expect(caps.simd128).toBe(true);
     expect(caps.maxVehicles).toBe(512);
     expect(caps.maxPedestrians).toBe(1024);

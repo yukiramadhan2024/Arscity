@@ -103,6 +103,12 @@ export interface ArscityWasmExports {
   traffic_kind_ptr(): number;
   traffic_set_time_of_day(hour: number): void;
   traffic_set_signals_enabled(enabled: number): void;
+  traffic_set_signal_clock?(clockSec: number): void;
+  traffic_set_signal_timing?(greenSec: number, yellowSec: number): void;
+  traffic_set_node_signal_phase?(nodeIdx: number, phase: number): void;
+  traffic_clear_signal_overrides?(): void;
+  traffic_yielding_signal_count?(): number;
+  traffic_signal_yellow_sec?(): number;
   traffic_signal_clock(): number;
   traffic_node_signal_ptr(): number;
   traffic_remove_agent(idx: number, buildBeams: number): number;
@@ -124,6 +130,7 @@ export interface ArscityWasmExports {
   traffic_transform_stride?(): number;
   traffic_lean_ptr?(): number;
   traffic_flags_ptr?(): number;
+  traffic_edge_idx_ptr?(): number;
 
   // Pedestrian Kernel
   pedestrian_reset(): void;
@@ -173,6 +180,9 @@ export interface ArscityWasmExports {
   pedestrian_set_time_of_day(hour: number): void;
   pedestrian_set_signal_clock(clockSec: number): void;
   pedestrian_gathering_ptr(): number;
+  pedestrian_zone_kind_ptr?(): number;
+  pedestrian_yaw_ptr?(): number;
+  pedestrian_waiting_signal_ptr?(): number;
 
   // V6: Flood Simulation Kernel
   flood_grid_dim(): number;
@@ -1314,7 +1324,7 @@ export interface WasmAbiCheckResult {
 }
 
 export class WasmCoreBridge {
-  public static readonly EXPECTED_ABI_VERSION = 550;
+  public static readonly EXPECTED_ABI_VERSION = 560;
   private static compiledModule: WebAssembly.Module | null = null;
   private static sharedInstance: WasmCoreInstance | null = null;
   private static initPromise: Promise<boolean> | null = null;

@@ -75,9 +75,18 @@ export class CameraController {
   public readonly maxRubberStretch: number = 100;
 
   public setWorldBounds(mapSize: number): void {
-    const safeSize = Math.max(400, mapSize);
+    const safeSize = Math.max(400, Math.min(2000, mapSize));
     this.worldBound = Math.max(220, safeSize * 0.55);
     this.maxDistance = Math.max(1200, safeSize * 1.45);
+    const desiredFar = Math.max(3000, safeSize * 2.2);
+    if (this.camera && this.camera.far < desiredFar) {
+      this.camera.far = desiredFar;
+      this.camera.updateProjectionMatrix();
+    }
+    if (this.orthoCamera && this.orthoCamera.far < desiredFar) {
+      this.orthoCamera.far = desiredFar;
+      this.orthoCamera.updateProjectionMatrix();
+    }
   }
 
   // Lapis 4: Zero-GC scratchpad vectors
@@ -130,9 +139,18 @@ export class CameraController {
   public dronePitch: number = 0;
   public droneSpeed: number = 12.0;
   public droneMinSpeed: number = 1.0;
-  public droneMaxSpeed: number = 35.0;
+  public droneMaxSpeed: number = 45.0;
+  public droneInertiaDamping: number = 12.0; // 2.0 (cinematic floaty) .. 20.0 (crisp)
   public minDroneY: number = 0.8;
   public onDroneModeChanged?: (isDrone: boolean) => void;
+
+  public setDroneSpeed(speed: number): void {
+    this.droneSpeed = THREE.MathUtils.clamp(speed, this.droneMinSpeed, this.droneMaxSpeed);
+  }
+
+  public setDroneInertiaDamping(damping: number): void {
+    this.droneInertiaDamping = THREE.MathUtils.clamp(damping, 2.0, 20.0);
+  }
   public onTopDownToggled?: (enabled: boolean) => void;
 
   // Saved Orbit State for Orthographic / 2D Denah Mode (T5.6)
@@ -738,8 +756,9 @@ export class CameraController {
         targetVel.normalize().multiplyScalar(this.droneSpeed);
       }
 
-      // Smooth exponential velocity damping
-      const decay = 1 - Math.exp(-12 * Math.max(0.001, deltaTime));
+      // Smooth exponential velocity damping controlled by droneInertiaDamping slider (2..20)
+      const dampingRate = THREE.MathUtils.clamp(this.droneInertiaDamping, 2.0, 20.0);
+      const decay = 1 - Math.exp(-dampingRate * Math.max(0.001, deltaTime));
       this.droneVelocity.lerp(targetVel, decay);
 
       this.dronePosition.addScaledVector(this.droneVelocity, deltaTime);

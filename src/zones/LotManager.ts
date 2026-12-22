@@ -17,8 +17,80 @@ import { VEHICLE_PAINT_PALETTE, type VehicleArchetype } from '../simulation/Proc
 
 export const DISTRICT_GRASS_PALETTE = ['#5B8C5A', '#689B63', '#4F7D4E', '#72A36B'] as const;
 
+export interface ParkingGateBarrierState {
+  lotId: string;
+  position: THREE.Vector3;
+  gateGroup: THREE.Group;
+  pivotGroup: THREE.Group;
+  armMesh: THREE.Mesh;
+  currentAngleDeg: number;
+  targetAngleDeg: number;
+  isOpen: boolean;
+}
+
+export type CommuterParkingPhase =
+  | 'morning_commute'
+  | 'midday_work'
+  | 'evening_commute'
+  | 'night_home';
+
+export interface CommuterParkingOccupancy {
+  phase: CommuterParkingPhase;
+  residentialRate: number;
+  commercialRate: number;
+  parkingLotRate: number;
+}
+
+/**
+ * Dynamic residential/commercial/parking-lot occupancy profile driven by commuter hours:
+ * - Morning commute (06:30 - 09:30): homes empty as commuters fill commercial & public parking lots
+ * - Midday work (09:30 - 16:30): commercial & public parking lots peak (~86%), homes quiet (~28%)
+ * - Evening commute (16:30 - 19:30): commercial lots drain as residents return home
+ * - Night (19:30 - 06:30): residential carports full (~88%), commercial lots quiet (~24%)
+ */
+export function getParkingCommuterOccupancy(hour: number): CommuterParkingOccupancy {
+  const h = ((hour % 24) + 24) % 24;
+  if (h >= 6.5 && h < 9.5) {
+    const t = (h - 6.5) / 3.0;
+    return {
+      phase: 'morning_commute',
+      residentialRate: THREE.MathUtils.lerp(0.88, 0.30, t),
+      commercialRate: THREE.MathUtils.lerp(0.24, 0.86, t),
+      parkingLotRate: THREE.MathUtils.lerp(0.28, 0.86, t),
+    };
+  }
+  if (h >= 9.5 && h < 16.5) {
+    return {
+      phase: 'midday_work',
+      residentialRate: 0.28,
+      commercialRate: 0.86,
+      parkingLotRate: 0.86,
+    };
+  }
+  if (h >= 16.5 && h < 19.5) {
+    const t = (h - 16.5) / 3.0;
+    return {
+      phase: 'evening_commute',
+      residentialRate: THREE.MathUtils.lerp(0.30, 0.88, t),
+      commercialRate: THREE.MathUtils.lerp(0.86, 0.24, t),
+      parkingLotRate: THREE.MathUtils.lerp(0.86, 0.28, t),
+    };
+  }
+  return {
+    phase: 'night_home',
+    residentialRate: 0.88,
+    commercialRate: 0.24,
+    parkingLotRate: 0.28,
+  };
+}
+
 export class LotManager {
+  public static readonly PARKING_GATE_TRIGGER_DIST_M = 5.5;
+  public static readonly PARKING_GATE_OPEN_DEG = 78;
+
   public lots: Map<string, LotParcel> = new Map();
+  public parkingGateBarriers: Map<string, ParkingGateBarrierState> = new Map();
+  public currentOccupancyHour: number | null = null;
   public masterGroup: THREE.Group;
   public readonly fenceBatcher: InstancedWorldBatcher;
   private fenceUnitRailGeom: THREE.BoxGeometry | null = null;
@@ -515,6 +587,7 @@ export class LotManager {
     if (!this.lots.has(id)) return false;
 
     this.fenceBatcher.removeByPrefix(`${id}:fence:`);
+    this.parkingGateBarriers.delete(id);
     const group = this.lotMeshGroups.get(id);
     if (group) {
       this.masterGroup.remove(group);
@@ -1268,7 +1341,74 @@ export class LotManager {
     apronSlab.castShadow = false;
     apronSlab.receiveShadow = true;
     apronGroup.add(apronSlab);
+
+    // 4b. Automatic ParkingGateBarrier at parking lot entrance (raises smoothly 0 deg -> 78 deg when vehicle < 5.5m)
+    const gateGroup = new THREE.Group();
+    gateGroup.name = 'ParkingGateBarrier';
+    gateGroup.userData = { isAnimated: true, lotId: lot.id };
+    // Position housing on right kerb of entrance apron
+    const gateLocalX = 2.65;
+    const gateLocalZ = -apronLen * 0.5 + 0.55;
+    gateGroup.position.set(gateLocalX, 0.025, gateLocalZ);
+
+    const housingMat = matLib.getPooledStandardMaterial('parking_gate_housing', () => new THREE.MeshStandardMaterial({
+      color: 0x0a2e5b,
+      roughness: 0.55,
+      metalness: 0.25,
+    }));
+    const armMat = matLib.getPooledStandardMaterial('parking_gate_arm', () => new THREE.MeshStandardMaterial({
+      color: 0xfd6e8e,
+      roughness: 0.45,
+      metalness: 0.1,
+    }));
+    const stripeMat = matLib.getPooledStandardMaterial('parking_gate_stripe', () => new THREE.MeshStandardMaterial({
+      color: 0xd3effa,
+      roughness: 0.5,
+      metalness: 0.05,
+    }));
+
+    const housing = new THREE.Mesh(new THREE.BoxGeometry(0.42, 1.08, 0.38), housingMat);
+    housing.position.set(0, 0.54, 0);
+    housing.castShadow = true;
+    housing.receiveShadow = true;
+    gateGroup.add(housing);
+
+    const pivotGroup = new THREE.Group();
+    pivotGroup.name = 'ParkingGateArmPivot';
+    pivotGroup.position.set(-0.18, 0.92, 0);
+    pivotGroup.userData = { isAnimated: true };
+
+    const armLen = 4.6;
+    const armMesh = new THREE.Mesh(new THREE.BoxGeometry(armLen, 0.08, 0.06), armMat);
+    armMesh.name = 'ParkingGateArm';
+    armMesh.position.set(-armLen * 0.5, 0, 0);
+    armMesh.castShadow = false;
+    pivotGroup.add(armMesh);
+
+    for (let st = 0; st < 4; st++) {
+      const band = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.084, 0.066), stripeMat);
+      band.position.set(-0.6 - st * 1.05, 0, 0);
+      pivotGroup.add(band);
+    }
+
+    gateGroup.add(pivotGroup);
+    apronGroup.add(gateGroup);
     group.add(apronGroup);
+
+    // Compute world entrance center for proximity detection (< 5.5m)
+    const baseGroundY = this.terrain
+      ? (this.terrain.getDesignSurfaceHeightAt?.(lot.position.x, lot.position.z) ?? this.terrain.getHeightAt(lot.position.x, lot.position.z))
+      : (lot.position.y || 0);
+    this.parkingGateBarriers.set(lot.id, {
+      lotId: lot.id,
+      position: new THREE.Vector3(frontMid.x, baseGroundY + 0.06, frontMid.y),
+      gateGroup,
+      pivotGroup,
+      armMesh,
+      currentAngleDeg: 0,
+      targetAngleDeg: 0,
+      isOpen: false,
+    });
 
     // 5. Procedural 2.5m x 5.0m White Stall Lines, Circulation Arrows, Lamps & Low-Poly Cars
     const lineMat = matLib.getPooledBasicMaterial('parking_lot_line_white', () => new THREE.MeshBasicMaterial({
@@ -1510,8 +1650,16 @@ export class LotManager {
     };
 
     if (lot.zone === 'parking_lot') {
+      this.parkingGateBarriers.delete(lot.id);
       this.buildParkingLotMeshGroup(lot, group);
       freezeStaticHierarchy(group);
+      // Keep animated ParkingGateBarrier arm pivot unfrozen so 0 -> 78 deg raise works cleanly
+      const gateState = this.parkingGateBarriers.get(lot.id);
+      if (gateState) {
+        gateState.gateGroup.matrixAutoUpdate = true;
+        gateState.pivotGroup.matrixAutoUpdate = true;
+        gateState.armMesh.matrixAutoUpdate = true;
+      }
       this.masterGroup.add(group);
       this.masterGroup.userData._cachedBoundingSphere = undefined;
       this.lotMeshGroups.set(lot.id, group);
@@ -2499,13 +2647,104 @@ export class LotManager {
   }
 
   /**
+   * Smoothly animates all ParkingGateBarrier arms (0 deg -> 78 deg) when any AI vehicle
+   * or player-driven [F] vehicle is within < 5.5m of the unified parking lot entrance.
+   */
+  public updateParkingGates(
+    deltaTime: number,
+    vehiclePositions: ReadonlyArray<{ x: number; z: number }>
+  ): number {
+    if (this.parkingGateBarriers.size === 0) return 0;
+    const dt = Math.min(Math.max(deltaTime, 0), 0.1);
+    const triggerSq = LotManager.PARKING_GATE_TRIGGER_DIST_M * LotManager.PARKING_GATE_TRIGGER_DIST_M;
+    let openCount = 0;
+
+    for (const barrier of this.parkingGateBarriers.values()) {
+      let triggered = false;
+      for (let i = 0; i < vehiclePositions.length; i++) {
+        const vp = vehiclePositions[i];
+        const dx = vp.x - barrier.position.x;
+        const dz = vp.z - barrier.position.z;
+        if (dx * dx + dz * dz < triggerSq) {
+          triggered = true;
+          break;
+        }
+      }
+      barrier.targetAngleDeg = triggered ? LotManager.PARKING_GATE_OPEN_DEG : 0;
+      barrier.currentAngleDeg = THREE.MathUtils.damp(
+        barrier.currentAngleDeg,
+        barrier.targetAngleDeg,
+        7.5,
+        dt
+      );
+      if (Math.abs(barrier.currentAngleDeg - barrier.targetAngleDeg) < 0.25) {
+        barrier.currentAngleDeg = barrier.targetAngleDeg;
+      }
+      barrier.isOpen = barrier.currentAngleDeg > 35;
+      if (barrier.isOpen) openCount++;
+
+      // Pivot arm upward (negative Z around right-hand hinge lifts -X arm toward +Y)
+      barrier.pivotGroup.rotation.z = -THREE.MathUtils.degToRad(barrier.currentAngleDeg);
+      barrier.pivotGroup.updateMatrix();
+    }
+    return openCount;
+  }
+
+  public getParkingOccupancySummary(hour?: number): {
+    totalCapacity: number;
+    occupiedCount: number;
+    occupancyPct: number;
+    fullestLotPos?: THREE.Vector3;
+    fullestLotPct: number;
+  } {
+    const effectiveHour = hour ?? this.currentOccupancyHour;
+    const commuterProfile =
+      typeof effectiveHour === 'number' ? getParkingCommuterOccupancy(effectiveHour) : null;
+    const lotRate = commuterProfile ? commuterProfile.parkingLotRate : 0.65;
+
+    let totalCapacity = 0;
+    let occupiedCount = 0;
+    let fullestLotPct = 0;
+    let fullestLotPos: THREE.Vector3 | undefined;
+
+    for (const lot of this.lots.values()) {
+      if (lot.zone !== 'parking_lot') continue;
+      const cap = lot.parkingCapacity ?? 0;
+      if (cap <= 0) continue;
+      const occ = Math.min(cap, Math.round(cap * lotRate));
+      const pct = Math.round((occ / cap) * 100);
+      totalCapacity += cap;
+      occupiedCount += occ;
+      if (pct >= fullestLotPct) {
+        fullestLotPct = pct;
+        fullestLotPos = lot.position.clone();
+      }
+    }
+
+    const occupancyPct = totalCapacity > 0 ? Math.round((occupiedCount / totalCapacity) * 100) : 0;
+    return {
+      totalCapacity,
+      occupiedCount,
+      occupancyPct,
+      fullestLotPos,
+      fullestLotPct,
+    };
+  }
+
+  /**
    * Collects neatly aligned parked vehicle slots (cars & scooters) from:
-   * - `parking_lot` open stalls (alternating with static silhouettes so stalls feel naturally occupied)
+   * - `parking_lot` open stalls (fluctuating dynamically by commuter hours when `hour` is given)
    * - residential/commercial/office/mixed_use/public_facility carports when `parkingPolicy` is 'standard' or 'generous'
    * Returned slots are rendered via GPU-instanced `AmbientTrafficSystem.syncLotParkedVehicles()`
-   * and can be boarded/driven with `F`.
+   * and 100% remain drivable with `[F]` (no animated cars cutting into stalls).
    */
-  public collectParkedVehicleSlots(): LotParkedVehicleSlot[] {
+  public collectParkedVehicleSlots(hour?: number): LotParkedVehicleSlot[] {
+    if (typeof hour === 'number' && Number.isFinite(hour)) {
+      this.currentOccupancyHour = hour;
+    }
+    const effectiveHour = typeof hour === 'number' && Number.isFinite(hour) ? hour : this.currentOccupancyHour;
+    const commuterProfile =
+      typeof effectiveHour === 'number' ? getParkingCommuterOccupancy(effectiveHour) : null;
     const slots: LotParkedVehicleSlot[] = [];
     // Realistic Nusantara parking lot mix (~80% cars, ~20% scooters)
     const lotMix: VehicleArchetype[] = [
@@ -2563,10 +2802,13 @@ export class LotManager {
               ];
         const layout = LotManager.computeParkingLotLayout(poly);
         const rowAngleY = Math.atan2(layout.axisV.x, layout.axisV.y);
+        const stallThreshold20 = commuterProfile
+          ? Math.max(1, Math.min(20, Math.round(commuterProfile.parkingLotRate * 20)))
+          : 13;
         let addedForLot = 0;
         layout.stalls.forEach((stall, idx) => {
-          // Natural ~65% parking occupancy with real GPU-instanced drivable vehicles
-          if ((idx * 11 + lotIdx * 5 + 3) % 20 < 13) {
+          // Natural commuter-hour fluctuating occupancy with real GPU-instanced drivable vehicles
+          if ((idx * 11 + lotIdx * 5 + 3) % 20 < stallThreshold20) {
             const h1 = pseudoRand(lotIdx * 97 + idx * 17 + 3);
             const h2 = pseudoRand(lotIdx * 53 + idx * 29 + 11);
             const h3 = pseudoRand(lotIdx * 71 + idx * 41 + 19);
@@ -2607,6 +2849,12 @@ export class LotManager {
       } else if (lot.zone !== 'green_space') {
         const policy: string = lot.userData?.parkingPolicy ?? 'standard';
         if (policy === 'standard' || policy === 'generous') {
+          const zoneRate = commuterProfile
+            ? (lot.zone === 'residential' ? commuterProfile.residentialRate : commuterProfile.commercialRate)
+            : 1.0;
+          const slotRoll1 = pseudoRand(lotIdx * 43 + 7);
+          const slotRoll2 = pseudoRand(lotIdx * 79 + 19);
+
           const cosR = Math.cos(rotY);
           const sinR = Math.sin(rotY);
           const frontOff = Math.max(1.5, lot.length * 0.5 - 2.6);
@@ -2617,21 +2865,23 @@ export class LotManager {
             z: lot.position.z - lx * sinR + lz * cosR,
           });
 
-          const primaryKind: VehicleArchetype =
-            lotIdx % 2 === 0
-              ? carportMix[lotIdx % carportMix.length]
-              : (lotIdx % 3 === 0 ? 'compact_scooter' : 'maxi_scooter');
-          const p1 = toWorld(sideOff, frontOff);
-          slots.push({
-            lotId: lot.id,
-            slotKey: `${lot.id}:carport:0`,
-            kind: primaryKind,
-            colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
-            position: new THREE.Vector3(p1.x, sampleCarportY(p1.x, p1.z), p1.z),
-            headingYaw: rotY,
-          });
+          if (!commuterProfile || slotRoll1 <= zoneRate) {
+            const primaryKind: VehicleArchetype =
+              lotIdx % 2 === 0
+                ? carportMix[lotIdx % carportMix.length]
+                : (lotIdx % 3 === 0 ? 'compact_scooter' : 'maxi_scooter');
+            const p1 = toWorld(sideOff, frontOff);
+            slots.push({
+              lotId: lot.id,
+              slotKey: `${lot.id}:carport:0`,
+              kind: primaryKind,
+              colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
+              position: new THREE.Vector3(p1.x, sampleCarportY(p1.x, p1.z), p1.z),
+              headingYaw: rotY,
+            });
+          }
 
-          if (policy === 'generous' && lot.width >= 11) {
+          if (policy === 'generous' && lot.width >= 11 && (!commuterProfile || slotRoll2 <= zoneRate)) {
             const p2 = toWorld(-sideOff * 0.72, frontOff);
             const secondaryKind: VehicleArchetype =
               lotIdx % 2 === 0 ? 'compact_scooter' : 'hatchback';

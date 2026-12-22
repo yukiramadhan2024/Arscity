@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import {
   Waves,
@@ -24,9 +24,12 @@ import {
 import { useUIStore } from '../state/useUIStore';
 import { TerraformBrushMode } from '../../tools/TerraformTool';
 import type { GeographicPresetMode } from '../../world/Terrain';
+import { MAP_SIZE_PRESETS, type MapSizePreset } from '../../world/MapCustomGenerator';
 import type { GeographicAtmospherePreset } from '../../core/engine/LightingSystem';
 import { SPRING_SHEET } from '../motion/appleSprings';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
+
+export { MAP_SIZE_PRESETS, type MapSizePreset };
 
 export const TERRAFORM_BRUSH_MODES: Array<{
   id: TerraformBrushMode;
@@ -91,6 +94,17 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
   const [brushStrength, setBrushStrength] = useState<number>(1.2);
   const [contourActive, setContourActive] = useState<boolean>(true);
   const [activeTab, setActiveTab] = useState<'pahat' | 'geografi' | 'suasana' | 'peta'>('pahat');
+  const [hoveredExpandSize, setHoveredExpandSize] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (activeTool !== 'terraform' || activeTab !== 'peta') {
+      setHoveredExpandSize(null);
+      engine?.setExpansionPreviewBounds?.(null);
+    }
+    return () => {
+      engine?.setExpansionPreviewBounds?.(null);
+    };
+  }, [activeTool, activeTab, engine]);
 
   if (activeTool !== 'terraform') {
     return null;
@@ -472,51 +486,109 @@ export const TerraformSubToolbar = React.forwardRef<HTMLDivElement>((_props, ref
         </div>
       )}
 
-      {/* TAB 4: Live Map Expansion */}
+      {/* TAB 4: Live Map Expansion (400m - 2000m) + Live Boundary Preview on Hover */}
       {activeTab === 'peta' && (
         <div
           style={{
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: '8px',
-            flexWrap: 'wrap',
-            padding: '4px 0',
+            flexDirection: 'column',
+            gap: '6px',
+            padding: '2px 0',
           }}
         >
-          <Maximize2 size={14} style={{ color: '#D3EFFA' }} />
-          <span className="font-mono" style={{ fontSize: '11px', fontWeight: 800, color: '#D3EFFA' }}>
-            Ukuran Aktif: {currentMapSize}m x {currentMapSize}m
-          </span>
-          {MAP_EXPANSION_SIZES.filter((sz) => sz > 400).map((sz) => {
-            const isCurrentOrSmaller = sz <= currentMapSize;
-            return (
-              <button
-                key={sz}
-                disabled={isCurrentOrSmaller}
-                onClick={() => {
-                  proceduralAudio.playTaptic('medium');
-                  expandMapBounds(sz);
-                }}
-                className="font-mono"
-                style={{
-                  padding: '5px 12px',
-                  borderRadius: '9999px',
-                  border: '1.5px solid #0A2E5B',
-                  background: sz === currentMapSize ? '#FC8296' : isCurrentOrSmaller ? 'rgba(10, 46, 91, 0.14)' : '#FFFFFF',
-                  color: '#0A2E5B',
-                  fontSize: '10.5px',
-                  fontWeight: 800,
-                  cursor: isCurrentOrSmaller ? 'default' : 'pointer',
-                  opacity: isCurrentOrSmaller && sz !== currentMapSize ? 0.55 : 1,
-                  whiteSpace: 'nowrap',
-                }}
-                title={`Perluas Peta ke ${sz}m x ${sz}m`}
-              >
-                {`+ ${sz}m`}
-              </button>
-            );
-          })}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Maximize2 size={14} style={{ color: '#FD6E8E' }} />
+              <span className="font-mono" style={{ fontSize: '11px', fontWeight: 800, color: '#D3EFFA' }}>
+                Ukuran Aktif: {currentMapSize}m x {currentMapSize}m ({Math.round((currentMapSize * currentMapSize) / 10000)} ha)
+              </span>
+            </div>
+            <span style={{ fontSize: '10px', color: hoveredExpandSize ? '#FD6E8E' : 'rgba(211, 239, 250, 0.72)', fontWeight: 700 }}>
+              {hoveredExpandSize
+                ? `Pratinjau batas perluasan: ${hoveredExpandSize}m x ${hoveredExpandSize}m (pusat kota tetap aman)`
+                : 'Arahkan kursor ke ukuran lebih besar untuk pratinjau batas perluasan 3D'}
+            </span>
+          </div>
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(5, minmax(0, 1fr))',
+              gap: '6px',
+            }}
+          >
+            {MAP_SIZE_PRESETS.map((preset) => {
+              const isCurrent = preset.size === currentMapSize;
+              const isSmaller = preset.size < currentMapSize;
+              const isDisabled = isCurrent || isSmaller;
+              const isPreviewed = hoveredExpandSize === preset.size;
+              return (
+                <button
+                  key={preset.size}
+                  type="button"
+                  disabled={isDisabled}
+                  onMouseEnter={() => {
+                    if (!isDisabled) {
+                      setHoveredExpandSize(preset.size);
+                      engine?.setExpansionPreviewBounds?.(preset.size);
+                    }
+                  }}
+                  onMouseLeave={() => {
+                    setHoveredExpandSize(null);
+                    engine?.setExpansionPreviewBounds?.(null);
+                  }}
+                  onFocus={() => {
+                    if (!isDisabled) {
+                      setHoveredExpandSize(preset.size);
+                      engine?.setExpansionPreviewBounds?.(preset.size);
+                    }
+                  }}
+                  onBlur={() => {
+                    setHoveredExpandSize(null);
+                    engine?.setExpansionPreviewBounds?.(null);
+                  }}
+                  onClick={() => {
+                    proceduralAudio.playTaptic('medium');
+                    setHoveredExpandSize(null);
+                    engine?.setExpansionPreviewBounds?.(null);
+                    expandMapBounds(preset.size);
+                  }}
+                  style={{
+                    display: 'flex',
+                    flexDirection: 'column',
+                    alignItems: 'flex-start',
+                    gap: '1px',
+                    padding: '6px 8px',
+                    borderRadius: '11px',
+                    border: isPreviewed
+                      ? '1.5px solid #FD6E8E'
+                      : '1.5px solid #0A2E5B',
+                    background: isCurrent
+                      ? '#FC8296'
+                      : isSmaller
+                        ? 'rgba(211, 239, 250, 0.22)'
+                        : isPreviewed
+                          ? '#D3EFFA'
+                          : '#FFFFFF',
+                    color: '#0A2E5B',
+                    cursor: isDisabled ? 'default' : 'pointer',
+                    opacity: isSmaller ? 0.55 : 1,
+                    textAlign: 'left',
+                  }}
+                  title={`${preset.label} (${preset.areaHa} ha) — ${preset.performanceLabel}`}
+                >
+                  <span style={{ fontSize: '10.5px', fontWeight: 800, whiteSpace: 'nowrap' }}>
+                    {preset.shortLabel}
+                  </span>
+                  <span className="font-mono" style={{ fontSize: '10px', fontWeight: 700, whiteSpace: 'nowrap' }}>
+                    {preset.size}m • {preset.areaHa} ha
+                  </span>
+                  <span style={{ fontSize: '8.5px', opacity: 0.78, lineHeight: 1.2 }}>
+                    {preset.performanceLabel}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
     </motion.div>

@@ -754,6 +754,107 @@ void testV6FloodSignalsAndGathering() noexcept {
     check(gridParityOk, "RoadSpatialKernel 2D grid matches brute-force distance & edge across 60 edges");
 }
 
+void testV80ApillSignalsAbi560() noexcept {
+    // 1. Verify 4-phase coordinated APILL cycle with exact 2.5s yellow clearance
+    gTraffic.resetRoadNetwork();
+    gTraffic.setSignalsEnabled(1);
+    gTraffic.setSignalTiming(6.0f, 2.5f);
+    const int32_t nC = gTraffic.addNode(1, 0.0f, 0.0f, 0.0f);
+    const int32_t nW = gTraffic.addNode(2, -70.0f, 0.0f, 0.0f);
+    const int32_t nE = gTraffic.addNode(3,  70.0f, 0.0f, 0.0f);
+    const int32_t nN = gTraffic.addNode(4, 0.0f, 0.0f, -70.0f);
+    const int32_t nS = gTraffic.addNode(5, 0.0f, 0.0f,  70.0f);
+    gTraffic.addEdge(1, nW, nC, 0, 12.0f, 70.0f, {-70,0,0}, {-46,0,0}, {-23,0,0}, {0,0,0});
+    gTraffic.addEdge(2, nC, nE, 0, 12.0f, 70.0f, {0,0,0}, {23,0,0}, {46,0,0}, {70,0,0});
+    gTraffic.addEdge(3, nN, nC, 1, 10.0f, 70.0f, {0,0,-70}, {0,0,-46}, {0,0,-23}, {0,0,0});
+    gTraffic.addEdge(4, nC, nS, 1, 10.0f, 70.0f, {0,0,0}, {0,0,23}, {0,0,46}, {0,0,70});
+
+    // nC is index 0 -> offset 0.0s: [0,6)=EW_GREEN(0), [6,8.5)=EW_YELLOW(1), [8.5,14.5)=NS_GREEN(2), [14.5,17.0)=NS_YELLOW(3)
+    gTraffic.setSignalClock(1.0f);
+    const uint8_t p0 = gTraffic.evaluateNodeSignalPhase(nC);
+    gTraffic.setSignalClock(7.2f);
+    const uint8_t p1 = gTraffic.evaluateNodeSignalPhase(nC);
+    gTraffic.setSignalClock(10.0f);
+    const uint8_t p2 = gTraffic.evaluateNodeSignalPhase(nC);
+    gTraffic.setSignalClock(15.5f);
+    const uint8_t p3 = gTraffic.evaluateNodeSignalPhase(nC);
+    check(p0 == arscity::simulation::APILL_EW_GREEN &&
+          p1 == arscity::simulation::APILL_EW_YELLOW &&
+          p2 == arscity::simulation::APILL_NS_GREEN &&
+          p3 == arscity::simulation::APILL_NS_YELLOW &&
+          nearf(gTraffic.signalYellowSec, 2.5f, 1e-4f),
+          "ABI 560 APILL 4-phase state machine cycles EW_GREEN -> EW_YELLOW(2.5s) -> NS_GREEN -> NS_YELLOW(2.5s)");
+
+    // 2. Deterministic stop-line yielding to active RED and YELLOW signals
+    gTraffic.rebuildAgents(14, nullptr);
+    // Force EW_YELLOW (1): both N-S (red) and approaching E-W (yellow clearance) must yield at stop line
+    gTraffic.setNodeSignalOverride(nC, arscity::simulation::APILL_EW_YELLOW);
+    int32_t observedYieldTicks = 0;
+    bool observedYieldFlag = false;
+    for (int32_t stepIdx = 0; stepIdx < 160; ++stepIdx) {
+        gTraffic.step(0.05f, nullptr, false);
+        if (gTraffic.outYieldingSignalCount > 0) {
+            observedYieldTicks++;
+        }
+        for (int32_t a = 0; a < gTraffic.agentCount; ++a) {
+            if ((gTraffic.agentFlags[a] & arscity::simulation::TRAFFIC_FLAG_YIELDING_SIGNAL) != 0) {
+                observedYieldFlag = true;
+            }
+        }
+    }
+    check(observedYieldTicks > 0 && observedYieldFlag,
+          "ABI 560 TrafficKernel deterministically yields vehicles at stop lines on red/yellow APILL signals");
+
+    // 3. Clearing override and switching to NS_GREEN releases held N-S traffic smoothly
+    gTraffic.setNodeSignalOverride(nC, arscity::simulation::APILL_NS_GREEN);
+    int32_t movingAfterGreen = 0;
+    for (int32_t stepIdx = 0; stepIdx < 40; ++stepIdx) {
+        gTraffic.step(0.05f, nullptr, false);
+    }
+    for (int32_t a = 0; a < gTraffic.agentCount; ++a) {
+        if (gTraffic.agentCurSpeed[a] > 1.5f) movingAfterGreen++;
+    }
+    gTraffic.clearSignalOverrides();
+    check(movingAfterGreen > 0,
+          "ABI 560 TrafficKernel resumes vehicle flow smoothly when APILL signal flips to green");
+
+    // 4. Local/alley-only 3-way junctions are NOT signalized by APILL (no invisible ghost red lights)
+    const int32_t nLocalC = gTraffic.addNode(10, 200.0f, 0.0f, 200.0f);
+    const int32_t nLocal1 = gTraffic.addNode(11, 160.0f, 0.0f, 200.0f);
+    const int32_t nLocal2 = gTraffic.addNode(12, 240.0f, 0.0f, 200.0f);
+    const int32_t nLocal3 = gTraffic.addNode(13, 200.0f, 0.0f, 240.0f);
+    gTraffic.addEdge(10, nLocal1, nLocalC, 2, 8.0f, 40.0f, {160,0,200}, {173,0,200}, {186,0,200}, {200,0,200});
+    gTraffic.addEdge(11, nLocalC, nLocal2, 2, 8.0f, 40.0f, {200,0,200}, {213,0,200}, {226,0,200}, {240,0,200});
+    gTraffic.addEdge(12, nLocalC, nLocal3, 3, 5.0f, 40.0f, {200,0,200}, {200,0,213}, {200,0,226}, {200,0,240});
+    check(gTraffic.isSignalizedIntersectionNode(nC) && !gTraffic.isSignalizedIntersectionNode(nLocalC),
+          "ABI 560 TrafficKernel restricts automatic APILL signals to arterial/collector 3+/4-way junctions");
+
+    // 5. PedestrianKernel synchronized zebra-cross obedience with ABI 560 TrafficKernel
+    gPeds.resetWorldData();
+    gPeds.addWalkableEdge(0, 12.0f, 2.0f, 0.16f, 70.0f, {-70,0,0}, {-46,0,0}, {-23,0,0}, {0,0,0});
+    const int32_t zpCount = gPeds.rebuildAgents(6, nullptr, false);
+    check(zpCount > 0, "ABI 560 zebra-cross test spawns sidewalk pedestrians");
+    if (zpCount > 0) {
+        // Place ped 0 near signalized junction nC walking East (+X), force NS_GREEN (E-W DON'T WALK)
+        gPeds.agentZoneKind[0] = 0;
+        gPeds.agentPosX[0] = -8.0f;
+        gPeds.agentPosZ[0] = 5.5f;
+        gPeds.agentYaw[0] = HALF_PI; // walking +X (EW)
+        gPeds.agentPauseTimer[0] = 0.0f;
+        gTraffic.setNodeSignalOverride(nC, arscity::simulation::APILL_NS_GREEN);
+        gPeds.step(0.05f, nullptr, false, &gTraffic);
+        const bool waitedOnRed = (gPeds.agentWaitingSignal[0] == 1 && nearf(gPeds.agentCurSpeed[0], 0.0f, 1e-4f));
+
+        // Flip to EW_GREEN -> ped 0 is released to cross
+        gTraffic.setNodeSignalOverride(nC, arscity::simulation::APILL_EW_GREEN);
+        gPeds.step(0.05f, nullptr, false, &gTraffic);
+        const bool releasedOnGreen = (gPeds.agentWaitingSignal[0] == 0 && gPeds.agentCurSpeed[0] > 0.05f);
+        gTraffic.clearSignalOverrides();
+        check(waitedOnRed && releasedOnGreen,
+              "ABI 560 PedestrianKernel stops sidewalk pedestrians at red/yellow crosswalks and releases on green");
+    }
+}
+
 void runAllTests() noexcept {
     gTestsRun = 0;
     gTestsFailed = 0;
@@ -768,6 +869,7 @@ void runAllTests() noexcept {
     testStage3RoadSpatialAndMeshBuffer();
     testStage4SerializerLotsAndMeshNormals();
     testV6FloodSignalsAndGathering();
+    testV80ApillSignalsAbi560();
     runV6GeometryTransitTests(check);
     runV6Wave2Tests(check);
     runV6Wave3Tests(check);

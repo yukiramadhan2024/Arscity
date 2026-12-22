@@ -129,7 +129,7 @@ extern "C" {
 
 ARSCITY_EXPORT(arscity_core_version)
 int32_t arscity_core_version() {
-    return 550; // v7.3 (ABI 550: Unified 6-Archetype TrafficKernel with Cars + Scooters + Lean + Stride-9 Transforms)
+    return 560; // v8.0 (ABI 560: APILL 4-Phase Traffic Lights + 2.5s Yellow Clearance + Deterministic Stop-Line Yielding)
 }
 
 ARSCITY_EXPORT(arscity_has_simd128)
@@ -434,6 +434,24 @@ void traffic_set_time_of_day(float hour) { gTraffic.setTimeOfDay(hour); }
 ARSCITY_EXPORT(traffic_set_signals_enabled)
 void traffic_set_signals_enabled(int32_t enabled) { gTraffic.setSignalsEnabled(enabled); }
 
+ARSCITY_EXPORT(traffic_set_signal_clock)
+void traffic_set_signal_clock(float clockSec) { gTraffic.setSignalClock(clockSec); }
+
+ARSCITY_EXPORT(traffic_set_signal_timing)
+void traffic_set_signal_timing(float greenSec, float yellowSec) { gTraffic.setSignalTiming(greenSec, yellowSec); }
+
+ARSCITY_EXPORT(traffic_set_node_signal_phase)
+void traffic_set_node_signal_phase(int32_t nodeIdx, int32_t phase) { gTraffic.setNodeSignalOverride(nodeIdx, phase); }
+
+ARSCITY_EXPORT(traffic_clear_signal_overrides)
+void traffic_clear_signal_overrides() { gTraffic.clearSignalOverrides(); }
+
+ARSCITY_EXPORT(traffic_yielding_signal_count)
+int32_t traffic_yielding_signal_count() { return gTraffic.outYieldingSignalCount; }
+
+ARSCITY_EXPORT(traffic_signal_yellow_sec)
+float traffic_signal_yellow_sec() { return gTraffic.signalYellowSec; }
+
 ARSCITY_EXPORT(traffic_signal_clock)
 float traffic_signal_clock() { return gTraffic.signalClock; }
 
@@ -507,6 +525,11 @@ uint8_t* traffic_flags_ptr() {
     return gTraffic.agentFlags;
 }
 
+ARSCITY_EXPORT(traffic_edge_idx_ptr)
+int32_t* traffic_edge_idx_ptr() {
+    return gTraffic.agentEdgeIdx;
+}
+
 // ==================== PEDESTRIAN KERNEL C ABI ====================
 
 ARSCITY_EXPORT(pedestrian_reset)
@@ -565,7 +588,7 @@ int32_t pedestrian_rebuild_agents(int32_t targetCount, int32_t useTerrain, int32
 
 ARSCITY_EXPORT(pedestrian_step)
 void pedestrian_step(float dt, int32_t useTerrain, int32_t umbrellasActive) {
-    gPedestrian.step(dt, useTerrain ? &gTerrain : nullptr, umbrellasActive != 0);
+    gPedestrian.step(dt, useTerrain ? &gTerrain : nullptr, umbrellasActive != 0, &gTraffic);
 }
 
 ARSCITY_EXPORT(pedestrian_write_matrices)
@@ -642,6 +665,15 @@ void pedestrian_set_signal_clock(float clockSec) { gPedestrian.setSignalClock(cl
 
 ARSCITY_EXPORT(pedestrian_gathering_ptr)
 uint8_t* pedestrian_gathering_ptr() { return gPedestrian.agentGathering; }
+
+ARSCITY_EXPORT(pedestrian_zone_kind_ptr)
+uint8_t* pedestrian_zone_kind_ptr() { return gPedestrian.agentZoneKind; }
+
+ARSCITY_EXPORT(pedestrian_yaw_ptr)
+float* pedestrian_yaw_ptr() { return gPedestrian.agentYaw; }
+
+ARSCITY_EXPORT(pedestrian_waiting_signal_ptr)
+uint8_t* pedestrian_waiting_signal_ptr() { return gPedestrian.agentWaitingSignal; }
 
 // ==================== V6: 2D FLOOD SIMULATION KERNEL C ABI ====================
 

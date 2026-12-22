@@ -6,6 +6,8 @@
 
 namespace arscity::simulation {
 
+class TrafficKernel;
+
 constexpr int32_t MAX_PEDESTRIANS = 1024;
 constexpr int32_t MAX_WALKABLE_EDGES = 512;
 constexpr int32_t MAX_EXCLUSION_SEGMENTS = 4096;
@@ -99,6 +101,7 @@ public:
     float agentNextPauseTimer[MAX_PEDESTRIANS];
     uint8_t agentHasUmbrella[MAX_PEDESTRIANS];
     uint8_t agentGathering[MAX_PEDESTRIANS];
+    uint8_t agentWaitingSignal[MAX_PEDESTRIANS];
     int32_t agentShirtColorIdx[MAX_PEDESTRIANS];
     int32_t agentPantsColorIdx[MAX_PEDESTRIANS];
     int32_t agentUmbrellaColorIdx[MAX_PEDESTRIANS];
@@ -146,7 +149,12 @@ public:
     int32_t rebuildAgents(int32_t targetCount, const terrain::TerrainKernel* terrain, bool umbrellasActive) noexcept;
     void setTimeOfDay(float hour) noexcept { timeOfDay = hour; }
     void setSignalClock(float clockSec) noexcept { signalClock = clockSec; }
-    void step(float deltaTime, const terrain::TerrainKernel* terrain, bool umbrellasActive) noexcept;
+    void step(
+        float deltaTime,
+        const terrain::TerrainKernel* terrain,
+        bool umbrellasActive,
+        const TrafficKernel* traffic = nullptr
+    ) noexcept;
     void writeArticulatedMatrices(bool umbrellasActive) noexcept;
 
 private:

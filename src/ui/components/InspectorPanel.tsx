@@ -116,7 +116,7 @@ const WhyCard: React.FC<{ principle: WhyPrinciple; targetPos?: THREE.Vector3 }> 
 };
 
 export const InspectorPanel: React.FC = () => {
-  const { engine, inspectorVisible, setInspectorVisible, setCustomBuildingModalOpen, isCanvasDragging } = useUIStore();
+  const { engine, activeTool, inspectorVisible, setInspectorVisible, setCustomBuildingModalOpen, isCanvasDragging } = useUIStore();
   const [isExpanded, setIsExpanded] = useState<boolean>(false);
   const [showAdvancedPhysics, setShowAdvancedPhysics] = useState<boolean>(false);
 
@@ -200,8 +200,9 @@ export const InspectorPanel: React.FC = () => {
     engine?.buildingManager?.buildings?.size
   ]);
 
-  // SimCity & Tahap 3: Only display when an object is selected on 3D canvas
-  if (!hasSelection) {
+  // Viewport-First UX (Gate 3): Right-hand Inspector opens ONLY when user clicks [Detail]
+  // on ContextualObjectPill (inspectorVisible=true) or while Analysis tab is active.
+  if (!hasSelection || (!inspectorVisible && activeTool !== 'analyze')) {
     return null;
   }
 
@@ -281,10 +282,15 @@ export const InspectorPanel: React.FC = () => {
             type="button"
             aria-label="Tutup Inspektor Objek"
             onClick={() => {
-              engine?.buildingManager?.selectBuilding?.(null);
-              engine?.lotManager?.selectLot?.(null);
-              engine?.roadManager?.selectEdge?.(null);
-              engine?.onSelectionChanged?.();
+              setInspectorVisible(false);
+              if (typeof engine?.clearSelection === 'function') {
+                engine.clearSelection();
+              } else {
+                engine?.buildingManager?.selectBuilding?.(null);
+                engine?.lotManager?.selectLot?.(null);
+                engine?.roadManager?.selectEdge?.(null);
+                engine?.onSelectionChanged?.();
+              }
             }}
             style={{
               width: '20px',

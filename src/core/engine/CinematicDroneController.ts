@@ -7,13 +7,33 @@ export interface TourWaypoint {
   name: string;
 }
 
+export type CinematicPresetType = 'landmark_tour' | 'cinematic_orbit' | 'vehicle_chase';
+
+export interface ChaseVehicleSnapshot {
+  id: number;
+  position: THREE.Vector3;
+  headingYaw: number;
+  currentSpeed: number;
+}
+
+export interface SerializedCinematicKeyframe {
+  id: string;
+  name: string;
+  position: [number, number, number];
+  quaternion: [number, number, number, number];
+  fov: number;
+  lens: DslrLensType;
+  timeOfDay: number;
+}
+
 export interface DroneTourState {
   isActive: boolean;
   progress: number; // 0.0 to 1.0
   currentWaypointName: string;
   isPaused: boolean;
   speed: number;
-  subMode?: 'free_fly' | 'tour_auto' | 'custom_tour';
+  subMode?: 'free_fly' | 'tour_auto' | 'custom_tour' | 'cinematic_orbit' | 'vehicle_chase';
+  activePreset?: CinematicPresetType | null;
   keyframeCount?: number;
 }
 
@@ -46,10 +66,23 @@ export class CinematicDroneController {
   public isPaused: boolean = false;
   public progress: number = 0; // 0 to 1
   public tourDurationSec: number = 45; // seconds for a complete loop
-  public subMode: 'free_fly' | 'tour_auto' | 'custom_tour' = 'free_fly';
+  public subMode: 'free_fly' | 'tour_auto' | 'custom_tour' | 'cinematic_orbit' | 'vehicle_chase' = 'free_fly';
+  public activePreset: CinematicPresetType | null = null;
 
   private splineCurve: THREE.CatmullRomCurve3 | null = null;
   private waypoints: TourWaypoint[] = [];
+
+  // Orbit Sinematik preset state
+  private orbitCenter: THREE.Vector3 = new THREE.Vector3(0, 4, 0);
+  private orbitRadius: number = 72;
+  private orbitHeight: number = 26;
+
+  // Vehicle Chase Cam preset state
+  private vehicleProvider: (() => ReadonlyArray<ChaseVehicleSnapshot>) | null = null;
+  private chaseTargetVehicleId: number | null = null;
+  private chaseElapsedS: number = 0;
+  private readonly _chaseDesiredPos: THREE.Vector3 = new THREE.Vector3();
+  private readonly _chaseLookPos: THREE.Vector3 = new THREE.Vector3();
 
   // Custom Keyframe Sequencer
   public customKeyframes: CustomKeyframe[] = [];
@@ -124,6 +157,101 @@ export class CinematicDroneController {
 
   public getKeyframes(): CustomKeyframe[] {
     return [...this.customKeyframes];
+  }
+
+  public serializeKeyframes(): SerializedCinematicKeyframe[] {
+    return this.customKeyframes.map((k) => ({
+      id: k.id,
+      name: k.name,
+      position: [k.position.x, k.position.y, k.position.z],
+      quaternion: [k.quaternion.x, k.quaternion.y, k.quaternion.z, k.quaternion.w],
+      fov: k.fov,
+      lens: k.lens,
+      timeOfDay: k.timeOfDay,
+    }));
+  }
+
+  public loadKeyframes(serialized: ReadonlyArray<SerializedCinematicKeyframe>): void {
+    this.customKeyframes = [];
+    for (const item of serialized) {
+      if (!item || !Array.isArray(item.position) || item.position.length !== 3) continue;
+      const q =
+        Array.isArray(item.quaternion) && item.quaternion.length === 4
+          ? new THREE.Quaternion(item.quaternion[0], item.quaternion[1], item.quaternion[2], item.quaternion[3])
+          : new THREE.Quaternion();
+      const euler = new THREE.Euler().setFromQuaternion(q, 'YXZ');
+      this.customKeyframes.push({
+        id: item.id || `kf_${this.customKeyframes.length + 1}`,
+        name: item.name || `Titik ${this.customKeyframes.length + 1}`,
+        position: new THREE.Vector3(item.position[0], item.position[1], item.position[2]),
+        rotation: euler,
+        quaternion: q,
+        fov: Number.isFinite(item.fov) ? item.fov : 40,
+        lens: item.lens || '50mm',
+        timeOfDay: Number.isFinite(item.timeOfDay) ? item.timeOfDay : 12,
+      });
+    }
+    this.emitState();
+  }
+
+  public setVehicleProvider(provider: (() => ReadonlyArray<ChaseVehicleSnapshot>) | null): void {
+    this.vehicleProvider = provider;
+  }
+
+  /**
+   * Interactive Timeline Scrubber: evaluates Catmull-Rom position, Quaternion slerp rotation,
+   * 24-85mm lens FOV, and solar timelapse at any normalized progress in [0, 1].
+   */
+  public scrubCustomTour(progress01: number): boolean {
+    if (this.customKeyframes.length < 2) return false;
+    const p = THREE.MathUtils.clamp(progress01, 0, 1);
+    const points = this.customKeyframes.map((k) => k.position.clone());
+    if (!this.splineCurve || this.subMode !== 'custom_tour') {
+      this.splineCurve = new THREE.CatmullRomCurve3(points, false, 'catmullrom', 0.5);
+    }
+    this.progress = p;
+    this.applyCustomTourFrame(p);
+    this.emitState();
+    return true;
+  }
+
+  private applyCustomTourFrame(progress01: number): void {
+    if (this.customKeyframes.length < 2) return;
+    const p = THREE.MathUtils.clamp(progress01, 0, 1);
+    if (this.customKeyframes.length === 2) {
+      this._scratchCamPos.lerpVectors(
+        this.customKeyframes[0].position,
+        this.customKeyframes[1].position,
+        p
+      );
+    } else if (this.splineCurve) {
+      this.splineCurve.getPointAt(p, this._scratchCamPos);
+    } else {
+      return;
+    }
+    this.camera.position.copy(this._scratchCamPos);
+
+    const segCount = this.customKeyframes.length - 1;
+    const t = p * segCount;
+    const idx0 = Math.min(segCount, Math.floor(t));
+    const idx1 = Math.min(segCount, idx0 + 1);
+    const localT = t - idx0;
+
+    const q0 = this.customKeyframes[idx0].quaternion;
+    const q1 = this.customKeyframes[idx1].quaternion;
+    this.camera.quaternion.slerpQuaternions(q0, q1, localT);
+
+    const fov0 = this.customKeyframes[idx0].fov;
+    const fov1 = this.customKeyframes[idx1].fov;
+    this.camera.fov = THREE.MathUtils.lerp(fov0, fov1, localT);
+    this.camera.updateProjectionMatrix();
+
+    const tod0 = this.customKeyframes[idx0].timeOfDay ?? 12;
+    const tod1 = this.customKeyframes[idx1].timeOfDay ?? 12;
+    const currentHour = THREE.MathUtils.lerp(tod0, tod1, localT);
+    if (this.onTimeOfDayInterpolated) {
+      this.onTimeOfDayInterpolated(currentHour);
+    }
   }
 
   public dispose(): void {
@@ -214,21 +342,84 @@ export class CinematicDroneController {
   public startTour(): void {
     this.generateTourPath();
     this.subMode = 'tour_auto';
+    this.activePreset = 'landmark_tour';
     this.isActive = true;
     this.isPaused = false;
     this.progress = 0;
-    this.savedFov = this.camera.fov;
+    this.savedFov = this.camera.fov || 45;
     this.emitState();
+  }
+
+  /**
+   * Instant Preset 2: Orbit Sinematik (360-deg smooth low-altitude architectural orbital sweep).
+   */
+  public startCinematicOrbit(
+    center?: THREE.Vector3,
+    radius: number = 72,
+    height: number = 26,
+    durationSec: number = 32
+  ): void {
+    if (center) {
+      this.orbitCenter.copy(center);
+    } else {
+      const blds = Array.from(this.buildingManager.buildings.values());
+      if (blds.length > 0) {
+        let sx = 0;
+        let sz = 0;
+        for (const b of blds) {
+          sx += b.position.x;
+          sz += b.position.z;
+        }
+        this.orbitCenter.set(sx / blds.length, 4, sz / blds.length);
+      } else {
+        this.orbitCenter.set(0, 4, 0);
+      }
+    }
+    this.orbitRadius = Math.max(24, radius);
+    this.orbitHeight = Math.max(8, height);
+    this.tourDurationSec = Math.max(8, durationSec);
+    this.subMode = 'cinematic_orbit';
+    this.activePreset = 'cinematic_orbit';
+    this.isActive = true;
+    this.isPaused = false;
+    this.progress = 0;
+    this.savedFov = this.camera.fov || 45;
+    this.emitState();
+  }
+
+  /**
+   * Instant Preset 3: Vehicle Chase Cam (follows a live moving vehicle with smooth cinema damping).
+   */
+  public startVehicleChaseCam(
+    providerOverride?: () => ReadonlyArray<ChaseVehicleSnapshot>
+  ): boolean {
+    if (providerOverride) {
+      this.vehicleProvider = providerOverride;
+    }
+    const list = this.vehicleProvider ? this.vehicleProvider() : [];
+    const active = list.find((v) => v.currentSpeed > 0.5) ?? list[0] ?? null;
+    this.chaseTargetVehicleId = active ? active.id : null;
+    this.chaseElapsedS = 0;
+    this.subMode = 'vehicle_chase';
+    this.activePreset = 'vehicle_chase';
+    this.isActive = true;
+    this.isPaused = false;
+    this.progress = 0;
+    this.savedFov = this.camera.fov || 45;
+    this.emitState();
+    return active !== null;
   }
 
   public stopTour(): void {
     this.isActive = false;
     this.isPaused = false;
     this.subMode = 'free_fly';
+    this.activePreset = null;
+    this.chaseTargetVehicleId = null;
     if (this.isRecording) {
       this.stopVideoRecording();
     }
-    this.camera.fov = this.savedFov;
+    this.camera.fov = this.savedFov > 10 ? this.savedFov : 45;
     this.camera.updateProjectionMatrix();
     this.emitState();
   }
@@ -244,47 +435,74 @@ export class CinematicDroneController {
   }
 
   public update(deltaTime: number): void {
-    if (!this.isActive || this.isPaused || !this.splineCurve) return;
+    if (!this.isActive || this.isPaused) return;
 
     const dt = Math.min(deltaTime, 0.1);
+
+    if (this.subMode === 'cinematic_orbit') {
+      this.progress = (this.progress + dt / Math.max(5, this.tourDurationSec)) % 1.0;
+      const angle = this.progress * Math.PI * 2;
+      const bobY = Math.sin(angle * 2) * 3.5;
+      this.camera.position.set(
+        this.orbitCenter.x + Math.cos(angle) * this.orbitRadius,
+        this.orbitCenter.y + this.orbitHeight + bobY,
+        this.orbitCenter.z + Math.sin(angle) * this.orbitRadius
+      );
+      this.camera.lookAt(this.orbitCenter);
+      this.emitState();
+      return;
+    }
+
+    if (this.subMode === 'vehicle_chase') {
+      this.chaseElapsedS += dt;
+      const vehicles = this.vehicleProvider ? this.vehicleProvider() : [];
+      let target =
+        this.chaseTargetVehicleId !== null
+          ? vehicles.find((v) => v.id === this.chaseTargetVehicleId) ?? null
+          : null;
+      if (!target && vehicles.length > 0) {
+        target = vehicles.find((v) => v.currentSpeed > 0.5) ?? vehicles[0];
+        this.chaseTargetVehicleId = target.id;
+      }
+
+      if (target) {
+        const fx = Math.sin(target.headingYaw);
+        const fz = Math.cos(target.headingYaw);
+        this._chaseDesiredPos.set(
+          target.position.x - fx * 9.5,
+          Math.max(2.6, target.position.y + 3.6),
+          target.position.z - fz * 9.5
+        );
+        const lerpAlpha = 1 - Math.exp(-5.5 * Math.max(0.001, dt));
+        this.camera.position.lerp(this._chaseDesiredPos, lerpAlpha);
+        this._chaseLookPos.set(
+          target.position.x + fx * 6.0,
+          target.position.y + 1.4,
+          target.position.z + fz * 6.0
+        );
+        this.camera.lookAt(this._chaseLookPos);
+      } else {
+        // Graceful fallback smooth street-level tracking glide when city has 0 active vehicles
+        const a = this.chaseElapsedS * 0.25;
+        this.camera.position.set(Math.cos(a) * 38, 6.5, Math.sin(a) * 38);
+        this.camera.lookAt(0, 2.0, 0);
+      }
+      this.progress = (this.chaseElapsedS % 30) / 30;
+      this.emitState();
+      return;
+    }
+
+    if (!this.splineCurve) return;
     this.progress += dt / this.tourDurationSec;
 
     if (this.subMode === 'custom_tour') {
       if (this.progress >= 1.0) {
         this.progress = 1.0;
+        this.applyCustomTourFrame(1.0);
         this.stopCustomTour();
         return;
       }
-
-      // 1. Spline position interpolation
-      this.splineCurve.getPointAt(this.progress, this._scratchCamPos);
-      this.camera.position.copy(this._scratchCamPos);
-
-      // 2. Quaternion Slerp orientation interpolation
-      const segCount = this.customKeyframes.length - 1;
-      const t = this.progress * segCount;
-      const idx0 = Math.floor(t);
-      const idx1 = Math.min(segCount, idx0 + 1);
-      const localT = t - idx0;
-
-      const q0 = this.customKeyframes[idx0].quaternion;
-      const q1 = this.customKeyframes[idx1].quaternion;
-      this.camera.quaternion.slerpQuaternions(q0, q1, localT);
-
-      // 3. Focal length / FOV interpolation
-      const fov0 = this.customKeyframes[idx0].fov;
-      const fov1 = this.customKeyframes[idx1].fov;
-      this.camera.fov = THREE.MathUtils.lerp(fov0, fov1, localT);
-      this.camera.updateProjectionMatrix();
-
-      // 4. Solar Time of Day interpolation
-      const tod0 = this.customKeyframes[idx0].timeOfDay ?? 12;
-      const tod1 = this.customKeyframes[idx1].timeOfDay ?? 12;
-      const currentHour = THREE.MathUtils.lerp(tod0, tod1, localT);
-      if (this.onTimeOfDayInterpolated) {
-        this.onTimeOfDayInterpolated(currentHour);
-      }
-
+      this.applyCustomTourFrame(this.progress);
       this.emitState();
       return;
     }
@@ -425,6 +643,10 @@ export class CinematicDroneController {
       } else if (this.subMode === 'tour_auto') {
         const activeIdx = Math.floor(this.progress * Math.max(1, this.waypoints.length));
         wpName = this.waypoints[activeIdx]?.name ?? 'Tur Landmark';
+      } else if (this.subMode === 'cinematic_orbit') {
+        wpName = 'Orbit Sinematik 360°';
+      } else if (this.subMode === 'vehicle_chase') {
+        wpName = 'Vehicle Chase Cam';
       }
 
       this.onStateChanged({
@@ -434,6 +656,7 @@ export class CinematicDroneController {
         isPaused: this.isPaused,
         speed: 1.0,
         subMode: this.subMode,
+        activePreset: this.activePreset,
         keyframeCount: this.customKeyframes.length
       });
     }

@@ -15,9 +15,12 @@ import {
   User,
   Video,
   Settings,
-  Search
+  Search,
+  Layers,
+  Sparkles
 } from 'lucide-react';
 import { WeatherType } from '../../world/WeatherSystem';
+import { DATA_LENS_LIST, DATA_LENS_META, type DataLensType } from '../../analysis/DataOverlayManager';
 import { SolarSeason, SOLAR_SEASONS } from '../../core/math/SolarPosition';
 import { SPRING_TACTILE, SPRING_SHEET } from '../motion/appleSprings';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
@@ -146,9 +149,18 @@ export const TopHeader: React.FC = React.memo(() => {
   const toggleShowLODOverlay = useUIStore((s) => s.toggleShowLODOverlay);
   const toggleCommandPalette = useUIStore((s) => s.toggleCommandPalette);
   const setShowSettings = useUIStore((s) => s.setShowSettings);
+  const activeDataLens = useUIStore((s) => s.activeDataLens);
+  const setActiveDataLens = useUIStore((s) => s.setActiveDataLens);
+  const carFreeDayActive = useUIStore((s) => s.carFreeDayActive);
+  const pasarMalamActive = useUIStore((s) => s.pasarMalamActive);
+  const toggleCarFreeDay = useUIStore((s) => s.toggleCarFreeDay);
+  const togglePasarMalam = useUIStore((s) => s.togglePasarMalam);
+  const showPerformanceProfiler = useUIStore((s) => s.showPerformanceProfiler);
+  const toggleShowPerformanceProfiler = useUIStore((s) => s.toggleShowPerformanceProfiler);
 
   const [showUtilityMenu, setShowUtilityMenu] = useState<boolean>(false);
   const [showWeatherMenu, setShowWeatherMenu] = useState<boolean>(false);
+  const [showLensMenu, setShowLensMenu] = useState<boolean>(false);
   const [weatherMenuLeft, setWeatherMenuLeft] = useState<number>(175);
   const headerRef = useRef<HTMLElement | null>(null);
   const weatherButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -554,6 +566,38 @@ export const TopHeader: React.FC = React.memo(() => {
             {showFps && <FpsDisplay />}
             {showLODOverlay && <LodTelemetryDisplay />}
 
+            {/* Tombol Lensa Data 3D Cepat (Matte Pastel) */}
+            <motion.button
+              type="button"
+              onClick={() => {
+                proceduralAudio.playTaptic('selection');
+                setShowLensMenu((v) => !v);
+                setShowWeatherMenu(false);
+                setShowUtilityMenu(false);
+              }}
+              whileTap={{ scale: 0.94 }}
+              whileHover={{ scale: 1.03 }}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '5px',
+                padding: '4px 10px',
+                borderRadius: '9999px',
+                background: activeDataLens !== 'none' ? '#FC8296' : 'var(--fill-control)',
+                border: activeDataLens !== 'none' ? '1.5px solid #072D59' : '1px solid var(--border)',
+                color: activeDataLens !== 'none' ? '#072D59' : 'var(--label)',
+                fontSize: '11px',
+                fontWeight: activeDataLens !== 'none' ? 800 : 600,
+                cursor: 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+              title="Pilih Lensa Data 3D (Mikroklimat, Drainase, Livability, Lalu Lintas)"
+              aria-label="Lensa Data 3D"
+            >
+              <Layers size={13} strokeWidth={2} />
+              <span>{activeDataLens === 'none' ? 'Lensa' : DATA_LENS_META[activeDataLens].shortLabel}</span>
+            </motion.button>
+
             {/* Tombol Pencarian Cepat / Command Palette (Ctrl+K) */}
             <motion.button
               type="button"
@@ -720,6 +764,102 @@ export const TopHeader: React.FC = React.memo(() => {
             </button>
           </div>
         )}
+
+        {/* Quick 3D Data Lens Popover (5 options: Normal + 4 Matte Pastel Lenses) */}
+        <AnimatePresence>
+          {showLensMenu && (
+            <motion.div
+              initial={{ opacity: 0, scale: 0.92, y: -6 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.92, y: -6 }}
+              transition={SPRING_SHEET}
+              role="menu"
+              aria-label="Pemilih Lensa Data 3D"
+              style={{
+                position: 'absolute',
+                top: '48px',
+                right: '110px',
+                width: '240px',
+                transformOrigin: 'top right',
+                background: 'rgba(7, 22, 46, 0.94)',
+                backdropFilter: 'blur(18px) saturate(165%)',
+                WebkitBackdropFilter: 'blur(18px) saturate(165%)',
+                border: '1px solid rgba(211, 239, 250, 0.16)',
+                borderRadius: '16px',
+                boxShadow: '0 16px 40px rgba(3, 10, 24, 0.50)',
+                padding: '10px',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: '4px',
+                zIndex: 'var(--z-hud-popover)' as any
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '2px 4px 4px 4px' }}>
+                <span style={{ fontSize: '10.5px', fontWeight: 700, color: '#D3EFFA', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Lensa Data 3D
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowLensMenu(false)}
+                  style={{ background: 'none', border: 'none', color: '#D3EFFA', cursor: 'pointer', padding: 0 }}
+                  aria-label="Tutup Lensa Data"
+                >
+                  <X size={13} />
+                </button>
+              </div>
+              {DATA_LENS_LIST.map((lensId: DataLensType) => {
+                const meta = DATA_LENS_META[lensId];
+                const isSel = activeDataLens === lensId;
+                return (
+                  <button
+                    key={lensId}
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={isSel}
+                    onClick={() => {
+                      proceduralAudio.playTaptic('selection');
+                      setActiveDataLens(lensId);
+                      setShowLensMenu(false);
+                    }}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      padding: '7px 10px',
+                      borderRadius: '10px',
+                      border: isSel ? '1px solid #072D59' : '1px solid transparent',
+                      background: isSel ? '#FC8296' : 'rgba(211, 239, 250, 0.06)',
+                      color: isSel ? '#072D59' : '#D3EFFA',
+                      fontSize: '11.5px',
+                      fontWeight: isSel ? 800 : 600,
+                      cursor: 'pointer',
+                      textAlign: 'left',
+                    }}
+                  >
+                    <span>{meta.label}</span>
+                    {meta.legend.length > 0 && (
+                      <span style={{ display: 'inline-flex', gap: '3px', flexShrink: 0 }}>
+                        {meta.legend.map((stop) => (
+                          <span
+                            key={stop.label}
+                            style={{
+                              width: '8px',
+                              height: '8px',
+                              borderRadius: '9999px',
+                              background: stop.color,
+                              border: '1px solid rgba(7, 26, 56, 0.35)',
+                            }}
+                          />
+                        ))}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         {/* Quick 3-Choice Weather Popover (Rendered outside capsule so overflow:hidden never clips) */}
         <AnimatePresence>
@@ -1039,6 +1179,90 @@ export const TopHeader: React.FC = React.memo(() => {
                     {showLODOverlay ? 'Aktif' : 'Mati'}
                   </span>
                 </button>
+
+                <button
+                  onClick={toggleShowPerformanceProfiler}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '8px 12px',
+                    borderRadius: '12px',
+                    background: 'var(--fill-control)',
+                    border: 'none',
+                    color: 'var(--label)',
+                    fontSize: '11px',
+                    fontWeight: 500,
+                    cursor: 'pointer',
+                    boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)'
+                  }}
+                >
+                  <span>Profiler Performa (ABI 560)</span>
+                  <span style={{ color: showPerformanceProfiler ? 'var(--accent)' : 'var(--label-tertiary)', fontWeight: 700 }}>
+                    {showPerformanceProfiler ? 'Aktif' : 'Mati'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Acara Kota Cepat: Car Free Day (06:00-09:00) & Pasar Malam (18:30-22:30) */}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--label-secondary)', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Acara Kota Nusantara
+                </span>
+                <div style={{ display: 'flex', gap: '6px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      proceduralAudio.playTaptic('selection');
+                      toggleCarFreeDay();
+                    }}
+                    title="Car Free Day (otomatis 06:00-09:00 atau manual)"
+                    style={{
+                      flex: 1,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      padding: '7px 8px',
+                      borderRadius: '10px',
+                      border: carFreeDayActive ? '1.5px solid #072D59' : '1px solid var(--border)',
+                      background: carFreeDayActive ? '#FC8296' : 'var(--fill-control)',
+                      color: carFreeDayActive ? '#072D59' : 'var(--label)',
+                      fontSize: '10.5px',
+                      fontWeight: carFreeDayActive ? 800 : 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Footprints size={12} />
+                    <span>Car Free Day</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      proceduralAudio.playTaptic('selection');
+                      togglePasarMalam();
+                    }}
+                    title="Pasar Malam & Kuliner (otomatis 18:30-22:30 atau manual)"
+                    style={{
+                      flex: 1,
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '5px',
+                      padding: '7px 8px',
+                      borderRadius: '10px',
+                      border: pasarMalamActive ? '1.5px solid #072D59' : '1px solid var(--border)',
+                      background: pasarMalamActive ? '#D3EFFA' : 'var(--fill-control)',
+                      color: pasarMalamActive ? '#072D59' : 'var(--label)',
+                      fontSize: '10.5px',
+                      fontWeight: pasarMalamActive ? 800 : 600,
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <Sparkles size={12} />
+                    <span>Pasar Malam</span>
+                  </button>
+                </div>
               </div>
 
               {/* Kontrol Sudut Pandang Kamera */}

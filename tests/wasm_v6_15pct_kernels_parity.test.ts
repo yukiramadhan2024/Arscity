@@ -31,10 +31,10 @@ describe('Arscity C++20/WASM ~15% Expansion — 6 Geometry & Transit Kernels Par
     expect(ok).toBe(true);
   });
 
-  it('keeps ABI version 550 and enables SIMD128', () => {
+  it('keeps ABI version 560 and enables SIMD128', () => {
     const core = WasmCoreBridge.getShared();
     expect(core).not.toBeNull();
-    expect(core!.version).toBe(550);
+    expect(core!.version).toBe(560);
     expect(core!.simd128).toBe(true);
   });
 

@@ -38,6 +38,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     toggleShowFps,
     showLODOverlay,
     toggleShowLODOverlay,
+    showPerformanceProfiler,
+    toggleShowPerformanceProfiler,
     engine
   } = useUIStore();
 
@@ -876,6 +878,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                       type="checkbox"
                       checked={showLODOverlay}
                       onChange={toggleShowLODOverlay}
+                    />
+                    <span className="ios-switch-slider" />
+                  </label>
+                </div>
+
+                {/* Profiler Performa In-Game (FPS, Draw Calls, VRAM, WASM ABI 560, Sweep 2000m) */}
+                <div
+                  className="inset-row"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    padding: '12px 16px',
+                    borderBottom: '1px solid rgba(7, 45, 89, 0.08)'
+                  }}
+                >
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                      Profiler Performa In-Game (ABI 560)
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
+                      Grafik frame-time, draw calls, triangles, estimasi VRAM, &amp; Benchmark Sweep 2000m
+                    </div>
+                  </div>
+                  <label className="ios-switch">
+                    <input
+                      type="checkbox"
+                      checked={showPerformanceProfiler}
+                      onChange={toggleShowPerformanceProfiler}
                     />
                     <span className="ios-switch-slider" />
                   </label>

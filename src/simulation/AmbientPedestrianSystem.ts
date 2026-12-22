@@ -19,6 +19,7 @@ import {
   PedestrianVariant,
 } from './ProceduralPedestrianBuilder';
 import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import type { TrafficSignalSystem } from './TrafficSignalSystem';
 
 export type PedestrianZoneKind = 'sidewalk' | 'plaza';
 
@@ -42,6 +43,14 @@ export interface PedestrianAgentState {
   hasUmbrella: boolean;
   isSheltering?: boolean;
   isEnjoyingShade?: boolean;
+  isLingeringInCoolZone?: boolean;
+  isBriskHeatSeeking?: boolean;
+  isWaitingForBrt?: boolean;
+  brtStopId?: string;
+  isWaitingAtZebraCross?: boolean;
+  isCrossingZebra?: boolean;
+  isCfdParticipant?: boolean;
+  isEnjoyingPasarMalam?: boolean;
   umbrellaColor: THREE.Color;
   shirtColor: THREE.Color;
   pantsColor: THREE.Color;
@@ -179,10 +188,20 @@ export class AmbientPedestrianSystem {
   public density: UrbanLifeDensity = 'normal';
   public currentWetness: number = 0.0;
   public currentHour: number = 12.0;
+  public districtTempC: number = 29.5;
+  public districtKdhPercent: number = 28.0;
   public dailyActivityProfile: DailyActivityProfile = getDailyActivityProfile(12.0);
   private shadeTreePositions: Array<{ x: number; z: number; radius: number }> = [];
+  private pendopoPlazaCenters: Array<{ x: number; z: number; radius: number }> = [];
   public signalClock: number = 0.0;
   public isRainUmbrellaActive: boolean = false;
+  private brtHalteStops: Array<{ id: string; position: THREE.Vector3; yaw: number }> = [];
+  public brtBoardingPulseCount: number = 0;
+  private trafficSignalSystem: TrafficSignalSystem | null = null;
+  public carFreeDayActive: boolean = false;
+  public pasarMalamActive: boolean = false;
+  private cfdAnchor: THREE.Vector3 | null = null;
+  private pasarMalamAnchor: THREE.Vector3 | null = null;
   private simTime: number = 0.0;
   private readonly riggedNpcGroup: THREE.Group;
   private riggedNpcPool: Array<{
@@ -379,6 +398,37 @@ export class AmbientPedestrianSystem {
       );
     }
 
+    // Add dedicated Pasar Malam culinary plaza cluster in WASM mode when active
+    if (this.pasarMalamActive && this.pasarMalamAnchor) {
+      const py = this.sampleSidewalkY(
+        this.pasarMalamAnchor.x,
+        this.pasarMalamAnchor.z,
+        this.pasarMalamAnchor.y,
+        0.06
+      );
+      // Register 2 overlapping market aisles so WASM allocates boosted plaza crowd around stalls
+      ex.pedestrian_add_plaza(
+        this.pasarMalamAnchor.x,
+        py,
+        this.pasarMalamAnchor.z,
+        1, 0,
+        0, 1,
+        6.5,
+        2.6,
+        0
+      );
+      ex.pedestrian_add_plaza(
+        this.pasarMalamAnchor.x,
+        py,
+        this.pasarMalamAnchor.z,
+        1, 0,
+        0, 1,
+        3.8,
+        1.8,
+        0
+      );
+    }
+
     const useTerrain = this.terrain && typeof this.terrain.syncHeightsToWasm === 'function'
       ? (this.terrain.syncHeightsToWasm() ? 1 : 0)
       : 0;
@@ -407,6 +457,15 @@ export class AmbientPedestrianSystem {
     const posY = core.f32View(ex.pedestrian_pos_y_ptr(), count);
     const posZ = core.f32View(ex.pedestrian_pos_z_ptr(), count);
     const curSpeed = core.f32View(ex.pedestrian_cur_speed_ptr(), count);
+    const zoneKindArr = typeof ex.pedestrian_zone_kind_ptr === 'function'
+      ? core.u8View(ex.pedestrian_zone_kind_ptr(), count)
+      : null;
+    const yawArr = typeof ex.pedestrian_yaw_ptr === 'function'
+      ? core.f32View(ex.pedestrian_yaw_ptr(), count)
+      : null;
+    const waitSigArr = typeof ex.pedestrian_waiting_signal_ptr === 'function'
+      ? core.u8View(ex.pedestrian_waiting_signal_ptr(), count)
+      : null;
     const variants = ProceduralPedestrianBuilder.getVariants();
 
     if (this.agents.length !== count) {
@@ -415,7 +474,7 @@ export class AmbientPedestrianSystem {
         this.agents[i] = {
           id: i + 1,
           variant: variants[i % variants.length],
-          zoneKind: 'sidewalk',
+          zoneKind: zoneKindArr && zoneKindArr[i] === 1 ? 'plaza' : 'sidewalk',
           side: 1,
           t: 0.5,
           direction: 1,
@@ -424,11 +483,12 @@ export class AmbientPedestrianSystem {
           heightScale: 1.0,
           lateralOffset: 0,
           position: new THREE.Vector3(posX[i], posY[i], posZ[i]),
-          headingYaw: 0,
+          headingYaw: yawArr ? yawArr[i] : 0,
           walkPhase: 0,
           pauseTimer: 0,
           nextPauseTimer: 8.0,
           hasUmbrella: true,
+          isWaitingAtZebraCross: waitSigArr ? waitSigArr[i] !== 0 : false,
           umbrellaColor: new THREE.Color(PEDESTRIAN_UMBRELLA_PALETTE[i % PEDESTRIAN_UMBRELLA_PALETTE.length]),
           shirtColor: new THREE.Color(PEDESTRIAN_SHIRT_PALETTE[i % PEDESTRIAN_SHIRT_PALETTE.length]),
           pantsColor: new THREE.Color(PEDESTRIAN_PANTS_PALETTE[i % PEDESTRIAN_PANTS_PALETTE.length]),
@@ -438,13 +498,23 @@ export class AmbientPedestrianSystem {
       const phaseDt = dtForRigged ?? 0.016;
       for (let i = 0; i < count; i++) {
         const a = this.agents[i];
-        const dx = posX[i] - a.position.x;
-        const dz = posZ[i] - a.position.z;
-        if (dx * dx + dz * dz > 1e-6) {
-          a.headingYaw = Math.atan2(dx, dz);
+        if (zoneKindArr) {
+          a.zoneKind = zoneKindArr[i] === 1 ? 'plaza' : 'sidewalk';
+        }
+        if (yawArr) {
+          a.headingYaw = yawArr[i];
+        } else {
+          const dx = posX[i] - a.position.x;
+          const dz = posZ[i] - a.position.z;
+          if (dx * dx + dz * dz > 1e-6) {
+            a.headingYaw = Math.atan2(dx, dz);
+          }
         }
         a.position.set(posX[i], posY[i], posZ[i]);
         a.currentWalkSpeed = curSpeed[i];
+        if (waitSigArr) {
+          a.isWaitingAtZebraCross = waitSigArr[i] !== 0;
+        }
         if (curSpeed[i] > 0.05) {
           a.walkPhase += phaseDt * curSpeed[i] * 4.8;
         }
@@ -587,6 +657,160 @@ export class AmbientPedestrianSystem {
     this.wasmCore?.exports?.pedestrian_set_time_of_day?.(hour);
   }
 
+  public setBrtHalteStops(
+    stops: ReadonlyArray<{ id: string; position: THREE.Vector3; yaw: number }>
+  ): void {
+    this.brtHalteStops = stops.map((s) => ({
+      id: s.id,
+      position: s.position.clone(),
+      yaw: s.yaw,
+    }));
+    this.updateBrtWaitingNpcFlags();
+  }
+
+  public triggerHalteBoardingPulse(stopPos: THREE.Vector3, passengerExchangeCount: number): number {
+    this.brtBoardingPulseCount += Math.max(0, passengerExchangeCount);
+    const radiusSq = 24.0 * 24.0;
+    let affected = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      const dx = a.position.x - stopPos.x;
+      const dz = a.position.z - stopPos.z;
+      if (dx * dx + dz * dz <= radiusSq) {
+        if (a.isWaitingForBrt) {
+          // Commuter just boarded/alighted -> release pause and stroll away briskly
+          a.isWaitingForBrt = false;
+          a.brtStopId = undefined;
+          a.pauseTimer = 0;
+          a.currentWalkSpeed = a.baseWalkSpeed * 1.1;
+          affected++;
+        } else if (affected < passengerExchangeCount && a.zoneKind === 'sidewalk') {
+          a.pauseTimer = 0;
+          a.currentWalkSpeed = a.baseWalkSpeed * 1.08;
+          affected++;
+        }
+      }
+    }
+    return affected;
+  }
+
+  public getBrtWaitingCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      if (this.agents[i].isWaitingForBrt) count++;
+    }
+    return count;
+  }
+
+  private updateBrtWaitingNpcFlags(): void {
+    if (this.brtHalteStops.length === 0) {
+      for (let i = 0; i < this.agents.length; i++) {
+        this.agents[i].isWaitingForBrt = false;
+        this.agents[i].brtStopId = undefined;
+      }
+      return;
+    }
+    const radiusSq = 18.0 * 18.0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      let matchedStopId: string | undefined;
+      for (let s = 0; s < this.brtHalteStops.length; s++) {
+        const st = this.brtHalteStops[s];
+        const dx = a.position.x - st.position.x;
+        const dz = a.position.z - st.position.z;
+        if (dx * dx + dz * dz <= radiusSq) {
+          matchedStopId = st.id;
+          break;
+        }
+      }
+      if (matchedStopId && (a.id % 3 === 0)) {
+        a.isWaitingForBrt = true;
+        a.brtStopId = matchedStopId;
+        a.pauseTimer = Math.max(a.pauseTimer, 2.2);
+      } else {
+        a.isWaitingForBrt = false;
+        a.brtStopId = undefined;
+      }
+    }
+  }
+
+  public setDistrictMicroclimate(tempC: number, kdhPercent: number): void {
+    this.districtTempC = Number.isFinite(tempC) ? tempC : 29.5;
+    this.districtKdhPercent = Number.isFinite(kdhPercent) ? THREE.MathUtils.clamp(kdhPercent, 0, 100) : 28.0;
+    this.syncPendopoPlazas();
+  }
+
+  private syncPendopoPlazas(): void {
+    this.pendopoPlazaCenters = [];
+    if (!this.buildingManager?.buildings) return;
+    for (const b of this.buildingManager.buildings.values()) {
+      const pk = (b.presetKey || '').toLowerCase();
+      const nm = (b.name || '').toLowerCase();
+      if (pk.includes('pendopo') || pk.includes('joglo') || nm.includes('pendopo') || nm.includes('alun')) {
+        this.pendopoPlazaCenters.push({
+          x: b.position.x,
+          z: b.position.z,
+          radius: Math.max(10, Math.hypot(b.width || 10, b.length || 10) * 0.75 + 6),
+        });
+      }
+    }
+  }
+
+  public isPointNearPendopoPlaza(x: number, z: number): boolean {
+    for (let i = 0; i < this.pendopoPlazaCenters.length; i++) {
+      const p = this.pendopoPlazaCenters[i];
+      const dx = x - p.x;
+      const dz = z - p.z;
+      if (dx * dx + dz * dz <= p.radius * p.radius) return true;
+    }
+    return false;
+  }
+
+  public getBehaviorTelemetry(): {
+    total: number;
+    lingeringCount: number;
+    lingeringRatio: number;
+    briskHeatCount: number;
+    shadeEnjoyCount: number;
+  } {
+    const total = this.agents.length;
+    let lingeringCount = 0;
+    let briskHeatCount = 0;
+    let shadeEnjoyCount = 0;
+    for (let i = 0; i < total; i++) {
+      const a = this.agents[i];
+      if (a.isLingeringInCoolZone) lingeringCount++;
+      if (a.isBriskHeatSeeking) briskHeatCount++;
+      if (a.isEnjoyingShade) shadeEnjoyCount++;
+    }
+    return {
+      total,
+      lingeringCount,
+      lingeringRatio: total > 0 ? lingeringCount / total : 0,
+      briskHeatCount,
+      shadeEnjoyCount,
+    };
+  }
+
+  private applyMicroclimateBehaviorFlags(): void {
+    const isHotArid = this.districtTempC > 33.0 && this.districtKdhPercent < 15.0 && this.currentWetness < 0.15;
+    const isCoolKdh = this.districtKdhPercent >= 30.0 && this.currentWetness < 0.2;
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      const nearShade = this.isPointNearShade(a.position.x, a.position.z);
+      const nearPendopo = a.zoneKind === 'plaza' || this.isPointNearPendopoPlaza(a.position.x, a.position.z);
+      // 30% cohort (strictly inside 25-35%) gathers/lingers in cool KDH >= 30%, shaded corridors, or Pendopo plazas
+      const inLingerCohort = ((a.id * 37 + 11) % 100) < 30;
+      const inCoolHabitat = isCoolKdh || nearShade || nearPendopo;
+
+      a.isLingeringInCoolZone = !isHotArid && inCoolHabitat && inLingerCohort;
+      a.isBriskHeatSeeking = isHotArid && !nearShade;
+      if (a.isLingeringInCoolZone) {
+        a.isEnjoyingShade = true;
+      }
+    }
+  }
+
   public syncShadeSources(
     landscapeManager?: {
       items?: Map<string, { type: string; position: THREE.Vector3; radius?: number }>;
@@ -623,6 +847,129 @@ export class AmbientPedestrianSystem {
   public setSignalClock(clockSec: number): void {
     this.signalClock = clockSec;
     this.wasmCore?.exports?.pedestrian_set_signal_clock?.(clockSec);
+  }
+
+  public setCityEventState(state: {
+    carFreeDayActive: boolean;
+    pasarMalamActive: boolean;
+    cfdAnchor?: THREE.Vector3 | null;
+    pasarMalamAnchor?: THREE.Vector3 | null;
+  }): void {
+    const changed =
+      this.carFreeDayActive !== state.carFreeDayActive ||
+      this.pasarMalamActive !== state.pasarMalamActive;
+    this.carFreeDayActive = state.carFreeDayActive;
+    this.pasarMalamActive = state.pasarMalamActive;
+    this.cfdAnchor = state.cfdAnchor ? state.cfdAnchor.clone() : null;
+    this.pasarMalamAnchor = state.pasarMalamAnchor ? state.pasarMalamAnchor.clone() : null;
+
+    if (changed && this.enabled && (this.graph || this.buildingManager)) {
+      this.rebuildAgents();
+    } else {
+      this.applyCityEventAgentFlags();
+    }
+  }
+
+  public getCityEventCrowdTelemetry(): {
+    total: number;
+    plazaCount: number;
+    cfdParticipantCount: number;
+    pasarMalamVisitorCount: number;
+  } {
+    let plazaCount = 0;
+    let cfdParticipantCount = 0;
+    let pasarMalamVisitorCount = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      if (a.zoneKind === 'plaza') plazaCount++;
+      if (a.isCfdParticipant) cfdParticipantCount++;
+      if (a.isEnjoyingPasarMalam) pasarMalamVisitorCount++;
+    }
+    return {
+      total: this.agents.length,
+      plazaCount,
+      cfdParticipantCount,
+      pasarMalamVisitorCount,
+    };
+  }
+
+  private applyCityEventAgentFlags(): void {
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      if (this.carFreeDayActive && a.zoneKind === 'sidewalk') {
+        const edge = a.edgeId ? this.graph?.edges.get(a.edgeId) : undefined;
+        const nearCfd =
+          edge?.type === 'arterial' ||
+          (this.cfdAnchor !== null &&
+            Math.hypot(a.position.x - this.cfdAnchor.x, a.position.z - this.cfdAnchor.z) <= 85);
+        a.isCfdParticipant = nearCfd;
+      } else {
+        a.isCfdParticipant = false;
+      }
+
+      if (this.pasarMalamActive) {
+        const nearMarket =
+          this.pasarMalamAnchor !== null &&
+          Math.hypot(a.position.x - this.pasarMalamAnchor.x, a.position.z - this.pasarMalamAnchor.z) <= 36;
+        a.isEnjoyingPasarMalam = a.zoneKind === 'plaza' || nearMarket;
+      } else {
+        a.isEnjoyingPasarMalam = false;
+      }
+    }
+  }
+
+  public setTrafficSignalSystem(signalSystem: TrafficSignalSystem | null): void {
+    this.trafficSignalSystem = signalSystem;
+    if (signalSystem) {
+      this.setSignalClock(signalSystem.signalClock);
+    }
+    this.syncZebraCrossPhaseFlags();
+  }
+
+  public getZebraCrossTelemetry(): {
+    nearCrosswalkCount: number;
+    waitingAtZebraCount: number;
+    crossingZebraCount: number;
+  } {
+    let waitingAtZebraCount = 0;
+    let crossingZebraCount = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      if (this.agents[i].isWaitingAtZebraCross) waitingAtZebraCount++;
+      if (this.agents[i].isCrossingZebra) crossingZebraCount++;
+    }
+    return {
+      nearCrosswalkCount: waitingAtZebraCount + crossingZebraCount,
+      waitingAtZebraCount,
+      crossingZebraCount,
+    };
+  }
+
+  private syncZebraCrossPhaseFlags(): void {
+    if (!this.trafficSignalSystem) {
+      for (let i = 0; i < this.agents.length; i++) {
+        this.agents[i].isWaitingAtZebraCross = false;
+        this.agents[i].isCrossingZebra = false;
+      }
+      return;
+    }
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      if (a.zoneKind !== 'sidewalk') {
+        a.isWaitingAtZebraCross = false;
+        a.isCrossingZebra = false;
+        continue;
+      }
+      const wx = Math.sin(a.headingYaw);
+      const wz = Math.cos(a.headingYaw);
+      const res = this.trafficSignalSystem.canPedestrianCrossAt(a.position.x, a.position.z, wx, wz);
+      if (res.nearSignalizedCrosswalk) {
+        a.isWaitingAtZebraCross = !res.allowedToCross;
+        a.isCrossingZebra = res.allowedToCross;
+      } else {
+        a.isWaitingAtZebraCross = false;
+        a.isCrossingZebra = false;
+      }
+    }
   }
 
   public getActiveCount(): number {
@@ -900,19 +1247,24 @@ export class AmbientPedestrianSystem {
     }
 
     const variants = ProceduralPedestrianBuilder.getVariants();
-    const targetCount = this.capacity > AmbientPedestrianSystem.MAX_PEDESTRIANS
+    const baseTargetCount = this.capacity > AmbientPedestrianSystem.MAX_PEDESTRIANS
       ? this.capacity
       : DENSITY_PEDESTRIAN_TARGETS[this.density];
+    const eventMult = (this.carFreeDayActive ? 1.2 : 1.0) * (this.pasarMalamActive ? 1.25 : 1.0);
+    const targetCount = Math.min(this.capacity, Math.round(baseTargetCount * eventMult));
 
     // Accelerated C++20/WASM SIMD128 path (strict exclusion + 7-part articulated kinematics in C++)
     if (this.wasmCore && this.syncWorldToWasmAndRebuild(targetCount)) {
+      this.applyCityEventAgentFlags();
       return;
     }
-    const plazaShare =
+    const basePlazaShare =
       plazaBuildings.length > 0 ? Math.min(Math.floor(targetCount * 0.22), plazaBuildings.length * 4) : 0;
-    const sidewalkShare = walkableEdges.length > 0 ? targetCount - plazaShare : 0;
+    const pasarMalamExtraPlaza = this.pasarMalamActive ? Math.min(20, Math.max(8, Math.floor(targetCount * 0.18))) : 0;
+    const plazaShare = Math.min(targetCount, basePlazaShare + pasarMalamExtraPlaza);
+    const sidewalkShare = walkableEdges.length > 0 ? Math.max(0, targetCount - plazaShare) : 0;
     const actualPlazaCount =
-      walkableEdges.length > 0 ? plazaShare : Math.min(targetCount, plazaBuildings.length * 6);
+      walkableEdges.length > 0 ? plazaShare : Math.min(targetCount, Math.max(pasarMalamExtraPlaza, plazaBuildings.length * 6));
 
     let agentId = 1;
 
@@ -972,8 +1324,76 @@ export class AmbientPedestrianSystem {
       this.agents.push(agent);
     }
 
-    // 2. Pendopo / Ruko Plaza Forecourt Visitors (strictly outside walls AND outside all road asphalt)
+    // 2. Pendopo / Ruko Plaza Forecourt & Pasar Malam Visitors (strictly outside walls AND outside all road asphalt)
     for (let i = 0; i < actualPlazaCount; i++) {
+      const usePasarMalamPlaza =
+        this.pasarMalamActive &&
+        this.pasarMalamAnchor !== null &&
+        (plazaBuildings.length === 0 || i >= basePlazaShare);
+
+      if (usePasarMalamPlaza && this.pasarMalamAnchor) {
+        const axisX = new THREE.Vector3(1, 0, 0);
+        const axisZ = new THREE.Vector3(0, 0, 1);
+        const spanX = 2.6 + hashSeed(i * 19 + 4) * 5.0;
+        const spanZ = 1.2 + hashSeed(i * 23 + 7) * 2.2;
+        const basePhase = hashSeed(i * 17 + 9) * Math.PI * 2;
+        let px = this.pasarMalamAnchor.x;
+        let pz = this.pasarMalamAnchor.z;
+        let phase = basePhase;
+        let foundSafe = false;
+        for (let attempt = 0; attempt < 8; attempt++) {
+          const candPhase = basePhase + attempt * (Math.PI / 4);
+          const cx = this.pasarMalamAnchor.x + Math.cos(candPhase) * spanX;
+          const cz = this.pasarMalamAnchor.z + Math.sin(candPhase) * spanZ;
+          if (
+            !this.isPointOnRoadOrIntersection(cx, cz) &&
+            !this.isPointInsideBuildingWall(cx, cz, 0.45)
+          ) {
+            px = cx;
+            pz = cz;
+            phase = candPhase;
+            foundSafe = true;
+            break;
+          }
+        }
+        if (!foundSafe) {
+          continue;
+        }
+        const py = this.sampleSidewalkY(px, pz, this.pasarMalamAnchor.y, 0.06);
+        const baseSpeed = 0.85 + hashSeed(i * 11 + 5) * 0.35;
+        this.agents.push({
+          id: agentId++,
+          variant: variants[i % variants.length],
+          zoneKind: 'plaza',
+          side: 1,
+          t: phase / (Math.PI * 2),
+          direction: i % 2 === 0 ? 1 : -1,
+          baseWalkSpeed: baseSpeed,
+          currentWalkSpeed: baseSpeed,
+          heightScale: 0.94 + hashSeed(i * 29 + 3) * 0.11,
+          lateralOffset: 0,
+          position: new THREE.Vector3(px, py, pz),
+          headingYaw: phase + Math.PI * 0.5,
+          walkPhase: hashSeed(i * 13 + 7) * Math.PI * 2,
+          pauseTimer: hashSeed(i * 31 + 2) < 0.25 ? 2.5 : 0,
+          nextPauseTimer: 5.0 + hashSeed(i * 37 + 11) * 10.0,
+          hasUmbrella: hashSeed(i * 43 + 19) < 0.55,
+          isEnjoyingPasarMalam: true,
+          umbrellaColor: new THREE.Color(
+            PEDESTRIAN_UMBRELLA_PALETTE[i % PEDESTRIAN_UMBRELLA_PALETTE.length]
+          ),
+          shirtColor: new THREE.Color(PEDESTRIAN_SHIRT_PALETTE[i % PEDESTRIAN_SHIRT_PALETTE.length]),
+          pantsColor: new THREE.Color(PEDESTRIAN_PANTS_PALETTE[i % PEDESTRIAN_PANTS_PALETTE.length]),
+          plazaOrigin: this.pasarMalamAnchor.clone(),
+          plazaAxisX: axisX,
+          plazaAxisZ: axisZ,
+          plazaSpanX: spanX,
+          plazaSpanZ: spanZ,
+        });
+        continue;
+      }
+
+      if (plazaBuildings.length === 0) continue;
       const bld = plazaBuildings[i % plazaBuildings.length];
       const rot = bld.rotationY || 0;
       const axisX = new THREE.Vector3(Math.cos(rot), 0, -Math.sin(rot));
@@ -1046,6 +1466,7 @@ export class AmbientPedestrianSystem {
       this.agents.push(agent);
     }
 
+    this.applyCityEventAgentFlags();
     this.syncInstanceBuffers(true);
   }
 
@@ -1086,13 +1507,21 @@ export class AmbientPedestrianSystem {
 
     // Accelerated C++20/WASM SIMD128 single-call articulated step + 7-part zero-copy matrix upload
     if (this.isUsingWasm() && this.wasmCore) {
+      if (this.trafficSignalSystem) {
+        this.setSignalClock(this.trafficSignalSystem.signalClock);
+      }
       const useTerrain = this.terrain && this.terrain.wasmCore === this.wasmCore ? 1 : 0;
       this.wasmCore.exports.pedestrian_step(dt, useTerrain, this.isRainUmbrellaActive ? 1 : 0);
       this.pullWasmArticulatedState(false, dt);
+      this.applyMicroclimateBehaviorFlags();
+      this.syncZebraCrossPhaseFlags();
       return;
     }
 
     this.simTime += dt;
+    const isHotAridCorridor =
+      this.districtTempC > 33.0 && this.districtKdhPercent < 15.0 && this.currentWetness < 0.15;
+    const isCoolGreenDistrict = this.districtKdhPercent >= 30.0 && this.currentWetness < 0.2;
 
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
@@ -1100,10 +1529,18 @@ export class AmbientPedestrianSystem {
       // Natural storefront/plaza/rain-shelter/shade-comfort relaxed idle state machine
       const isHeavyRain = this.currentWetness > 0.35;
       const nearOverhang = isHeavyRain && !a.hasUmbrella && this.isPointNearBuildingOverhang(a.position.x, a.position.z, 3.2);
+      const nearTreeShade = this.isPointNearShade(a.position.x, a.position.z);
+      const nearPendopo = a.zoneKind === 'plaza' || this.isPointNearPendopoPlaza(a.position.x, a.position.z);
       const nearShade =
         this.dailyActivityProfile.isMiddayHeat &&
         this.currentWetness < 0.1 &&
-        this.isPointNearShade(a.position.x, a.position.z);
+        nearTreeShade;
+
+      // 25-35% (30% deterministic cohort) linger in KDH >= 30%, shaded corridors, or Pendopo plazas
+      const inLingerCohort = ((a.id * 37 + 11) % 100) < 30;
+      const canLingerHere = !isHotAridCorridor && !isHeavyRain && (isCoolGreenDistrict || nearTreeShade || nearPendopo);
+      a.isLingeringInCoolZone = canLingerHere && inLingerCohort;
+      a.isBriskHeatSeeking = isHotAridCorridor && !nearTreeShade && !nearOverhang;
 
       if (nearOverhang) {
         a.isSheltering = true;
@@ -1114,31 +1551,52 @@ export class AmbientPedestrianSystem {
         a.pauseTimer = 0;
       }
 
-      if (a.pauseTimer > 0) {
+      if (a.isBriskHeatSeeking) {
+        // Hot arid corridor (>33 deg C, KDH < 15%): walk briskly seeking shade, never dawdle
+        a.pauseTimer = 0;
+        a.isEnjoyingShade = false;
+        const briskTarget = a.baseWalkSpeed * 1.38;
+        a.currentWalkSpeed = THREE.MathUtils.damp(a.currentWalkSpeed, briskTarget, 9.0, dt);
+      } else if (a.pauseTimer > 0) {
         a.pauseTimer = Math.max(0, a.pauseTimer - dt);
         a.currentWalkSpeed = THREE.MathUtils.damp(a.currentWalkSpeed, 0.0, 10.0, dt);
         if (a.currentWalkSpeed < 0.02) a.currentWalkSpeed = 0.0;
         if (a.pauseTimer <= 0) {
           a.isSheltering = false;
-          a.isEnjoyingShade = false;
-          a.nextPauseTimer = 10.0 + hashSeed(a.id * 17 + this.simTime) * 16.0;
+          a.isEnjoyingShade = a.isLingeringInCoolZone;
+          a.nextPauseTimer = (a.isLingeringInCoolZone ? 5.0 : 10.0) + hashSeed(a.id * 17 + this.simTime) * 14.0;
         }
         continue;
       } else {
         a.nextPauseTimer -= dt;
-        const pauseChance = nearShade ? 0.28 : a.zoneKind === 'plaza' ? 0.30 : this.dailyActivityProfile.isMiddayHeat ? 0.06 : 0.15;
+        const pauseChance = a.isLingeringInCoolZone
+          ? 0.45
+          : nearShade
+            ? 0.28
+            : a.zoneKind === 'plaza'
+              ? 0.30
+              : this.dailyActivityProfile.isMiddayHeat
+                ? 0.06
+                : 0.15;
         if (a.nextPauseTimer <= 0) {
           if (hashSeed(a.id * 23 + Math.floor(this.simTime)) < pauseChance) {
-            a.pauseTimer = (nearShade ? 5.0 : 3.0) + hashSeed(a.id * 31 + Math.floor(this.simTime * 2)) * 3.5;
-            a.isEnjoyingShade = nearShade;
+            a.pauseTimer =
+              (a.isLingeringInCoolZone ? 6.5 : nearShade ? 5.0 : 3.0) +
+              hashSeed(a.id * 31 + Math.floor(this.simTime * 2)) * 3.5;
+            a.isEnjoyingShade = nearShade || a.isLingeringInCoolZone;
             a.currentWalkSpeed = 0.0;
             continue;
           }
-          a.nextPauseTimer = 8.0 + hashSeed(a.id * 13 + this.simTime) * 12.0;
+          a.nextPauseTimer = (a.isLingeringInCoolZone ? 5.5 : 8.0) + hashSeed(a.id * 13 + this.simTime) * 12.0;
         }
-        // Un-umbrella'd pedestrians briskly hurry toward building overhangs during rain
-        const desiredSpeed = isHeavyRain && !a.hasUmbrella ? a.baseWalkSpeed * 1.28 : a.baseWalkSpeed;
-        a.isEnjoyingShade = nearShade;
+        // Un-umbrella'd pedestrians briskly hurry toward building overhangs during rain; lingering cool-zone NPCs stroll gently
+        const desiredSpeed =
+          isHeavyRain && !a.hasUmbrella
+            ? a.baseWalkSpeed * 1.28
+            : a.isLingeringInCoolZone
+              ? a.baseWalkSpeed * 0.72
+              : a.baseWalkSpeed;
+        a.isEnjoyingShade = nearShade || a.isLingeringInCoolZone;
         a.currentWalkSpeed = THREE.MathUtils.damp(a.currentWalkSpeed, desiredSpeed, 8.0, dt);
       }
 
@@ -1177,6 +1635,26 @@ export class AmbientPedestrianSystem {
       if (!this.graph || !a.edgeId) continue;
       const edge = this.graph.edges.get(a.edgeId);
       if (!edge) continue;
+
+      // Arscity v8.0 Gate 6: Synchronized Zebra Cross phase obedience at signalized intersections
+      if (this.trafficSignalSystem) {
+        const walkX = Math.sin(a.headingYaw);
+        const walkZ = Math.cos(a.headingYaw);
+        const xwalk = this.trafficSignalSystem.canPedestrianCrossAt(a.position.x, a.position.z, walkX, walkZ);
+        if (xwalk.nearSignalizedCrosswalk) {
+          if (!xwalk.allowedToCross) {
+            a.isWaitingAtZebraCross = true;
+            a.isCrossingZebra = false;
+            a.currentWalkSpeed = 0;
+            continue;
+          }
+          a.isWaitingAtZebraCross = false;
+          a.isCrossingZebra = true;
+        } else {
+          a.isWaitingAtZebraCross = false;
+          a.isCrossingZebra = false;
+        }
+      }
 
       const prevPosX = a.position.x;
       const prevPosY = a.position.y;
