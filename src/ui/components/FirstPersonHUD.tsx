@@ -27,7 +27,8 @@ import {
   HelpCircle,
   Eye,
   Hand,
-  Car
+  Car,
+  TrainFront
 } from 'lucide-react';
 import {
   FIRST_PERSON_FURNITURE_CATALOG,
@@ -152,6 +153,11 @@ export const FirstPersonHUD: React.FC = () => {
   const hasHoveredFurniture = Boolean(fp?.hoveredFurniture);
   const isDrivingMode = fp?.isDrivingMode ?? false;
   const nearbyVehicle = fp?.nearbyVehicle ?? null;
+  const isRidingTrain = fp?.isRidingTrain ?? false;
+  const nearbyTrainLabel = fp?.nearbyTrainLabel ?? null;
+  const activeTrainLabel = fp?.activeTrainLabel ?? null;
+  const trainSpeedKmh = fp?.trainSpeedKmh ?? 0;
+  const trainActiveStationName = fp?.trainActiveStationName ?? null;
   const vehicleSpeedKmh = isDrivingMode ? (fp?.activeVehiclePhysics?.getSpeedKmh() ?? 0) : 0;
   const vehicleGear = isDrivingMode ? (fp?.activeVehiclePhysics?.gear ?? 'P') : 'P';
   const vehicleLabel = isDrivingMode ? (fp?.activeVehiclePhysics?.label ?? 'Kendaraan') : '';
@@ -1460,6 +1466,95 @@ export const FirstPersonHUD: React.FC = () => {
       )}
 
       {/* 6. Matte Pastel GTA Driving Bar / Boarding Pill / Hands-Free & Builder Hotbar */}
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && !isRidingTrain && nearbyTrainLabel && (
+        <button
+          type="button"
+          onClick={() => {
+            if (fp) {
+              fp.boardNearestTrain(22.0);
+              fp.lockPointer();
+              triggerRefresh();
+            }
+          }}
+          className="arscity-hud-panel interactive"
+          style={{
+            position: 'absolute',
+            bottom: nearbyVehicle ? '138px' : '94px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '8px',
+            padding: '7px 14px',
+            borderRadius: '9999px',
+            border: '1.5px solid #FC8296',
+            color: '#D3EFFA',
+            fontSize: '12px',
+            fontWeight: 700,
+            fontFamily: FONT_SANS,
+            cursor: 'pointer',
+            zIndex: 60,
+          }}
+        >
+          <TrainFront size={14} strokeWidth={2.2} color="#FC8296" />
+          <span style={{ fontFamily: FONT_MONO, color: '#FC8296' }}>[F]</span>
+          <span>Naik / Ikuti Kereta — {nearbyTrainLabel}</span>
+        </button>
+      )}
+
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && isRidingTrain && (
+        <div
+          data-testid="train-rider-hud"
+          className="arscity-hud-panel interactive"
+          style={{
+            position: 'absolute',
+            bottom: '22px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '12px',
+            padding: '8px 16px',
+            borderRadius: '9999px',
+            color: '#D3EFFA',
+            fontFamily: FONT_SANS,
+            fontSize: '12px',
+            fontWeight: 700,
+            zIndex: 62,
+          }}
+        >
+          <TrainFront size={15} strokeWidth={2.2} color="#FC8296" />
+          <span>{activeTrainLabel || 'Kereta Nusantara'}</span>
+          <span style={{ fontFamily: FONT_MONO, color: '#D3EFFA', opacity: 0.9 }}>
+            {trainSpeedKmh} km/j
+          </span>
+          {trainActiveStationName && (
+            <span style={{ color: '#FC8296', fontSize: '11px' }}>
+              Berhenti: {trainActiveStationName}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              fp?.exitTrain();
+              triggerRefresh();
+            }}
+            style={{
+              padding: '4px 10px',
+              borderRadius: '9999px',
+              border: '1px solid rgba(7, 26, 56, 0.25)',
+              background: '#FC8296',
+              color: '#072D59',
+              fontSize: '11px',
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+          >
+            [F / Esc] Turun di Stasiun
+          </button>
+        </div>
+      )}
+
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && nearbyVehicle && (
         <button
           type="button"

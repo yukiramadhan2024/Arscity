@@ -110,6 +110,7 @@ export class PrefabMeshBuilder {
       bld.roofColor || bld.userData?.roofColor || '',
       bld.wallMaterial || 'plaster',
       bld.wallColor || '',
+      bld.hasFrontArcade ? 'arcade1' : 'arcade0',
       sp,
       (bld.apronDepth || 0).toFixed(2),
       (bld.foundationSkirtDepth || 0).toFixed(2)
@@ -120,15 +121,17 @@ export class PrefabMeshBuilder {
    * Centralized PBR Material Generator with Rich Architectural Textures
    */
   public static getMaterial(type: string, color?: string): THREE.Material {
-    const mat = MaterialLibrary.getInstance().getMaterial(type, { color });
+    const resolvedType = type === 'stone' ? 'stone_candi' : type;
+    const mat = MaterialLibrary.getInstance().getMaterial(resolvedType, { color });
     if (
-      type === 'frame' ||
-      type === 'dark_aluminum' ||
-      type === 'mullion' ||
-      type === 'concrete' ||
-      type === 'concrete_board' ||
-      type === 'plaster' ||
-      type === 'floor_belt'
+      resolvedType === 'frame' ||
+      resolvedType === 'dark_aluminum' ||
+      resolvedType === 'mullion' ||
+      resolvedType === 'concrete' ||
+      resolvedType === 'concrete_board' ||
+      resolvedType === 'plaster' ||
+      resolvedType === 'stone_candi' ||
+      resolvedType === 'floor_belt'
     ) {
       if ('emissive' in mat && (mat as THREE.MeshStandardMaterial).emissive) {
         (mat as THREE.MeshStandardMaterial).emissive.setHex(0x000000);
@@ -879,6 +882,47 @@ export class PrefabMeshBuilder {
       default:
         this.buildByArchetype(rawExterior, effectiveBuilding, item);
         break;
+    }
+
+    // 1a. Live Facade/Teras Renovation Canopy (Arscity v8.5 Gate 5: Kanopi / Teras Depan)
+    if (effectiveBuilding.hasFrontArcade) {
+      const canopyW = Math.max(3.0, effectiveBuilding.width * 0.88);
+      const canopyDepth = 2.4;
+      const canopyPlinthH = effectiveBuilding.plinthHeight ?? 0.35;
+      const canopyFlH = effectiveBuilding.floorHeight || 3.4;
+      const canopyY = canopyPlinthH + Math.min(3.25, canopyFlH * 0.86);
+      const frontZ = effectiveBuilding.length * 0.5;
+
+      const terasGroup = new THREE.Group();
+      terasGroup.name = 'RenovationFrontCanopy';
+
+      const canopySlab = TectonicComponents.buildCantileverCanopyWithSoffit(canopyW, canopyDepth, 0.22);
+      canopySlab.position.set(0, canopyY, frontZ + canopyDepth * 0.5);
+      terasGroup.add(canopySlab);
+
+      // Front terrace paving deck & twin outer support columns (clear of central doorway)
+      const deckMat = this.getMaterial('stone_plinth');
+      const colMat = this.getMaterial('frame');
+      const deckMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(canopyW + 0.3, Math.max(0.18, canopyPlinthH * 0.85), canopyDepth + 0.25),
+        deckMat
+      );
+      deckMesh.name = 'RenovationTerasDeck';
+      deckMesh.position.set(0, Math.max(0.09, canopyPlinthH * 0.425), frontZ + canopyDepth * 0.5 + 0.12);
+      deckMesh.receiveShadow = true;
+      terasGroup.add(deckMesh);
+
+      const colH = Math.max(1.8, canopyY - canopyPlinthH);
+      const colSpanX = Math.max(1.3, canopyW * 0.46);
+      for (const side of [-1, 1] as const) {
+        const col = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.10, colH, 10), colMat);
+        col.name = side === -1 ? 'RenovationCanopyPost_Left' : 'RenovationCanopyPost_Right';
+        col.position.set(side * colSpanX, canopyPlinthH + colH * 0.5, frontZ + canopyDepth - 0.18);
+        col.castShadow = true;
+        terasGroup.add(col);
+      }
+
+      rawExterior.add(terasGroup);
     }
 
     // 1b. Scatter realistic architectural rooftop equipment into rawDetailProps (flat roofs only)
@@ -1648,12 +1692,14 @@ export class PrefabMeshBuilder {
     this.createWindowAssembly(group, backWinW, 1.5, -w * 0.25, plinthH + 1.85, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
     this.createWindowAssembly(group, backWinW, 1.5, w * 0.25, plinthH + 1.85, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
 
-    // 7. Roof following bld.roofType
+    // 7. Roof following bld.roofType (Joglo / Limasan / Pelana / Dak Tropis)
     const rw = w + 1.4;
     const rl = l + 1.4;
     const roofY = plinthH + h;
     const roofGroup = new THREE.Group();
-    if (bld.roofType === 'hip') {
+    if (bld.roofType === 'joglo') {
+      RoofMeshBuilder.buildJogloRoof(roofGroup, rw, rl, roofY, roofMat);
+    } else if (bld.roofType === 'hip' || bld.roofType === 'limasan') {
       this.buildModernHipRoof(roofGroup, rw, rl, roofY, 1.6, roofMat);
     } else if (bld.roofType === 'flat' || bld.roofType === 'flat_parapet') {
       this.buildModernFlatRoofWithOverhang(roofGroup, rw, rl, roofY, frameMat, concreteMat);
@@ -1824,12 +1870,12 @@ export class PrefabMeshBuilder {
       this.createWindowAssembly(group, backWinW, 1.8, w * 0.25, fy, -l * 0.5 - 0.01, frameMat, glassMat, false, false, 'z');
     }
 
-    // Roof honoring bld.roofType (Flat, Hip, Gable, or Joglo)
+    // Roof honoring bld.roofType (Flat, Hip/Limasan, Gable, or Joglo)
     const roofY = plinthH + totalH;
     const rw = w + 1.8;
     const rl = l + 1.8;
     const roofGroup = new THREE.Group();
-    if (bld.roofType === 'hip') {
+    if (bld.roofType === 'hip' || bld.roofType === 'limasan') {
       this.buildModernHipRoof(roofGroup, rw, rl, roofY, 2.0, roofMat);
     } else if (bld.roofType === 'gable') {
       this.buildModernGableRoof(roofGroup, rw, rl, roofY, 1.9, roofMat);
@@ -2429,13 +2475,31 @@ export class PrefabMeshBuilder {
       this.addBox(group, w * 0.8, 0.08, 0.12, 0, pergolaY, l * 0.5 + pz, woodMat);
     }
 
-    // Modern Parapet Roof with Crisp Coping
-    this.buildModernFlatRoofWithOverhang(group, w + 0.4, l + 0.4, plinthH + totalH, frameMat, concreteMat);
+    // Roof respecting live Renovation roofType (default: Modern Parapet Roof with Crisp Coping)
+    const shophouseRoofGroup = new THREE.Group();
+    const shophouseRoofY = plinthH + totalH;
+    const shophouseRoofMat = this.getMaterial(
+      bld.roofMaterial === 'clay_tile' ? 'roof_tile' : bld.roofMaterial || 'roof_tile',
+      bld.roofColor || bld.userData?.roofColor
+    );
+    if (bld.roofType === 'joglo') {
+      RoofMeshBuilder.buildJogloRoof(shophouseRoofGroup, w + 1.4, l + 1.4, shophouseRoofY, shophouseRoofMat);
+    } else if (bld.roofType === 'limasan' || bld.roofType === 'hip') {
+      this.buildModernHipRoof(shophouseRoofGroup, w + 1.4, l + 1.4, shophouseRoofY, 1.8, shophouseRoofMat);
+    } else if (bld.roofType === 'gable') {
+      this.buildModernGableRoof(shophouseRoofGroup, w + 1.4, l + 1.4, shophouseRoofY, 1.8, shophouseRoofMat);
+    } else {
+      this.buildModernFlatRoofWithOverhang(shophouseRoofGroup, w + 0.4, l + 0.4, shophouseRoofY, frameMat, concreteMat);
+    }
+    this.markSubPart(shophouseRoofGroup, 'roof_crown');
+    group.add(shophouseRoofGroup);
 
-    // Rooftop AC Condenser unit and Solar PV frame
+    // Rooftop AC Condenser unit and Solar PV frame (flat parapet roofs only)
     const roofY = plinthH + totalH;
-    this.addBox(group, 1.2, 0.8, 0.6, -w * 0.25, roofY + 0.4, -l * 0.2, frameMat);
-    this.addBox(group, 2.4, 0.08, 1.6, w * 0.15, roofY + 0.45, -l * 0.15, this.getMaterial('plaster', '#0284c7'));
+    if (!bld.roofType || bld.roofType === 'flat' || bld.roofType === 'flat_parapet') {
+      this.addBox(group, 1.2, 0.8, 0.6, -w * 0.25, roofY + 0.4, -l * 0.2, frameMat);
+      this.addBox(group, 2.4, 0.08, 1.6, w * 0.15, roofY + 0.45, -l * 0.15, this.getMaterial('plaster', '#0284c7'));
+    }
   }
 
   // ==========================================================================
@@ -2448,7 +2512,7 @@ export class PrefabMeshBuilder {
     const h = bld.floorHeight || 4.8;
     const plinthH = 0.35;
 
-    const plasterMat = this.getMaterial('plaster', '#e2e8f0');
+    const plasterMat = this.getMaterial(bld.wallMaterial || 'plaster', bld.wallColor || '#e2e8f0');
     const frameMat = this.getMaterial('frame');
     const woodMat = this.getMaterial('wood_slat');
     const concreteMat = this.getMaterial('concrete_board');
@@ -2478,8 +2542,24 @@ export class PrefabMeshBuilder {
     totem.position.set(w * 0.42, 0, l * 0.5 + 3.2);
     group.add(totem);
 
-    // Parapet flat roof
-    this.buildModernFlatRoofWithOverhang(group, w + 0.4, l + 0.4, plinthH + h + 0.6, frameMat, concreteMat);
+    // Roof respecting live Renovation roofType (default: parapet flat roof)
+    const retailRoofGroup = new THREE.Group();
+    const retailRoofY = plinthH + h + 0.6;
+    const retailRoofMat = this.getMaterial(
+      bld.roofMaterial === 'clay_tile' ? 'roof_tile' : bld.roofMaterial || 'roof_tile',
+      bld.roofColor || bld.userData?.roofColor
+    );
+    if (bld.roofType === 'joglo') {
+      RoofMeshBuilder.buildJogloRoof(retailRoofGroup, w + 1.4, l + 1.4, retailRoofY, retailRoofMat);
+    } else if (bld.roofType === 'limasan' || bld.roofType === 'hip') {
+      this.buildModernHipRoof(retailRoofGroup, w + 1.4, l + 1.4, retailRoofY, 1.7, retailRoofMat);
+    } else if (bld.roofType === 'gable') {
+      this.buildModernGableRoof(retailRoofGroup, w + 1.4, l + 1.4, retailRoofY, 1.6, retailRoofMat);
+    } else {
+      this.buildModernFlatRoofWithOverhang(retailRoofGroup, w + 0.4, l + 0.4, retailRoofY, frameMat, concreteMat);
+    }
+    this.markSubPart(retailRoofGroup, 'roof_crown');
+    group.add(retailRoofGroup);
   }
 
   // ==========================================================================
@@ -3164,7 +3244,7 @@ export class PrefabMeshBuilder {
     const roofY = plinthH + totalH;
     if (bld.roofType === 'joglo') {
       RoofMeshBuilder.buildJogloRoof(roofGroup, rw, rl, roofY, roofMat);
-    } else if (bld.roofType === 'hip') {
+    } else if (bld.roofType === 'hip' || bld.roofType === 'limasan') {
       this.buildModernHipRoof(roofGroup, rw, rl, roofY, 1.8, roofMat);
     } else if (bld.roofType === 'gable') {
       this.buildModernGableRoof(roofGroup, rw, rl, roofY, 1.8, roofMat);
@@ -4304,6 +4384,7 @@ export class PrefabMeshBuilder {
         RoofMeshBuilder.buildJogloRoof(roofGroup, rw, rl, roofBaseY, roofMat);
         break;
       case 'hip':
+      case 'limasan':
         this.buildModernHipRoof(roofGroup, rw, rl, roofBaseY, 2.0, roofMat);
         break;
       case 'flat':

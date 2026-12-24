@@ -34,6 +34,7 @@ export class RoadGeometryBuilder {
   private static tactileMaterial: THREE.MeshStandardMaterial | null = null;
   private static markingMaterial: THREE.MeshStandardMaterial | null = null;
   private static roadTextMaterial: THREE.MeshStandardMaterial | null = null;
+  private static flyoverRailMaterial: THREE.MeshStandardMaterial | null = null;
   private static roadTextMaterials: Map<string, THREE.MeshStandardMaterial> = new Map();
   private static longSpanMaterials: {
     archRib: THREE.MeshStandardMaterial;
@@ -332,6 +333,52 @@ export class RoadGeometryBuilder {
     };
   }
 
+  /**
+   * Computes exact carriageway surface elevation Y at parameter t (0..1) along a road edge,
+   * supporting flat ground (0m), elevated flyovers (+6m), and C1 Hermite transition ramps (0m <-> +6m).
+   */
+  public static sampleEdgeElevationY(
+    edge: RoadEdge,
+    graph: RoadGraph,
+    t: number,
+    terrain?: Terrain | null
+  ): number {
+    const clampedT = THREE.MathUtils.clamp(t, 0, 1);
+    const startNode = graph.nodes.get(edge.startNodeId);
+    const endNode = graph.nodes.get(edge.endNodeId);
+    const startElev = edge.startElevationOffset ?? startNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const endElev = edge.endElevationOffset ?? endNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+
+    const getGround = (wx: number, wz: number): number => {
+      if (!terrain) return 0;
+      const phys = terrain.getHeightAt(wx, wz);
+      const design =
+        typeof (terrain as any).getDesignSurfaceHeightAt === 'function'
+          ? (terrain as any).getDesignSurfaceHeightAt(wx, wz)
+          : phys;
+      return Math.max(design, phys);
+    };
+
+    const pt = graph.sampleBezier(edge.controlPoints, clampedT);
+    const localGround = getGround(pt.x, pt.z);
+
+    if (startElev <= 0.1 && endElev <= 0.1) {
+      if (localGround < -0.20) return 0.38;
+      return localGround + 0.10;
+    }
+
+    const p0 = graph.sampleBezier(edge.controlPoints, 0);
+    const p1 = graph.sampleBezier(edge.controlPoints, 1);
+    const g0 = Math.max(-0.15, getGround(p0.x, p0.z));
+    const g1 = Math.max(-0.15, getGround(p1.x, p1.z));
+    const smoothU = clampedT * clampedT * (3 - 2 * clampedT);
+    const startDeckY = g0 + startElev + 0.10;
+    const endDeckY = g1 + endElev + 0.10;
+    const interpY = THREE.MathUtils.lerp(startDeckY, endDeckY, smoothU);
+    const elevAt = startElev + (endElev - startElev) * smoothU;
+    return Math.max(interpY, localGround + Math.max(0.10, elevAt * 0.85));
+  }
+
   public static buildRoadMeshGroup(
     edge: RoadEdge,
     graph: RoadGraph,
@@ -354,6 +401,17 @@ export class RoadGeometryBuilder {
     const startIsJunction = startNode ? graph.isJunctionNode(startNode.id) : false;
     const endIsJunction = endNode ? graph.isJunctionNode(endNode.id) : false;
 
+    const startElevOffset = edge.startElevationOffset ?? startNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const endElevOffset = edge.endElevationOffset ?? endNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const isElevatedEdge = startElevOffset > 0.1 || endElevOffset > 0.1;
+    const isRampEdge = Math.abs(startElevOffset - endElevOffset) > 0.5;
+    const isFlyoverEdge = Math.max(startElevOffset, endElevOffset) >= 3.0;
+    edge.startElevationOffset = startElevOffset;
+    edge.endElevationOffset = endElevOffset;
+    edge.elevationOffset = Math.max(startElevOffset, endElevOffset);
+    edge.isFlyover = isFlyoverEdge;
+    edge.isRamp = isRampEdge;
+
     const points: THREE.Vector3[] = [];
     const tangents: THREE.Vector3[] = [];
     const normals: THREE.Vector3[] = []; // lateral normals (perpendicular to tangent and UP)
@@ -374,6 +432,7 @@ export class RoadGeometryBuilder {
 
     let usedWasmRibbon = false;
     if (
+      !isElevatedEdge &&
       terrainWasmCore &&
       edge.controlPoints.length === 4 &&
       segments <= 1024 &&
@@ -481,41 +540,65 @@ export class RoadGeometryBuilder {
       isAbutmentSample = rampRes.isAbutmentSample;
       hasBridge = rampRes.hasBridge;
 
-      // 5-point cross-sectional floor clamping (-halfW, -0.5*halfW, 0, +0.5*halfW, +halfW) + 0.10m safety margin
-      const crossOffsets = [-halfWidth, -0.5 * halfWidth, 0, 0.5 * halfWidth, halfWidth];
-      const rawMinRoadY: number[] = new Array(segments + 1);
-      for (let i = 0; i <= segments; i++) {
-        if (isBridgeSample[i] || !terrain) {
-          rawMinRoadY[i] = effectiveGroundY[i] + 0.10;
-        } else {
-          let maxCrossY = isAbutmentSample[i] ? effectiveGroundY[i] : getMaxGround(points[i].x, points[i].z);
-          for (const off of crossOffsets) {
-            const sx = points[i].x + normals[i].x * off;
-            const sz = points[i].z + normals[i].z * off;
-            const h = getMaxGround(sx, sz);
-            if (h > maxCrossY) maxCrossY = h;
-          }
-          rawMinRoadY[i] = maxCrossY + 0.10;
+      if (isElevatedEdge) {
+        const startGroundY = Math.max(-0.15, getMaxGround(points[0].x, points[0].z));
+        const endGroundY = Math.max(-0.15, getMaxGround(points[segments].x, points[segments].z));
+        const startDeckY = startGroundY + startElevOffset + 0.10;
+        const endDeckY = endGroundY + endElevOffset + 0.10;
+        roadBaseY = new Array(segments + 1);
+        for (let i = 0; i <= segments; i++) {
+          const u = distances[i] / totalArcLen;
+          const smoothU = u * u * (3 - 2 * u);
+          const elevAt = startElevOffset + (endElevOffset - startElevOffset) * smoothU;
+          const interpY = THREE.MathUtils.lerp(startDeckY, endDeckY, smoothU);
+          const localMaxGround = getMaxGround(points[i].x, points[i].z);
+          roadBaseY[i] = Math.max(interpY, localMaxGround + Math.max(0.10, elevAt * 0.85));
         }
-      }
+        if (startIsJunction && startNode) {
+          const junctionY = IntersectionBuilder.getJunctionAsphaltY(startNode, graph, terrain);
+          roadBaseY[0] = Math.max(roadBaseY[0], junctionY);
+        }
+        if (endIsJunction && endNode) {
+          const junctionY = IntersectionBuilder.getJunctionAsphaltY(endNode, graph, terrain);
+          roadBaseY[segments] = Math.max(roadBaseY[segments], junctionY);
+        }
+      } else {
+        // 5-point cross-sectional floor clamping (-halfW, -0.5*halfW, 0, +0.5*halfW, +halfW) + 0.10m safety margin
+        const crossOffsets = [-halfWidth, -0.5 * halfWidth, 0, 0.5 * halfWidth, halfWidth];
+        const rawMinRoadY: number[] = new Array(segments + 1);
+        for (let i = 0; i <= segments; i++) {
+          if (isBridgeSample[i] || !terrain) {
+            rawMinRoadY[i] = effectiveGroundY[i] + 0.10;
+          } else {
+            let maxCrossY = isAbutmentSample[i] ? effectiveGroundY[i] : getMaxGround(points[i].x, points[i].z);
+            for (const off of crossOffsets) {
+              const sx = points[i].x + normals[i].x * off;
+              const sz = points[i].z + normals[i].z * off;
+              const h = getMaxGround(sx, sz);
+              if (h > maxCrossY) maxCrossY = h;
+            }
+            rawMinRoadY[i] = maxCrossY + 0.10;
+          }
+        }
 
-      if (startIsJunction && startNode && !isBridgeSample[0]) {
-        const junctionY = IntersectionBuilder.getJunctionAsphaltY(startNode, graph, terrain);
-        rawMinRoadY[0] = Math.max(rawMinRoadY[0], junctionY);
-      }
-      if (endIsJunction && endNode && !isBridgeSample[segments]) {
-        const junctionY = IntersectionBuilder.getJunctionAsphaltY(endNode, graph, terrain);
-        rawMinRoadY[segments] = Math.max(rawMinRoadY[segments], junctionY);
-      }
+        if (startIsJunction && startNode && !isBridgeSample[0]) {
+          const junctionY = IntersectionBuilder.getJunctionAsphaltY(startNode, graph, terrain);
+          rawMinRoadY[0] = Math.max(rawMinRoadY[0], junctionY);
+        }
+        if (endIsJunction && endNode && !isBridgeSample[segments]) {
+          const junctionY = IntersectionBuilder.getJunctionAsphaltY(endNode, graph, terrain);
+          rawMinRoadY[segments] = Math.max(rawMinRoadY[segments], junctionY);
+        }
 
-      // Upward-only 3-point longitudinal moving average so road crests never sink into hills
-      roadBaseY = [...rawMinRoadY];
-      for (let pass = 0; pass < 3; pass++) {
-        const prev = [...roadBaseY];
-        for (let i = 1; i < segments; i++) {
-          if (isBridgeSample[i]) continue;
-          const smoothedY = (prev[i - 1] + prev[i] + prev[i + 1]) / 3;
-          roadBaseY[i] = Math.max(smoothedY, rawMinRoadY[i]);
+        // Upward-only 3-point longitudinal moving average so road crests never sink into hills
+        roadBaseY = [...rawMinRoadY];
+        for (let pass = 0; pass < 3; pass++) {
+          const prev = [...roadBaseY];
+          for (let i = 1; i < segments; i++) {
+            if (isBridgeSample[i]) continue;
+            const smoothedY = (prev[i - 1] + prev[i] + prev[i + 1]) / 3;
+            roadBaseY[i] = Math.max(smoothedY, rawMinRoadY[i]);
+          }
         }
       }
     }
@@ -527,13 +610,16 @@ export class RoadGeometryBuilder {
 
     edge.isBridge = hasBridge;
     group.userData.isBridge = hasBridge;
+    group.userData.isFlyover = isFlyoverEdge;
+    group.userData.isRamp = isRampEdge;
+    group.userData.elevationOffset = edge.elevationOffset ?? 0;
 
     const culClearanceCheck = roadManager
       ? (c: THREE.Vector3, r: number) => roadManager.isAreaClearForCulDeSac(c, r)
       : undefined;
-    const startHasCulDeSac = !!startNode && !startIsJunction &&
+    const startHasCulDeSac = !!startNode && !startIsJunction && startElevOffset <= 0.1 &&
       IntersectionBuilder.canBuildCulDeSac(startNode, graph, terrain, culClearanceCheck);
-    const endHasCulDeSac = !!endNode && !endIsJunction &&
+    const endHasCulDeSac = !!endNode && !endIsJunction && endElevOffset <= 0.1 &&
       IntersectionBuilder.canBuildCulDeSac(endNode, graph, terrain, culClearanceCheck);
     const startCulMetrics = startHasCulDeSac
       ? IntersectionBuilder.getCulDeSacMetrics(
@@ -553,17 +639,21 @@ export class RoadGeometryBuilder {
       : null;
 
     const startRadius = startIsJunction && startNode
-      ? Math.max(...(startNode.connectedEdgeIds.map((id) => {
-        const e = graph.edges.get(id);
-        return e ? (ROAD_PROFILES[e.type]?.width || profile.width) : profile.width;
-      }))) * 0.52
+      ? (startNode.isRoundabout && startNode.connectedEdgeIds.length >= 3
+          ? IntersectionBuilder.getRoundaboutMetrics(startNode, graph).outerAsphaltRadius
+          : Math.max(...(startNode.connectedEdgeIds.map((id) => {
+              const e = graph.edges.get(id);
+              return e ? (ROAD_PROFILES[e.type]?.width || profile.width) : profile.width;
+            }))) * 0.52)
       : 0;
 
     const endRadius = endIsJunction && endNode
-      ? Math.max(...(endNode.connectedEdgeIds.map((id) => {
-        const e = graph.edges.get(id);
-        return e ? (ROAD_PROFILES[e.type]?.width || profile.width) : profile.width;
-      }))) * 0.52
+      ? (endNode.isRoundabout && endNode.connectedEdgeIds.length >= 3
+          ? IntersectionBuilder.getRoundaboutMetrics(endNode, graph).outerAsphaltRadius
+          : Math.max(...(endNode.connectedEdgeIds.map((id) => {
+              const e = graph.edges.get(id);
+              return e ? (ROAD_PROFILES[e.type]?.width || profile.width) : profile.width;
+            }))) * 0.52)
       : 0;
 
     const startSwRadius = startIsJunction
@@ -1153,6 +1243,9 @@ export class RoadGeometryBuilder {
 
         for (let i = 0; i < segments; i++) {
           if (isBridgeSample[i] || isBridgeSample[i + 1]) continue;
+          if (isElevatedEdge && (roadBaseY[i] - rawGroundY[i] >= 0.85 || roadBaseY[i + 1] - rawGroundY[i + 1] >= 0.85)) {
+            continue;
+          }
           const ca = Math.max(distances[i], swTrimStart);
           const cb = Math.min(distances[i + 1], swTrimEnd);
           if (cb - ca <= 1e-4) continue;
@@ -1814,6 +1907,222 @@ export class RoadGeometryBuilder {
       }
       group.userData.longSpanBridgeType = detectedLongSpanType;
       group.userData.maxBridgeSpanM = Math.round(maxBridgeSpanM);
+    }
+
+    // 5e. Multi-Level Flyover Viaduct Superstructure (+6m Elevated Deck, Hammerhead Concrete Piers & Safety Guardrails)
+    if (isElevatedEdge) {
+      const viaductHalfW = halfWidth + (profile.sidewalkWidth > 0 ? profile.sidewalkWidth : 0.28);
+      const concreteMat = this.curbMaterial!;
+      if (!this.flyoverRailMaterial) {
+        this.flyoverRailMaterial = new THREE.MeshStandardMaterial({
+          color: 0x0a2e5b, // Nusantara Navy safety top rail
+          roughness: 0.45,
+          metalness: 0.35,
+          side: THREE.DoubleSide,
+        });
+        this.flyoverRailMaterial.userData.isSharedMaterial = true;
+      }
+      const railMetalMat = this.flyoverRailMaterial;
+
+      // 5e-1. Box-Girder Concrete Viaduct Deck Underside
+      const deckPos: number[] = [];
+      const deckUvs: number[] = [];
+      const deckIdx: number[] = [];
+      let dvCount = 0;
+      let spanOpen = false;
+      for (let i = 0; i <= segments; i++) {
+        const clearance = roadBaseY[i] - rawGroundY[i];
+        if (clearance < 0.35) {
+          spanOpen = false;
+          continue;
+        }
+        const pt = points[i];
+        const norm = normals[i];
+        const dist = distances[i];
+        const deckTopY = roadBaseY[i] - 0.02;
+        const deckDepth = THREE.MathUtils.clamp(clearance * 0.35, 0.32, 0.78);
+        const deckBotY = deckTopY - deckDepth;
+
+        const lTop = pt.clone().addScaledVector(norm, -viaductHalfW);
+        const rTop = pt.clone().addScaledVector(norm, viaductHalfW);
+        const lBot = pt.clone().addScaledVector(norm, -(viaductHalfW * 0.82));
+        const rBot = pt.clone().addScaledVector(norm, viaductHalfW * 0.82);
+
+        deckPos.push(lTop.x, deckTopY, lTop.z);
+        deckPos.push(rTop.x, deckTopY, rTop.z);
+        deckPos.push(lBot.x, deckBotY, lBot.z);
+        deckPos.push(rBot.x, deckBotY, rBot.z);
+        deckUvs.push(0, dist * 0.25, 1, dist * 0.25, 0.1, dist * 0.25, 0.9, dist * 0.25);
+
+        if (spanOpen && dvCount >= 4) {
+          const pLT = dvCount - 4;
+          const pRT = dvCount - 3;
+          const pLB = dvCount - 2;
+          const pRB = dvCount - 1;
+          const cLT = dvCount;
+          const cRT = dvCount + 1;
+          const cLB = dvCount + 2;
+          const cRB = dvCount + 3;
+          // Soffit bottom
+          deckIdx.push(pLB, cLB, pRB, pRB, cLB, cRB);
+          // Left tapered fascia
+          deckIdx.push(pLT, pLB, cLT, pLB, cLB, cLT);
+          // Right tapered fascia
+          deckIdx.push(pRT, cRT, pRB, pRB, cRT, cRB);
+        }
+        spanOpen = true;
+        dvCount += 4;
+      }
+
+      if (deckPos.length > 0) {
+        const deckGeo = new THREE.BufferGeometry();
+        deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(deckPos, 3));
+        deckGeo.setAttribute('uv', new THREE.Float32BufferAttribute(deckUvs, 2));
+        deckGeo.setIndex(deckIdx);
+        deckGeo.computeVertexNormals();
+        const deckMesh = new THREE.Mesh(deckGeo, concreteMat);
+        deckMesh.name = 'FlyoverViaductDeck';
+        deckMesh.castShadow = true;
+        deckMesh.receiveShadow = true;
+        group.add(deckMesh);
+      }
+
+      // 5e-2. Safety Guardrails (Jersey Barrier Parapet + Navy Steel Top Rail) on Left & Right Edges
+      for (const side of [-1, 1] as const) {
+        const barPos: number[] = [];
+        const barIdx: number[] = [];
+        const railPos: number[] = [];
+        const railIdx: number[] = [];
+        let bv = 0;
+        let rv = 0;
+        let gOpen = false;
+        const parapetH = 0.62;
+        const parapetThick = 0.26;
+        const topRailH = 1.04;
+
+        for (let i = 0; i <= segments; i++) {
+          const d = distances[i];
+          const clearance = roadBaseY[i] - rawGroundY[i];
+          if (clearance < 0.28 || d < swTrimStart || d > swTrimEnd) {
+            gOpen = false;
+            continue;
+          }
+          const pt = points[i];
+          const norm = normals[i];
+          const baseY = roadBaseY[i] + (profile.sidewalkWidth > 0 ? curbStep : 0.02);
+          const outerOff = side * viaductHalfW;
+          const innerOff = outerOff - side * parapetThick;
+
+          const pIn = pt.clone().addScaledVector(norm, innerOff);
+          const pOut = pt.clone().addScaledVector(norm, outerOff);
+          barPos.push(
+            pIn.x, baseY + parapetH, pIn.z,
+            pOut.x, baseY + parapetH, pOut.z,
+            pIn.x, baseY, pIn.z,
+            pOut.x, baseY, pOut.z
+          );
+          if (gOpen && bv >= 4) {
+            const p0 = bv - 4, p1 = bv - 3, p2 = bv - 2, p3 = bv - 1;
+            const c0 = bv, c1 = bv + 1, c2 = bv + 2, c3 = bv + 3;
+            barIdx.push(p0, p1, c0, p1, c1, c0);
+            barIdx.push(p1, p3, c1, p3, c3, c1);
+            barIdx.push(p2, p0, c2, p0, c0, c2);
+          }
+          bv += 4;
+
+          // Continuous steel safety rail at +1.04m
+          const rIn = pt.clone().addScaledVector(norm, outerOff - side * 0.16);
+          const rOut = pt.clone().addScaledVector(norm, outerOff - side * 0.08);
+          railPos.push(
+            rIn.x, baseY + topRailH, rIn.z,
+            rOut.x, baseY + topRailH, rOut.z,
+            rIn.x, baseY + topRailH - 0.08, rIn.z,
+            rOut.x, baseY + topRailH - 0.08, rOut.z
+          );
+          if (gOpen && rv >= 4) {
+            const p0 = rv - 4, p1 = rv - 3, p2 = rv - 2, p3 = rv - 1;
+            const c0 = rv, c1 = rv + 1, c2 = rv + 2, c3 = rv + 3;
+            railIdx.push(p0, p1, c0, p1, c1, c0);
+            railIdx.push(p1, p3, c1, p3, c3, c1);
+            railIdx.push(p2, p0, c2, p0, c0, c2);
+          }
+          rv += 4;
+          gOpen = true;
+        }
+
+        if (barPos.length > 0) {
+          const bGeo = new THREE.BufferGeometry();
+          bGeo.setAttribute('position', new THREE.Float32BufferAttribute(barPos, 3));
+          bGeo.setIndex(barIdx);
+          bGeo.computeVertexNormals();
+          const bMesh = new THREE.Mesh(bGeo, concreteMat);
+          bMesh.name = side === -1 ? 'FlyoverGuardrail_Left' : 'FlyoverGuardrail_Right';
+          bMesh.castShadow = true;
+          bMesh.receiveShadow = true;
+          group.add(bMesh);
+        }
+        if (railPos.length > 0) {
+          const rGeo = new THREE.BufferGeometry();
+          rGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
+          rGeo.setIndex(railIdx);
+          rGeo.computeVertexNormals();
+          const rMesh = new THREE.Mesh(rGeo, railMetalMat);
+          rMesh.name = side === -1 ? 'FlyoverGuardrailSteel_Left' : 'FlyoverGuardrailSteel_Right';
+          rMesh.castShadow = true;
+          group.add(rMesh);
+        }
+      }
+
+      // 5e-3. Concrete Viaduct Support Piers with Hammerhead Caps spaced every ~16m
+      const pierSpacingM = 16.0;
+      let lastPierDist = -pierSpacingM * 0.5;
+      let flyPierIdx = 0;
+      for (let i = 1; i < segments; i++) {
+        const d = distances[i];
+        const clearance = roadBaseY[i] - rawGroundY[i];
+        if (clearance < 1.55) continue;
+        if (d < Math.max(4.0, swTrimStart + 2.0) || d > totalArcLen - Math.max(4.0, swTrimEnd > 0 ? totalArcLen - swTrimEnd + 2.0 : 4.0)) {
+          continue;
+        }
+        if (d - lastPierDist < pierSpacingM && i !== Math.floor(segments / 2)) continue;
+        if (d - lastPierDist < 8.0) continue;
+
+        lastPierDist = d;
+        const pt = points[i];
+        const norm = normals[i];
+        const deckBotY = roadBaseY[i] - THREE.MathUtils.clamp(clearance * 0.35, 0.32, 0.78);
+        const footY = rawGroundY[i] - 0.65;
+        const capH = 0.65;
+        const shaftH = Math.max(0.8, deckBotY - capH - footY);
+        const yawAngle = Math.atan2(norm.x, norm.z);
+
+        // Hammerhead concrete pier cap spanning 78% of viaduct width
+        const capWidth = Math.max(2.6, viaductHalfW * 1.56);
+        const capMesh = new THREE.Mesh(new THREE.BoxGeometry(1.15, capH, capWidth), concreteMat);
+        capMesh.name = `FlyoverPierCap_${flyPierIdx}`;
+        capMesh.position.set(pt.x, deckBotY - capH * 0.5, pt.z);
+        capMesh.rotation.y = yawAngle;
+        capMesh.castShadow = true;
+        capMesh.receiveShadow = true;
+        group.add(capMesh);
+
+        // Twin columns for wide arterial flyovers, single heavy octagonal pier column for standard roads
+        const colOffsets = viaductHalfW >= 8.0 ? [-viaductHalfW * 0.42, viaductHalfW * 0.42] : [0];
+        for (const colOff of colOffsets) {
+          const colPos = pt.clone().addScaledVector(norm, colOff);
+          const colRadius = viaductHalfW >= 8.0 ? 0.62 : Math.min(0.85, Math.max(0.48, viaductHalfW * 0.14));
+          const pierMesh = new THREE.Mesh(
+            new THREE.CylinderGeometry(colRadius, colRadius * 1.15, shaftH, 8),
+            concreteMat
+          );
+          pierMesh.name = `FlyoverPier_${flyPierIdx++}`;
+          pierMesh.position.set(colPos.x, footY + shaftH * 0.5, colPos.z);
+          pierMesh.castShadow = true;
+          pierMesh.receiveShadow = true;
+          group.add(pierMesh);
+        }
+      }
+      group.userData.flyoverPierCount = flyPierIdx;
     }
 
     // Subsurface Drainage Group (Clean lightweight group with 0 heavy polygons)

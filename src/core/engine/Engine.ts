@@ -29,6 +29,7 @@ import {
   RemoveLotCommand,
   SwapInteriorVariantCommand,
   DuplicateDistrictCommand,
+  ToggleRoundaboutCommand,
   evaluateLotsOrDefer,
 } from '../commands/CityCommands';
 import { BuildingInstance } from '../../buildings/PrefabTypes';
@@ -59,11 +60,16 @@ export type { CustomMapConfig, GameMode };
 import { ZONE_RULES } from '../../zones/ZoneTypes';
 import { runoffSimulator } from '../../simulation/RunoffSimulator';
 import { AmbientTrafficSystem, UrbanLifeDensity } from '../../simulation/AmbientTrafficSystem';
+import { AmbientCyclistSystem } from '../../simulation/AmbientCyclistSystem';
 import { isScooterArchetype } from '../../simulation/ProceduralVehicleBuilder';
 import { AmbientPedestrianSystem } from '../../simulation/AmbientPedestrianSystem';
+import { IndoorNpcSystem } from '../../simulation/IndoorNpcSystem';
 import { FloodSimulationSystem } from '../../simulation/FloodSimulationSystem';
 import { TransitWalkabilitySystem, type TransitStopInfo } from '../../simulation/TransitWalkabilitySystem';
 import { BrtTransitManager } from '../../simulation/BrtTransitManager';
+import { RailTransitSystem, type RailElevationMode } from '../../simulation/RailTransitSystem';
+import { RailTool, type RailToolSubMode } from '../../tools/RailTool';
+import { CitizenTripManager } from '../../simulation/CitizenTripManager';
 import { TrafficSignalSystem } from '../../simulation/TrafficSignalSystem';
 import { CityEventManager, type CityEventToggleMode } from '../../simulation/CityEventManager';
 import { StudioChallengeManager } from '../../simulation/StudioChallengeManager';
@@ -152,15 +158,23 @@ export class Engine {
   public commandManager: CommandManager;
   public thermalComfortEngine: ThermalComfortEngine;
   public ambientTrafficSystem: AmbientTrafficSystem;
+  public ambientCyclistSystem: AmbientCyclistSystem;
   public ambientPedestrianSystem: AmbientPedestrianSystem;
+  public indoorNpcSystem: IndoorNpcSystem;
   public subsurfaceUtilityManager: SubsurfaceUtilityManager;
   public marineAndSkyEcosystem: MarineAndSkyEcosystem;
   public floodSimulationSystem: FloodSimulationSystem;
   public transitWalkabilitySystem: TransitWalkabilitySystem;
   public brtTransitManager: BrtTransitManager;
+  public railTransitSystem: RailTransitSystem;
+  public railTool: RailTool;
+  public citizenTripManager: CitizenTripManager;
   public trafficSignalSystem: TrafficSignalSystem;
   public cityEventManager: CityEventManager;
   public isPlacingBrtHalte: boolean = false;
+  public isRoundaboutMode: boolean = false;
+  public isRailMode: boolean = false;
+  public followingTrainId: string | null = null;
   public maquetteModeController: MaquetteModeController;
   public studioChallengeManager: StudioChallengeManager;
   public readonly cityPulseAdvisor: CityPulseAdvisor = new CityPulseAdvisor();
@@ -257,6 +271,9 @@ export class Engine {
   private lastUtilityBuildingCount: number = -1;
   private lastEmittedLodKey: string = '';
   private lodFrameCount: number = 0;
+  private urbanLifeEnabled: boolean = true;
+  private noVehicles: boolean = false;
+  private noNpcs: boolean = false;
   private lastWetnessPuddleSync: number = -1;
   private _lastGroundRayPtrGen: number = -1;
   private readonly _lastGroundRayCamPos: THREE.Vector3 = new THREE.Vector3(Infinity, Infinity, Infinity);
@@ -322,6 +339,7 @@ export class Engine {
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x87ceeb);
+    InteriorInteractiveSystem.getInstance().setScene(this.scene);
 
     // Systems & Diagnostics
     this.postProcessingManager = new PostProcessingManager();
@@ -459,8 +477,16 @@ export class Engine {
       this.buildingManager.updateAllEntranceWalkways();
       evaluateLotsOrDefer(this);
       this.thermalComfortEngine.scheduleRecalculate();
+      this.trafficSignalSystem?.rebuildFromGraph(
+        this.roadManager.graph,
+        this.terrain,
+        this.roadManager.masterGroup
+      );
+      this.railTransitSystem?.rebuildLevelCrossings(this.roadManager);
       this.ambientTrafficSystem?.rebuildAgents();
+      this.ambientCyclistSystem?.rebuildAgents();
       this.ambientPedestrianSystem?.rebuildAgents();
+      this.citizenTripManager?.rebuildTrips();
       this.subsurfaceUtilityManager?.rebuildFromRoadNetwork(this.roadManager, this.terrain);
       this.floodSimulationSystem?.syncEnvironment(
         this.terrain,
@@ -480,27 +506,64 @@ export class Engine {
       this.thermalComfortEngine.scheduleRecalculate();
       spatialAudio.rebuildZones(this.buildingManager, this.roadManager, this.landscapeManager);
       this.ambientPedestrianSystem?.rebuildAgents();
+      this.citizenTripManager?.rebuildTrips();
     };
 
-    // Living Nusantara Engine (Arscity v5.0 / v6.0): Traffic, Pedestrians, Subsurface Utilities, Flood 2D, Transit, & Maquette
+    // Living Nusantara Engine (Arscity v5.0 / v6.0 / v8.5): Traffic, Cyclists, Pedestrians, Subsurface Utilities, Flood 2D, Transit, & Maquette
     this.ambientTrafficSystem = new AmbientTrafficSystem(this.scene, this.roadManager.graph, this.terrain);
+    this.ambientCyclistSystem = new AmbientCyclistSystem(this.scene, this.roadManager.graph, this.terrain);
     this.ambientPedestrianSystem = new AmbientPedestrianSystem(
       this.scene,
       this.roadManager.graph,
       this.buildingManager,
       this.terrain
     );
+    this.indoorNpcSystem = new IndoorNpcSystem(this.scene, this.buildingManager);
     this.subsurfaceUtilityManager = new SubsurfaceUtilityManager(this.scene);
     this.marineAndSkyEcosystem = new MarineAndSkyEcosystem(this.scene);
     this.dataOverlayManager = new DataOverlayManager(this.scene);
     this.floodSimulationSystem = new FloodSimulationSystem(this.scene);
     this.transitWalkabilitySystem = new TransitWalkabilitySystem(this.scene);
     this.brtTransitManager = new BrtTransitManager(this.scene);
+    this.railTransitSystem = new RailTransitSystem(this.scene, this.terrain, this.roadManager);
+    this.railTool = new RailTool(this.railTransitSystem, this.raycastManager, this.scene);
+    this.citizenTripManager = new CitizenTripManager(this.scene);
+    this.citizenTripManager.bindSubsystems({
+      buildingManager: this.buildingManager,
+      lotManager: this.lotManager,
+      roadManager: this.roadManager,
+      terrain: this.terrain,
+      trafficSystem: this.ambientTrafficSystem,
+      pedestrianSystem: this.ambientPedestrianSystem,
+      cyclistSystem: this.ambientCyclistSystem,
+      transitSystem: this.transitWalkabilitySystem,
+      railSystem: this.railTransitSystem,
+    });
+    this.citizenTripManager.onSelectedTripChanged = (trip, isFollowing) => {
+      try {
+        useUIStore.getState().setSelectedCitizenTrip(trip, isFollowing);
+      } catch {}
+    };
+    this.railTransitSystem.onRailChanged = () => {
+      // Ensure road traffic transitions cleanly out of WASM mode if Surface KRL level crossings exist
+      if (this.railTransitSystem.levelCrossings.size > 0 && this.ambientTrafficSystem) {
+        this.ambientTrafficSystem.rebuildAgents();
+      }
+      try {
+        useUIStore.setState({ railTrainCount: this.railTransitSystem.trains.length });
+      } catch {}
+      this.citizenTripManager?.rebuildTrips();
+    };
     this.trafficSignalSystem = new TrafficSignalSystem(this.scene);
     this.ambientTrafficSystem.setTrafficSignalSystem(this.trafficSignalSystem);
+    this.ambientTrafficSystem.setLevelCrossingQuery(
+      (x, z, dirX, dirZ) => this.railTransitSystem.isVehicleBlockedByLevelCrossing(x, z, dirX, dirZ),
+      () => this.railTransitSystem.levelCrossings.size > 0
+    );
     this.ambientPedestrianSystem.setTrafficSignalSystem(this.trafficSignalSystem);
     this.brtTransitManager.setTrafficSignalQuery((x, z, dirX, dirZ) =>
-      this.trafficSignalSystem.isVehicleApproachingStopSignal(x, z, dirX, dirZ)
+      this.trafficSignalSystem.isVehicleApproachingStopSignal(x, z, dirX, dirZ) ||
+      this.railTransitSystem.isVehicleBlockedByLevelCrossing(x, z, dirX, dirZ)
     );
     this.cityEventManager = new CityEventManager(this.scene);
     this.cityEventManager.bindSubsystems({
@@ -514,7 +577,10 @@ export class Engine {
     this.maquetteModeController = new MaquetteModeController(this.scene);
     this.studioChallengeManager = new StudioChallengeManager();
     this.ambientTrafficSystem.setTimeOfDay(this.lightingSystem.currentHour);
+    this.ambientCyclistSystem.setTimeOfDay(this.lightingSystem.currentHour);
     this.ambientPedestrianSystem.setTimeOfDay(this.lightingSystem.currentHour);
+    this.indoorNpcSystem.setTimeOfDay(this.lightingSystem.currentHour);
+    this.citizenTripManager.setTimeOfDay(this.lightingSystem.currentHour);
     this.ambientTrafficSystem.setFloodDepthSampler((x, z) =>
       this.floodSimulationSystem ? this.floodSimulationSystem.getWaterDepthAt(x, z) : 0
     );
@@ -693,13 +759,18 @@ export class Engine {
 
   private onCanvasClick = (e: MouseEvent): void => {
     if (e.button !== 0) return;
-    if (this.currentCameraMode !== 'orbit') return;
+    if (this.currentCameraMode !== 'orbit' && this.currentCameraMode !== '2d') return;
     this.raycastManager.updateMousePosition(e.clientX, e.clientY);
+    if (this.currentCameraMode === '2d' && this.activeToolName !== 'select') return;
 
     if (this.activeToolName === 'road') {
       if (this.raycastManager.isHoveringGround) {
-        if (this.isPlacingBrtHalte) {
+        if (this.isRailMode) {
+          this.railTool.handleClick(this.raycastManager.snappedPoint);
+        } else if (this.isPlacingBrtHalte) {
           this.placeManualBrtHalte(this.raycastManager.snappedPoint);
+        } else if (this.isRoundaboutMode) {
+          this.convertIntersectionAtPointToRoundabout(this.raycastManager.snappedPoint);
         } else {
           this.roadTool.handleClick(this.raycastManager.snappedPoint);
         }
@@ -739,6 +810,18 @@ export class Engine {
         this.buildingGizmoManager.consumePointerHandled() ||
         this.buildingGizmoManager.getHandleUnderPointer(e)
       ) {
+        return;
+      }
+
+      // 0. Raycast Active Vehicles, Cyclists, & Pedestrians (Click-to-Inspect & Follow Origin-Destination Trip)
+      const hitCitizenTrip = this.citizenTripManager?.pickNearestAgentToRay(this.raycastManager.getCurrentRay(), 3.2);
+      if (hitCitizenTrip) {
+        this.roadManager.selectEdge(null);
+        this.roadManager.selectNode(null);
+        this.buildingManager.selectBuilding(null);
+        this.lotManager.selectLot(null);
+        this.citizenTripManager.selectTrip(hitCitizenTrip.tripKey);
+        if (this.onSelectionChanged) this.onSelectionChanged();
         return;
       }
 
@@ -806,17 +889,34 @@ export class Engine {
         }
       }
 
-      // 3. Raycast Roads
+      // 3. Raycast Roads & Intersections / Roundabouts
       const roadHits = this.raycastManager.raycastObjects([this.roadManager.masterGroup]);
       if (roadHits.length > 0) {
         let curr: THREE.Object3D | null = roadHits[0].object;
         let edgeId: string | null = null;
+        let hitNodeId: string | null = null;
         while (curr && curr !== this.roadManager.masterGroup) {
-          if (curr.userData && curr.userData.edgeId) {
+          if (!hitNodeId && curr.userData && curr.userData.nodeId) {
+            hitNodeId = curr.userData.nodeId;
+          }
+          if (!edgeId && curr.userData && curr.userData.edgeId) {
             edgeId = curr.userData.edgeId;
             break;
           }
           curr = curr.parent;
+        }
+
+        if (hitNodeId && this.roadManager.canConvertToRoundabout(hitNodeId)) {
+          this.buildingManager.selectBuilding(null);
+          this.lotManager.selectLot(null);
+          this.roadManager.selectNode(hitNodeId);
+          try {
+            if (useUIStore.getState().activeTool !== 'analyze') {
+              useUIStore.getState().setInspectorVisible(false);
+            }
+          } catch {}
+          if (this.onSelectionChanged) this.onSelectionChanged();
+          return;
         }
 
         if (edgeId) {
@@ -840,8 +940,10 @@ export class Engine {
 
   public clearSelection(): void {
     this.roadManager.selectEdge(null);
+    this.roadManager.selectNode(null);
     this.buildingManager.selectBuilding(null);
     this.lotManager.selectLot(null);
+    this.citizenTripManager?.clearSelection();
     try {
       useUIStore.getState().setInspectorVisible(false);
     } catch {}
@@ -931,6 +1033,24 @@ export class Engine {
       return;
     }
 
+    if (e.code === 'PageUp' && this.activeToolName === 'road') {
+      e.preventDefault();
+      if (this.isRailMode) {
+        this.railTool.stepElevation(1);
+      } else {
+        this.roadTool.stepElevation(1);
+      }
+      return;
+    } else if (e.code === 'PageDown' && this.activeToolName === 'road') {
+      e.preventDefault();
+      if (this.isRailMode) {
+        this.railTool.stepElevation(-1);
+      } else {
+        this.roadTool.stepElevation(-1);
+      }
+      return;
+    }
+
     if (e.code === 'KeyR' && this.activeToolName === 'build') {
       this.buildingTool.rotate();
     } else if (e.code === 'Enter' && this.activeToolName === 'zone') {
@@ -938,7 +1058,15 @@ export class Engine {
         this.zoneTool.finishPolygon();
       }
     } else if (e.code === 'Escape') {
-      if (this.zoneTool.polygonVertices.length > 0) {
+      if (this.citizenTripManager?.followingTripKey) {
+        this.citizenTripManager.stopFollowing();
+      } else if (this.followingTrainId) {
+        this.stopFollowingTrain();
+      } else if (this.citizenTripManager?.selectedTripKey) {
+        this.citizenTripManager.clearSelection();
+      } else if (this.railTool.isDrawing) {
+        this.railTool.cancelDrawing();
+      } else if (this.zoneTool.polygonVertices.length > 0) {
         this.zoneTool.cancelPolygon();
       } else if (this.roadTool.isDrawing) {
         this.roadTool.cancelDrawing();
@@ -1038,11 +1166,25 @@ export class Engine {
         useUIStore.setState({ isPlacingBrtHalte: false });
       } catch {}
     }
+    if (toolName !== 'road' && this.isRoundaboutMode) {
+      this.isRoundaboutMode = false;
+      try {
+        useUIStore.setState({ isRoundaboutMode: false });
+      } catch {}
+    }
+    if (toolName !== 'road' && this.isRailMode) {
+      this.isRailMode = false;
+      this.railTool.setVisible(false);
+      try {
+        useUIStore.setState({ isRailMode: false });
+      } catch {}
+    }
     this.cameraController.enabled = true;
     useUIStore.getState().setIsCanvasDragging(false);
 
     if (toolName === 'road') {
-      this.roadTool.setVisible(!this.isPlacingBrtHalte);
+      this.roadTool.setVisible(!this.isPlacingBrtHalte && !this.isRoundaboutMode && !this.isRailMode);
+      this.railTool.setVisible(this.isRailMode);
       this.buildingTool.setVisible(false);
       this.zoneTool.setVisible(false);
       this.landscapeTool.setVisible(false);
@@ -1408,6 +1550,11 @@ export class Engine {
       }
     } else {
       this.cameraController.update(deltaTime);
+      InteriorInteractiveSystem.getInstance().update(
+        deltaTime,
+        this.cameraController.activeCamera.position,
+        false
+      );
       if (useUIStore.getState().currentScreen === 'game') {
         spatialAudio.update(
           this.cameraController.camera.position,
@@ -1436,7 +1583,11 @@ export class Engine {
 
     // Tools
     if (this.activeToolName === 'road') {
-      this.roadTool.update();
+      if (this.isRailMode) {
+        this.railTool.update();
+      } else {
+        this.roadTool.update();
+      }
     } else if (this.activeToolName === 'build') {
       if (this.footprintTool.isDrawing) {
         this.footprintTool.update();
@@ -1638,6 +1789,7 @@ export class Engine {
       this.trafficSignalSystem.update(deltaTime, this.wasmCore);
     }
     this.ambientTrafficSystem?.update(deltaTime);
+    this.ambientCyclistSystem?.update(deltaTime);
 
     // Update unified parking lot entry gate barriers (0 -> 78 deg when AI or player [F] vehicle < 5.5m)
     if (this.lotManager && this.lotManager.parkingGateBarriers.size > 0) {
@@ -1668,7 +1820,28 @@ export class Engine {
       this.lightingSystem?.currentHour ?? 12.0,
       this.weatherSystem?.currentWeather === 'rain'
     );
+    this.railTransitSystem?.update(deltaTime);
+    if (this.followingTrainId && this.currentCameraMode === 'orbit') {
+      const pose = this.railTransitSystem?.getTrainCameraPose(this.followingTrainId, 'chase');
+      if (pose && this.railTransitSystem?.enabled) {
+        this.cameraController.target.lerp(pose.lookAt.clone().lerp(pose.position, 0.72), Math.min(1, deltaTime * 5.0));
+      } else {
+        this.stopFollowingTrain();
+      }
+    }
+    if (
+      this.citizenTripManager?.followingTripKey &&
+      (this.currentCameraMode === 'orbit' || this.currentCameraMode === '2d')
+    ) {
+      const livePos = this.citizenTripManager.getLiveAgentPosition(this.citizenTripManager.followingTripKey);
+      if (livePos) {
+        this.cameraController.target.lerp(livePos, Math.min(1, deltaTime * 6.5));
+      } else {
+        this.citizenTripManager.stopFollowing();
+      }
+    }
     this.ambientPedestrianSystem?.update(deltaTime, activeCam.position);
+    this.indoorNpcSystem?.update(deltaTime, activeCam.position, this.lightingSystem?.currentHour ?? 12.0);
     this.marineAndSkyEcosystem?.update(deltaTime);
     this.floodSimulationSystem?.update(deltaTime, this.weatherSystem.currentWeather, curWetness);
 
@@ -1745,6 +1918,7 @@ export class Engine {
         }
 
         const utilTel = this.subsurfaceUtilityManager?.getTelemetry();
+        const jhBalance = this.citizenTripManager?.getJobsHousingBalance();
         const pulse = this.cityPulseAdvisor.tick(pulseDt, {
           hour: hourNow,
           wetnessFactor: curWetness,
@@ -1769,6 +1943,11 @@ export class Engine {
           rooftopSolarEnabled: utilTel?.power.rooftopSolarEnabled ?? false,
           solarGridOffsetPct: utilTel?.power.gridLoadReductionPct ?? 0,
           sustainabilityScore: utilTel?.power.sustainabilityScore ?? 55,
+          jobsHousingBalanceScore: jhBalance?.balanceScore ?? 100,
+          jobsHousingStatus: jhBalance?.status ?? 'seimbang',
+          jobsToHousingRatio: jhBalance?.jobsToHousingRatio ?? 1.0,
+          housingUnits: jhBalance?.housingUnits ?? 0,
+          jobsCount: jhBalance?.jobsCount ?? 0,
         });
         const nextId = pulse?.id ?? null;
         if (nextId !== this.lastCityPulseId) {
@@ -1864,7 +2043,10 @@ export class Engine {
       } catch {}
     }
     this.ambientTrafficSystem?.setTimeOfDay(hour);
+    this.ambientCyclistSystem?.setTimeOfDay(hour);
     this.ambientPedestrianSystem?.setTimeOfDay(hour);
+    this.indoorNpcSystem?.setTimeOfDay(hour);
+    this.citizenTripManager?.setTimeOfDay(hour);
     this.sunPathVisualizer?.updateTime(hour, this.lightingSystem, dayOfYear);
     const occBucket = Math.floor((((hour % 24) + 24) % 24) * 2); // 30-min buckets
     if (occBucket !== this.lastParkingOccupancyBucket) {
@@ -2066,14 +2248,57 @@ export class Engine {
 
   public setPlaceBrtHalteMode(active: boolean): void {
     this.isPlacingBrtHalte = active;
+    if (active) {
+      this.isRoundaboutMode = false;
+      this.isRailMode = false;
+      this.railTool.setVisible(false);
+    }
     if (active && this.activeToolName !== 'road') {
       this.setActiveTool('road');
     } else if (this.activeToolName === 'road') {
-      this.roadTool.setVisible(!active);
+      this.roadTool.setVisible(!active && !this.isRoundaboutMode && !this.isRailMode);
+      this.railTool.setVisible(this.isRailMode);
     }
     try {
-      useUIStore.setState({ isPlacingBrtHalte: active });
+      useUIStore.setState({
+        isPlacingBrtHalte: active,
+        ...(active ? { isRoundaboutMode: false, isRailMode: false } : {}),
+      });
     } catch {}
+  }
+
+  public setRoundaboutMode(active: boolean): void {
+    this.isRoundaboutMode = active;
+    if (active) {
+      this.isPlacingBrtHalte = false;
+      this.isRailMode = false;
+      this.railTool.setVisible(false);
+    }
+    if (active && this.activeToolName !== 'road') {
+      this.setActiveTool('road');
+    } else if (this.activeToolName === 'road') {
+      this.roadTool.setVisible(!active && !this.isPlacingBrtHalte && !this.isRailMode);
+      this.railTool.setVisible(this.isRailMode);
+    }
+    try {
+      useUIStore.setState({
+        isRoundaboutMode: active,
+        ...(active ? { isPlacingBrtHalte: false, isRailMode: false } : {}),
+      });
+    } catch {}
+  }
+
+  public convertIntersectionToRoundabout(nodeId: string, forceValue?: boolean): boolean {
+    if (!this.roadManager.canConvertToRoundabout(nodeId)) return false;
+    const cmd = new ToggleRoundaboutCommand(this, nodeId, forceValue);
+    this.executeCommand(cmd);
+    return true;
+  }
+
+  public convertIntersectionAtPointToRoundabout(worldPos: THREE.Vector3): boolean {
+    const candidate = this.roadManager.findNearestRoundaboutCandidate(worldPos, 20.0);
+    if (!candidate) return false;
+    return this.convertIntersectionToRoundabout(candidate.id);
   }
 
   public placeManualBrtHalte(worldPos: THREE.Vector3, customName?: string): TransitStopInfo | null {
@@ -2103,13 +2328,107 @@ export class Engine {
     this.syncUrbanV6Systems();
   }
 
-  public setUrbanLifeConfig(enabled: boolean, density?: UrbanLifeDensity): void {
+  public setRailMode(active: boolean): void {
+    this.isRailMode = active;
+    if (active) {
+      this.isPlacingBrtHalte = false;
+      this.isRoundaboutMode = false;
+    }
+    if (active && this.activeToolName !== 'road') {
+      this.setActiveTool('road');
+    } else if (this.activeToolName === 'road') {
+      this.roadTool.setVisible(!active && !this.isPlacingBrtHalte && !this.isRoundaboutMode);
+      this.railTool.setVisible(active);
+    }
+    try {
+      useUIStore.setState({
+        isRailMode: active,
+        ...(active ? { isPlacingBrtHalte: false, isRoundaboutMode: false } : {}),
+      });
+    } catch {}
+  }
+
+  public setRailElevationMode(mode: RailElevationMode): void {
+    this.railTool.setRailMode(mode);
+  }
+
+  public setRailSubMode(subMode: RailToolSubMode): void {
+    this.railTool.setSubMode(subMode);
+  }
+
+  public followTrainInOrbit(trainId?: string): boolean {
+    const rail = this.railTransitSystem;
+    if (!rail || !rail.enabled || rail.trains.length === 0) return false;
+    const target = trainId ? rail.getTrainById(trainId) : rail.trains[0];
+    if (!target) return false;
+    this.followingTrainId = target.id;
+    this.cameraController.focusAt(target.position.clone(), 42);
+    try {
+      useUIStore.setState({ followingTrainId: target.id });
+    } catch {}
+    return true;
+  }
+
+  public stopFollowingTrain(): void {
+    this.followingTrainId = null;
+    try {
+      useUIStore.setState({ followingTrainId: null });
+    } catch {}
+  }
+
+  public boardOrFollowTrain(trainId?: string): boolean {
+    if (this.currentCameraMode === 'first_person') {
+      if (trainId) return this.firstPersonController.boardTrain(trainId);
+      const firstTrain = this.railTransitSystem?.trains[0];
+      return firstTrain ? this.firstPersonController.boardTrain(firstTrain.id) : false;
+    }
+    return this.followTrainInOrbit(trainId);
+  }
+
+  public setUrbanLifeConfig(
+    enabled: boolean,
+    density?: UrbanLifeDensity,
+    options?: { noVehicles?: boolean; noNpcs?: boolean }
+  ): void {
+    this.urbanLifeEnabled = enabled;
+    if (options?.noVehicles !== undefined) {
+      this.noVehicles = options.noVehicles;
+    }
+    if (options?.noNpcs !== undefined) {
+      this.noNpcs = options.noNpcs;
+    }
+    const vehiclesOn = this.urbanLifeEnabled && !this.noVehicles;
+    const npcsOn = this.urbanLifeEnabled && !this.noNpcs;
+
     if (density) {
       this.ambientTrafficSystem?.setDensity(density);
+      this.ambientCyclistSystem?.setDensity(density);
       this.ambientPedestrianSystem?.setDensity(density);
     }
-    this.ambientTrafficSystem?.setEnabled(enabled);
-    this.ambientPedestrianSystem?.setEnabled(enabled);
+    this.ambientTrafficSystem?.setEnabled(vehiclesOn);
+    this.ambientCyclistSystem?.setEnabled(vehiclesOn);
+    this.brtTransitManager?.setEnabled(vehiclesOn, this.transitWalkabilitySystem, this.roadManager);
+    this.railTransitSystem?.setEnabled(vehiclesOn);
+    this.ambientPedestrianSystem?.setEnabled(npcsOn);
+    this.indoorNpcSystem?.setEnabled(npcsOn);
+
+    if (!vehiclesOn && this.firstPersonController?.isDrivingMode) {
+      this.firstPersonController.exitVehicle(false);
+    }
+    if (!vehiclesOn && this.firstPersonController?.isRidingTrain) {
+      this.firstPersonController.exitTrain();
+    }
+    if (!vehiclesOn && this.followingTrainId) {
+      this.stopFollowingTrain();
+    }
+    // Clear selected/followed CitizenTripPill if its agent category was just disabled
+    const activeTrip = this.citizenTripManager?.getSelectedTrip();
+    if (activeTrip) {
+      const isVehicleCategory = activeTrip.agentType === 'vehicle' || activeTrip.agentType === 'cyclist';
+      if ((isVehicleCategory && !vehiclesOn) || (activeTrip.agentType === 'pedestrian' && !npcsOn)) {
+        this.citizenTripManager.clearSelection();
+      }
+    }
   }
 
   public setSubsurfaceXRay(enabled: boolean): void {
@@ -2443,12 +2762,18 @@ export class Engine {
 
     // 2. Deselect active entity
     this.roadManager.selectEdge(null);
+    this.roadManager.selectNode(null);
     this.buildingManager.selectBuilding(null);
     this.lotManager.selectLot(null);
+    this.citizenTripManager?.clearSelection();
+    this.stopFollowingTrain();
 
     // 3. Clear and dispose managers
     this.ambientTrafficSystem?.clearAll();
+    this.ambientCyclistSystem?.clearAll();
     this.ambientPedestrianSystem?.clearAll();
+    this.indoorNpcSystem?.clearAll();
+    this.railTransitSystem?.clearAll();
     this.trafficSignalSystem?.rebuildFromGraph(null);
     this.transitWalkabilitySystem?.clearManualStops();
     this.brtTransitManager?.rebuildFromTransitSystem(
@@ -2462,12 +2787,16 @@ export class Engine {
     this.roadManager.clearAll();
     this.lotManager.clearAll();
     this.landscapeManager.clearAll();
+    try {
+      useUIStore.setState({ railTrainCount: 0 });
+    } catch {}
 
     // 4. Reset Raycast & Spatial Hash Grid
     this.raycastManager.clearSpatialGrid();
 
     // 5. Cancel active drawing tools
     this.roadTool.cancelDrawing();
+    this.railTool?.cancelDrawing();
     this.footprintTool.cancelDrawing();
     this.measurementTool.clearAll();
 
@@ -2494,8 +2823,20 @@ export class Engine {
       this.ambientTrafficSystem?.rebuildAgents();
       this.ambientPedestrianSystem?.rebuildAgents();
       this.ambientTrafficSystem?.setTimeOfDay(this.lightingSystem.currentHour);
+      this.ambientCyclistSystem?.setTimeOfDay(this.lightingSystem.currentHour);
       this.ambientPedestrianSystem?.setTimeOfDay(this.lightingSystem.currentHour);
+      this.ambientTrafficSystem?.setEnabled(this.urbanLifeEnabled && !this.noVehicles);
+      this.ambientCyclistSystem?.setEnabled(this.urbanLifeEnabled && !this.noVehicles);
+      this.ambientCyclistSystem?.rebuildAgents();
+      this.railTransitSystem?.setEnabled(this.urbanLifeEnabled && !this.noVehicles);
+      this.ambientPedestrianSystem?.setEnabled(this.urbanLifeEnabled && !this.noNpcs);
+      this.indoorNpcSystem?.setTimeOfDay(this.lightingSystem.currentHour);
+      this.indoorNpcSystem?.setEnabled(this.urbanLifeEnabled && !this.noNpcs);
+      try {
+        useUIStore.setState({ railTrainCount: this.railTransitSystem?.trains.length ?? 0 });
+      } catch {}
       this.syncUrbanV6Systems();
+      this.citizenTripManager?.rebuildTrips();
 
       if (this.onBuildingStatsChanged) {
         let totalFootprint = 0;
@@ -2765,7 +3106,14 @@ export class Engine {
     this.setWeather('clear', true);
     this.ambientTrafficSystem?.rebuildAgents();
     this.ambientPedestrianSystem?.rebuildAgents();
+    this.ambientCyclistSystem?.rebuildAgents();
     this.ambientTrafficSystem?.setTimeOfDay(startTime);
+    this.ambientCyclistSystem?.setTimeOfDay(startTime);
+    this.ambientTrafficSystem?.setEnabled(this.urbanLifeEnabled && !this.noVehicles);
+    this.ambientCyclistSystem?.setEnabled(this.urbanLifeEnabled && !this.noVehicles);
+    this.ambientPedestrianSystem?.setEnabled(this.urbanLifeEnabled && !this.noNpcs);
+    this.indoorNpcSystem?.setTimeOfDay(startTime);
+    this.indoorNpcSystem?.setEnabled(this.urbanLifeEnabled && !this.noNpcs);
     this.syncLotParkedVehicles();
 
     // Focus camera
@@ -3132,12 +3480,17 @@ export class Engine {
     this.landscapeTool.dispose();
     this.landscapeManager.dispose();
     this.ambientTrafficSystem?.dispose();
+    this.ambientCyclistSystem?.dispose();
     this.ambientPedestrianSystem?.dispose();
+    this.indoorNpcSystem?.dispose();
     this.maquetteModeController?.dispose();
     this.floodSimulationSystem?.dispose();
     this.cityEventManager?.dispose();
     this.trafficSignalSystem?.dispose();
     this.brtTransitManager?.dispose();
+    this.railTool?.dispose();
+    this.railTransitSystem?.dispose();
+    this.citizenTripManager?.dispose();
     this.transitWalkabilitySystem?.dispose();
     this.subsurfaceUtilityManager?.dispose();
     this.marineAndSkyEcosystem?.dispose();

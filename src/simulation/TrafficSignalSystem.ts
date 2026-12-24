@@ -158,6 +158,7 @@ export function evaluatePhaseCodeDetails(phaseCode: ApillPhaseCode): Omit<ApillP
  */
 export function isEligibleApillIntersection(node: RoadNode, graph: RoadGraph): boolean {
   if (!node || node.connectedEdgeIds.length < 3) return false;
+  if (node.isRoundabout) return false;
   let vehicularCount = 0;
   let hasArterialOrCollector = false;
   for (const edgeId of node.connectedEdgeIds) {

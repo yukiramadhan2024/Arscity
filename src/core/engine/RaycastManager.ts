@@ -167,6 +167,10 @@ export class RaycastManager {
     this.camera = camera;
   }
 
+  public getCurrentRay(): THREE.Ray {
+    return this.raycaster.ray;
+  }
+
   public setTerrain(terrain: Terrain | null): void {
     this.terrain = terrain;
   }

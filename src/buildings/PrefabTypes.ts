@@ -17,7 +17,7 @@ export type RoofType =
   | 'butterfly'
   | 'dome';
 
-export type WallMaterialType = 'plaster' | 'brick' | 'concrete' | 'wood';
+export type WallMaterialType = 'plaster' | 'brick' | 'concrete' | 'wood' | 'stone';
 export type RoofMaterialType = 'clay_tile' | 'metal' | 'concrete';
 
 export type BuildingSubPartType = 'main_tower' | 'side_wing' | 'podium_base' | 'roof_crown';

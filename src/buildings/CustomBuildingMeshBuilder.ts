@@ -4,6 +4,7 @@ import { CustomBuilding, FloorDefinition, WallOpening } from './CustomBuildingMo
 import { SubQuadWallBuilder } from './SubQuadWallBuilder';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { PrefabMeshBuilder } from './PrefabMeshBuilder';
+import { RoofMeshBuilder } from './builders/RoofMeshBuilder';
 import { InteriorMeshBuilder } from './InteriorMeshBuilder';
 import { FirstPersonFurnitureBuilder } from './FirstPersonFurnitureCatalog';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
@@ -473,6 +474,23 @@ export class CustomBuildingMeshBuilder {
       slab.castShadow = true;
       slab.receiveShadow = true;
       return slab;
+    } else if (roofType === 'joglo') {
+      const roofGroup = new THREE.Group();
+      RoofMeshBuilder.buildJogloRoof(roofGroup, w, l, baseY, roofMat);
+      roofGroup.position.set(centerX, 0, centerZ);
+      return roofGroup;
+    } else if (roofType === 'limasan') {
+      const roofGroup = new THREE.Group();
+      const roofH = Math.min(w, l) * 0.34;
+      RoofMeshBuilder.buildLimasanRoof(roofGroup, w, l, baseY, roofH, roofMat);
+      roofGroup.position.set(centerX, 0, centerZ);
+      return roofGroup;
+    } else if (roofType === 'gable') {
+      const roofGroup = new THREE.Group();
+      const roofH = Math.min(w, l) * 0.32;
+      RoofMeshBuilder.buildGableRoof(roofGroup, w, l, baseY, roofH, roofMat);
+      roofGroup.position.set(centerX, 0, centerZ);
+      return roofGroup;
     } else if (roofType === 'sawtooth') {
       const roofGroup = new THREE.Group();
       const teeth = Math.max(2, Math.floor(l / 3));

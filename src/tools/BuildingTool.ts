@@ -799,13 +799,13 @@ export class BuildingTool {
       };
     }
 
-    // Execute via CommandManager for full Undo/Redo capability!
+    // Execute via CommandManager for full Undo/Redo capability (with 2.5s 3-phase Staged Construction)!
+    const buildAnimOpts = {
+      staged: true,
+      ...(staggerDelay !== undefined ? { delay: staggerDelay } : {}),
+    };
     if (this.engine) {
-      const command = new AddBuildingCommand(
-        this.engine,
-        instance,
-        staggerDelay !== undefined ? { delay: staggerDelay } : undefined
-      );
+      const command = new AddBuildingCommand(this.engine, instance, buildAnimOpts);
       this.engine.commandManager.execute(command);
 
       // Check if placed building caused regulatory violations on its lot
@@ -831,10 +831,7 @@ export class BuildingTool {
         });
       }
     } else {
-      this.buildingManager.addBuilding(
-        instance,
-        staggerDelay !== undefined ? { delay: staggerDelay } : undefined
-      );
+      this.buildingManager.addBuilding(instance, buildAnimOpts);
     }
 
     proceduralAudio.playTaptic('boundary');

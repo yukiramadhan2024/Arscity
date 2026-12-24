@@ -346,14 +346,14 @@ export class AddBuildingCommand implements ICommand {
   public description: string;
   private engine: Engine;
   private building: BuildingInstance;
-  private options?: { delay?: number; skipAnimation?: boolean };
+  private options?: { delay?: number; skipAnimation?: boolean; staged?: boolean; duration?: number };
   private hasExecuted: boolean = false;
   private terrainUndoData: { indices: number[]; previousHeights: number[] } | null = null;
 
   constructor(
     engine: Engine,
     building: BuildingInstance,
-    options?: { delay?: number; skipAnimation?: boolean }
+    options?: { delay?: number; skipAnimation?: boolean; staged?: boolean; duration?: number }
   ) {
     this.engine = engine;
     this.building = { ...building, position: building.position.clone() };
@@ -503,6 +503,7 @@ export class UpdateBuildingParamCommand implements ICommand {
     Object.assign(bld, this.nextParams);
     this.engine.buildingManager.updateBuilding(bld);
     evaluateLotsOrDefer(this.engine);
+    this.engine.onSelectionChanged?.();
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -516,6 +517,7 @@ export class UpdateBuildingParamCommand implements ICommand {
     Object.assign(bld, this.prevParams);
     this.engine.buildingManager.updateBuilding(bld);
     evaluateLotsOrDefer(this.engine);
+    this.engine.onSelectionChanged?.();
   }
 
   public redo(): void {
@@ -1540,6 +1542,68 @@ export class PaintSurfaceCommand implements ICommand {
     try {
       proceduralAudio.playClick();
     } catch {}
+  }
+
+  public redo(): void {
+    this.execute();
+  }
+}
+
+export class ToggleRoundaboutCommand implements ICommand {
+  public description: string;
+  private engine: Engine;
+  private nodeId: string;
+  private prevState: boolean;
+  private nextState: boolean;
+
+  constructor(engine: Engine, nodeId: string, nextState?: boolean) {
+    this.engine = engine;
+    this.nodeId = nodeId;
+    const node = engine.roadManager.graph.nodes.get(nodeId);
+    this.prevState = Boolean(node?.isRoundabout);
+    this.nextState = nextState !== undefined ? nextState : !this.prevState;
+    this.description = this.nextState
+      ? `Ubah Simpang ${nodeId} ke Bundaran`
+      : `Kembalikan Bundaran ${nodeId} ke Simpang`;
+  }
+
+  public execute(): void {
+    if (this.engine.roadManager.setNodeRoundabout(this.nodeId, this.nextState)) {
+      this.engine.trafficSignalSystem?.rebuildFromGraph(
+        this.engine.roadManager.graph,
+        this.engine.terrain,
+        this.engine.roadManager.masterGroup
+      );
+      this.engine.ambientTrafficSystem?.rebuildAgents();
+      this.engine.onSelectionChanged?.();
+      try {
+        proceduralAudio.playPlacementChord();
+        showSnackbar({
+          variant: 'success',
+          title: this.nextState ? 'Bundaran Nusantara Dibangun' : 'Simpang Dikembalikan',
+          detail: this.nextState
+            ? 'Lampu APILL dinonaktifkan otomatis — arus lalu lintas melingkar lancar.'
+            : 'Simpang kembali ke geometri persimpangan standar.',
+          undoable: true,
+          groupKey: 'toggle_roundabout',
+        });
+      } catch {}
+    }
+  }
+
+  public undo(): void {
+    if (this.engine.roadManager.setNodeRoundabout(this.nodeId, this.prevState)) {
+      this.engine.trafficSignalSystem?.rebuildFromGraph(
+        this.engine.roadManager.graph,
+        this.engine.terrain,
+        this.engine.roadManager.masterGroup
+      );
+      this.engine.ambientTrafficSystem?.rebuildAgents();
+      this.engine.onSelectionChanged?.();
+      try {
+        proceduralAudio.playClick();
+      } catch {}
+    }
   }
 
   public redo(): void {

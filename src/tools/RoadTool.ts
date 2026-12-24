@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoadManager } from '../roads/RoadManager';
-import { RoadType, ROAD_PROFILES } from '../roads/RoadTypes';
+import { RoadType, ROAD_PROFILES, type RoadElevationLevel } from '../roads/RoadTypes';
 import { RaycastManager } from '../core/engine/RaycastManager';
 import { proceduralAudio } from '../audio/ProceduralAudio';
 import { RoadMaterialHelper } from '../roads/RoadMaterialHelper';
@@ -17,11 +17,18 @@ export class RoadTool {
 
   public activeRoadType: RoadType = 'collector';
   public drawMode: 'straight' | 'bezier' = 'straight';
+  public elevationOffset: RoadElevationLevel = 0;
+  public startElevationOffset: RoadElevationLevel = 0;
 
   public isDrawing: boolean = false;
   public startPoint: THREE.Vector3 | null = null;
   public startSnapTangent: THREE.Vector3 | null = null;
   private midControlPoint: THREE.Vector3 | null = null;
+
+  // Preview viaduct piers for elevated flyover / ramp ghost preview
+  private ghostPiersGroup: THREE.Group;
+  private ghostPierValidMat: THREE.MeshBasicMaterial;
+  private ghostPierInvalidMat: THREE.MeshBasicMaterial;
 
   // Magnetic continuation & junction snap markers (Crimson Pink #FD6E8E & Seal Blue #DBF2FC)
   public snapMarkersGroup: THREE.Group;
@@ -87,12 +94,47 @@ export class RoadTool {
     this.guideGroup.add(this.rightGuideLine);
     scene.add(this.guideGroup);
 
+    this.ghostPiersGroup = new THREE.Group();
+    this.ghostPiersGroup.name = 'RoadGhostFlyoverPiers';
+    this.ghostPiersGroup.visible = false;
+    scene.add(this.ghostPiersGroup);
+
+    this.ghostPierValidMat = new THREE.MeshBasicMaterial({
+      color: 0xd3effa,
+      transparent: true,
+      opacity: 0.45,
+    });
+    this.ghostPierInvalidMat = new THREE.MeshBasicMaterial({
+      color: 0xfc8296,
+      transparent: true,
+      opacity: 0.45,
+    });
+
     this.updateGuideStyles();
   }
 
   public setRoadType(type: RoadType): void {
     this.activeRoadType = type;
     this.updateGuideStyles();
+  }
+
+  public setElevationOffset(level: RoadElevationLevel): void {
+    const normalized: RoadElevationLevel = level >= 3 ? 6 : 0;
+    if (this.elevationOffset === normalized) return;
+    this.elevationOffset = normalized;
+    proceduralAudio.playSnapTick();
+    try {
+      const st = useUIStore.getState();
+      if (st.roadElevationOffset !== normalized) {
+        useUIStore.setState({ roadElevationOffset: normalized });
+      }
+    } catch {}
+  }
+
+  public stepElevation(delta: 1 | -1): RoadElevationLevel {
+    const next: RoadElevationLevel = delta > 0 ? 6 : 0;
+    this.setElevationOffset(next);
+    return next;
   }
 
   private updateGuideStyles(): void {
@@ -156,12 +198,13 @@ export class RoadTool {
     for (const node of this.roadManager.graph.nodes.values()) {
       if (node.connectedEdgeIds.length === 0) continue;
       const isDeadEnd = node.connectedEdgeIds.length === 1;
+      const nodeElev = node.elevationOffset ?? 0;
       const groundY = Math.max(-0.1, this.getTerrainYAt(node.position.x, node.position.z));
 
       const markerHolder = new THREE.Group();
       markerHolder.name = isDeadEnd ? `DeadEndSnap_${node.id}` : `JunctionSnap_${node.id}`;
-      markerHolder.position.set(node.position.x, groundY + 0.16, node.position.z);
-      markerHolder.userData = { nodeId: node.id, isDeadEnd };
+      markerHolder.position.set(node.position.x, groundY + nodeElev + 0.16, node.position.z);
+      markerHolder.userData = { nodeId: node.id, isDeadEnd, elevationOffset: nodeElev };
 
       if (isDeadEnd) {
         // Dead-end magnetic box (Crimson Pink #FD6E8E) + Seal Blue (#DBF2FC) outer ring
@@ -277,29 +320,52 @@ export class RoadTool {
   public resolveSnappedEndpoint(rawPos: THREE.Vector3): {
     point: THREE.Vector3;
     snappedNodeId: string | null;
+    snappedNodeElevation: RoadElevationLevel | null;
     outgoingTangent: THREE.Vector3 | null;
   } {
     const pos = rawPos.clone();
     pos.y = 0;
 
-    const snapNode = this.roadManager.findContinuationSnapNode(pos, RoadTool.SNAP_RADIUS);
-    if (snapNode) {
-      const locked = snapNode.position.clone();
+    // Prefer snapping to nodes matching current elevation level so +6m flyovers don't drop onto 0m roads
+    let bestSameElevNode: ReturnType<RoadManager['findContinuationSnapNode']> = null;
+    let bestSameElevDist = RoadTool.SNAP_RADIUS;
+    for (const node of this.roadManager.graph.nodes.values()) {
+      const nodeElev = node.elevationOffset ?? 0;
+      if (Math.abs(nodeElev - this.elevationOffset) > 1.5) continue;
+      const d = Math.hypot(pos.x - node.position.x, pos.z - node.position.z);
+      if (d <= bestSameElevDist) {
+        bestSameElevDist = d;
+        const isDeadEnd = node.connectedEdgeIds.length === 1;
+        bestSameElevNode = {
+          node,
+          position: node.position.clone(),
+          outgoingTangent: isDeadEnd ? this.roadManager.getNodeOutgoingTangent(node.id) : null,
+          isDeadEnd,
+          distance: d,
+        };
+      }
+    }
+
+    if (bestSameElevNode) {
+      const locked = bestSameElevNode.position.clone();
       locked.y = 0;
+      const nElev: RoadElevationLevel = (bestSameElevNode.node.elevationOffset ?? 0) >= 3 ? 6 : 0;
       return {
         point: locked,
-        snappedNodeId: snapNode.node.id,
-        outgoingTangent: snapNode.outgoingTangent
+        snappedNodeId: bestSameElevNode.node.id,
+        snappedNodeElevation: nElev,
+        outgoingTangent: bestSameElevNode.outgoingTangent
       };
     }
 
-    const nearEdge = this.roadManager.graph.findNearestEdgePoint(pos, 5.0);
+    const nearEdge = this.roadManager.graph.findNearestEdgePoint(pos, 5.0, this.elevationOffset);
     if (nearEdge) {
       const locked = nearEdge.point.clone();
       locked.y = 0;
       return {
         point: locked,
         snappedNodeId: null,
+        snappedNodeElevation: this.elevationOffset,
         outgoingTangent: null
       };
     }
@@ -318,6 +384,7 @@ export class RoadTool {
           return {
             point: aligned,
             snappedNodeId: null,
+            snappedNodeElevation: null,
             outgoingTangent: null
           };
         }
@@ -327,6 +394,7 @@ export class RoadTool {
     return {
       point: pos,
       snappedNodeId: null,
+      snappedNodeElevation: null,
       outgoingTangent: null
     };
   }
@@ -391,15 +459,16 @@ export class RoadTool {
     const targetPos = resolved.point;
 
     if (!this.isDrawing) {
-      // Step 1: Start point (capture outgoing continuation tangent if snapped to dead-end node)
+      // Step 1: Start point (capture outgoing continuation tangent and starting elevation level)
       this.isDrawing = true;
       this.startPoint = targetPos;
+      this.startElevationOffset = resolved.snappedNodeElevation ?? this.elevationOffset;
       this.startSnapTangent = resolved.outgoingTangent ? resolved.outgoingTangent.clone() : null;
       this.ghostMesh.visible = true;
       proceduralAudio.playSnapTick();
     } else {
       if (this.drawMode === 'straight') {
-        // Step 2 (straight): Finish road (with automatic tangent-aligned curve if turning from dead-end)
+        // Step 2 (straight): Finish road (with automatic tangent-aligned curve & flyover/ramp elevation)
         const distNow = this.startPoint ? this.startPoint.distanceTo(targetPos) : 0;
         if (this.startPoint && (this.isValidPlacement || distNow >= 3.5)) {
           const alignedControlPts = this.buildAlignedControlPoints(
@@ -407,11 +476,16 @@ export class RoadTool {
             targetPos,
             resolved.outgoingTangent
           );
+          const endElev = resolved.snappedNodeElevation ?? this.elevationOffset;
           const edge = this.roadManager.addRoad(
             this.startPoint,
             targetPos,
             this.activeRoadType,
-            alignedControlPts
+            alignedControlPts,
+            {
+              startElevationOffset: this.startElevationOffset,
+              endElevationOffset: endElev,
+            }
           );
           if (edge && typeof this.roadManager.getEdgeGroup === 'function') {
             const edgeGroup = this.roadManager.getEdgeGroup(edge.id);
@@ -427,13 +501,20 @@ export class RoadTool {
           const width = prof?.width || 8;
           const roadName = prof?.name || `Jalan ${this.activeRoadType}`;
           const isBridge = Boolean(edge?.isBridge) || this.startPoint.y < -0.20 || targetPos.y < -0.20;
-          const detail = isBridge
-            ? `Panjang ${dist} m • Lebar ${width} m • Jembatan Otomatis Aktif`
-            : `Panjang ${dist} m • Lebar ${width} m`;
+          const isRamp = Math.abs(this.startElevationOffset - endElev) > 0.5;
+          const isFlyover = !isRamp && endElev >= 3;
+          const fmtElev = (v: number) => (v > 0 ? `+${v}m` : '0m');
+          const detail = isRamp
+            ? `Panjang ${dist} m • Lebar ${width} m • Ramp Transisi ${fmtElev(this.startElevationOffset)} ke ${fmtElev(endElev)}`
+            : isFlyover
+              ? `Panjang ${dist} m • Lebar ${width} m • Jalan Layang Flyover +${endElev}m`
+              : isBridge
+                ? `Panjang ${dist} m • Lebar ${width} m • Jembatan Otomatis Aktif`
+                : `Panjang ${dist} m • Lebar ${width} m`;
 
           showSnackbar({
             variant: 'success',
-            title: `${roadName} Dibangun`,
+            title: isFlyover ? `Flyover ${roadName} Dibangun` : isRamp ? `Ramp ${roadName} Dibangun` : `${roadName} Dibangun`,
             detail,
             undoable: true,
             groupKey: `place_road_${this.activeRoadType}`,
@@ -444,6 +525,7 @@ export class RoadTool {
           this.startSnapTangent = null;
           this.midControlPoint = null;
           this.ghostMesh.visible = false;
+          this.ghostPiersGroup.visible = false;
           if (this.guideGroup) this.guideGroup.visible = false;
           if (this.onLengthUpdate) this.onLengthUpdate(0, false);
           this.rebuildSnapMarkers(true);
@@ -469,8 +551,12 @@ export class RoadTool {
             const p3 = targetPos;
             const p1 = new THREE.Vector3().lerpVectors(p0, this.midControlPoint, 0.65);
             const p2 = new THREE.Vector3().lerpVectors(this.midControlPoint, p3, 0.35);
+            const endElev = resolved.snappedNodeElevation ?? this.elevationOffset;
 
-            const edge = this.roadManager.addRoad(p0, p3, this.activeRoadType, [p0, p1, p2, p3]);
+            const edge = this.roadManager.addRoad(p0, p3, this.activeRoadType, [p0, p1, p2, p3], {
+              startElevationOffset: this.startElevationOffset,
+              endElevationOffset: endElev,
+            });
             if (edge && typeof this.roadManager.getEdgeGroup === 'function') {
               const edgeGroup = this.roadManager.getEdgeGroup(edge.id);
               if (edgeGroup && !constructionAnimator.isAnimating(edgeGroup)) {
@@ -485,13 +571,20 @@ export class RoadTool {
             const width = prof?.width || 8;
             const roadName = prof?.name || `Jalan Lengkung ${this.activeRoadType}`;
             const isBridge = Boolean(edge?.isBridge) || p0.y < -0.20 || p3.y < -0.20;
-            const detail = isBridge
-              ? `Panjang ${dist} m • Lebar ${width} m • Jembatan Otomatis Aktif`
-              : `Panjang ${dist} m • Lebar ${width} m`;
+            const isRamp = Math.abs(this.startElevationOffset - endElev) > 0.5;
+            const isFlyover = !isRamp && endElev >= 3;
+            const fmtElev = (v: number) => (v > 0 ? `+${v}m` : '0m');
+            const detail = isRamp
+              ? `Panjang ${dist} m • Lebar ${width} m • Ramp Transisi ${fmtElev(this.startElevationOffset)} ke ${fmtElev(endElev)}`
+              : isFlyover
+                ? `Panjang ${dist} m • Lebar ${width} m • Jalan Layang Flyover +${endElev}m`
+                : isBridge
+                  ? `Panjang ${dist} m • Lebar ${width} m • Jembatan Otomatis Aktif`
+                  : `Panjang ${dist} m • Lebar ${width} m`;
 
             showSnackbar({
               variant: 'success',
-              title: `${roadName} Dibangun`,
+              title: isFlyover ? `Flyover ${roadName} Dibangun` : isRamp ? `Ramp ${roadName} Dibangun` : `${roadName} Dibangun`,
               detail,
               undoable: true,
               groupKey: `place_road_${this.activeRoadType}`,
@@ -502,6 +595,7 @@ export class RoadTool {
             this.startSnapTangent = null;
             this.midControlPoint = null;
             this.ghostMesh.visible = false;
+            this.ghostPiersGroup.visible = false;
             if (this.guideGroup) this.guideGroup.visible = false;
             if (this.onLengthUpdate) this.onLengthUpdate(0, false);
             this.rebuildSnapMarkers(true);
@@ -535,6 +629,7 @@ export class RoadTool {
 
     if (!this.isDrawing || !this.startPoint) {
       this.ghostMesh.visible = false;
+      this.ghostPiersGroup.visible = false;
       if (this.guideGroup) this.guideGroup.visible = false;
       return;
     }
@@ -571,6 +666,18 @@ export class RoadTool {
     const aligned = this.buildAlignedControlPoints(p0, p3, resolved.outgoingTangent);
     const p1 = aligned ? aligned[1] : new THREE.Vector3().lerpVectors(p0, p3, 0.33);
     const p2 = aligned ? aligned[2] : new THREE.Vector3().lerpVectors(p0, p3, 0.67);
+    const previewStartElev = this.startElevationOffset;
+    const previewEndElev = resolved.snappedNodeElevation ?? this.elevationOffset;
+    const isElevatedPreview = previewStartElev > 0.1 || previewEndElev > 0.1;
+
+    while (this.ghostPiersGroup.children.length > 0) {
+      const ch = this.ghostPiersGroup.children[0] as THREE.Mesh;
+      this.ghostPiersGroup.remove(ch);
+      ch.geometry?.dispose();
+    }
+    const pierPreviewMat = isElevatedPreview
+      ? (this.isValidPlacement ? this.ghostPierValidMat : this.ghostPierInvalidMat)
+      : null;
 
     for (let i = 0; i <= segments; i++) {
       const t = i / segments;
@@ -597,8 +704,18 @@ export class RoadTool {
 
       const yL = this.getTerrainYAt(left.x, left.z);
       const yR = this.getTerrainYAt(right.x, right.z);
-      const topY = Math.max(yL, pt.y, yR, -0.15) + 0.16;
+      const smoothU = t * t * (3 - 2 * t);
+      const elevAt = previewStartElev + (previewEndElev - previewStartElev) * smoothU;
+      const groundBase = Math.max(yL, pt.y, yR, -0.15);
+      const topY = groundBase + elevAt + 0.16;
       const guideY = topY + 0.04;
+
+      if (isElevatedPreview && pierPreviewMat && elevAt >= 1.6 && i > 0 && i < segments && i % 6 === 0) {
+        const pH = Math.max(1.0, topY - groundBase);
+        const pMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.55, pH, 8), pierPreviewMat);
+        pMesh.position.set(pt.x, groundBase + pH * 0.5, pt.z);
+        this.ghostPiersGroup.add(pMesh);
+      }
 
       centerPts.push(new THREE.Vector3(pt.x, guideY, pt.z));
       leftPts.push(new THREE.Vector3(left.x, guideY, left.z));
@@ -644,6 +761,7 @@ export class RoadTool {
     this.rightGuideLine.geometry = new THREE.BufferGeometry().setFromPoints(rightPts);
 
     this.guideGroup.visible = this.isValidPlacement;
+    this.ghostPiersGroup.visible = isElevatedPreview && this.ghostPiersGroup.children.length > 0;
   }
 
   private getTerrainYAt(x: number, z: number): number {
@@ -663,6 +781,7 @@ export class RoadTool {
     this.startSnapTangent = null;
     this.midControlPoint = null;
     this.ghostMesh.visible = false;
+    this.ghostPiersGroup.visible = false;
     if (this.guideGroup) this.guideGroup.visible = false;
     if (this.onLengthUpdate) this.onLengthUpdate(0, false);
     useUIStore.getState().setIsCanvasDragging(false);
@@ -673,6 +792,14 @@ export class RoadTool {
     this.disposeSnapMarkers();
     this.scene.remove(this.snapMarkersGroup);
     this.scene.remove(this.ghostMesh);
+    while (this.ghostPiersGroup.children.length > 0) {
+      const ch = this.ghostPiersGroup.children[0] as THREE.Mesh;
+      this.ghostPiersGroup.remove(ch);
+      ch.geometry?.dispose();
+    }
+    this.scene.remove(this.ghostPiersGroup);
+    this.ghostPierValidMat.dispose();
+    this.ghostPierInvalidMat.dispose();
     if (this.guideGroup) {
       this.scene.remove(this.guideGroup);
       this.centerGuideLine.geometry.dispose();

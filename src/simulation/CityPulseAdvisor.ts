@@ -36,6 +36,12 @@ export interface CityPulseInput {
   rooftopSolarEnabled?: boolean;
   solarGridOffsetPct?: number;
   sustainabilityScore?: number;
+  // v8.5 Gate 3: Keseimbangan Hunian vs Lapangan Kerja
+  jobsHousingBalanceScore?: number;
+  jobsHousingStatus?: string;
+  jobsToHousingRatio?: number;
+  housingUnits?: number;
+  jobsCount?: number;
 }
 
 /**
@@ -132,6 +138,10 @@ export class CityPulseAdvisor {
       Boolean(input.rooftopSolarEnabled) &&
       (input.solarGridOffsetPct ?? 0) >= 20 &&
       input.floodedAreaM2 < 40;
+    const hasJobsHousingImbalance =
+      input.buildingCount >= 3 &&
+      (input.jobsHousingStatus === 'kurang_kerja' || input.jobsHousingStatus === 'kurang_hunian') &&
+      (input.jobsHousingBalanceScore ?? 100) < 70;
 
     if (input.wetnessFactor > 0.25 && input.floodedAreaM2 >= 120) {
       // 1. Genangan KDH Rendah
@@ -199,6 +209,19 @@ export class CityPulseAdvisor {
         detail: `Okupansi kantong parkir terpadu mencapai ${occPct}% di jam sibuk. Tambah zona parkir atau koridor BRT.`,
         metricTag: `${occPct}% Terisi`,
         focusPosition: (input.parkingFocusPos ?? input.sampleFocusPos)?.clone(),
+      };
+    } else if (hasJobsHousingImbalance) {
+      const isShortJobs = input.jobsHousingStatus === 'kurang_kerja';
+      const ratioStr = typeof input.jobsToHousingRatio === 'number' ? input.jobsToHousingRatio.toFixed(2) : '0.00';
+      candidate = {
+        id: 'jobs_housing_imbalance',
+        severity: 'caution',
+        title: isShortJobs ? 'Defisit Lapangan Kerja' : 'Defisit Hunian Kota',
+        detail: isShortJobs
+          ? `Rasio kerja/hunian ${ratioStr} (${input.jobsCount ?? 0} kerja vs ${input.housingUnits ?? 0} hunian) memicu lonjakan komuter keluar. Tambahkan ruko, kantor, atau stasiun LRT/BRT.`
+          : `Rasio kerja/hunian ${ratioStr} (${input.jobsCount ?? 0} kerja vs ${input.housingUnits ?? 0} hunian) memicu arus komuter masuk tinggi. Tambahkan perumahan atau rusun dekat koridor kerja.`,
+        metricTag: `Rasio ${ratioStr}`,
+        focusPosition: input.sampleFocusPos?.clone(),
       };
     } else if (hasStrongSolarDistrict) {
       candidate = {

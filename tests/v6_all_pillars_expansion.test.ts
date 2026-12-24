@@ -291,8 +291,8 @@ describe('Arscity v6.0 Complete All-In-One Expansion (4 Pillars)', () => {
     expect(w.subsurfaceUtilityManager.getXRayVisible()).toBe(true);
   });
 
-  it('6. Pillar 2C: InteriorInteractiveSystem keeps MAX_ACTIVE_CEILING_LIGHTS=0, toggles lights/windows, & SpatialAudio distinguishes spandek vs genteng', () => {
-    expect(InteriorInteractiveSystem.MAX_ACTIVE_CEILING_LIGHTS).toBe(0);
+  it('6. Pillar 2C: InteriorInteractiveSystem enforces MAX_ACTIVE_CEILING_LIGHTS=3 (v8.5), toggles lights/windows, & SpatialAudio distinguishes spandek vs genteng', () => {
+    expect(InteriorInteractiveSystem.MAX_ACTIVE_CEILING_LIGHTS).toBe(3);
     const inter = InteriorInteractiveSystem.getInstance();
     const w = createTrackedWorld();
     const lightMat = new THREE.MeshStandardMaterial({ color: 0xffffff, emissive: 0x000000, emissiveIntensity: 0 });

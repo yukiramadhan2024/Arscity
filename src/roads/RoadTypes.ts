@@ -118,12 +118,18 @@ export const ROAD_PROFILES: Record<RoadType, RoadProfile> = {
   }
 };
 
+export type RoadElevationLevel = 0 | 6;
+export const ROAD_ELEVATION_LEVELS: readonly RoadElevationLevel[] = [0, 6] as const;
+
 export interface RoadNode {
   id: string;
   position: THREE.Vector3;
   connectedEdgeIds: string[];
   disableCulDeSac?: boolean;
   culDeSacOuterRadius?: number;
+  elevationOffset?: number;       // Vertical road level offset above ground: 0m (ground) or +6m (flyover)
+  isRoundabout?: boolean;         // Landscaped circular roundabout (auto-disables APILL red lights)
+  roundaboutRadius?: number;      // Optional custom outer roundabout asphalt radius in meters
 }
 
 export interface RoadEdge {
@@ -136,6 +142,11 @@ export interface RoadEdge {
   length: number;                 // Length in meters
   customProfile?: Partial<RoadProfile>;
   isBridge?: boolean;
+  isFlyover?: boolean;
+  isRamp?: boolean;
+  elevationOffset?: number;       // Max vertical elevation level offset (0m or 6m)
+  startElevationOffset?: number;  // Elevation offset at startNodeId (0m or 6m)
+  endElevationOffset?: number;    // Elevation offset at endNodeId (0m or 6m)
   disableCulDeSac?: boolean;
   culDeSacOuterRadius?: number;
 }

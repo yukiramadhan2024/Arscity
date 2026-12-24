@@ -20,6 +20,14 @@ export interface CulDeSacMetrics {
   sidewalkWidth: number;
 }
 
+export interface RoundaboutMetrics {
+  islandRadius: number;
+  outerAsphaltRadius: number;
+  outerSidewalkRadius: number;
+  circulationRadius: number;
+  neckTrimDistance: number;
+}
+
 export class IntersectionBuilder {
   private static embankmentMaterial: THREE.MeshStandardMaterial | null = null;
   private static culDeSacCurbMaterial: THREE.MeshStandardMaterial | null = null;
@@ -27,6 +35,8 @@ export class IntersectionBuilder {
   private static culDeSacGrassMaterial: THREE.MeshStandardMaterial | null = null;
   private static culDeSacTrunkMaterial: THREE.MeshStandardMaterial | null = null;
   private static culDeSacFoliageMaterial: THREE.MeshStandardMaterial | null = null;
+  private static roundaboutPlinthMaterial: THREE.MeshStandardMaterial | null = null;
+  private static roundaboutFlowerMaterial: THREE.MeshStandardMaterial | null = null;
 
   private static getEmbankmentMaterial(): THREE.MeshStandardMaterial {
     if (!this.embankmentMaterial) {
@@ -193,14 +203,40 @@ export class IntersectionBuilder {
    * Computes canonical intersection asphalt elevation across all meeting road branches
    * using 5-point cross-sections plus a +0.10m vertical safety clearance above terrain.
    */
+  public static getRoundaboutMetrics(node: RoadNode, graph: RoadGraph): RoundaboutMetrics {
+    let maxW = 9.0;
+    for (const edgeId of node.connectedEdgeIds) {
+      const e = graph.edges.get(edgeId);
+      if (!e) continue;
+      const prof = { ...ROAD_PROFILES[e.type], ...e.customProfile };
+      if ((prof.width || 8.0) > maxW) maxW = prof.width || 8.0;
+    }
+    const defaultOuter = Math.max(10.5, maxW * 0.88);
+    const outerAsphaltRadius =
+      typeof node.roundaboutRadius === 'number' && Number.isFinite(node.roundaboutRadius) && node.roundaboutRadius >= 8.0
+        ? node.roundaboutRadius
+        : defaultOuter;
+    const islandRadius = Math.max(4.0, Math.min(outerAsphaltRadius - 4.8, outerAsphaltRadius * 0.46));
+    const outerSidewalkRadius = outerAsphaltRadius + 1.8;
+    const circulationRadius = (islandRadius + outerAsphaltRadius) * 0.5;
+    return {
+      islandRadius,
+      outerAsphaltRadius,
+      outerSidewalkRadius,
+      circulationRadius,
+      neckTrimDistance: outerAsphaltRadius,
+    };
+  }
+
   public static getJunctionAsphaltY(
     node: RoadNode,
     graph: RoadGraph,
     terrain?: Terrain,
     extraPoints?: THREE.Vector3[]
   ): number {
+    const elevOffset = node.elevationOffset ?? 0;
     if (!terrain) {
-      return (node.position?.y || 0) + 0.10;
+      return (node.position?.y || 0) + elevOffset + 0.10;
     }
 
     const sampleMaxGround = (wx: number, wz: number): number => {
@@ -247,7 +283,7 @@ export class IntersectionBuilder {
       }
     }
 
-    return maxGroundY + 0.10;
+    return maxGroundY + elevOffset + 0.10;
   }
 
   public static buildCulDeSacMesh(
@@ -593,8 +629,283 @@ export class IntersectionBuilder {
     return mesh;
   }
 
+  /**
+   * Builds a landscaped circular Nusantara Roundabout (Bundaran) with circular asphalt carriageway,
+   * dashed lane markings, curbed central planter island, ornamental flowerbed, and Nusantara shade tree.
+   * Automatically excludes APILL red-light poles so traffic circulates smoothly.
+   */
+  public static buildRoundaboutMesh(
+    node: RoadNode,
+    graph: RoadGraph,
+    terrain?: Terrain
+  ): THREE.Mesh | null {
+    if (!node || node.connectedEdgeIds.length < 3) return null;
+
+    const metrics = this.getRoundaboutMetrics(node, graph);
+    const cx = node.position.x;
+    const cz = node.position.z;
+    const radialSegments = 40;
+
+    const ringPts: THREE.Vector3[] = [];
+    const innerR = Math.max(2.0, metrics.islandRadius - 0.15);
+    const midR = metrics.circulationRadius;
+    const outerR = metrics.outerAsphaltRadius;
+    const ringsR = [innerR, midR, outerR];
+
+    for (const r of ringsR) {
+      for (let s = 0; s < radialSegments; s++) {
+        const a = (s / radialSegments) * Math.PI * 2;
+        ringPts.push(new THREE.Vector3(cx + Math.cos(a) * r, 0, cz + Math.sin(a) * r));
+      }
+    }
+
+    const asphaltY = this.getJunctionAsphaltY(node, graph, terrain, ringPts);
+    const elevOffset = node.elevationOffset ?? 0;
+
+    const indices: number[] = [];
+    for (let ringIdx = 0; ringIdx < ringsR.length - 1; ringIdx++) {
+      const rA = ringIdx * radialSegments;
+      const rB = (ringIdx + 1) * radialSegments;
+      for (let s = 0; s < radialSegments; s++) {
+        const nextS = (s + 1) % radialSegments;
+        indices.push(rA + s, rB + s, rB + nextS);
+        indices.push(rA + s, rB + nextS, rA + nextS);
+      }
+    }
+    this.enforceUpwardWinding(ringPts, indices);
+
+    const positions = new Float32Array(ringPts.length * 3);
+    const uvs = new Float32Array(ringPts.length * 2);
+    for (let i = 0; i < ringPts.length; i++) {
+      const pt = ringPts[i];
+      positions[i * 3] = pt.x;
+      positions[i * 3 + 1] = asphaltY;
+      positions[i * 3 + 2] = pt.z;
+      uvs[i * 2] = pt.x / 4.0;
+      uvs[i * 2 + 1] = pt.z / 4.0;
+    }
+
+    const asphaltGeom = new THREE.BufferGeometry();
+    asphaltGeom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    asphaltGeom.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+    asphaltGeom.setIndex(indices);
+    asphaltGeom.computeVertexNormals();
+    asphaltGeom.computeTangents();
+
+    const asphaltMat = RoadMaterialHelper.getIntersectionMaterial(node, graph);
+    asphaltMat.side = THREE.DoubleSide;
+    asphaltMat.depthWrite = true;
+    asphaltMat.polygonOffset = true;
+    asphaltMat.polygonOffsetFactor = -1;
+    asphaltMat.polygonOffsetUnits = -1;
+
+    const mesh = new THREE.Mesh(asphaltGeom, asphaltMat);
+    mesh.receiveShadow = true;
+    mesh.name = `Roundabout_${node.id}`;
+    mesh.userData = {
+      nodeId: node.id,
+      type: 'roundabout',
+      isRoundabout: true,
+      islandRadius: metrics.islandRadius,
+      outerAsphaltRadius: metrics.outerAsphaltRadius,
+      circulationRadius: metrics.circulationRadius,
+    };
+
+    const mats = this.getCulDeSacMaterials();
+    const freezeMesh = (m: THREE.Object3D) => {
+      m.matrixAutoUpdate = false;
+      m.updateMatrix();
+      m.updateMatrixWorld(true);
+    };
+
+    // 1. Dashed circular lane markings around roundabout carriageway
+    const dashCount = 24;
+    const dashPositions: number[] = [];
+    const dashIndices: number[] = [];
+    const dashHalfW = 0.09;
+    let dVert = 0;
+    for (let d = 0; d < dashCount; d++) {
+      const a0 = (d / dashCount) * Math.PI * 2;
+      const a1 = ((d + 0.55) / dashCount) * Math.PI * 2;
+      const rIn = midR - dashHalfW;
+      const rOut = midR + dashHalfW;
+      const yMark = asphaltY + 0.025;
+      dashPositions.push(
+        cx + Math.cos(a0) * rIn, yMark, cz + Math.sin(a0) * rIn,
+        cx + Math.cos(a0) * rOut, yMark, cz + Math.sin(a0) * rOut,
+        cx + Math.cos(a1) * rIn, yMark, cz + Math.sin(a1) * rIn,
+        cx + Math.cos(a1) * rOut, yMark, cz + Math.sin(a1) * rOut
+      );
+      dashIndices.push(dVert, dVert + 1, dVert + 2, dVert + 1, dVert + 3, dVert + 2);
+      dVert += 4;
+    }
+    const dashGeom = new THREE.BufferGeometry();
+    dashGeom.setAttribute('position', new THREE.Float32BufferAttribute(dashPositions, 3));
+    dashGeom.setIndex(dashIndices);
+    dashGeom.computeVertexNormals();
+    const dashMesh = new THREE.Mesh(dashGeom, RoadMaterialHelper.getWhiteMarkingMaterial());
+    dashMesh.name = `RoundaboutLaneMarkings_${node.id}`;
+    freezeMesh(dashMesh);
+    mesh.add(dashMesh);
+
+    // 2. Landscaped Central Island (Concrete Curb + Lush Turf + Pastel Flower Ring + Nusantara Shade Tree)
+    const islandGroup = new THREE.Group();
+    islandGroup.name = `RoundaboutCenterIsland_${node.id}`;
+    const islandCurbH = 0.28;
+    const islandSegs = 32;
+    const curbInnerR = Math.max(1.2, metrics.islandRadius - 0.35);
+
+    const curbTopGeo = new THREE.RingGeometry(curbInnerR, metrics.islandRadius, islandSegs);
+    curbTopGeo.rotateX(-Math.PI / 2);
+    const curbTop = new THREE.Mesh(curbTopGeo, mats.curb);
+    curbTop.position.set(cx, asphaltY + islandCurbH, cz);
+    curbTop.receiveShadow = true;
+    islandGroup.add(curbTop);
+
+    const curbWallGeo = new THREE.CylinderGeometry(
+      metrics.islandRadius,
+      metrics.islandRadius + 0.06,
+      islandCurbH,
+      islandSegs,
+      1,
+      true
+    );
+    const curbWall = new THREE.Mesh(curbWallGeo, mats.curb);
+    curbWall.position.set(cx, asphaltY + islandCurbH * 0.5, cz);
+    curbWall.castShadow = true;
+    curbWall.receiveShadow = true;
+    islandGroup.add(curbWall);
+
+    const grassGeo = new THREE.CylinderGeometry(curbInnerR * 0.92, curbInnerR + 0.04, 0.16, islandSegs);
+    const grassMesh = new THREE.Mesh(grassGeo, mats.grass);
+    grassMesh.position.set(cx, asphaltY + islandCurbH + 0.05, cz);
+    grassMesh.receiveShadow = true;
+    islandGroup.add(grassMesh);
+
+    // Nusantara decorative stone plinth + Seal Blue & Crimson Pink landscape planter ring
+    const plinthR = Math.max(1.1, curbInnerR * 0.42);
+    const plinthGeo = new THREE.CylinderGeometry(plinthR * 0.85, plinthR, 0.42, 16);
+    if (!this.roundaboutPlinthMaterial) {
+      this.roundaboutPlinthMaterial = new THREE.MeshStandardMaterial({
+        color: 0xd3effa,
+        roughness: 0.72,
+        metalness: 0.04,
+      });
+      this.roundaboutPlinthMaterial.userData.isSharedMaterial = true;
+    }
+    const plinthMesh = new THREE.Mesh(plinthGeo, this.roundaboutPlinthMaterial);
+    plinthMesh.position.set(cx, asphaltY + islandCurbH + 0.28, cz);
+    plinthMesh.castShadow = true;
+    plinthMesh.receiveShadow = true;
+    islandGroup.add(plinthMesh);
+
+    // Ornamental tropical shrub accents around plinth (Crimson Pink bougainvillea clusters)
+    if (!this.roundaboutFlowerMaterial) {
+      this.roundaboutFlowerMaterial = new THREE.MeshStandardMaterial({
+        color: 0xfc8296,
+        roughness: 0.82,
+        metalness: 0.0,
+      });
+      this.roundaboutFlowerMaterial.userData.isSharedMaterial = true;
+    }
+    const bushRingR = Math.max(1.5, curbInnerR * 0.68);
+    for (let b = 0; b < 6; b++) {
+      const ang = (b / 6) * Math.PI * 2;
+      const bush = new THREE.Mesh(new THREE.IcosahedronGeometry(0.45, 1), this.roundaboutFlowerMaterial);
+      bush.position.set(
+        cx + Math.cos(ang) * bushRingR,
+        asphaltY + islandCurbH + 0.34,
+        cz + Math.sin(ang) * bushRingR
+      );
+      bush.scale.set(1.15, 0.72, 1.15);
+      bush.castShadow = true;
+      islandGroup.add(bush);
+    }
+
+    // Central Nusantara Shade Tree (Beringin Kurung / Tabebuya silhouette)
+    const trunkH = 2.8;
+    const trunkMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.28, trunkH, 8), mats.trunk);
+    trunkMesh.position.set(cx, asphaltY + islandCurbH + 0.45 + trunkH * 0.5, cz);
+    trunkMesh.castShadow = true;
+    islandGroup.add(trunkMesh);
+
+    const canopySpecs: Array<[number, number, number, number]> = [
+      [0, trunkH + 1.35, 0, 1.85],
+      [-0.95, trunkH + 0.85, 0.55, 1.25],
+      [0.92, trunkH + 0.90, -0.52, 1.30],
+      [0.15, trunkH + 0.95, -0.95, 1.15],
+    ];
+    for (const [ox, oy, oz, r] of canopySpecs) {
+      const canopy = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 1), mats.foliage);
+      canopy.position.set(cx + ox, asphaltY + islandCurbH + 0.45 + oy, cz + oz);
+      canopy.castShadow = true;
+      canopy.receiveShadow = true;
+      islandGroup.add(canopy);
+    }
+
+    islandGroup.traverse(freezeMesh);
+    mesh.add(islandGroup);
+
+    // 3. Elevated Viaduct Support Pier if elevated, or retaining embankment skirt on ground slopes
+    if (elevOffset >= 2.5) {
+      const groundY = terrain ? terrain.getHeightAt(cx, cz) : 0;
+      const slabH = 0.65;
+      const slabGeo = new THREE.CylinderGeometry(outerR + 0.25, outerR - 0.15, slabH, 32);
+      const slabMesh = new THREE.Mesh(slabGeo, mats.curb);
+      slabMesh.name = `RoundaboutViaductSlab_${node.id}`;
+      slabMesh.position.set(cx, asphaltY - slabH * 0.5 - 0.02, cz);
+      slabMesh.castShadow = true;
+      slabMesh.receiveShadow = true;
+      freezeMesh(slabMesh);
+      mesh.add(slabMesh);
+
+      const pierH = Math.max(1.2, asphaltY - slabH - groundY + 0.5);
+      const pierGeo = new THREE.CylinderGeometry(1.4, 1.75, pierH, 16);
+      const pierMesh = new THREE.Mesh(pierGeo, mats.curb);
+      pierMesh.name = `RoundaboutViaductPier_${node.id}`;
+      pierMesh.position.set(cx, groundY - 0.5 + pierH * 0.5, cz);
+      pierMesh.castShadow = true;
+      pierMesh.receiveShadow = true;
+      freezeMesh(pierMesh);
+      mesh.add(pierMesh);
+    } else if (terrain) {
+      const skirtPositions: number[] = [];
+      const skirtIndices: number[] = [];
+      for (let s = 0; s < radialSegments; s++) {
+        const nextS = (s + 1) % radialSegments;
+        const p0 = ringPts[2 * radialSegments + s];
+        const p1 = ringPts[2 * radialSegments + nextS];
+        const gy0 = terrain.getHeightAt(p0.x, p0.z);
+        const gy1 = terrain.getHeightAt(p1.x, p1.z);
+        const base = skirtPositions.length / 3;
+        skirtPositions.push(p0.x, asphaltY - 0.005, p0.z);
+        skirtPositions.push(p0.x, Math.min(gy0, asphaltY) - 1.6, p0.z);
+        skirtPositions.push(p1.x, asphaltY - 0.005, p1.z);
+        skirtPositions.push(p1.x, Math.min(gy1, asphaltY) - 1.6, p1.z);
+        skirtIndices.push(base, base + 1, base + 2, base + 1, base + 3, base + 2);
+      }
+      const skirtGeom = new THREE.BufferGeometry();
+      skirtGeom.setAttribute('position', new THREE.Float32BufferAttribute(skirtPositions, 3));
+      skirtGeom.setIndex(skirtIndices);
+      skirtGeom.computeVertexNormals();
+      const skirtMesh = new THREE.Mesh(skirtGeom, this.getEmbankmentMaterial());
+      skirtMesh.name = `RoundaboutSkirt_${node.id}`;
+      skirtMesh.receiveShadow = true;
+      freezeMesh(skirtMesh);
+      mesh.add(skirtMesh);
+    }
+
+    freezeMesh(mesh);
+    return mesh;
+  }
+
   public static buildIntersectionMesh(node: RoadNode, graph: RoadGraph, terrain?: Terrain): THREE.Mesh | null {
     if (node.connectedEdgeIds.length < 2 || !graph.isJunctionNode(node.id)) return null;
+
+    // 1-Click Landscaped Roundabout replaces standard signalized intersection geometry
+    if (node.isRoundabout && node.connectedEdgeIds.length >= 3) {
+      return this.buildRoundaboutMesh(node, graph, terrain);
+    }
 
     // Collect connected edges and their true incident tangent directions from node
     const edgeData: { edgeId: string; dir: THREE.Vector3; width: number; angle: number; type: RoadType }[] = [];
@@ -880,8 +1191,36 @@ export class IntersectionBuilder {
     mesh.name = `Intersection_${node.id}`;
     mesh.userData = { nodeId: node.id, type: 'intersection' };
 
-    // Add outer retaining embankment skirt around intersection perimeter on terrain slopes
-    if (terrain) {
+    const nodeElevOffset = node.elevationOffset ?? 0;
+
+    // Elevated flyover junction: viaduct soffit + central pier instead of ground retaining skirt
+    if (nodeElevOffset >= 2.5) {
+      const groundY = terrain ? terrain.getHeightAt(node.position.x, node.position.z) : 0;
+      const mats = this.getCulDeSacMaterials();
+      const slabH = 0.65;
+      const slabGeo = new THREE.CylinderGeometry(radius * 1.05, radius * 0.92, slabH, 20);
+      const slabMesh = new THREE.Mesh(slabGeo, mats.curb);
+      slabMesh.name = `FlyoverIntersectionSlab_${node.id}`;
+      slabMesh.position.set(node.position.x, intersectionAsphaltY - slabH * 0.5 - 0.02, node.position.z);
+      slabMesh.castShadow = true;
+      slabMesh.receiveShadow = true;
+      slabMesh.matrixAutoUpdate = false;
+      slabMesh.updateMatrix();
+      slabMesh.updateMatrixWorld(true);
+      mesh.add(slabMesh);
+
+      const pierH = Math.max(1.0, intersectionAsphaltY - slabH - groundY + 0.5);
+      const pierGeo = new THREE.CylinderGeometry(0.95, 1.2, pierH, 14);
+      const pierMesh = new THREE.Mesh(pierGeo, mats.curb);
+      pierMesh.name = `FlyoverIntersectionPier_${node.id}`;
+      pierMesh.position.set(node.position.x, groundY - 0.5 + pierH * 0.5, node.position.z);
+      pierMesh.castShadow = true;
+      pierMesh.receiveShadow = true;
+      pierMesh.matrixAutoUpdate = false;
+      pierMesh.updateMatrix();
+      pierMesh.updateMatrixWorld(true);
+      mesh.add(pierMesh);
+    } else if (terrain) {
       const skirtPositions: number[] = [];
       const skirtIndices: number[] = [];
       for (let k = 0; k < nRing; k++) {

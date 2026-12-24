@@ -60,12 +60,12 @@ describe('Arscity C++20/WASM Wave 2-4 Parity & 15%+ Expansion Suite', () => {
     expect(ok).toBe(true);
   });
 
-  it('preserves ABI version 560, SIMD128 enabled, and zero interior ceiling lights', () => {
+  it('preserves ABI version 560, SIMD128 enabled, and v8.5 pooled interior ceiling light budget (MAX_ACTIVE_CEILING_LIGHTS=3)', () => {
     const core = WasmCoreBridge.getShared()!;
     expect(core).toBeTruthy();
     expect(core.version).toBe(560);
     expect(core.simd128).toBe(true);
-    expect(InteriorInteractiveSystem.MAX_ACTIVE_CEILING_LIGHTS).toBe(0);
+    expect(InteriorInteractiveSystem.MAX_ACTIVE_CEILING_LIGHTS).toBe(3);
   });
 
   it('Wave 2 Kernels (8/8): interior geo, furniture, tectonic roster, hydrology, streetscape, spatial cull, microclimate, structural', () => {

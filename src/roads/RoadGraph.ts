@@ -8,29 +8,45 @@ export class RoadGraph {
   private nextNodeId: number = 1;
   private nextEdgeId: number = 1;
 
-  public getOrCreateNode(position: THREE.Vector3, snapRadius: number = 2.0): RoadNode {
-    // Check if near existing node
-    const existing = this.findClosestNode(position, snapRadius);
+  public getOrCreateNode(
+    position: THREE.Vector3,
+    snapRadius: number = 2.0,
+    elevationOffset?: number
+  ): RoadNode {
+    // Check if near existing node on compatible elevation level
+    const existing = this.findClosestNode(position, snapRadius, elevationOffset);
     if (existing) {
       return existing;
     }
 
     const id = `node_${this.nextNodeId++}`;
+    const resolvedElev = elevationOffset ?? 0;
     const node: RoadNode = {
       id,
       position: position.clone(),
-      connectedEdgeIds: []
+      connectedEdgeIds: [],
+      ...(resolvedElev !== 0 ? { elevationOffset: resolvedElev } : {})
     };
     this.nodes.set(id, node);
     return node;
   }
 
-  public findClosestNode(point: THREE.Vector3, maxDist: number = 2.0): RoadNode | null {
+  public findClosestNode(
+    point: THREE.Vector3,
+    maxDist: number = 2.0,
+    elevationOffset?: number
+  ): RoadNode | null {
     let closest: RoadNode | null = null;
     let minDistSq = maxDist * maxDist;
 
     for (const node of this.nodes.values()) {
-      const distSq = node.position.distanceToSquared(point);
+      if (elevationOffset !== undefined) {
+        const nodeElev = node.elevationOffset ?? 0;
+        if (Math.abs(nodeElev - elevationOffset) > 1.5) continue;
+      }
+      const dx = node.position.x - point.x;
+      const dz = node.position.z - point.z;
+      const distSq = dx * dx + dz * dz;
       if (distSq < minDistSq) {
         minDistSq = distSq;
         closest = node;
@@ -79,6 +95,11 @@ export class RoadGraph {
     }
 
     const length = this.calculateEdgeLength(cps);
+    const startElev = startNode.elevationOffset ?? 0;
+    const endElev = endNode.elevationOffset ?? 0;
+    const maxElev = Math.max(startElev, endElev);
+    const isFlyover = maxElev >= 3.0;
+    const isRamp = Math.abs(startElev - endElev) > 0.5;
 
     const edge: RoadEdge = {
       id,
@@ -86,7 +107,14 @@ export class RoadGraph {
       endNodeId,
       type,
       controlPoints: cps,
-      length
+      length,
+      ...(maxElev > 0 ? {
+        elevationOffset: maxElev,
+        startElevationOffset: startElev,
+        endElevationOffset: endElev,
+        isFlyover,
+        isRamp,
+      } : {})
     };
 
     this.edges.set(id, edge);
@@ -394,12 +422,29 @@ export class RoadGraph {
   }
 
   /**
+   * Computes smooth C1 Hermite elevation offset (0m ground / +6m flyover / transition ramp)
+   * at parameter t (0..1) along an edge.
+   */
+  public getEdgeElevationOffsetAt(edge: RoadEdge, t: number): number {
+    const startNode = this.nodes.get(edge.startNodeId);
+    const endNode = this.nodes.get(edge.endNodeId);
+    const e0 = edge.startElevationOffset ?? startNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const e1 = edge.endElevationOffset ?? endNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    if (Math.abs(e0) < 1e-4 && Math.abs(e1) < 1e-4) return 0;
+    if (Math.abs(e0 - e1) < 1e-4) return e0;
+    const u = THREE.MathUtils.clamp(t, 0, 1);
+    const smooth = u * u * (3 - 2 * u);
+    return e0 + (e1 - e0) * smooth;
+  }
+
+  /**
    * Finds the closest point on any road edge within maxDist.
    * Samples Bezier curves accurately so snapping works along curved roads.
    */
   public findNearestEdgePoint(
     point: THREE.Vector3,
-    maxDist?: number
+    maxDist?: number,
+    elevationOffset?: number
   ): { edge: RoadEdge; point: THREE.Vector3; distance: number } | null {
     let bestMatch: { edge: RoadEdge; point: THREE.Vector3; distance: number } | null = null;
     let minDistance = Infinity;
@@ -421,6 +466,15 @@ export class RoadGraph {
         if (segLenSq >= 0.0001) {
           let t = ((point.x - pA.x) * dx + (point.z - pA.z) * dz) / segLenSq;
           t = Math.max(0, Math.min(1, t));
+
+          const globalT = (s - 1 + t) / steps;
+          if (elevationOffset !== undefined) {
+            const edgeElevAt = this.getEdgeElevationOffsetAt(edge, globalT);
+            if (Math.abs(edgeElevAt - elevationOffset) > 2.5) {
+              pA = pB;
+              continue;
+            }
+          }
 
           const projX = pA.x + t * dx;
           const projZ = pA.z + t * dz;
@@ -488,15 +542,19 @@ export class RoadGraph {
     const roadType = edge.type;
     const customProfile = edge.customProfile;
 
-    // Create split node at the intersection point
-    const splitNode = this.getOrCreateNode(splitPoint, 1.5);
+    const splitT = edge.controlPoints && edge.controlPoints.length === 4
+      ? this.findParameterForPointOnBezier(edge.controlPoints, splitPoint)
+      : 0.5;
+    const splitElev = this.getEdgeElevationOffsetAt(edge, splitT);
+
+    // Create split node at the intersection point on matching elevation
+    const splitNode = this.getOrCreateNode(splitPoint, 1.5, splitElev);
 
     let cps1: THREE.Vector3[] | undefined;
     let cps2: THREE.Vector3[] | undefined;
 
     if (edge.controlPoints && edge.controlPoints.length === 4) {
-      const t = this.findParameterForPointOnBezier(edge.controlPoints, splitPoint);
-      const sub = this.subdivideCubicBezier(edge.controlPoints, t);
+      const sub = this.subdivideCubicBezier(edge.controlPoints, splitT);
       cps1 = sub.left;
       cps2 = sub.right;
     }
@@ -526,11 +584,14 @@ export class RoadGraph {
   /**
    * Finds all 2D planar intersections between a candidate road (line segment or Bezier curve)
    * and existing road edges (sampling curves into accurate polylines).
+   * Skips grade-separated flyovers whose vertical clearance differs by >= 3.0m.
    */
   public findCrossings(
     start: THREE.Vector3,
     end: THREE.Vector3,
-    candidateControlPoints?: THREE.Vector3[]
+    candidateControlPoints?: THREE.Vector3[],
+    startElevationOffset: number = 0,
+    endElevationOffset: number = 0
   ): { edge: RoadEdge; point: THREE.Vector3; t: number }[] {
     const crossings: { edge: RoadEdge; point: THREE.Vector3; t: number }[] = [];
     const candidatePts: THREE.Vector3[] = [];
@@ -586,6 +647,14 @@ export class RoadGraph {
 
           // Interior intersection excluding exact node endpoints
           if (globalT1 > 0.03 && globalT1 < 0.97 && globalT2 > 0.03 && globalT2 < 0.97) {
+            // Grade-separation check: Flyover (+6m) passing over ground (0m) never creates a planar junction
+            const smooth1 = globalT1 * globalT1 * (3 - 2 * globalT1);
+            const candElevAt = startElevationOffset + (endElevationOffset - startElevationOffset) * smooth1;
+            const edgeElevAt = this.getEdgeElevationOffsetAt(edge, globalT2);
+            if (Math.abs(candElevAt - edgeElevAt) >= 3.0) {
+              continue;
+            }
+
             const ix = cA.x + localT1 * dx1;
             const iz = cA.z + localT1 * dz1;
             crossings.push({

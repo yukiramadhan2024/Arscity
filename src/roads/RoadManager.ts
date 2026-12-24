@@ -49,6 +49,7 @@ export class RoadManager {
   private intersectionMeshes: Map<string, THREE.Mesh> = new Map();
 
   public selectedEdgeId: string | null = null;
+  public selectedNodeId: string | null = null;
   public onGraphChanged?: (totalKm: number) => void;
   private batchDepth: number = 0;
   private pendingGraphChanged: boolean = false;
@@ -282,13 +283,19 @@ export class RoadManager {
       disableCulDeSac?: boolean;
       endAllowCulDeSac?: boolean;
       culDeSacOuterRadius?: number;
+      elevationOffset?: number;
+      startElevationOffset?: number;
+      endElevationOffset?: number;
     }
   ): RoadEdge | null {
-    // 1. Resolve start node: snap to existing node or snap-to-edge (T-junction / pertigaan)
+    const startElev = options?.startElevationOffset ?? options?.elevationOffset ?? 0;
+    const endElev = options?.endElevationOffset ?? options?.elevationOffset ?? 0;
+
+    // 1. Resolve start node: snap to existing node or snap-to-edge on compatible elevation level
     let effectiveStart = startPos.clone();
-    let startNode = this.graph.findClosestNode(effectiveStart, 3.5);
+    let startNode = this.graph.findClosestNode(effectiveStart, 3.5, startElev);
     if (!startNode) {
-      const hitEdge = this.graph.findNearestEdgePoint(effectiveStart);
+      const hitEdge = this.graph.findNearestEdgePoint(effectiveStart, undefined, startElev);
       if (hitEdge) {
         effectiveStart.copy(hitEdge.point);
         const split = this.splitEdgeAndRebuild(hitEdge.edge.id, hitEdge.point);
@@ -298,14 +305,14 @@ export class RoadManager {
       }
     }
     if (!startNode) {
-      startNode = this.graph.getOrCreateNode(effectiveStart, 2.5);
+      startNode = this.graph.getOrCreateNode(effectiveStart, 2.5, startElev);
     }
 
-    // 2. Resolve end node: snap to existing node or snap-to-edge (T-junction / pertigaan)
+    // 2. Resolve end node: snap to existing node or snap-to-edge on compatible elevation level
     let effectiveEnd = endPos.clone();
-    let endNode = this.graph.findClosestNode(effectiveEnd, 3.5);
+    let endNode = this.graph.findClosestNode(effectiveEnd, 3.5, endElev);
     if (!endNode) {
-      const hitEdge = this.graph.findNearestEdgePoint(effectiveEnd);
+      const hitEdge = this.graph.findNearestEdgePoint(effectiveEnd, undefined, endElev);
       if (hitEdge) {
         effectiveEnd.copy(hitEdge.point);
         const split = this.splitEdgeAndRebuild(hitEdge.edge.id, hitEdge.point);
@@ -315,10 +322,14 @@ export class RoadManager {
       }
     }
     if (!endNode) {
-      endNode = this.graph.getOrCreateNode(effectiveEnd, 2.5);
+      endNode = this.graph.getOrCreateNode(effectiveEnd, 2.5, endElev);
     }
 
     if (startNode.id === endNode.id) return null;
+
+    const resolvedStartElev = startNode.elevationOffset ?? startElev;
+    const resolvedEndElev = endNode.elevationOffset ?? endElev;
+    const isFullyElevatedFlyover = resolvedStartElev >= 2.5 && resolvedEndElev >= 2.5;
 
     if (options?.disableCulDeSac) {
       if (startNode.connectedEdgeIds.length === 0) {
@@ -333,8 +344,14 @@ export class RoadManager {
       endNode.culDeSacOuterRadius = options.culDeSacOuterRadius ?? 7.5;
     }
 
-    // 3. Detect any intermediate road crossings (perempatan / 4-way intersections)
-    const crossings = this.graph.findCrossings(startNode.position, endNode.position, controlPoints);
+    // 3. Detect any intermediate road crossings on the same elevation band (flyovers pass over ground roads cleanly)
+    const crossings = this.graph.findCrossings(
+      startNode.position,
+      endNode.position,
+      controlPoints,
+      resolvedStartElev,
+      resolvedEndElev
+    );
 
     if (crossings.length === 0) {
       // Direct edge with no collisions
@@ -344,8 +361,17 @@ export class RoadManager {
       if (typeof options?.culDeSacOuterRadius === 'number') {
         edge.culDeSacOuterRadius = options.culDeSacOuterRadius;
       }
+      if (resolvedStartElev > 0 || resolvedEndElev > 0) {
+        edge.startElevationOffset = resolvedStartElev;
+        edge.endElevationOffset = resolvedEndElev;
+        edge.elevationOffset = Math.max(resolvedStartElev, resolvedEndElev);
+        edge.isFlyover = edge.elevationOffset >= 3.0;
+        edge.isRamp = Math.abs(resolvedStartElev - resolvedEndElev) > 0.5;
+      }
 
-      this.gradeTerrainForRoad(edge);
+      if (!isFullyElevatedFlyover) {
+        this.gradeTerrainForRoad(edge);
+      }
       const impactedNodes = this.collectImpactedNodesForEdge(edge);
       impactedNodes.add(startNode.id);
       impactedNodes.add(endNode.id);
@@ -364,7 +390,9 @@ export class RoadManager {
 
       this.notifyGraphChangedOrDefer();
 
-      this.enforceRoadClearance();
+      if (!isFullyElevatedFlyover) {
+        this.enforceRoadClearance();
+      }
 
       return edge;
     }
@@ -374,7 +402,9 @@ export class RoadManager {
     const affectedNodeIds = new Set<string>([startNode.id, endNode.id]);
 
     for (const cross of crossings) {
-      const targetEdge = this.graph.edges.get(cross.edge.id) || this.graph.findNearestEdgePoint(cross.point, 2.0)?.edge;
+      const targetEdge =
+        this.graph.edges.get(cross.edge.id) ||
+        this.graph.findNearestEdgePoint(cross.point, 2.0, resolvedStartElev)?.edge;
       if (!targetEdge) continue;
 
       const split = this.splitEdgeAndRebuild(targetEdge.id, cross.point);
@@ -444,7 +474,9 @@ export class RoadManager {
 
     this.notifyGraphChangedOrDefer();
 
-    this.enforceRoadClearance();
+    if (!isFullyElevatedFlyover) {
+      this.enforceRoadClearance();
+    }
 
     return primaryEdge;
   }
@@ -574,6 +606,10 @@ export class RoadManager {
     }
 
     if (!node || node.connectedEdgeIds.length === 0) return;
+
+    if (node.isRoundabout && !this.canConvertToRoundabout(nodeId)) {
+      node.isRoundabout = false;
+    }
 
     const newMesh = node.connectedEdgeIds.length === 1
       ? IntersectionBuilder.buildCulDeSacMesh(
@@ -1110,11 +1146,14 @@ export class RoadManager {
         const pt = new THREE.Vector2(item.position.x, item.position.z);
         const sample = this.getNearestRoadSample(pt);
         if (!sample) continue;
+        // Elevated flyover (+6m) spans overhead — do not evict ground trees/props beneath it
+        if (this.graph.getEdgeElevationOffsetAt(sample.edge, sample.t) >= 3.0) continue;
 
         if (sample.distance < sample.asphaltHalfWidth + 0.6) {
           // Check if located in an intersection
           let isIntersection = false;
           for (const node of this.graph.nodes.values()) {
+            if ((node.elevationOffset ?? 0) >= 3.0) continue;
             if (this.graph.isJunctionNode(node.id)) {
               let maxAsphaltHalfW = 4.0;
               for (const edgeId of node.connectedEdgeIds) {
@@ -1172,7 +1211,11 @@ export class RoadManager {
 
         for (const pt of testPts) {
           const sample = this.getNearestRoadSample(pt);
-          if (sample && sample.distance < sample.corridorHalfWidth + 0.5) {
+          if (
+            sample &&
+            this.graph.getEdgeElevationOffsetAt(sample.edge, sample.t) < 3.0 &&
+            sample.distance < sample.corridorHalfWidth + 0.5
+          ) {
             const pen = (sample.corridorHalfWidth + 0.5) - sample.distance;
             if (pen > maxPen) {
               maxPen = pen;
@@ -1215,7 +1258,11 @@ export class RoadManager {
 
         for (const pt of testPts) {
           const sample = this.getNearestRoadSample(pt);
-          if (sample && sample.distance < sample.corridorHalfWidth + 0.5) {
+          if (
+            sample &&
+            this.graph.getEdgeElevationOffsetAt(sample.edge, sample.t) < 3.0 &&
+            sample.distance < sample.corridorHalfWidth + 0.5
+          ) {
             const pen = (sample.corridorHalfWidth + 0.5) - sample.distance;
             if (pen > maxPen) {
               maxPen = pen;
@@ -1258,12 +1305,86 @@ export class RoadManager {
     }
 
     this.selectedEdgeId = edgeId;
+    if (edgeId) {
+      this.selectedNodeId = null;
+    }
 
     // Highlight new
     if (edgeId && this.edgeGroups.has(edgeId)) {
       const g = this.edgeGroups.get(edgeId)!;
       g.position.y = 0.08; // Slight lift to indicate selection
     }
+  }
+
+  public selectNode(nodeId: string | null): void {
+    if (nodeId && this.selectedEdgeId) {
+      this.selectEdge(null);
+    }
+    this.selectedNodeId = nodeId && this.graph.nodes.has(nodeId) ? nodeId : null;
+  }
+
+  public getSelectedNode(): RoadNode | null {
+    return this.selectedNodeId ? this.graph.nodes.get(this.selectedNodeId) ?? null : null;
+  }
+
+  public getIntersectionMesh(nodeId: string): THREE.Mesh | undefined {
+    return this.intersectionMeshes.get(nodeId);
+  }
+
+  /**
+   * Returns true if a road node is a 3-way or 4-way+ vehicular intersection eligible
+   * for 1-click conversion into a landscaped Nusantara Roundabout (Bundaran).
+   */
+  public canConvertToRoundabout(nodeId: string): boolean {
+    const node = this.graph.nodes.get(nodeId);
+    if (!node || node.connectedEdgeIds.length < 3) return false;
+    let vehicularCount = 0;
+    for (const eid of node.connectedEdgeIds) {
+      const e = this.graph.edges.get(eid);
+      if (!e) continue;
+      if (e.type !== 'pedestrian' && e.type !== 'cycle') {
+        vehicularCount++;
+      }
+    }
+    return vehicularCount >= 3;
+  }
+
+  /**
+   * Converts a 3-way / 4-way+ intersection into a landscaped Roundabout (or restores it),
+   * rebuilding intersection + connected road meshes and triggering graph/APILL refresh.
+   */
+  public setNodeRoundabout(nodeId: string, isRoundabout: boolean): boolean {
+    const node = this.graph.nodes.get(nodeId);
+    if (!node) return false;
+    if (isRoundabout && !this.canConvertToRoundabout(nodeId)) return false;
+
+    node.isRoundabout = isRoundabout;
+    this.rebuildNodeAndConnectedEdges(nodeId);
+    this.notifyGraphChangedOrDefer();
+    return true;
+  }
+
+  public toggleRoundabout(nodeId: string): boolean {
+    const node = this.graph.nodes.get(nodeId);
+    if (!node) return false;
+    return this.setNodeRoundabout(nodeId, !node.isRoundabout);
+  }
+
+  /**
+   * Finds the nearest 3-way / 4-way intersection node eligible for Roundabout conversion.
+   */
+  public findNearestRoundaboutCandidate(point: THREE.Vector3, maxRadius: number = 18.0): RoadNode | null {
+    let best: RoadNode | null = null;
+    let bestDist = maxRadius;
+    for (const node of this.graph.nodes.values()) {
+      if (!this.canConvertToRoundabout(node.id)) continue;
+      const d = Math.hypot(node.position.x - point.x, node.position.z - point.z);
+      if (d <= bestDist) {
+        bestDist = d;
+        best = node;
+      }
+    }
+    return best;
   }
 
   private disposeGroup(group: THREE.Group): void {
@@ -1386,6 +1507,13 @@ export class RoadManager {
    * so carriageways and intersections never suffer terrain poke-through or jagged ramps.
    */
   public gradeTerrainForRoad(edge: RoadEdge): void {
+    const startNode = this.graph.nodes.get(edge.startNodeId);
+    const endNode = this.graph.nodes.get(edge.endNodeId);
+    const sElev = edge.startElevationOffset ?? startNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const eElev = edge.endElevationOffset ?? endNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    // Pure elevated flyovers (+6m) float cleanly on viaduct piers without bulldozing ground terrain
+    if (sElev >= 2.5 && eElev >= 2.5) return;
+
     const terrainAny = this.terrain as any;
     if (!this.terrain || typeof terrainAny.gradeRoadCorridor !== 'function') return;
 
@@ -1513,6 +1641,7 @@ export class RoadManager {
 
     if (typeof terrainAny.gradeCircularPad === 'function') {
       for (const node of this.graph.nodes.values()) {
+        if ((node.elevationOffset ?? 0) >= 2.5) continue;
         const nodeY = getDesignY(node.position.x, node.position.z);
         if (nodeY < -0.20) continue;
 
@@ -1585,6 +1714,7 @@ export class RoadManager {
 
   public clearAll(): void {
     this.selectEdge(null);
+    this.selectedNodeId = null;
     this.propBatcher.clearAll();
     for (const group of this.edgeGroups.values()) {
       constructionAnimator.cancelAnimation(group);
@@ -1593,7 +1723,11 @@ export class RoadManager {
     }
     for (const mesh of this.intersectionMeshes.values()) {
       this.masterGroup.remove(mesh);
-      mesh.geometry?.dispose();
+      mesh.traverse((child) => {
+        if ((child as THREE.Mesh).isMesh) {
+          (child as THREE.Mesh).geometry?.dispose();
+        }
+      });
     }
     this.edgeGroups.clear();
     this.intersectionMeshes.clear();

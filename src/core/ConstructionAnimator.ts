@@ -1,10 +1,18 @@
 import * as THREE from 'three';
 import { freezeStaticHierarchy } from './engine/MatrixOptimizer';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { proceduralAudio } from '../audio/ProceduralAudio';
+
+export type StagedConstructionPhase =
+  | 'foundation'
+  | 'framing_scaffolding'
+  | 'finished_facade_roof';
 
 export interface BuildingAnimationOptions {
   duration?: number;
   delay?: number;
+  staged?: boolean;
+  scene?: THREE.Scene | null;
   onComplete?: () => void;
 }
 
@@ -45,6 +53,9 @@ interface ActiveBuildingAnimation {
   delay: number;
   elapsed: number;
   started: boolean;
+  staged: boolean;
+  stagedAudioPhase: number; // 0 -> 1 (foundation) -> 2 (framing) -> 3 (finished)
+  sceneRef?: THREE.Scene | null;
   onComplete?: () => void;
   basePosition: THREE.Vector3;
   baseRotation: THREE.Euler;
@@ -163,6 +174,9 @@ function easeOutElasticLight(t: number): number {
  * forward road ribbon clipping sweeps, organic landscape tree growth, and opaque first-person furniture drops.
  */
 export class ConstructionAnimator {
+  public static readonly STAGED_CONSTRUCTION_DURATION_S = 2.5;
+
+  public instantConstruction: boolean = false;
   private activeAnimations: Map<THREE.Group, ActiveConstructionAnimation> = new Map();
   private scaffoldingPool: THREE.Group[] = [];
   private dustRingPool: THREE.Group[] = [];
@@ -260,6 +274,40 @@ export class ConstructionAnimator {
    * - Phase 3 (0.65 - 0.96): Roof & Canopy Drop-Lock (+1.5m drop with backOut overshoot)
    * - Phase 4 (0.80 - 1.00): Tectonic Detail Pop (windows, louvers, balconies, lot vegetation) & Scaffolding Fade
    */
+  public setInstantConstruction(instant: boolean): void {
+    this.instantConstruction = instant;
+  }
+
+  /**
+   * Returns the current 3-phase staged construction stage for an animating building,
+   * or null if the building is not currently animating.
+   */
+  public getStagedPhase(group: THREE.Group | undefined | null): StagedConstructionPhase | null {
+    const progress = this.getProgress(group);
+    if (progress === null) return null;
+    if (progress < 0.28) return 'foundation';
+    if (progress < 0.72) return 'framing_scaffolding';
+    return 'finished_facade_roof';
+  }
+
+  /**
+   * 3-Phase Staged Building Construction Choreography (2.5s default):
+   * Phase 1 (0.00-0.28): Foundation & plinth rise + dust
+   * Phase 2 (0.28-0.72): Structural framing + CAD scaffolding + subtle dust particles & framing audio
+   * Phase 3 (0.72-1.00): Finished facade & roof lock + completion audio
+   * Respects `instantConstruction` toggle (skips cleanly when instant mode is enabled).
+   */
+  public animateStagedBuildingConstruction(
+    buildingGroup: THREE.Group,
+    options?: BuildingAnimationOptions
+  ): void {
+    this.animateBuildingConstruction(buildingGroup, {
+      ...options,
+      staged: true,
+      duration: options?.duration ?? ConstructionAnimator.STAGED_CONSTRUCTION_DURATION_S,
+    });
+  }
+
   public animateBuildingConstruction(
     buildingGroup: THREE.Group,
     options?: BuildingAnimationOptions
@@ -271,7 +319,19 @@ export class ConstructionAnimator {
       this.cancelAnimation(buildingGroup);
     }
 
-    const duration = Math.max(0.05, options?.duration ?? 1.10);
+    // Instant Construction Mode (Tanpa Tahap Konstruksi): settle immediately with zero scaffolding
+    if (this.instantConstruction) {
+      buildingGroup.scale.set(1, 1, 1);
+      buildingGroup.updateMatrix();
+      buildingGroup.updateMatrixWorld(true);
+      freezeStaticHierarchy(buildingGroup);
+      options?.onComplete?.();
+      return;
+    }
+
+    const staged = Boolean(options?.staged);
+    const defaultDuration = staged ? ConstructionAnimator.STAGED_CONSTRUCTION_DURATION_S : 1.10;
+    const duration = Math.max(0.05, options?.duration ?? defaultDuration);
     const delay = Math.max(0, options?.delay ?? 0);
 
     const basePosition = buildingGroup.position.clone();
@@ -402,6 +462,9 @@ export class ConstructionAnimator {
       delay,
       elapsed: -delay,
       started: false,
+      staged,
+      stagedAudioPhase: 0,
+      sceneRef: options?.scene ?? ((buildingGroup.parent as THREE.Scene | null)?.isScene ? (buildingGroup.parent as THREE.Scene) : null),
       onComplete: options?.onComplete,
       basePosition,
       baseRotation,
@@ -690,6 +753,50 @@ export class ConstructionAnimator {
     if (!anim.started) {
       anim.started = true;
       this.bindBuildingClippingPlanes(anim);
+    }
+
+    // 3-Phase Staged Construction subtle dust particles + audio choreography
+    if (anim.staged) {
+      const worldCenter = new THREE.Vector3();
+      group.getWorldPosition(worldCenter);
+      const radius = Math.max(2.2, Math.max(anim.width, anim.length) * 0.45);
+      const sceneTarget =
+        anim.sceneRef ??
+        (group.parent && (group.parent as any).isScene
+          ? (group.parent as THREE.Scene)
+          : group.parent?.parent && (group.parent.parent as any).isScene
+            ? (group.parent.parent as THREE.Scene)
+            : null);
+
+      if (anim.stagedAudioPhase < 1) {
+        anim.stagedAudioPhase = 1;
+        this.triggerImpactPuff(sceneTarget, worldCenter, 'build', radius);
+        try {
+          proceduralAudio.playFoleyAction('earth');
+        } catch {}
+      } else if (progress >= 0.28 && anim.stagedAudioPhase < 2) {
+        anim.stagedAudioPhase = 2;
+        this.triggerImpactPuff(
+          sceneTarget,
+          new THREE.Vector3(worldCenter.x, worldCenter.y + anim.totalHeight * 0.35, worldCenter.z),
+          'build',
+          radius * 0.85
+        );
+        try {
+          proceduralAudio.playFoleyAction('wood');
+        } catch {}
+      } else if (progress >= 0.72 && anim.stagedAudioPhase < 3) {
+        anim.stagedAudioPhase = 3;
+        this.triggerImpactPuff(
+          sceneTarget,
+          new THREE.Vector3(worldCenter.x, worldCenter.y + anim.totalHeight * 0.75, worldCenter.z),
+          'build',
+          radius * 0.7
+        );
+        try {
+          proceduralAudio.playPlacementChord();
+        } catch {}
+      }
     }
 
     // Overall group scale remains (1, 1, 1) while sub-parts and clipping planes choreograph the 4 phases.

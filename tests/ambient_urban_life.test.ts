@@ -1,5 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import * as THREE from 'three';
+import fs from 'node:fs';
+import path from 'node:path';
 import { RoadGraph } from '../src/roads/RoadGraph';
 import { ROAD_PROFILES } from '../src/roads/RoadTypes';
 import { AmbientTrafficSystem } from '../src/simulation/AmbientTrafficSystem';
@@ -481,5 +483,90 @@ describe('Arscity v5.1 Traffic AI Anti-Pileup, Studio Vehicles, Articulated NPCs
 
     weather.dispose();
     lm.dispose();
+  });
+
+  it('supports independent Tanpa Kendaraan (noVehicles) and Tanpa NPC (noNpcs) toggles in SettingsModal, useUIStore, and AmbientTrafficSystem', async () => {
+    const { useUIStore } = await import('../src/ui/state/useUIStore');
+    const setUrbanLifeConfig = vi.fn();
+    useUIStore.setState({
+      engine: { setUrbanLifeConfig } as any,
+      urbanLifeEnabled: true,
+      noVehicles: false,
+      noNpcs: false,
+      urbanLifeDensity: 'normal',
+    });
+
+    // Toggle No Kendaraan independently
+    useUIStore.getState().setNoVehicles(true);
+    expect(useUIStore.getState().noVehicles).toBe(true);
+    expect(useUIStore.getState().noNpcs).toBe(false);
+    expect(useUIStore.getState().urbanLifeEnabled).toBe(true);
+    expect(setUrbanLifeConfig).toHaveBeenLastCalledWith(true, 'normal', { noVehicles: true, noNpcs: false });
+
+    // Toggle No NPC independently
+    useUIStore.getState().setNoNpcs(true);
+    expect(useUIStore.getState().noNpcs).toBe(true);
+    expect(setUrbanLifeConfig).toHaveBeenLastCalledWith(true, 'normal', { noVehicles: true, noNpcs: true });
+
+    // Restore defaults cleanly
+    useUIStore.getState().setNoVehicles(false);
+    useUIStore.getState().setNoNpcs(false);
+    useUIStore.setState({ engine: null });
+
+    // Verify AmbientTrafficSystem.setEnabled(false) hides moving AND parked vehicles + blocks [F] entry prompt
+    const scene = new THREE.Scene();
+    const graph = new RoadGraph();
+    const a = graph.getOrCreateNode(new THREE.Vector3(-40, 0, 0));
+    const b = graph.getOrCreateNode(new THREE.Vector3(40, 0, 0));
+    graph.addEdge(a.id, b.id, 'local');
+    const traffic = new AmbientTrafficSystem(scene, graph, null);
+    traffic.syncLotParkedVehicles([
+      {
+        lotId: 'lot_test',
+        slotKey: 'lot_test_0',
+        kind: 'sedan',
+        colorHex: 0xe8ecef,
+        position: new THREE.Vector3(0, 0, 5),
+        headingYaw: 0,
+      },
+    ]);
+    expect(traffic.findNearestEnterableVehicle(new THREE.Vector3(0, 0, 5), 6)).not.toBeNull();
+    traffic.setEnabled(false);
+    expect(traffic.rootGroup.visible).toBe(false);
+    expect(traffic.parkedGroup.visible).toBe(false);
+    expect(traffic.lotParkedGroup.visible).toBe(false);
+    expect(traffic.lotParkedShadowMesh.visible).toBe(false);
+    expect(traffic.findNearestEnterableVehicle(new THREE.Vector3(0, 0, 5), 6)).toBeNull();
+
+    // Sync while disabled must NOT re-show lotParkedGroup
+    traffic.syncLotParkedVehicles([
+      {
+        lotId: 'lot_test',
+        slotKey: 'lot_test_0',
+        kind: 'sedan',
+        colorHex: 0xe8ecef,
+        position: new THREE.Vector3(0, 0, 5),
+        headingYaw: 0,
+      },
+    ]);
+    expect(traffic.lotParkedGroup.visible).toBe(false);
+    expect(traffic.lotParkedShadowMesh.visible).toBe(false);
+
+    // Re-enabling restores all groups cleanly
+    traffic.setEnabled(true);
+    expect(traffic.rootGroup.visible).toBe(true);
+    expect(traffic.parkedGroup.visible).toBe(true);
+    expect(traffic.lotParkedGroup.visible).toBe(true);
+    expect(traffic.findNearestEnterableVehicle(new THREE.Vector3(0, 0, 5), 6)).not.toBeNull();
+    traffic.dispose();
+
+    // Verify SettingsModal contains both toggles with zero Unicode emojis
+    const settingsSrc = fs.readFileSync(
+      path.resolve(__dirname, '../src/ui/components/SettingsModal.tsx'),
+      'utf-8'
+    );
+    expect(settingsSrc).toContain('Tanpa Kendaraan (No Kendaraan)');
+    expect(settingsSrc).toContain('Tanpa NPC (No NPC)');
+    expect(/\p{Emoji_Presentation}/u.test(settingsSrc)).toBe(false);
   });
 });

@@ -9,6 +9,7 @@ import { WeatherType } from '../world/WeatherSystem';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import type { GameMode } from '../world/MapCustomGenerator';
 import type { SerializedManualTransitStop } from '../simulation/TransitWalkabilitySystem';
+import type { SerializedRailNetwork } from '../simulation/RailTransitSystem';
 import type { SerializedCinematicKeyframe } from '../core/engine/CinematicDroneController';
 import {
   blenderAssetManager,
@@ -21,6 +22,9 @@ export interface SerializedRoadNode {
   y: number;
   z: number;
   connectedEdgeIds: string[];
+  elevationOffset?: number;
+  isRoundabout?: boolean;
+  roundaboutRadius?: number;
 }
 
 export interface SerializedRoadEdge {
@@ -30,6 +34,11 @@ export interface SerializedRoadEdge {
   type: RoadType;
   controlPoints: [number, number, number][];
   length: number;
+  elevationOffset?: number;
+  startElevationOffset?: number;
+  endElevationOffset?: number;
+  isFlyover?: boolean;
+  isRamp?: boolean;
   customProfile?: {
     hasTrees?: boolean;
     hasStreetLights?: boolean;
@@ -203,6 +212,7 @@ export interface CitySaveData {
   terrain?: SerializedTerrainData;
   rivers?: SerializedRiverSegment[];
   manualBrtStops?: SerializedManualTransitStop[];
+  rail?: SerializedRailNetwork;
   displaySettings?: SerializedDisplaySettings;
 }
 
@@ -273,6 +283,7 @@ export class CitySerializer {
       terrain: data.terrain,
       rivers: Array.isArray(data.rivers) ? data.rivers : undefined,
       manualBrtStops: Array.isArray(data.manualBrtStops) ? data.manualBrtStops : undefined,
+      rail: data.rail && typeof data.rail === 'object' ? data.rail : undefined,
       displaySettings: data.displaySettings || {},
     };
 
@@ -401,6 +412,9 @@ export class CitySerializer {
         y: node.position.y,
         z: node.position.z,
         connectedEdgeIds: [...node.connectedEdgeIds],
+        ...(node.elevationOffset ? { elevationOffset: node.elevationOffset } : {}),
+        ...(node.isRoundabout ? { isRoundabout: true } : {}),
+        ...(typeof node.roundaboutRadius === 'number' ? { roundaboutRadius: node.roundaboutRadius } : {}),
       });
     });
 
@@ -413,6 +427,11 @@ export class CitySerializer {
         type: edge.type,
         controlPoints: edge.controlPoints.map((cp) => [cp.x, cp.y, cp.z]),
         length: edge.length,
+        ...(edge.elevationOffset ? { elevationOffset: edge.elevationOffset } : {}),
+        ...(edge.startElevationOffset !== undefined ? { startElevationOffset: edge.startElevationOffset } : {}),
+        ...(edge.endElevationOffset !== undefined ? { endElevationOffset: edge.endElevationOffset } : {}),
+        ...(edge.isFlyover ? { isFlyover: true } : {}),
+        ...(edge.isRamp ? { isRamp: true } : {}),
         customProfile: edge.customProfile
           ? {
               hasTrees: edge.customProfile.hasTrees,
@@ -531,6 +550,7 @@ export class CitySerializer {
       terrain: CitySerializer.serializeTerrain(engine.terrain),
       rivers: CitySerializer.serializeRivers(engine.riverManager),
       manualBrtStops: engine.transitWalkabilitySystem?.serializeManualStops?.() ?? [],
+      rail: (engine as any).railTransitSystem?.serialize?.(),
       displaySettings: {},
     };
   }
@@ -979,6 +999,11 @@ export class CitySerializer {
           id: n.id,
           position: new THREE.Vector3(n.x, n.y, n.z),
           connectedEdgeIds: [...n.connectedEdgeIds],
+          ...(typeof n.elevationOffset === 'number' && n.elevationOffset !== 0
+            ? { elevationOffset: n.elevationOffset }
+            : {}),
+          ...(n.isRoundabout ? { isRoundabout: true } : {}),
+          ...(typeof n.roundaboutRadius === 'number' ? { roundaboutRadius: n.roundaboutRadius } : {}),
         });
       });
 
@@ -997,6 +1022,11 @@ export class CitySerializer {
           controlPoints: cps,
           length: e.length,
           customProfile: e.customProfile,
+          ...(typeof e.elevationOffset === 'number' ? { elevationOffset: e.elevationOffset } : {}),
+          ...(typeof e.startElevationOffset === 'number' ? { startElevationOffset: e.startElevationOffset } : {}),
+          ...(typeof e.endElevationOffset === 'number' ? { endElevationOffset: e.endElevationOffset } : {}),
+          ...(e.isFlyover ? { isFlyover: true } : {}),
+          ...(e.isRamp ? { isRamp: true } : {}),
         };
         engine.roadManager.graph.edges.set(e.id, edge);
       });
@@ -1023,6 +1053,15 @@ export class CitySerializer {
       data.roads.nodes.forEach((n) => {
         engine.roadManager.rebuildNodeIntersections(n.id);
       });
+
+      // Reconstruct Active Urban Rail (Surface KRL 0m, Elevated LRT +7m, Stations, Level Crossings & Trains)
+      if ((engine as any).railTransitSystem) {
+        if (data.rail) {
+          (engine as any).railTransitSystem.deserialize(data.rail, engine.roadManager);
+        } else {
+          (engine as any).railTransitSystem.clearAll();
+        }
+      }
 
       // Reconstruct Lots
       data.lots.forEach((l) => {

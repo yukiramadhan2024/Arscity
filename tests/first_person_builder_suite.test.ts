@@ -704,7 +704,7 @@ describe('First-Person Interactive Builder & HUD Upgrade Suite', () => {
     springAnimator.update(performance.now() + 210);
     expect((placedPlantMesh as any).scale.x).toBeCloseTo(1.0, 3);
 
-    // F. Max-2 active THREE.PointLight ceiling pool even with 5 room fixtures
+    // F. Max-3 active warm 2700K THREE.PointLight ceiling pool (castShadow=false) even with 5 room fixtures (Arscity v8.5 Gate 5)
     const iis = InteriorInteractiveSystem.getInstance();
     iis.clearAll();
     iis.setScene(scene);
@@ -727,8 +727,9 @@ describe('First-Person Interactive Builder & HUD Upgrade Suite', () => {
       });
     }
     iis.updateCeilingLights(new THREE.Vector3(0, 1.65, 0), true, bld.id);
-    expect(iis.getActiveCeilingLightCount()).toBe(0);
-    expect(iis.ceilingLightPool.length).toBeLessThanOrEqual(2);
+    expect(iis.getActiveCeilingLightCount()).toBe(InteriorInteractiveSystem.MAX_ACTIVE_CEILING_LIGHTS);
+    expect(iis.ceilingLightPool.length).toBeLessThanOrEqual(3);
+    expect(iis.ceilingLightPool.every((l) => l.castShadow === false)).toBe(true);
 
     if (!hadGlobalDoc) {
       delete (globalThis as any).document;

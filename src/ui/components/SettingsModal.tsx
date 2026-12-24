@@ -28,6 +28,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     setGraphicsQuality,
     urbanLifeEnabled,
     setUrbanLifeEnabled,
+    noVehicles,
+    setNoVehicles,
+    noNpcs,
+    setNoNpcs,
+    instantConstruction,
+    setInstantConstruction,
     urbanLifeDensity,
     setUrbanLifeDensity,
     soundEnabled,
@@ -592,6 +598,109 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 </label>
               </div>
 
+              {/* Switch Tanpa Kendaraan (No Kendaraan) */}
+              <div
+                className="inset-row"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '12px 16px',
+                  borderBottom: '1px solid rgba(7, 45, 89, 0.08)',
+                  opacity: urbanLifeEnabled ? 1 : 0.55,
+                  transition: 'opacity 0.2s ease'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                    Tanpa Kendaraan (No Kendaraan)
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
+                    Menonaktifkan seluruh mobil, skuter, bus BRT, dan kendaraan parkir di kota
+                  </div>
+                </div>
+                <label className="ios-switch">
+                  <input
+                    type="checkbox"
+                    aria-label="Tanpa Kendaraan (No Kendaraan)"
+                    checked={noVehicles}
+                    onChange={(e) => {
+                      setNoVehicles(e.target.checked);
+                      proceduralAudio.playClick();
+                    }}
+                  />
+                  <span className="ios-switch-slider" />
+                </label>
+              </div>
+
+              {/* Switch Tanpa NPC (No NPC) */}
+              <div
+                className="inset-row"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '12px 16px',
+                  borderBottom: '1px solid rgba(7, 45, 89, 0.08)',
+                  opacity: urbanLifeEnabled ? 1 : 0.55,
+                  transition: 'opacity 0.2s ease'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                    Tanpa NPC (No NPC)
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
+                    Menonaktifkan seluruh pejalan kaki (NPC) di trotoar dan plaza
+                  </div>
+                </div>
+                <label className="ios-switch">
+                  <input
+                    type="checkbox"
+                    aria-label="Tanpa NPC (No NPC)"
+                    checked={noNpcs}
+                    onChange={(e) => {
+                      setNoNpcs(e.target.checked);
+                      proceduralAudio.playClick();
+                    }}
+                  />
+                  <span className="ios-switch-slider" />
+                </label>
+              </div>
+
+              {/* Switch Konstruksi Instan (Tanpa Tahap Konstruksi 2.5s) */}
+              <div
+                className="inset-row"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '12px 16px',
+                  borderBottom: '1px solid rgba(7, 45, 89, 0.08)'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                    Instan (Tanpa Tahap Konstruksi)
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
+                    Bangunan langsung berdiri penuh tanpa animasi konstruksi bertahap 2,5 detik
+                  </div>
+                </div>
+                <label className="ios-switch">
+                  <input
+                    type="checkbox"
+                    aria-label="Instan (Tanpa Tahap Konstruksi)"
+                    checked={instantConstruction}
+                    onChange={(e) => {
+                      setInstantConstruction(e.target.checked);
+                      proceduralAudio.playClick();
+                    }}
+                  />
+                  <span className="ios-switch-slider" />
+                </label>
+              </div>
+
               {/* Segmented Control Kepadatan Kehidupan Kota */}
               <div
                 className="inset-row"
@@ -601,7 +710,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                   alignItems: 'stretch',
                   gap: '10px',
                   padding: '14px 16px',
-                  opacity: urbanLifeEnabled ? 1 : 0.55,
+                  opacity: urbanLifeEnabled && !(noVehicles && noNpcs) ? 1 : 0.55,
                   transition: 'opacity 0.2s ease'
                 }}
               >

@@ -16,6 +16,7 @@ import {
   Layers,
   Volume2,
   ShieldCheck,
+  Briefcase,
   X
 } from 'lucide-react';
 import { CutMode } from '../../analysis/SectionCutManager';
@@ -254,6 +255,71 @@ export const AnalysisOverlay: React.FC = () => {
           <X size={14} strokeWidth={2.2} />
         </button>
       </div>
+
+      {/* Keseimbangan Hunian vs Lapangan Kerja (Arscity v8.5 Gate 3) */}
+      {engine?.citizenTripManager && (() => {
+        const balance = engine.citizenTripManager.getJobsHousingBalance();
+        const badgeColor =
+          balance.status === 'seimbang'
+            ? '#D3EFFA'
+            : balance.status === 'belum_terbentuk'
+              ? 'rgba(211, 239, 250, 0.25)'
+              : '#FC8296';
+        return (
+          <div
+            data-testid="jobs-housing-balance-card"
+            className="inset-group"
+            style={{ ...SEAL_CARD_STYLE, marginBottom: '12px', padding: '10px 12px' }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '6px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                <Briefcase size={13} color="#FC8296" />
+                <span style={{ fontSize: '11.5px', fontWeight: 700, color: '#D3EFFA' }}>
+                  Hunian vs Lapangan Kerja
+                </span>
+              </div>
+              <span
+                style={{
+                  padding: '2px 7px',
+                  borderRadius: '9999px',
+                  background: badgeColor,
+                  color: '#072D59',
+                  fontSize: '10px',
+                  fontWeight: 800,
+                }}
+              >
+                {balance.statusLabel}
+              </span>
+            </div>
+            <div
+              className="font-mono tabular-nums"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                gap: '6px',
+                fontSize: '10.5px',
+                marginBottom: '6px',
+              }}
+            >
+              <div>
+                <div style={{ opacity: 0.68, fontSize: '9.5px' }}>Hunian</div>
+                <div style={{ fontWeight: 700 }}>{balance.housingUnits} unit</div>
+              </div>
+              <div>
+                <div style={{ opacity: 0.68, fontSize: '9.5px' }}>Lap. Kerja</div>
+                <div style={{ fontWeight: 700 }}>{balance.jobsCount} org</div>
+              </div>
+              <div>
+                <div style={{ opacity: 0.68, fontSize: '9.5px' }}>Komuter</div>
+                <div style={{ fontWeight: 700 }}>{balance.commuterTrafficMultiplier.toFixed(2)}x</div>
+              </div>
+            </div>
+            <div style={{ fontSize: '10px', color: 'rgba(211, 239, 250, 0.74)', lineHeight: 1.35 }}>
+              Skor Keseimbangan <span className="font-mono tabular-nums" style={{ fontWeight: 700, color: '#D3EFFA' }}>{balance.balanceScore}/100</span> — {balance.recommendation}
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Mode Maket Putih & Lensa Data 3D */}
       <div className="inset-group" style={{ ...SEAL_CARD_STYLE, marginBottom: '12px' }}>

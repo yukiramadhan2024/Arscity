@@ -23,6 +23,8 @@ export type GlassStyle = 'clear' | 'tinted';
 export type { GraphicsQuality } from '../../core/engine/GraphicsPresets';
 import type { GraphicsQuality } from '../../core/engine/GraphicsPresets';
 import type { UrbanLifeDensity } from '../../simulation/AmbientTrafficSystem';
+import type { CitizenTripProfile } from '../../simulation/CitizenTripManager';
+import { constructionAnimator } from '../../core/ConstructionAnimator';
 export type { UrbanLifeDensity };
 export type ViewMode = 'perspective' | 'topdown' | 'inspect';
 export type AppScreen = 'auth' | 'login' | 'hub' | 'game';
@@ -212,6 +214,12 @@ interface UIState {
   setGraphicsQuality: (val: GraphicsQuality) => void;
   urbanLifeEnabled: boolean;
   setUrbanLifeEnabled: (enabled: boolean) => void;
+  noVehicles: boolean;
+  setNoVehicles: (noVehicles: boolean) => void;
+  noNpcs: boolean;
+  setNoNpcs: (noNpcs: boolean) => void;
+  instantConstruction: boolean;
+  setInstantConstruction: (instant: boolean) => void;
   urbanLifeDensity: UrbanLifeDensity;
   setUrbanLifeDensity: (density: UrbanLifeDensity) => void;
   soundEnabled: boolean;
@@ -247,6 +255,23 @@ interface UIState {
   setBrtTransitEnabled: (enabled: boolean) => void;
   isPlacingBrtHalte: boolean;
   setIsPlacingBrtHalte: (active: boolean) => void;
+  roadElevationOffset: 0 | 6;
+  setRoadElevationOffset: (level: 0 | 6) => void;
+  isRoundaboutMode: boolean;
+  setIsRoundaboutMode: (active: boolean) => void;
+  isRailMode: boolean;
+  setIsRailMode: (active: boolean) => void;
+  railElevationMode: 'krl_surface' | 'lrt_elevated';
+  setRailElevationMode: (mode: 'krl_surface' | 'lrt_elevated') => void;
+  railSubMode: 'track' | 'station';
+  setRailSubMode: (subMode: 'track' | 'station') => void;
+  railTrainCount: number;
+  setRailTrainCount: (count: number) => void;
+  followingTrainId: string | null;
+  setFollowingTrainId: (trainId: string | null) => void;
+  selectedCitizenTrip: CitizenTripProfile | null;
+  isFollowingCitizen: boolean;
+  setSelectedCitizenTrip: (trip: CitizenTripProfile | null, following?: boolean) => void;
   carFreeDayActive: boolean;
   pasarMalamActive: boolean;
   toggleCarFreeDay: () => void;
@@ -354,6 +379,10 @@ const initialHighContrast: boolean = !!savedSettings.highContrast;
 const initialMousepadSensitivity: number = typeof savedSettings.mousepadSensitivity === 'number' ? savedSettings.mousepadSensitivity : 1.0;
 const initialGraphicsQuality: GraphicsQuality = savedSettings.graphicsQuality || 'ultra';
 const initialUrbanLifeEnabled: boolean = savedSettings.urbanLifeEnabled !== false;
+const initialNoVehicles: boolean = savedSettings.noVehicles === true;
+const initialNoNpcs: boolean = savedSettings.noNpcs === true;
+const initialInstantConstruction: boolean = savedSettings.instantConstruction === true;
+constructionAnimator.setInstantConstruction(initialInstantConstruction);
 const initialUrbanLifeDensity: UrbanLifeDensity =
   savedSettings.urbanLifeDensity === 'low' ||
   savedSettings.urbanLifeDensity === 'normal' ||
@@ -445,6 +474,9 @@ export const useUIStore = create<UIState>((set, get) => {
           graphicsQuality: state.graphicsQuality,
           mousepadSensitivity: state.mousepadSensitivity,
           urbanLifeEnabled: state.urbanLifeEnabled,
+          noVehicles: state.noVehicles,
+          noNpcs: state.noNpcs,
+          instantConstruction: state.instantConstruction,
           urbanLifeDensity: state.urbanLifeDensity
         })
       );
@@ -465,7 +497,10 @@ export const useUIStore = create<UIState>((set, get) => {
       set({ engine });
       if (engine) {
         engine.setGraphicsQuality(get().graphicsQuality);
-        engine.setUrbanLifeConfig?.(get().urbanLifeEnabled, get().urbanLifeDensity);
+        engine.setUrbanLifeConfig?.(get().urbanLifeEnabled, get().urbanLifeDensity, {
+          noVehicles: get().noVehicles,
+          noNpcs: get().noNpcs
+        });
         engine.onCameraModeChanged = (mode) => {
           set({
             cameraMode: mode,
@@ -1135,11 +1170,65 @@ export const useUIStore = create<UIState>((set, get) => {
     },
     isPlacingBrtHalte: false,
     setIsPlacingBrtHalte: (isPlacingBrtHalte) => {
-      set({ isPlacingBrtHalte });
+      set({
+        isPlacingBrtHalte,
+        ...(isPlacingBrtHalte ? { isRoundaboutMode: false, isRailMode: false } : {}),
+      });
       const engine = get().engine;
       if (engine && typeof engine.setPlaceBrtHalteMode === 'function') {
         engine.setPlaceBrtHalteMode(isPlacingBrtHalte);
       }
+    },
+    roadElevationOffset: 0,
+    setRoadElevationOffset: (roadElevationOffset) => {
+      const normalized: 0 | 6 = roadElevationOffset >= 3 ? 6 : 0;
+      set({ roadElevationOffset: normalized });
+      get().engine?.roadTool?.setElevationOffset?.(normalized);
+    },
+    isRoundaboutMode: false,
+    setIsRoundaboutMode: (isRoundaboutMode) => {
+      set({
+        isRoundaboutMode,
+        ...(isRoundaboutMode ? { isPlacingBrtHalte: false, isRailMode: false } : {}),
+      });
+      const engine = get().engine;
+      if (engine && typeof (engine as any).setRoundaboutMode === 'function') {
+        (engine as any).setRoundaboutMode(isRoundaboutMode);
+      }
+    },
+    isRailMode: false,
+    setIsRailMode: (isRailMode) => {
+      set({
+        isRailMode,
+        ...(isRailMode ? { isPlacingBrtHalte: false, isRoundaboutMode: false } : {}),
+      });
+      get().engine?.setRailMode?.(isRailMode);
+    },
+    railElevationMode: 'krl_surface',
+    setRailElevationMode: (railElevationMode) => {
+      set({ railElevationMode });
+      get().engine?.setRailElevationMode?.(railElevationMode);
+    },
+    railSubMode: 'track',
+    setRailSubMode: (railSubMode) => {
+      set({ railSubMode });
+      get().engine?.setRailSubMode?.(railSubMode);
+    },
+    railTrainCount: 0,
+    setRailTrainCount: (railTrainCount) => set({ railTrainCount }),
+    followingTrainId: null,
+    setFollowingTrainId: (followingTrainId) => {
+      set({ followingTrainId });
+      if (followingTrainId) {
+        get().engine?.followTrainInOrbit?.(followingTrainId);
+      } else {
+        get().engine?.stopFollowingTrain?.();
+      }
+    },
+    selectedCitizenTrip: null,
+    isFollowingCitizen: false,
+    setSelectedCitizenTrip: (selectedCitizenTrip, following = false) => {
+      set({ selectedCitizenTrip, isFollowingCitizen: Boolean(selectedCitizenTrip && following) });
     },
     carFreeDayActive: false,
     pasarMalamActive: false,
@@ -1221,14 +1310,47 @@ export const useUIStore = create<UIState>((set, get) => {
     urbanLifeEnabled: initialUrbanLifeEnabled,
     setUrbanLifeEnabled: (urbanLifeEnabled) => {
       set({ urbanLifeEnabled });
-      get().engine?.setUrbanLifeConfig?.(urbanLifeEnabled, get().urbanLifeDensity);
+      get().engine?.setUrbanLifeConfig?.(urbanLifeEnabled, get().urbanLifeDensity, {
+        noVehicles: get().noVehicles,
+        noNpcs: get().noNpcs
+      });
+      saveSettings();
+    },
+
+    noVehicles: initialNoVehicles,
+    setNoVehicles: (noVehicles) => {
+      set({ noVehicles });
+      get().engine?.setUrbanLifeConfig?.(get().urbanLifeEnabled, get().urbanLifeDensity, {
+        noVehicles,
+        noNpcs: get().noNpcs
+      });
+      saveSettings();
+    },
+
+    noNpcs: initialNoNpcs,
+    setNoNpcs: (noNpcs) => {
+      set({ noNpcs });
+      get().engine?.setUrbanLifeConfig?.(get().urbanLifeEnabled, get().urbanLifeDensity, {
+        noVehicles: get().noVehicles,
+        noNpcs
+      });
+      saveSettings();
+    },
+
+    instantConstruction: initialInstantConstruction,
+    setInstantConstruction: (instantConstruction) => {
+      set({ instantConstruction });
+      constructionAnimator.setInstantConstruction(instantConstruction);
       saveSettings();
     },
 
     urbanLifeDensity: initialUrbanLifeDensity,
     setUrbanLifeDensity: (urbanLifeDensity) => {
       set({ urbanLifeDensity });
-      get().engine?.setUrbanLifeConfig?.(get().urbanLifeEnabled, urbanLifeDensity);
+      get().engine?.setUrbanLifeConfig?.(get().urbanLifeEnabled, urbanLifeDensity, {
+        noVehicles: get().noVehicles,
+        noNpcs: get().noNpcs
+      });
       saveSettings();
     },
 

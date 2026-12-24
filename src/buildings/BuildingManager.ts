@@ -579,12 +579,17 @@ export class BuildingManager {
               building.floorCount || 1,
               building.floorHeight || 3.2
             ),
-        roof: building.customRoof || {
-          type: building.roofType === 'dome' ? 'flat' : (building.roofType as any),
-          pitchAngle: 30,
-          overhang: building.roofOverhang || 1.2,
-          material: building.roofMaterial || 'clay_tile',
-        },
+        roof: building.customRoof
+          ? {
+              ...building.customRoof,
+              type: (building.roofType === 'dome' ? 'flat' : (building.roofType || building.customRoof.type)) as any,
+            }
+          : {
+              type: building.roofType === 'dome' ? 'flat' : (building.roofType as any),
+              pitchAngle: 30,
+              overhang: building.roofOverhang || 1.2,
+              material: building.roofMaterial || 'clay_tile',
+            },
         wallMaterial: building.wallMaterial,
         wallColor: building.wallColor,
         massingShape: building.massingShape,
@@ -684,7 +689,7 @@ export class BuildingManager {
 
   public addBuilding(
     building: BuildingInstance,
-    options?: { skipAnimation?: boolean; delay?: number; duration?: number; onComplete?: () => void }
+    options?: { skipAnimation?: boolean; delay?: number; duration?: number; staged?: boolean; onComplete?: () => void }
   ): BuildingInstance {
     this.buildings.set(building.id, building);
 
@@ -702,13 +707,15 @@ export class BuildingManager {
     if (options?.skipAnimation) {
       group.matrixAutoUpdate = false;
     } else {
-      // 4-phase architectural construction choreography + musical sequence
+      // 3-phase staged (2.5s) or standard architectural construction choreography + musical sequence
       constructionAnimator.animateBuildingConstruction(group, {
         delay: options?.delay,
         duration: options?.duration,
+        staged: options?.staged,
+        scene: this.scene,
         onComplete: options?.onComplete,
       });
-      if (!options?.delay || options.delay <= 0) {
+      if (!constructionAnimator.instantConstruction && (!options?.delay || options.delay <= 0)) {
         try {
           proceduralAudio.playConstructionSequence(building.floorCount || 1, building.category || 'residential');
         } catch {}

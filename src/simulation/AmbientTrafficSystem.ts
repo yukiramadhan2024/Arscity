@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import type { RoadGraph } from '../roads/RoadGraph';
 import type { RoadEdge } from '../roads/RoadTypes';
 import { ROAD_PROFILES } from '../roads/RoadTypes';
+import { RoadGeometryBuilder } from '../roads/RoadGeometryBuilder';
+import { IntersectionBuilder } from '../roads/IntersectionBuilder';
 import type { Terrain } from '../world/Terrain';
 import type { WeatherType } from '../world/WeatherSystem';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
@@ -136,9 +138,15 @@ export interface VehicleAgentState {
   stuckTimer: number; // Deadlock recovery timer (relocates cleanly after > 7.0s)
   lockedNodeId: string | null; // Current intersection slot lock held by this vehicle
   turningInCulDeSac: boolean;
+  turningInRoundabout?: boolean;
+  roundaboutNodeId?: string | null;
+  roundaboutExitEdgeId?: string | null;
+  roundaboutExitDir?: 1 | -1;
+  roundaboutExitLaneOffset?: number;
+  roundaboutArcSpan?: number;
   turnCenter: THREE.Vector3;
   turnStartAngle: number;
-  turnProgress: number; // 0..1 (0..PI arc)
+  turnProgress: number; // 0..1 (0..PI arc or roundabout arc)
   turnRadius: number;
   color: THREE.Color;
 }
@@ -342,6 +350,13 @@ export class AmbientTrafficSystem {
   // Arscity v8.0 Gate 6: Coordinated APILL 3-color traffic light controller (ABI 560 parity)
   private trafficSignalSystem: TrafficSignalSystem | null = null;
   public yieldingSignalCount: number = 0;
+
+  // Arscity v8.5 Gate 2: Surface KRL Automatic Level-Crossing Gate stop query
+  private levelCrossingQuery: ((x: number, z: number, dirX: number, dirZ: number) => boolean) | null = null;
+  private hasActiveLevelCrossingsQuery: (() => boolean) | null = null;
+
+  // Arscity v8.5 Gate 3: Jobs vs Housing commuter traffic volume multiplier (0.80..1.40)
+  public jobsHousingCommuterMultiplier: number = 1.0;
 
   // Arscity v8.0 Gate 7: Car Free Day frees main arterial corridor from motor vehicles
   public carFreeDayActive: boolean = false;
@@ -660,6 +675,9 @@ export class AmbientTrafficSystem {
   }
 
   public isUsingWasm(): boolean {
+    if (this.hasActiveLevelCrossingsQuery && this.hasActiveLevelCrossingsQuery()) {
+      return false;
+    }
     return this.wasmCore !== null && this.wasmSynced;
   }
 
@@ -674,9 +692,32 @@ export class AmbientTrafficSystem {
     return 3;
   }
 
+  private graphHasMultiLevelOrRoundabout(): boolean {
+    if (!this.graph) return false;
+    if (this.hasActiveLevelCrossingsQuery && this.hasActiveLevelCrossingsQuery()) return true;
+    for (const node of this.graph.nodes.values()) {
+      if (node.isRoundabout || (node.elevationOffset ?? 0) > 0.1) return true;
+    }
+    for (const edge of this.graph.edges.values()) {
+      if (
+        (edge.elevationOffset ?? 0) > 0.1 ||
+        (edge.startElevationOffset ?? 0) > 0.1 ||
+        (edge.endElevationOffset ?? 0) > 0.1
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   private syncGraphToWasmAndRebuild(targetCount: number): boolean {
     const core = this.wasmCore;
     if (!core || !this.graph) return false;
+    // Preserve WASM ABI 560 unchanged while routing multi-level (+6m flyover/ramps) and circular roundabouts via full TS physics
+    if (this.graphHasMultiLevelOrRoundabout()) {
+      this.wasmSynced = false;
+      return false;
+    }
     const ex = core.exports;
     ex.traffic_reset();
 
@@ -966,12 +1007,17 @@ export class AmbientTrafficSystem {
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     this.rootGroup.visible = enabled;
+    this.parkedGroup.visible = enabled;
+    this.lotParkedGroup.visible = enabled;
     if (enabled && this.agents.length === 0 && this.graph) {
       this.rebuildAgents();
     } else if (!enabled) {
       this.zeroAllMeshCounts();
+      this.lotParkedShadowMesh.count = 0;
+      this.lotParkedShadowMesh.visible = false;
     } else {
       this.syncInstanceMatrices();
+      this.rebuildLotParkedMatrices();
     }
   }
 
@@ -1044,6 +1090,23 @@ export class AmbientTrafficSystem {
       this.trafficSignalGroup.visible = false;
     } else {
       this.trafficSignalGroup.visible = this.signalsEnabled && this.enabled && this.signalNodes.length > 0;
+    }
+  }
+
+  public setLevelCrossingQuery(
+    query: ((x: number, z: number, dirX: number, dirZ: number) => boolean) | null,
+    hasCrossingsCheck?: (() => boolean) | null
+  ): void {
+    this.levelCrossingQuery = query;
+    this.hasActiveLevelCrossingsQuery = hasCrossingsCheck ?? null;
+  }
+
+  public setJobsHousingCommuterMultiplier(mult: number, rebuildIfChanged: boolean = false): void {
+    const clamped = THREE.MathUtils.clamp(Number.isFinite(mult) ? mult : 1.0, 0.75, 1.45);
+    const changed = Math.abs(clamped - this.jobsHousingCommuterMultiplier) >= 0.05;
+    this.jobsHousingCommuterMultiplier = clamped;
+    if (rebuildIfChanged && changed && this.graph && this.enabled) {
+      this.rebuildAgents();
     }
   }
 
@@ -1303,7 +1366,13 @@ export class AmbientTrafficSystem {
     const left = AmbientTrafficSystem.computeLeftHandNormal(dirX, dirZ, this._tmpLeft);
     const wx = pCenter.x + left.x * laneOffset;
     const wz = pCenter.z + left.z * laneOffset;
-    const wy = this.sampleSurfaceY(wx, wz, pCenter.y);
+    const hasElev =
+      (edge.elevationOffset ?? 0) > 0.1 ||
+      (edge.startElevationOffset ?? 0) > 0.1 ||
+      (edge.endElevationOffset ?? 0) > 0.1;
+    const wy = hasElev
+      ? RoadGeometryBuilder.sampleEdgeElevationY(edge, this.graph!, t, this.terrain)
+      : this.sampleSurfaceY(wx, wz, pCenter.y);
     outPos.set(wx, wy, wz);
     return { dirX, dirZ };
   }
@@ -1432,10 +1501,12 @@ export class AmbientTrafficSystem {
     // Proportional fleet cap (~1 vehicle per 22m of bidirectional corridor, bounded by density target)
     const lengthBasedCap = Math.max(Math.min(edges.length * 2, maxTarget), Math.floor(totalLen / 22));
     const baseTargetCount = Math.min(this.capacity, maxTarget, Math.max(2, lengthBasedCap));
-    // Active BRT Trans-Nusantara cuts private car fleet density up to 25% within 250m of Halte stops
+    // Active BRT Trans-Nusantara cuts private car fleet density up to 25% within 250m of Halte stops,
+    // while Jobs vs Housing Balance modulates commuter traffic volume (0.75x..1.45x).
     const brtScale = 1.0 - THREE.MathUtils.clamp(this.brtCarReductionRatio, 0, 0.25);
-    const targetCount = this.brtCarReductionRatio > 0
-      ? Math.max(2, Math.round(baseTargetCount * brtScale))
+    const combinedScale = brtScale * this.jobsHousingCommuterMultiplier;
+    const targetCount = Math.abs(combinedScale - 1.0) > 0.01
+      ? Math.min(this.capacity, Math.max(2, Math.round(baseTargetCount * combinedScale)))
       : baseTargetCount;
 
     // Unified C++20/WASM SIMD128 path (ABI 550): ALL 6 archetypes (cars + scooters) in ONE solver!
@@ -1566,7 +1637,9 @@ export class AmbientTrafficSystem {
     centerZ: number,
     dirX: number,
     dirZ: number,
-    fallbackY: number
+    fallbackY: number,
+    explicitFrontY?: number,
+    explicitRearY?: number
   ): void {
     const spec = VEHICLE_ARCHETYPE_SPECS[agent.kind];
     const halfWb = spec.wheelbase * 0.5;
@@ -1576,8 +1649,8 @@ export class AmbientTrafficSystem {
     const rearX = centerX - dirX * halfWb;
     const rearZ = centerZ - dirZ * halfWb;
 
-    const yFront = this.sampleSurfaceY(frontX, frontZ, fallbackY);
-    const yRear = this.sampleSurfaceY(rearX, rearZ, fallbackY);
+    const yFront = explicitFrontY !== undefined ? explicitFrontY : this.sampleSurfaceY(frontX, frontZ, fallbackY);
+    const yRear = explicitRearY !== undefined ? explicitRearY : this.sampleSurfaceY(rearX, rearZ, fallbackY);
     const wy = (yFront + yRear) * 0.5;
 
     this._fwd3D.set(frontX - rearX, yFront - yRear, frontZ - rearZ);
@@ -1651,7 +1724,20 @@ export class AmbientTrafficSystem {
     const wx = pCenter.x + left.x * agent.laneOffset;
     const wz = pCenter.z + left.z * agent.laneOffset;
 
-    this.applyAxleAlignedPose(agent, wx, wz, dirX, dirZ, pCenter.y);
+    const hasElev =
+      (edge.elevationOffset ?? 0) > 0.1 ||
+      (edge.startElevationOffset ?? 0) > 0.1 ||
+      (edge.endElevationOffset ?? 0) > 0.1;
+    if (hasElev) {
+      const halfWbT = (VEHICLE_ARCHETYPE_SPECS[agent.kind].wheelbase * 0.5) / Math.max(edge.length, 2.0);
+      const tFront = THREE.MathUtils.clamp(t + halfWbT * agent.direction, 0, 1);
+      const tRear = THREE.MathUtils.clamp(t - halfWbT * agent.direction, 0, 1);
+      const yFront = RoadGeometryBuilder.sampleEdgeElevationY(edge, this.graph, tFront, this.terrain);
+      const yRear = RoadGeometryBuilder.sampleEdgeElevationY(edge, this.graph, tRear, this.terrain);
+      this.applyAxleAlignedPose(agent, wx, wz, dirX, dirZ, (yFront + yRear) * 0.5, yFront, yRear);
+    } else {
+      this.applyAxleAlignedPose(agent, wx, wz, dirX, dirZ, pCenter.y);
+    }
   }
 
   private releaseAgentNodeLock(agent: VehicleAgentState): void {
@@ -1744,6 +1830,8 @@ export class AmbientTrafficSystem {
     const halfLenA = specA.length * 0.5;
     const checkOther = (other: VehicleAgentState) => {
       if (other.id === agent.id) return;
+      // Grade-separated flyover vs ground road vehicles do not collide vertically
+      if (Math.abs(other.position.y - agent.position.y) >= 2.8) return;
 
       this._tmpDelta.subVectors(other.position, agent.position);
       const dist = this._tmpDelta.length();
@@ -1868,6 +1956,7 @@ export class AmbientTrafficSystem {
       for (let j = 0; j < list.length; j++) {
         const other = list[j];
         if (other.id === agent.id) continue;
+        if (Math.abs(other.position.y - candidatePos.y) >= 2.8) continue;
         const mixedScooterCar = isScooterArchetype(agent.kind) !== isScooterArchetype(other.kind);
         if (mixedScooterCar && !nearJunction && !agent.turningInCulDeSac && !other.turningInCulDeSac) {
           const dx = other.position.x - candidatePos.x;
@@ -1915,6 +2004,12 @@ export class AmbientTrafficSystem {
     const dt = Math.min(Math.max(deltaTime, 0), 0.08);
     if (dt <= 0) return;
     this.signalClock += dt;
+
+    // If Surface KRL level crossings were newly added while WASM solver was active,
+    // cleanly reinitialize agents in the full TS physics loop so level-crossing gates halt cars immediately.
+    if (this.wasmSynced && this.hasActiveLevelCrossingsQuery && this.hasActiveLevelCrossingsQuery()) {
+      this.rebuildAgents();
+    }
 
     // Unified C++20/WASM SIMD128 single-call solver for ALL 6 archetypes (cars + scooters, ABI 560)
     if (this.isUsingWasm() && this.wasmCore) {
@@ -1994,6 +2089,59 @@ export class AmbientTrafficSystem {
       // Global 3D collision check applies to BOTH straight driving AND cul-de-sac U-turns
       const colCheck = this.evaluateGlobalCollisionLimit(a);
 
+      if (a.turningInRoundabout) {
+        const rbSpeed = Math.min(colCheck.speedLimit, Math.max(4.0, a.maxSpeed * 0.62));
+        if (colCheck.hardHold || rbSpeed <= 0.1) {
+          a.currentSpeed = 0;
+          a.isBraking = true;
+          a.stuckTimer += dt;
+          if (a.stuckTimer > AmbientTrafficSystem.DEADLOCK_TIMEOUT_S) {
+            a.turningInRoundabout = false;
+            this.relocateDeadlockedAgent(a);
+          }
+          continue;
+        }
+        const arcSpan = Math.max(0.35, a.roundaboutArcSpan ?? Math.PI * 0.5);
+        const arcLen = Math.max(3.0, arcSpan * a.turnRadius);
+        const nextProgress = a.turnProgress + (rbSpeed * dt) / arcLen;
+        if (nextProgress >= 1.0) {
+          const exitEdge = a.roundaboutExitEdgeId ? this.graph.edges.get(a.roundaboutExitEdgeId) : null;
+          if (exitEdge) {
+            const nextDir: 1 | -1 = a.roundaboutExitDir ?? 1;
+            const rbNode = a.roundaboutNodeId ? this.graph.nodes.get(a.roundaboutNodeId) : null;
+            const rbOuter = rbNode ? IntersectionBuilder.getRoundaboutMetrics(rbNode, this.graph).outerAsphaltRadius : a.turnRadius + 3.0;
+            const exitDistFrac = Math.min(0.45, Math.max(0.03, (rbOuter * 0.92) / Math.max(exitEdge.length, 8.0)));
+            const entryT = nextDir === 1 ? exitDistFrac : 1.0 - exitDistFrac;
+            a.edgeId = exitEdge.id;
+            a.direction = nextDir;
+            a.t = entryT;
+            a.laneOffset = a.roundaboutExitLaneOffset ?? this.computeLaneOffsetForEdge(exitEdge, a.kind);
+            a.turningInRoundabout = false;
+            a.roundaboutNodeId = null;
+            a.roundaboutExitEdgeId = null;
+            a.currentSpeed = rbSpeed;
+            a.stuckTimer = 0;
+            this.placeAgentOnEdge(a, exitEdge);
+          } else {
+            a.turningInRoundabout = false;
+          }
+        } else {
+          // Indonesian Left-Hand Traffic (LHT) circulates clockwise around roundabout island
+          const angle = a.turnStartAngle + nextProgress * arcSpan;
+          const wx = a.turnCenter.x + Math.cos(angle) * a.turnRadius;
+          const wz = a.turnCenter.z + Math.sin(angle) * a.turnRadius;
+          const deckY = a.turnCenter.y;
+          a.turnProgress = nextProgress;
+          a.currentSpeed = rbSpeed;
+          a.isBraking = false;
+          a.stuckTimer = 0;
+          const dirX = -Math.sin(angle);
+          const dirZ = Math.cos(angle);
+          this.applyAxleAlignedPose(a, wx, wz, dirX, dirZ, deckY, deckY, deckY);
+        }
+        continue;
+      }
+
       if (a.turningInCulDeSac) {
         if (colCheck.hardHold || colCheck.speedLimit <= 0.1) {
           a.currentSpeed = 0;
@@ -2062,7 +2210,9 @@ export class AmbientTrafficSystem {
 
       const distToEnd = (a.direction === 1 ? 1 - a.t : a.t) * edge.length;
 
-      if (arrivalNode) {
+      const arrivalIsRoundabout = Boolean(arrivalNode?.isRoundabout && arrivalNode.connectedEdgeIds.length >= 3);
+
+      if (arrivalNode && !arrivalIsRoundabout) {
         const distToNode = Math.hypot(
           a.position.x - arrivalNode.position.x,
           a.position.z - arrivalNode.position.z
@@ -2132,6 +2282,18 @@ export class AmbientTrafficSystem {
 
       if (distToEnd < 8.5 && targetSpeed > 0) {
         targetSpeed = Math.min(targetSpeed, a.maxSpeed * 0.6);
+      }
+
+      // 2a-rail. Automatic Surface KRL Level-Crossing Gate Halt (Palang Perlintasan Otomatis)
+      // Uses road elevation offset above terrain (< 2.5m) so hillside ground roads (world Y > 3m) still obey gates while +6m flyovers pass overhead
+      if (this.levelCrossingQuery && this.graph.getEdgeElevationOffsetAt(edge, a.t) < 2.5) {
+        const fwdX = Math.sin(a.headingYaw);
+        const fwdZ = Math.cos(a.headingYaw);
+        if (this.levelCrossingQuery(a.position.x, a.position.z, fwdX, fwdZ)) {
+          targetSpeed = 0;
+          isBraking = true;
+          this.yieldingSignalCount++;
+        }
       }
 
       // 2b. Living World: Flood depth slowdown
@@ -2220,7 +2382,12 @@ export class AmbientTrafficSystem {
       const deltaT = (a.currentSpeed * dt) / Math.max(edge.length, 1.0);
       const nextT = a.t + deltaT * a.direction;
 
-      if (nextT >= 0.985 || nextT <= 0.015) {
+      const rbEntryFrac = arrivalIsRoundabout && arrivalNode
+        ? Math.min(0.42, (IntersectionBuilder.getRoundaboutMetrics(arrivalNode, this.graph).outerAsphaltRadius * 0.92) / Math.max(edge.length, 10.0))
+        : 0.015;
+      const reachedArrival = a.direction === 1 ? nextT >= 1.0 - rbEntryFrac : nextT <= rbEntryFrac;
+
+      if (reachedArrival) {
         const candidates = arrivalNode
           ? arrivalNode.connectedEdgeIds
               .filter((eid) => eid !== edge.id)
@@ -2235,7 +2402,36 @@ export class AmbientTrafficSystem {
               )
           : [];
 
-        if (candidates.length > 0) {
+        if (candidates.length > 0 && arrivalIsRoundabout && arrivalNode) {
+          const rbMetrics = IntersectionBuilder.getRoundaboutMetrics(arrivalNode, this.graph);
+          const pickIdx = Math.floor(
+            seededHash(a.id * 19 + this.simTick + Math.floor(a.position.x + a.position.z)) * candidates.length
+          );
+          const nextEdge = candidates[pickIdx % candidates.length];
+          const nextDir: 1 | -1 = nextEdge.startNodeId === arrivalNodeId ? 1 : -1;
+          const nextLaneOff = this.computeLaneOffsetForEdge(nextEdge, a.kind);
+          const exitTan = this.graph.getEdgeIncidentTangent(nextEdge, arrivalNode.id);
+          const entryAngle = Math.atan2(a.position.z - arrivalNode.position.z, a.position.x - arrivalNode.position.x);
+          const exitAngle = Math.atan2(exitTan.z, exitTan.x);
+          // Positive clockwise sweep in XZ plane (0.45 rad .. 2*PI)
+          let deltaAng = exitAngle - entryAngle;
+          while (deltaAng < 0.35) deltaAng += Math.PI * 2;
+          if (deltaAng > Math.PI * 2 - 0.15) deltaAng = Math.PI * 0.5;
+
+          const rbDeckY = IntersectionBuilder.getJunctionAsphaltY(arrivalNode, this.graph, this.terrain ?? undefined);
+          a.turningInRoundabout = true;
+          a.roundaboutNodeId = arrivalNode.id;
+          a.roundaboutExitEdgeId = nextEdge.id;
+          a.roundaboutExitDir = nextDir;
+          a.roundaboutExitLaneOffset = nextLaneOff;
+          a.roundaboutArcSpan = deltaAng;
+          a.turnCenter.set(arrivalNode.position.x, rbDeckY, arrivalNode.position.z);
+          a.turnRadius = rbMetrics.circulationRadius;
+          a.turnStartAngle = entryAngle;
+          a.turnProgress = 0;
+          a.isBraking = false;
+          this.releaseAgentNodeLock(a);
+        } else if (candidates.length > 0) {
           const startIdx = Math.floor(
             seededHash(a.id * 19 + this.simTick + Math.floor(a.position.x + a.position.z)) * candidates.length
           );
@@ -2479,6 +2675,7 @@ export class AmbientTrafficSystem {
     maxRadiusM: number = 6.5,
     aimDir?: THREE.Vector3 | null
   ): EnterableVehicleCandidate | null {
+    if (!this.enabled) return null;
     let best: EnterableVehicleCandidate | null = null;
     let bestScore = Infinity;
 
@@ -2753,9 +2950,10 @@ export class AmbientTrafficSystem {
       set.lights.instanceMatrix.needsUpdate = true;
       if (set.body.instanceColor) set.body.instanceColor.needsUpdate = true;
     }
-    this.lotParkedShadowMesh.count = shadowCount;
-    this.lotParkedShadowMesh.visible = shadowCount > 0;
+    this.lotParkedShadowMesh.count = this.enabled ? shadowCount : 0;
+    this.lotParkedShadowMesh.visible = this.enabled && shadowCount > 0;
     this.lotParkedShadowMesh.instanceMatrix.needsUpdate = true;
+    this.lotParkedGroup.visible = this.enabled;
   }
 
   /**

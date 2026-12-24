@@ -115,6 +115,11 @@ export interface FirstPersonState {
   vehicleSpeedKmh?: number;
   vehicleGear?: VehicleGear;
   vehicleCameraMode?: VehicleCameraMode;
+  isRidingTrain?: boolean;
+  nearbyTrainLabel?: string | null;
+  activeTrainLabel?: string | null;
+  trainSpeedKmh?: number;
+  trainActiveStationName?: string | null;
 }
 
 export class FirstPersonController {
@@ -153,6 +158,17 @@ export class FirstPersonController {
   private drivingCameraPos: THREE.Vector3 = new THREE.Vector3();
   private lastVehicleObstacleSyncPos: THREE.Vector3 = new THREE.Vector3(Infinity, Infinity, Infinity);
   private baselineDrivingFov: number = 55;
+
+  // Urban Rail Boarding / Riding Mode ([F] Board/Follow KRL & LRT Train — Arscity v8.5 Gate 2)
+  public isRidingTrain: boolean = false;
+  public activeTrainId: string | null = null;
+  public activeTrainLabel: string | null = null;
+  public nearbyTrainId: string | null = null;
+  public nearbyTrainLabel: string | null = null;
+  public trainSpeedKmh: number = 0;
+  public trainActiveStationName: string | null = null;
+  private trainFreelookYaw: number = 0;
+  private trainFreelookPitch: number = 0;
   private hasCapturedDrivingFov: boolean = false;
   private tireSprayMesh: THREE.InstancedMesh | null = null;
   private tireSprayMat: THREE.MeshBasicMaterial | null = null;
@@ -444,6 +460,20 @@ export class FirstPersonController {
 
   private onMouseMove = (e: MouseEvent): void => {
     if (!this.isActive || !this.isPointerLocked) return;
+
+    if (this.isRidingTrain) {
+      this.trainFreelookYaw = THREE.MathUtils.clamp(
+        this.trainFreelookYaw - e.movementX * 0.0022,
+        -Math.PI * 0.65,
+        Math.PI * 0.65
+      );
+      this.trainFreelookPitch = THREE.MathUtils.clamp(
+        this.trainFreelookPitch - e.movementY * 0.0018,
+        -0.45,
+        0.45
+      );
+      return;
+    }
 
     if (this.isDrivingMode) {
       this.activeVehiclePhysics.addFreelookDelta(
@@ -766,12 +796,21 @@ export class FirstPersonController {
         this.emitState();
       }
     } else if (e.code === 'KeyF') {
-      if (this.isDrivingMode) {
+      if (this.isRidingTrain) {
+        e.preventDefault();
+        this.exitTrain();
+      } else if (this.isDrivingMode) {
         e.preventDefault();
         this.exitVehicle(true);
+      } else if (this.nearbyTrainId && !this.nearbyVehicle) {
+        e.preventDefault();
+        this.boardNearestTrain(22.0);
       } else if (this.nearbyVehicle) {
         e.preventDefault();
         this.enterNearestVehicle(7.5);
+      } else if (this.nearbyTrainId) {
+        e.preventDefault();
+        this.boardNearestTrain(22.0);
       } else {
         this.sitOrStand();
       }
@@ -814,7 +853,10 @@ export class FirstPersonController {
         }
       }
     } else if (e.code === 'Escape') {
-      if (this.grabbedFurniture) {
+      if (this.isRidingTrain) {
+        e.preventDefault();
+        this.exitTrain();
+      } else if (this.grabbedFurniture) {
         this.cancelGrabFurniture();
         this.emitState();
       } else if (this.isPhotoModeOpen) {
@@ -1023,6 +1065,7 @@ export class FirstPersonController {
     this.targetFloor = 1;
     this.isSeated = false;
     this.seatedSeat = null;
+    InteriorInteractiveSystem.getInstance().playerOccupiedSeatId = null;
     this.eyeHeight = 1.65;
     this.isDrawerOpen = false;
     this.isPhotoModeOpen = false;
@@ -1064,6 +1107,15 @@ export class FirstPersonController {
     this.isDrawerOpen = false;
     this.isPhotoModeOpen = false;
     this.setDrivingMode(false);
+    if (this.isRidingTrain) {
+      this.isRidingTrain = false;
+      this.activeTrainId = null;
+      this.activeTrainLabel = null;
+      this.trainSpeedKmh = 0;
+      this.trainActiveStationName = null;
+    }
+    this.nearbyTrainId = null;
+    this.nearbyTrainLabel = null;
     this.keysDown.clear();
     this.currentVelocityX = 0;
     this.currentVelocityZ = 0;
@@ -1092,6 +1144,7 @@ export class FirstPersonController {
   public sitDown(seat: InteractiveSeat): void {
     this.isSeated = true;
     this.seatedSeat = seat;
+    InteriorInteractiveSystem.getInstance().playerOccupiedSeatId = seat.id;
     this.currentVelocityX = 0;
     this.currentVelocityZ = 0;
     this.eyeHeight = 1.12;
@@ -1111,6 +1164,7 @@ export class FirstPersonController {
     if (!this.isSeated) return;
     this.isSeated = false;
     this.seatedSeat = null;
+    InteriorInteractiveSystem.getInstance().playerOccupiedSeatId = null;
     this.seatYawTarget = null;
     this.currentVelocityX = 0;
     this.currentVelocityZ = 0;
@@ -1174,9 +1228,36 @@ export class FirstPersonController {
     const safeDt = Math.min(Math.max(deltaTime, 0), 0.05);
     const dt = safeDt;
 
+    if (this.isRidingTrain) {
+      this.updateRidingTrain();
+      return;
+    }
+
     if (this.isDrivingMode) {
       this.updateDriving(dt);
       return;
+    }
+
+    // Query nearest boardable KRL/LRT train or Nusantara station when walking outdoors
+    const prevNearbyTrainId = this.nearbyTrainId;
+    const prevNearbyTrainLabel = this.nearbyTrainLabel;
+    if (!this.insideBuildingId && this.engine?.railTransitSystem) {
+      const nearestTrain = this.engine.railTransitSystem.findNearestBoardableTrain(this.position, 22.0);
+      if (nearestTrain) {
+        this.nearbyTrainId = nearestTrain.train.id;
+        this.nearbyTrainLabel = nearestTrain.station
+          ? `${nearestTrain.train.name} (${nearestTrain.station.name})`
+          : nearestTrain.train.name;
+      } else {
+        this.nearbyTrainId = null;
+        this.nearbyTrainLabel = null;
+      }
+    } else {
+      this.nearbyTrainId = null;
+      this.nearbyTrainLabel = null;
+    }
+    if (this.nearbyTrainId !== prevNearbyTrainId || this.nearbyTrainLabel !== prevNearbyTrainLabel) {
+      this.emitState();
     }
 
     // Query nearest enterable AI traffic or parked car when exploring outdoors
@@ -3987,6 +4068,95 @@ export class FirstPersonController {
     return this.isVehicleHeadlightOn;
   }
 
+  public boardNearestTrain(maxRadiusM: number = 22.0): boolean {
+    const rail = this.engine?.railTransitSystem;
+    if (!rail || !rail.enabled) return false;
+    const found = rail.findNearestBoardableTrain(this.position, maxRadiusM);
+    if (!found) return false;
+    return this.boardTrain(found.train.id);
+  }
+
+  public boardTrain(trainId: string): boolean {
+    const rail = this.engine?.railTransitSystem;
+    if (!rail || !rail.enabled) return false;
+    const tr = rail.getTrainById(trainId);
+    if (!tr) return false;
+    if (this.isDrivingMode) {
+      this.exitVehicle(false);
+    }
+    if (this.isSeated) {
+      this.standUp();
+    }
+    this.isRidingTrain = true;
+    this.activeTrainId = tr.id;
+    this.activeTrainLabel = tr.name;
+    this.trainFreelookYaw = 0;
+    this.trainFreelookPitch = 0;
+    this.updateRidingTrain();
+    try {
+      proceduralAudio.playPlacementChord();
+    } catch {}
+    this.emitState();
+    return true;
+  }
+
+  public exitTrain(): boolean {
+    if (!this.isRidingTrain) return false;
+    const rail = this.engine?.railTransitSystem;
+    const disembark =
+      rail && this.activeTrainId
+        ? rail.getSafeDisembarkPosition(this.activeTrainId)
+        : this.position.clone();
+
+    this.isRidingTrain = false;
+    this.activeTrainId = null;
+    this.activeTrainLabel = null;
+    this.trainSpeedKmh = 0;
+    this.trainActiveStationName = null;
+    this.position.set(disembark.x, disembark.y + 1.65, disembark.z);
+    this.camera.position.copy(this.position);
+    this.velocityY = 0;
+    this.currentVelocityX = 0;
+    this.currentVelocityZ = 0;
+    try {
+      proceduralAudio.playClick();
+    } catch {}
+    this.emitState();
+    return true;
+  }
+
+  private updateRidingTrain(): void {
+    const rail = this.engine?.railTransitSystem;
+    if (!rail || !rail.enabled || !this.activeTrainId) {
+      this.exitTrain();
+      return;
+    }
+    const pose = rail.getTrainCameraPose(this.activeTrainId, 'cabin');
+    if (!pose) {
+      this.exitTrain();
+      return;
+    }
+    this.position.copy(pose.position);
+    this.camera.position.copy(pose.position);
+    this.yaw = pose.headingYaw + Math.PI + this.trainFreelookYaw;
+    this.pitch = this.trainFreelookPitch;
+    this.camera.rotation.order = 'YXZ';
+    this.camera.rotation.set(this.pitch, this.yaw, 0);
+    const prevSpeed = this.trainSpeedKmh;
+    const prevStation = this.trainActiveStationName;
+    const prevLabel = this.activeTrainLabel;
+    this.trainSpeedKmh = pose.speedKmh;
+    this.trainActiveStationName = pose.stationName;
+    this.activeTrainLabel = pose.trainName;
+    if (
+      this.trainSpeedKmh !== prevSpeed ||
+      this.trainActiveStationName !== prevStation ||
+      this.activeTrainLabel !== prevLabel
+    ) {
+      this.emitState();
+    }
+  }
+
   public honkVehicleHorn(): void {
     if (!this.isDrivingMode) return;
     const kind = String(this.activeVehiclePhysics.archetype);
@@ -4576,7 +4746,12 @@ export class FirstPersonController {
       activeVehicleColorHex: this.isDrivingMode ? this.activeVehiclePhysics.colorHex : null,
       vehicleSpeedKmh: this.isDrivingMode ? this.activeVehiclePhysics.getSpeedKmh() : 0,
       vehicleGear: this.isDrivingMode ? this.activeVehiclePhysics.gear : 'P',
-      vehicleCameraMode: this.vehicleCameraMode
+      vehicleCameraMode: this.vehicleCameraMode,
+      isRidingTrain: this.isRidingTrain,
+      nearbyTrainLabel: this.nearbyTrainLabel,
+      activeTrainLabel: this.activeTrainLabel,
+      trainSpeedKmh: this.trainSpeedKmh,
+      trainActiveStationName: this.trainActiveStationName
     });
   }
 

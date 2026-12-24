@@ -10,6 +10,7 @@ import { SpatialCursorTooltip } from './SpatialCursorTooltip';
 import { CommandPaletteModal } from './CommandPaletteModal';
 import { ActiveToolHintStrip } from './ActiveToolHintStrip';
 import { ContextualObjectPill } from './ContextualObjectPill';
+import { CitizenTripPill } from './CitizenTripPill';
 import { QuickOnboardingToast } from './QuickOnboardingToast';
 import { PerformanceProfilerPanel } from './PerformanceProfilerPanel';
 import { useUIStore } from '../state/useUIStore';
@@ -105,6 +106,9 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
 
       {/* Projected 3D->2D Viewport-Clamped Object Action Pill */}
       <ContextualObjectPill />
+
+      {/* Origin-Destination Citizen/Vehicle Trip Capsule & Follow Camera */}
+      <CitizenTripPill />
 
       {/* Non-Blocking 3-Step Empty New City Micro-Guide */}
       <QuickOnboardingToast />

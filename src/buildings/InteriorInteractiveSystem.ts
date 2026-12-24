@@ -63,7 +63,8 @@ export interface InteractiveRoomFixture {
  */
 export class InteriorInteractiveSystem {
   private static instance: InteriorInteractiveSystem | null = null;
-  public static readonly MAX_ACTIVE_CEILING_LIGHTS: number = 0;
+  public static readonly MAX_ACTIVE_CEILING_LIGHTS: number = 3;
+  public static readonly WARM_CEILING_LIGHT_HEX: number = 0xffd6a5; // Warm 2700K interior tungsten glow
 
   public doors: Map<string, InteractiveDoor> = new Map();
   public seats: Map<string, InteractiveSeat> = new Map();
@@ -71,6 +72,7 @@ export class InteriorInteractiveSystem {
   public ceilingLightPool: THREE.PointLight[] = [];
   public ceilingLightMasterEnabled: boolean = false;
   public activeIndoorBuildingId: string | null = null;
+  public playerOccupiedSeatId: string | null = null;
 
   private scene: THREE.Scene | null = null;
   private readonly _scratchLightPos: THREE.Vector3 = new THREE.Vector3();
@@ -79,6 +81,7 @@ export class InteriorInteractiveSystem {
   private buildingDoorFactors: Map<string, number> = new Map();
   private buildingLightStates: Map<string, boolean> = new Map();
   private buildingWindowOpenFactors: Map<string, number> = new Map();
+  private npcDoorHoldTimers: Map<string, number> = new Map();
 
   public static getInstance(): InteriorInteractiveSystem {
     if (!InteriorInteractiveSystem.instance) {
@@ -94,7 +97,12 @@ export class InteriorInteractiveSystem {
 
   private ensureCeilingLightPool(fallbackRoot?: THREE.Object3D | null): void {
     while (this.ceilingLightPool.length < InteriorInteractiveSystem.MAX_ACTIVE_CEILING_LIGHTS) {
-      const light = new THREE.PointLight(0xffecd2, 2.2, 14, 1.4);
+      const light = new THREE.PointLight(
+        InteriorInteractiveSystem.WARM_CEILING_LIGHT_HEX,
+        2.35,
+        13.5,
+        1.55
+      );
       light.castShadow = false;
       light.visible = false;
       light.name = `PooledCeilingLight_${this.ceilingLightPool.length + 1}`;
@@ -165,9 +173,42 @@ export class InteriorInteractiveSystem {
     this.seats.clear();
     this.fixtures.clear();
     this.buildingDoorFactors.clear();
+    this.npcDoorHoldTimers.clear();
     this.ceilingLightMasterEnabled = false;
     this.activeIndoorBuildingId = null;
+    this.playerOccupiedSeatId = null;
     this.disableCeilingLights();
+  }
+
+  /**
+   * Triggered automatically when an Indoor NPC approaches or walks through an InteractiveDoor.
+   * Swings or slides the door open away from the NPC and holds it open briefly while they pass through.
+   */
+  public triggerDoorForNpc(doorId: string, npcPos: THREE.Vector3, holdSeconds: number = 1.6): boolean {
+    const door = this.doors.get(doorId);
+    if (!door) return false;
+    if (door.targetRatio < 0.5 && door.group) {
+      const doorNormal = new THREE.Vector3(0, 0, 1);
+      const q = new THREE.Quaternion();
+      door.group.getWorldQuaternion(q);
+      doorNormal.applyQuaternion(q).normalize();
+      const dot = (npcPos.x - door.worldPosition.x) * doorNormal.x + (npcPos.z - door.worldPosition.z) * doorNormal.z;
+      door.swingDirection = dot >= 0 ? -1 : 1;
+    }
+    door.targetRatio = 1.0;
+    const prevHold = this.npcDoorHoldTimers.get(doorId) ?? 0;
+    this.npcDoorHoldTimers.set(doorId, Math.max(prevHold, holdSeconds));
+    return true;
+  }
+
+  public clearNpcDoorHolds(): void {
+    for (const doorId of this.npcDoorHoldTimers.keys()) {
+      const door = this.doors.get(doorId);
+      if (door) {
+        door.targetRatio = 0.0;
+      }
+    }
+    this.npcDoorHoldTimers.clear();
   }
 
   private resolveRootScene(obj?: THREE.Object3D | null): THREE.Object3D | null {
@@ -181,15 +222,97 @@ export class InteriorInteractiveSystem {
   }
 
   /**
-   * Deactivated per T1.1: Ceiling PointLight pool is disabled to ensure active PointLight count is 0.
-   * Primary lighting uses single DirectionalLight (sun/moon) + HemisphereLight with emissive materials.
+   * Arscity v8.5 Gate 5: Pooled Real 1:1 Interior Lighting (MAX_ACTIVE_CEILING_LIGHTS = 3).
+   * Illuminates the player's current room + 2 nearest adjacent rooms using warm 2700K PointLights
+   * (castShadow = false for 60-144 FPS), strictly synced with the First-Person [L] light switch.
    */
   public updateCeilingLights(
     playerPos: THREE.Vector3,
     enabled: boolean,
     activeBuildingId?: string | null
   ): void {
-    this.disableCeilingLights();
+    if (!enabled || !activeBuildingId) {
+      this.disableCeilingLights();
+      return;
+    }
+
+    let fallbackRoot: THREE.Object3D | null = null;
+    const roomCandidates: Array<{
+      fixture: InteractiveRoomFixture;
+      isCurrent: boolean;
+      distSq: number;
+      cx: number;
+      cy: number;
+      cz: number;
+    }> = [];
+
+    for (const fix of this.fixtures.values()) {
+      if (fix.buildingId !== activeBuildingId) continue;
+      if (!fallbackRoot && fix.lightMesh) {
+        fallbackRoot = this.resolveRootScene(fix.lightMesh);
+      }
+      const cx = (fix.bounds.minX + fix.bounds.maxX) * 0.5;
+      const cz = (fix.bounds.minZ + fix.bounds.maxZ) * 0.5;
+      const cy = fix.bounds.floorY + Math.max(2.1, (fix.bounds.height || 3.2) - 0.35);
+      const inRoom =
+        fix.isOccupied ||
+        (playerPos.x >= fix.bounds.minX &&
+          playerPos.x <= fix.bounds.maxX &&
+          playerPos.z >= fix.bounds.minZ &&
+          playerPos.z <= fix.bounds.maxZ &&
+          Math.abs(playerPos.y - (fix.bounds.floorY + 1.5)) <= 2.2);
+      const dx = cx - playerPos.x;
+      const dy = cy - playerPos.y;
+      const dz = cz - playerPos.z;
+      roomCandidates.push({
+        fixture: fix,
+        isCurrent: inRoom,
+        distSq: dx * dx + dy * dy * 4.0 + dz * dz,
+        cx,
+        cy,
+        cz,
+      });
+    }
+
+    this.ensureCeilingLightPool(fallbackRoot);
+
+    // Prioritize player's current room first, then 2 nearest adjacent rooms
+    roomCandidates.sort((a, b) => {
+      if (a.isCurrent !== b.isCurrent) return a.isCurrent ? -1 : 1;
+      return a.distSq - b.distSq;
+    });
+
+    if (roomCandidates.length === 0) {
+      // Fallback for custom/minimal building without pre-registered room fixtures
+      for (let i = 0; i < this.ceilingLightPool.length; i++) {
+        const light = this.ceilingLightPool[i];
+        if (i === 0) {
+          light.position.set(playerPos.x, playerPos.y + 1.15, playerPos.z);
+          light.color.setHex(InteriorInteractiveSystem.WARM_CEILING_LIGHT_HEX);
+          light.castShadow = false;
+          light.visible = true;
+        } else {
+          light.visible = false;
+        }
+      }
+      return;
+    }
+
+    const activeSlots = Math.min(InteriorInteractiveSystem.MAX_ACTIVE_CEILING_LIGHTS, roomCandidates.length);
+    for (let i = 0; i < this.ceilingLightPool.length; i++) {
+      const light = this.ceilingLightPool[i];
+      if (i < activeSlots) {
+        const cand = roomCandidates[i];
+        this._scratchLightPos.set(cand.cx, cand.cy, cand.cz);
+        light.position.copy(this._scratchLightPos);
+        light.color.setHex(InteriorInteractiveSystem.WARM_CEILING_LIGHT_HEX);
+        light.intensity = cand.isCurrent ? 2.45 : 1.75;
+        light.castShadow = false;
+        light.visible = true;
+      } else {
+        light.visible = false;
+      }
+    }
   }
 
   /**
@@ -222,7 +345,20 @@ export class InteriorInteractiveSystem {
         }
       }
 
-      if (isFirstPerson) {
+      const npcHoldRemaining = this.npcDoorHoldTimers.get(door.id) ?? 0;
+      const heldByNpc = npcHoldRemaining > 0;
+      if (heldByNpc) {
+        const nextHold = npcHoldRemaining - dt;
+        if (nextHold <= 0) {
+          this.npcDoorHoldTimers.delete(door.id);
+          if (manualDoorMode || !isFirstPerson) {
+            door.targetRatio = 0.0;
+          }
+        } else {
+          this.npcDoorHoldTimers.set(door.id, nextHold);
+          door.targetRatio = 1.0;
+        }
+      } else if (isFirstPerson) {
         if (!manualDoorMode) {
           // Vertical distance check (same floor, +/- 2.2m)
           const dY = Math.abs(playerPos.y - door.worldPosition.y);

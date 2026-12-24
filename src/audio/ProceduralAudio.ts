@@ -1466,6 +1466,41 @@ export class ProceduralAudio {
     } catch { }
   }
 
+  /**
+   * Subtle Indonesian railway level-crossing warning bell ("ting-ting" dual metallic chime)
+   * played when a Surface KRL (0m) train approaches an automatic level-crossing gate.
+   */
+  public playLevelCrossingBell(): void {
+    const ctx = this.initContext();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const bellFreqs = [880, 1318.5];
+      bellFreqs.forEach((freq, idx) => {
+        const start = now + idx * 0.14;
+        const osc = ctx.createOscillator();
+        const overtone = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, start);
+        overtone.type = 'triangle';
+        overtone.frequency.setValueAtTime(freq * 2.02, start);
+
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.linearRampToValueAtTime(0.09 * this.volume, start + 0.006);
+        gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.24);
+
+        osc.connect(gain);
+        overtone.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        overtone.start(start);
+        osc.stop(start + 0.25);
+        overtone.stop(start + 0.25);
+      });
+    } catch {}
+  }
+
   public static synthesizePcmBufferViaWasm(
     soundCode: number,
     frameCount: number = 2048,

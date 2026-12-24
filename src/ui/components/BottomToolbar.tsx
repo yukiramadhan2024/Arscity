@@ -48,7 +48,10 @@ import {
   ChevronUp,
   ChevronDown,
   Star,
-  Clock
+  Clock,
+  Layers,
+  RefreshCw,
+  TrainFront
 } from 'lucide-react';
 import { ProceduralTextureGen } from '../../materials/ProceduralTextureGen';
 import { BuildingCatalogRegistry, BuildingCategory, BuildingCatalogItem } from '../../buildings/BuildingCatalogRegistry';
@@ -141,6 +144,19 @@ export const BottomToolbar: React.FC = React.memo(() => {
   const setBrtTransitEnabled = useUIStore((s) => s.setBrtTransitEnabled);
   const isPlacingBrtHalte = useUIStore((s) => s.isPlacingBrtHalte);
   const setIsPlacingBrtHalte = useUIStore((s) => s.setIsPlacingBrtHalte);
+  const roadElevationOffset = useUIStore((s) => s.roadElevationOffset);
+  const setRoadElevationOffset = useUIStore((s) => s.setRoadElevationOffset);
+  const isRoundaboutMode = useUIStore((s) => s.isRoundaboutMode);
+  const setIsRoundaboutMode = useUIStore((s) => s.setIsRoundaboutMode);
+  const isRailMode = useUIStore((s) => s.isRailMode);
+  const setIsRailMode = useUIStore((s) => s.setIsRailMode);
+  const railElevationMode = useUIStore((s) => s.railElevationMode);
+  const setRailElevationMode = useUIStore((s) => s.setRailElevationMode);
+  const railSubMode = useUIStore((s) => s.railSubMode);
+  const setRailSubMode = useUIStore((s) => s.setRailSubMode);
+  const railTrainCount = useUIStore((s) => s.railTrainCount);
+  const followingTrainId = useUIStore((s) => s.followingTrainId);
+  const setFollowingTrainId = useUIStore((s) => s.setFollowingTrainId);
 
   // Building Catalog Sub-tier state
   const [activeCategory, setActiveCategory] = useState<'all' | 'recent' | 'favorites' | BuildingCategory>('all');
@@ -871,7 +887,7 @@ export const BottomToolbar: React.FC = React.memo(() => {
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', overflowX: 'auto' }}>
               {(Object.keys(ROAD_PROFILES) as RoadType[]).map((rt) => {
                 const prof = ROAD_PROFILES[rt];
-                const isSel = roadType === rt && !isPlacingBrtHalte;
+                const isSel = roadType === rt && !isPlacingBrtHalte && !isRoundaboutMode && !isRailMode;
 
                 return (
                   <motion.button
@@ -880,6 +896,8 @@ export const BottomToolbar: React.FC = React.memo(() => {
                     onPointerDown={() => proceduralAudio.playTaptic('selection')}
                     onClick={() => {
                       if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
+                      if (isRoundaboutMode) setIsRoundaboutMode(false);
+                      if (isRailMode) setIsRailMode(false);
                       handleRoadTypeSelect(rt);
                     }}
                     style={{
@@ -899,6 +917,98 @@ export const BottomToolbar: React.FC = React.memo(() => {
                   </motion.button>
                 );
               })}
+            </div>
+
+            <div style={{ width: '1px', height: '20px', background: 'var(--hairline)' }} />
+
+            {/* Multi-Level Road Elevation (0m Ground / +6m Flyover — PgUp/PgDn) & 1-Click Roundabout */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+              <motion.button
+                whileTap={{ scale: 0.95 }}
+                onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                onClick={() => {
+                  if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
+                  if (isRoundaboutMode) setIsRoundaboutMode(false);
+                  if (isRailMode) setIsRailMode(false);
+                  setRoadElevationOffset(0);
+                }}
+                title="Level Permukaan Tanah 0m (PageDown)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '3px',
+                  padding: '4px 8px',
+                  borderRadius: '9999px',
+                  border: roadElevationOffset === 0 ? '1.5px solid #072D59' : '1px solid var(--border)',
+                  background: roadElevationOffset === 0 ? '#D3EFFA' : 'var(--surface-raised)',
+                  color: roadElevationOffset === 0 ? '#072D59' : 'var(--label)',
+                  fontSize: '10.5px',
+                  fontWeight: roadElevationOffset === 0 ? 800 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+                className="font-mono tabular-nums"
+              >
+                <span>0m</span>
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.95 }}
+                onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                onClick={() => {
+                  if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
+                  if (isRoundaboutMode) setIsRoundaboutMode(false);
+                  if (isRailMode) setIsRailMode(false);
+                  setRoadElevationOffset(6);
+                }}
+                title="Jalan Layang Flyover +6m dengan pilar beton & ramp otomatis (PageUp)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 9px',
+                  borderRadius: '9999px',
+                  border: roadElevationOffset === 6 ? '1.5px solid #072D59' : '1px solid var(--border)',
+                  background: roadElevationOffset === 6 ? 'var(--accent)' : 'var(--surface-raised)',
+                  color: roadElevationOffset === 6 ? 'var(--on-accent)' : 'var(--label)',
+                  fontSize: '10.5px',
+                  fontWeight: roadElevationOffset === 6 ? 800 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <Layers size={12} />
+                <span className="font-mono tabular-nums">+6m Flyover</span>
+              </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.95 }}
+                onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                onClick={() => {
+                  const selNode = engine?.roadManager?.getSelectedNode?.();
+                  if (selNode && engine?.roadManager?.canConvertToRoundabout?.(selNode.id)) {
+                    engine.convertIntersectionToRoundabout(selNode.id);
+                    return;
+                  }
+                  setIsRoundaboutMode(!isRoundaboutMode);
+                }}
+                title="Klik persimpangan 3/4 arah untuk mengubah menjadi Bundaran berlandskap bebas APILL"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 9px',
+                  borderRadius: '9999px',
+                  border: isRoundaboutMode ? '1.5px solid #072D59' : '1px solid var(--border)',
+                  background: isRoundaboutMode ? 'var(--accent)' : 'var(--surface-raised)',
+                  color: isRoundaboutMode ? 'var(--on-accent)' : 'var(--label)',
+                  fontSize: '10.5px',
+                  fontWeight: isRoundaboutMode ? 800 : 500,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <RefreshCw size={12} />
+                <span>Ubah ke Bundaran</span>
+              </motion.button>
             </div>
 
             <div style={{ width: '1px', height: '20px', background: 'var(--hairline)' }} />
@@ -951,11 +1061,132 @@ export const BottomToolbar: React.FC = React.memo(() => {
                 <MapPin size={13} />
                 <span>+ Halte BRT</span>
               </motion.button>
+              <motion.button
+                whileTap={{ scale: 0.95 }}
+                onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                onClick={() => setIsRailMode(!isRailMode)}
+                title="Mode Rel Perkotaan: KRL Permukaan 0m & LRT Layang +7m (PageUp/PageDown)"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  padding: '4px 10px',
+                  borderRadius: '9999px',
+                  border: isRailMode ? '1.5px solid #072D59' : '1px solid var(--border)',
+                  background: isRailMode ? 'var(--accent)' : 'var(--surface-raised)',
+                  color: isRailMode ? 'var(--on-accent)' : 'var(--label)',
+                  fontSize: '11px',
+                  fontWeight: isRailMode ? 800 : 600,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                <TrainFront size={13} />
+                <span>Rel KRL/LRT</span>
+              </motion.button>
+              {isRailMode && (
+                <>
+                  <motion.button
+                    whileTap={{ scale: 0.95 }}
+                    onClick={() => {
+                      setRailSubMode('track');
+                      setRailElevationMode('krl_surface');
+                    }}
+                    title="Rel KRL Permukaan 0m dengan palang perlintasan otomatis (PageDown)"
+                    className="font-mono tabular-nums"
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '9999px',
+                      border: railSubMode === 'track' && railElevationMode === 'krl_surface' ? '1.5px solid #072D59' : '1px solid var(--border)',
+                      background: railSubMode === 'track' && railElevationMode === 'krl_surface' ? '#D3EFFA' : 'var(--surface-raised)',
+                      color: railSubMode === 'track' && railElevationMode === 'krl_surface' ? '#072D59' : 'var(--label)',
+                      fontSize: '10.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    KRL 0m
+                  </motion.button>
+                  <motion.button
+                    whileTap={{ scale: 0.95 }}
+                    onClick={() => {
+                      setRailSubMode('track');
+                      setRailElevationMode('lrt_elevated');
+                    }}
+                    title="Rel LRT Layang +7m dengan viaduk beton & pilar (PageUp)"
+                    className="font-mono tabular-nums"
+                    style={{
+                      padding: '4px 8px',
+                      borderRadius: '9999px',
+                      border: railSubMode === 'track' && railElevationMode === 'lrt_elevated' ? '1.5px solid #072D59' : '1px solid var(--border)',
+                      background: railSubMode === 'track' && railElevationMode === 'lrt_elevated' ? '#D3EFFA' : 'var(--surface-raised)',
+                      color: railSubMode === 'track' && railElevationMode === 'lrt_elevated' ? '#072D59' : 'var(--label)',
+                      fontSize: '10.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    LRT +7m
+                  </motion.button>
+                  <motion.button
+                    whileTap={{ scale: 0.95 }}
+                    onClick={() => setRailSubMode(railSubMode === 'station' ? 'track' : 'station')}
+                    title="Pasang Stasiun LRT/KRL Nusantara beratap lengkung pada rel"
+                    style={{
+                      padding: '4px 9px',
+                      borderRadius: '9999px',
+                      border: railSubMode === 'station' ? '1.5px solid #072D59' : '1px solid var(--border)',
+                      background: railSubMode === 'station' ? 'var(--accent)' : 'var(--surface-raised)',
+                      color: railSubMode === 'station' ? 'var(--on-accent)' : 'var(--label)',
+                      fontSize: '10.5px',
+                      fontWeight: 700,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap'
+                    }}
+                  >
+                    + Stasiun
+                  </motion.button>
+                </>
+              )}
+              {(railTrainCount > 0 || (engine?.railTransitSystem?.trains?.length ?? 0) > 0) && (
+                <motion.button
+                  whileTap={{ scale: 0.95 }}
+                  onClick={() => {
+                    if (followingTrainId) {
+                      setFollowingTrainId(null);
+                    } else {
+                      engine?.boardOrFollowTrain();
+                    }
+                  }}
+                  title="Naik / Ikuti Kereta KRL/LRT Nusantara (Esc untuk keluar)"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '4px',
+                    padding: '4px 9px',
+                    borderRadius: '9999px',
+                    border: followingTrainId ? '1.5px solid #072D59' : '1px solid var(--border)',
+                    background: followingTrainId ? '#FC8296' : '#D3EFFA',
+                    color: '#072D59',
+                    fontSize: '10.5px',
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap'
+                  }}
+                >
+                  <TrainFront size={12} />
+                  <span>{followingTrainId ? 'Lepas Kereta (Esc)' : 'Naik / Ikuti Kereta'}</span>
+                </motion.button>
+              )}
             </div>
 
             <button
               onClick={() => {
                 if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
+                if (isRoundaboutMode) setIsRoundaboutMode(false);
+                if (isRailMode) setIsRailMode(false);
                 setActiveTool('select');
               }}
               onPointerDown={() => proceduralAudio.playTaptic('light')}
