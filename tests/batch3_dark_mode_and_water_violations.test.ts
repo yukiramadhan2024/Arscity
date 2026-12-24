@@ -56,12 +56,13 @@ describe('Arscity Dark Mode & Water Placement Regression Tests', () => {
       expect(content).not.toContain("background: 'var(--separator)'");
     });
 
-    it('ContextualHintBar.tsx uses glass token surface rather than hardcoded white background', () => {
-      const content = fs.readFileSync(path.resolve(__dirname, '../src/ui/components/ContextualHintBar.tsx'), 'utf-8');
+    it('ContextualHintBar.tsx is removed and replaced by ActiveToolHintStrip.tsx without hardcoded white background', () => {
+      const legacyPath = path.resolve(__dirname, '../src/ui/components/ContextualHintBar.tsx');
+      expect(fs.existsSync(legacyPath)).toBe(false);
+      const content = fs.readFileSync(path.resolve(__dirname, '../src/ui/components/ActiveToolHintStrip.tsx'), 'utf-8');
       expect(content).not.toContain("background: 'rgba(255, 255, 255, 0.92)'");
-      expect(content).toContain("background: 'var(--surface)'");
-      expect(content).toContain("color: 'var(--label)'");
-      expect(content).toContain("color: 'var(--accent)'");
+      expect(content).toContain('arscity-hud-panel');
+      expect(content).toContain('rgba(211, 239, 250');
     });
 
     it('Minimap.tsx adapts canvas background and roads to dark mode', () => {

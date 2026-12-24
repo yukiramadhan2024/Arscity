@@ -21,8 +21,8 @@ describe('T1.8: Mode Foto Arsitektur Unifikasi Bar & 35mm Lens', () => {
     const fpHudPath = path.resolve(__dirname, '../src/ui/components/FirstPersonHUD.tsx');
     const content = fs.readFileSync(fpHudPath, 'utf-8');
 
-    // Ensure FirstPersonHUD returns null when not in first person, drone, or recording video
-    expect(content).toContain('if (!isFirstPerson && !isDrone && !isRecordingVideo) {');
+    // Ensure FirstPersonHUD returns null when not in first person or recording video
+    expect(content).toContain('if (!isFirstPerson && !isRecordingVideo) {');
     // Ensure FirstPersonHUD no longer renders a duplicate photo viewfinder bar
     expect(content).not.toContain('<span>Ambil Foto PNG</span>');
   });

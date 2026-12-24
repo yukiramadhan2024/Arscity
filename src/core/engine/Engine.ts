@@ -251,6 +251,11 @@ export class Engine {
   }
   private uiInteractionDebounceTimer: number | null = null;
   private soundscapeAccumS: number = 0;
+  private cityPulseAccumS: number = 0;
+  private utilitySolarAccumS: number = 0;
+  private cachedSolarBuildingCount: number = 0;
+  private lastUtilityBuildingCount: number = -1;
+  private lastEmittedLodKey: string = '';
   private lodFrameCount: number = 0;
   private lastWetnessPuddleSync: number = -1;
   private _lastGroundRayPtrGen: number = -1;
@@ -1494,10 +1499,6 @@ export class Engine {
       }
     }
 
-    if (this.onLODZoneCountsChanged) {
-      this.onLODZoneCountsChanged(this.getLODZoneCounts());
-    }
-
     // Smart Hierarchical LOD (executed every 6 frames)
     this.lodFrameCount++;
     if (this.lodFrameCount % 6 === 0) {
@@ -1516,11 +1517,21 @@ export class Engine {
         55.0,
         isFpXRay
       );
+      if (this.onLODZoneCountsChanged) {
+        const counts = this.getLODZoneCounts();
+        const lodKey = `${counts.zone0}|${counts.zone1}|${counts.zone2}|${counts.totalBuildings}|${counts.totalLandscape ?? 0}`;
+        if (lodKey !== this.lastEmittedLodKey) {
+          this.lastEmittedLodKey = lodKey;
+          this.onLODZoneCountsChanged(counts);
+        }
+      }
     }
 
     this.buildingGizmoManager.setCamera(this.cameraController.activeCamera);
     this.buildingGizmoManager.update();
-    this.sunPathVisualizer.updateTime(this.lightingSystem.currentHour, this.lightingSystem);
+    if (this.sunPathVisualizer.isVisible) {
+      this.sunPathVisualizer.updateTime(this.lightingSystem.currentHour, this.lightingSystem);
+    }
 
     if (this.sectionCutManager.currentMode === 'floor_plan') {
       this.sectionCutManager.updateCenter(this.cameraController.target);
@@ -1662,13 +1673,20 @@ export class Engine {
     this.floodSimulationSystem?.update(deltaTime, this.weatherSystem.currentWeather, curWetness);
 
     if (this.subsurfaceUtilityManager) {
-      let solarCount = 0;
-      for (const b of this.buildingManager.buildings.values()) {
-        if (b.hasSolarPV) solarCount++;
+      const buildingCount = this.buildingManager.buildings.size;
+      this.utilitySolarAccumS += deltaTime;
+      if (this.utilitySolarAccumS >= 0.5 || buildingCount !== this.lastUtilityBuildingCount) {
+        this.utilitySolarAccumS = 0;
+        this.lastUtilityBuildingCount = buildingCount;
+        let solarCount = 0;
+        for (const b of this.buildingManager.buildings.values()) {
+          if (b.hasSolarPV) solarCount++;
+        }
+        this.cachedSolarBuildingCount = solarCount;
       }
       this.subsurfaceUtilityManager.update(deltaTime, {
-        buildingCount: this.buildingManager.buildings.size,
-        solarBuildingCount: solarCount,
+        buildingCount,
+        solarBuildingCount: this.cachedSolarBuildingCount,
         rainIntensity: this.weatherSystem.currentWeather === 'rain' ? Math.max(0.5, curWetness) : curWetness * 0.4,
         floodedAreaM2: this.floodSimulationSystem?.getTelemetry()?.floodedAreaM2 ?? 0,
         hour: this.lightingSystem?.currentHour ?? 12.0,
@@ -1695,63 +1713,68 @@ export class Engine {
     }
 
     if (this.cityPulseAdvisor && this.gameMode === 'simulation') {
-      const floodTelemetry = this.floodSimulationSystem?.getTelemetry();
-      const bldCount = this.buildingManager?.buildings?.size ?? 0;
-      const greenRatioPct = this.calculateGreenRatioPercent();
-      const hourNow = this.lightingSystem.currentHour;
-      const middayBump = hourNow >= 11.0 && hourNow <= 15.0 ? 4.2 : hourNow >= 8.5 && hourNow <= 17.0 ? 2.0 : -2.5;
-      const ambientTempC = 30.8 + middayBump - (greenRatioPct / 100) * 5.2 - curWetness * 3.8;
+      this.cityPulseAccumS += deltaTime;
+      if (this.cityPulseAccumS >= 1.0) {
+        const pulseDt = this.cityPulseAccumS;
+        this.cityPulseAccumS = 0;
+        const floodTelemetry = this.floodSimulationSystem?.getTelemetry();
+        const bldCount = this.buildingManager?.buildings?.size ?? 0;
+        const greenRatioPct = this.calculateGreenRatioPercent();
+        const hourNow = this.lightingSystem.currentHour;
+        const middayBump = hourNow >= 11.0 && hourNow <= 15.0 ? 4.2 : hourNow >= 8.5 && hourNow <= 17.0 ? 2.0 : -2.5;
+        const ambientTempC = 30.8 + middayBump - (greenRatioPct / 100) * 5.2 - curWetness * 3.8;
 
-      // Detect stopped-vehicle intersection congestion & focus point
-      let stoppedCount = 0;
-      let congestionFocusPos: THREE.Vector3 | undefined;
-      const tAgents = this.ambientTrafficSystem?.agents ?? [];
-      for (let i = 0; i < tAgents.length; i++) {
-        if (tAgents[i].currentSpeed < 0.6) {
-          stoppedCount++;
-          if (!congestionFocusPos) congestionFocusPos = tAgents[i].position.clone();
+        // Detect stopped-vehicle intersection congestion & focus point
+        let stoppedCount = 0;
+        let congestionFocusPos: THREE.Vector3 | undefined;
+        const tAgents = this.ambientTrafficSystem?.agents ?? [];
+        for (let i = 0; i < tAgents.length; i++) {
+          if (tAgents[i].currentSpeed < 0.6) {
+            stoppedCount++;
+            if (!congestionFocusPos) congestionFocusPos = tAgents[i].position.clone();
+          }
         }
-      }
-      const congestedIntersections = stoppedCount >= 6 ? Math.max(1, Math.floor(stoppedCount / 5)) : 0;
+        const congestedIntersections = stoppedCount >= 6 ? Math.max(1, Math.floor(stoppedCount / 5)) : 0;
 
-      // Detect parking occupancy summary & focus point
-      const parkSummary = this.lotManager?.getParkingOccupancySummary(hourNow);
-      let firstBuildingPos: THREE.Vector3 | undefined;
-      for (const b of this.buildingManager.buildings.values()) {
-        firstBuildingPos = b.position.clone();
-        break;
-      }
+        // Detect parking occupancy summary & focus point
+        const parkSummary = this.lotManager?.getParkingOccupancySummary(hourNow);
+        let firstBuildingPos: THREE.Vector3 | undefined;
+        for (const b of this.buildingManager.buildings.values()) {
+          firstBuildingPos = b.position.clone();
+          break;
+        }
 
-      const utilTel = this.subsurfaceUtilityManager?.getTelemetry();
-      const pulse = this.cityPulseAdvisor.tick(deltaTime, {
-        hour: hourNow,
-        wetnessFactor: curWetness,
-        floodedAreaM2: floodTelemetry?.floodedAreaM2 ?? 0,
-        floodedBuildingCount: floodTelemetry?.floodedBuildingCount ?? 0,
-        buildingCount: bldCount,
-        greenRatioPercent: greenRatioPct,
-        trafficPhaseLabel: this.ambientTrafficSystem?.dailyActivityProfile?.phaseLabel ?? 'Siang Plaza',
-        isRushHour: Boolean(this.ambientTrafficSystem?.dailyActivityProfile?.isRushHour),
-        sampleFocusPos: firstBuildingPos,
-        congestedIntersections,
-        stoppedVehicleCount: stoppedCount,
-        congestionFocusPos,
-        ambientTempC,
-        heatFocusPos: firstBuildingPos,
-        floodFocusPos: firstBuildingPos,
-        parkingOccupancyPct: parkSummary?.fullestLotPct ?? 0,
-        parkingFocusPos: parkSummary?.fullestLotPos,
-        drainageLoadPct: utilTel?.drainage.loadPct ?? 0,
-        drainageCapacityTier: utilTel?.drainage.capacityTier ?? 1,
-        powerGridLoadPct: utilTel?.power.loadPct ?? 0,
-        rooftopSolarEnabled: utilTel?.power.rooftopSolarEnabled ?? false,
-        solarGridOffsetPct: utilTel?.power.gridLoadReductionPct ?? 0,
-        sustainabilityScore: utilTel?.power.sustainabilityScore ?? 55,
-      });
-      const nextId = pulse?.id ?? null;
-      if (nextId !== this.lastCityPulseId) {
-        this.lastCityPulseId = nextId;
-        this.onCityPulseChanged?.(pulse);
+        const utilTel = this.subsurfaceUtilityManager?.getTelemetry();
+        const pulse = this.cityPulseAdvisor.tick(pulseDt, {
+          hour: hourNow,
+          wetnessFactor: curWetness,
+          floodedAreaM2: floodTelemetry?.floodedAreaM2 ?? 0,
+          floodedBuildingCount: floodTelemetry?.floodedBuildingCount ?? 0,
+          buildingCount: bldCount,
+          greenRatioPercent: greenRatioPct,
+          trafficPhaseLabel: this.ambientTrafficSystem?.dailyActivityProfile?.phaseLabel ?? 'Siang Plaza',
+          isRushHour: Boolean(this.ambientTrafficSystem?.dailyActivityProfile?.isRushHour),
+          sampleFocusPos: firstBuildingPos,
+          congestedIntersections,
+          stoppedVehicleCount: stoppedCount,
+          congestionFocusPos,
+          ambientTempC,
+          heatFocusPos: firstBuildingPos,
+          floodFocusPos: firstBuildingPos,
+          parkingOccupancyPct: parkSummary?.fullestLotPct ?? 0,
+          parkingFocusPos: parkSummary?.fullestLotPos,
+          drainageLoadPct: utilTel?.drainage.loadPct ?? 0,
+          drainageCapacityTier: utilTel?.drainage.capacityTier ?? 1,
+          powerGridLoadPct: utilTel?.power.loadPct ?? 0,
+          rooftopSolarEnabled: utilTel?.power.rooftopSolarEnabled ?? false,
+          solarGridOffsetPct: utilTel?.power.gridLoadReductionPct ?? 0,
+          sustainabilityScore: utilTel?.power.sustainabilityScore ?? 55,
+        });
+        const nextId = pulse?.id ?? null;
+        if (nextId !== this.lastCityPulseId) {
+          this.lastCityPulseId = nextId;
+          this.onCityPulseChanged?.(pulse);
+        }
       }
     }
 

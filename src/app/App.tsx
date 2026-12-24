@@ -5,11 +5,16 @@ import { useUIStore } from '../ui/state/useUIStore';
 import { HudLayout } from '../ui/components/HudLayout';
 import { LoginPage } from '../ui/components/LoginPage';
 import { WorldHubModal } from '../ui/components/WorldHubModal';
-import { FirstPersonHUD } from '../ui/components/FirstPersonHUD';
-import { CinematicDroneHUD } from '../ui/components/CinematicDroneHUD';
 import { SnackbarHost } from '../ui/components/SnackbarHost';
 import { saveActiveCity } from '../io/LocalStorageManager';
 import { useSnackbarStore } from '../ui/state/useSnackbarStore';
+
+const FirstPersonHUD = lazy(() =>
+  import('../ui/components/FirstPersonHUD').then((m) => ({ default: m.FirstPersonHUD }))
+);
+const CinematicDroneHUD = lazy(() =>
+  import('../ui/components/CinematicDroneHUD').then((m) => ({ default: m.CinematicDroneHUD }))
+);
 
 const HelpModal = lazy(() =>
   import('../ui/components/HelpModal').then((m) => ({ default: m.HelpModal }))
@@ -69,6 +74,7 @@ export const App: React.FC = () => {
     setShowCustomBuildingStudio,
     isPhotoMode,
     setIsPhotoMode,
+    isRecordingVideo,
     showRealWorldExport,
     setShowRealWorldExport,
     showStudioHub,
@@ -236,14 +242,14 @@ export const App: React.FC = () => {
       {/* Layar 3: In-Game UI Controls & Modals (Hanya saat sesi game aktif) */}
       {isLoggedIn && currentScreen === 'game' && !isMapHubOpen && (
         <>
-          <FirstPersonHUD />
-          <CinematicDroneHUD />
-
           {!isPhotoMode && (cameraMode === 'orbit' || cameraMode === '2d') && (
             <HudLayout onOpenHelp={() => setShowHelp(true)} />
           )}
 
           <Suspense fallback={null}>
+            {(cameraMode === 'first_person' || cameraMode === 'fps' || isRecordingVideo) && <FirstPersonHUD />}
+            {(cameraMode === 'cinematic_drone' || cameraMode === 'drone') && <CinematicDroneHUD />}
+
             {/* Dedicated Help Modal */}
             {showHelp && <HelpModal isOpen={showHelp} onClose={() => setShowHelp(false)} />}
 

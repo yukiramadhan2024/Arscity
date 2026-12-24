@@ -12,7 +12,6 @@ describe('v4.11 UI Contrast, Seal Blue 3D Shadows on Navy & Genuine 3D Building 
     const texGenSrc = readSrc('src/materials/ProceduralTextureGen.ts');
     const thumbRendererSrc = readSrc('src/buildings/BuildingThumbnailRenderer.ts');
     const toolbarSrc = readSrc('src/ui/components/BottomToolbar.tsx');
-    const catalogBarSrc = readSrc('src/ui/components/BuildingCatalogBar.tsx');
 
     // Legacy 2D fake isometric colors (#9A3412 / #EA580C / #FDE047) must be gone from getBuildingThumbnail
     const bldMethodStart = texGenSrc.indexOf('public static getBuildingThumbnail(');
@@ -35,7 +34,6 @@ describe('v4.11 UI Contrast, Seal Blue 3D Shadows on Navy & Genuine 3D Building 
     expect(toolbarSrc).toContain('BuildingThumbnailRenderer.subscribe');
     expect(toolbarSrc).toContain('BuildingThumbnailRenderer.enqueue');
     expect(toolbarSrc).toContain('ProceduralTextureGen.getBuildingThumbnail');
-    expect(catalogBarSrc).not.toContain('#EA580C');
 
     // Safe execution in headless/Node produces valid data URL without crashing
     const url = ProceduralTextureGen.getBuildingThumbnail('rumah_modern_t36', 'residential', 'Rumah Modern Tipe 36');
@@ -81,10 +79,7 @@ describe('v4.11 UI Contrast, Seal Blue 3D Shadows on Navy & Genuine 3D Building 
   it('4. Secondary toolbars & ModalSheet-based dialogs use theme tokens instead of hardcoded light slate/blue', () => {
     const auditedFiles = [
       'src/ui/primitives/ModalSheet.tsx',
-      'src/ui/components/RoadSubToolbar.tsx',
-      'src/ui/components/ZoneSubToolbar.tsx',
       'src/ui/components/TerraformSubToolbar.tsx',
-      'src/ui/components/BuildingCatalogBar.tsx',
       'src/ui/components/CustomSelect.tsx',
       'src/ui/components/SpatialCursorTooltip.tsx',
       'src/ui/components/SnackbarHost.tsx',

@@ -1,6 +1,5 @@
 import React from 'react';
 import { useUIStore } from '../state/useUIStore';
-import { DSLR_LENS_MAP, DslrLensType } from '../../core/engine/CinematicDroneController';
 import {
   Camera,
   X,
@@ -49,9 +48,6 @@ export const FirstPersonHUD: React.FC = () => {
     setCameraMode,
     isPhotoMode,
     setIsPhotoMode,
-    dslrLens,
-    setDslrLens,
-    captureDslrPhoto,
     isRecordingVideo,
     recordingSeconds,
     stopVideoRecording,
@@ -61,7 +57,6 @@ export const FirstPersonHUD: React.FC = () => {
   } = useUIStore();
 
   const isFirstPerson = cameraMode === 'first_person';
-  const isDrone = cameraMode === 'cinematic_drone';
 
   const [, setRefreshTrigger] = React.useState(0);
   const triggerRefresh = React.useCallback(() => setRefreshTrigger((p) => p + 1), []);
@@ -70,7 +65,6 @@ export const FirstPersonHUD: React.FC = () => {
   const [exteriorCategory, setExteriorCategory] = React.useState<string>('all');
   const [showGuide, setShowGuide] = React.useState<boolean>(false);
   const [activeMetricExplanation, setActiveMetricExplanation] = React.useState<'lux' | 'temp' | null>(null);
-  const savedFovRef = React.useRef<number>(50);
 
   const filteredFurniture = React.useMemo(() => {
     if (furnitureCategory === 'all') return FIRST_PERSON_FURNITURE_CATALOG;
@@ -87,7 +81,6 @@ export const FirstPersonHUD: React.FC = () => {
     if (!engine) return;
     const fp = engine.firstPersonController;
     const prevFp = fp?.onStateChanged;
-    const prevDrone = engine.cinematicDroneController?.onStateChanged;
     const prevPhotoToggle = fp?.onTogglePhotoMode;
 
     if (fp) {
@@ -107,19 +100,11 @@ export const FirstPersonHUD: React.FC = () => {
         setIsPhotoMode(next);
       };
     }
-    if (engine.cinematicDroneController) {
-      engine.cinematicDroneController.onStateChanged = () => {
-        triggerRefresh();
-      };
-    }
 
     return () => {
       if (fp) {
         fp.onStateChanged = prevFp;
         fp.onTogglePhotoMode = prevPhotoToggle;
-      }
-      if (engine.cinematicDroneController) {
-        engine.cinematicDroneController.onStateChanged = prevDrone;
       }
     };
   }, [engine, cameraMode, setIsPhotoMode, triggerRefresh]);
@@ -133,7 +118,7 @@ export const FirstPersonHUD: React.FC = () => {
     }
   }, [engine, isFirstPerson, isPhotoMode]);
 
-  if (!isFirstPerson && !isDrone && !isRecordingVideo) {
+  if (!isFirstPerson && !isRecordingVideo) {
     return null;
   }
 

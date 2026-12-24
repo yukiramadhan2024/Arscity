@@ -80,8 +80,6 @@ describe('Arscity v7.1 — Dark Navy Archviz Glass HUD & Building UX', () => {
       'src/ui/components/SideUtilityDock.tsx',
       'src/ui/components/TerraformSubToolbar.tsx',
       'src/ui/components/LandscapeSubToolbar.tsx',
-      'src/ui/components/RoadSubToolbar.tsx',
-      'src/ui/components/ZoneSubToolbar.tsx',
       'src/ui/components/Minimap.tsx',
       'src/ui/components/HudLayout.tsx',
     ];
