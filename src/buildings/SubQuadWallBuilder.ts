@@ -275,6 +275,66 @@ export class SubQuadWallBuilder {
         glassMesh.castShadow = false;
         glassMesh.receiveShadow = false;
         wallSubGroup.add(glassMesh);
+
+        // Lightweight architectural sheer window curtains & valance rod on Floors 1-3 (interior reveal, 0 z-fighting)
+        if (!simplified && opW >= 0.68 && opH >= 0.78 && baseY < 11.5) {
+          const matLib = MaterialLibrary.getInstance();
+          const curtainMat = matLib.getPooledStandardMaterial('window_curtain_linen', () =>
+            new THREE.MeshStandardMaterial({
+              color: 0xf2ece1,
+              roughness: 0.92,
+              metalness: 0.0,
+              side: THREE.DoubleSide,
+            })
+          );
+          const rodMat = matLib.getPooledStandardMaterial('window_curtain_rod', () =>
+            new THREE.MeshStandardMaterial({
+              color: 0x1e293b,
+              roughness: 0.45,
+              metalness: 0.5,
+            })
+          );
+
+          const innerZ = -outwardSign * (thickness * 0.36);
+          const innerSpanW = Math.max(0.2, opW - frameCasingThickness * 2);
+          const innerSpanH = Math.max(0.2, opH - frameCasingThickness * 2);
+          const drapeW = Math.min(0.28, innerSpanW * 0.25);
+
+          const rodGeo = new THREE.BoxGeometry(innerSpanW, 0.024, 0.024);
+          rodGeo.translate(op.x0 + opW * 0.5, baseY + op.y1 - frameCasingThickness - 0.02, innerZ);
+          const rodMesh = new THREE.Mesh(rodGeo, rodMat);
+          rodMesh.name = 'WindowCurtainRod';
+          rodMesh.castShadow = false;
+          rodMesh.receiveShadow = false;
+          rodMesh.userData = { xrayRole: 'frame', isWindowCurtain: true, isNoCollision: true };
+          wallSubGroup.add(rodMesh);
+
+          const leftDrapeGeo = new THREE.BoxGeometry(drapeW, innerSpanH - 0.05, 0.022);
+          leftDrapeGeo.translate(
+            op.x0 + frameCasingThickness + drapeW * 0.5 + 0.01,
+            baseY + op.y0 + frameCasingThickness + (innerSpanH - 0.05) * 0.5,
+            innerZ
+          );
+          const leftDrape = new THREE.Mesh(leftDrapeGeo, curtainMat);
+          leftDrape.name = 'WindowCurtainLeft';
+          leftDrape.castShadow = false;
+          leftDrape.receiveShadow = false;
+          leftDrape.userData = { xrayRole: 'frame', isWindowCurtain: true, isNoCollision: true };
+          wallSubGroup.add(leftDrape);
+
+          const rightDrapeGeo = new THREE.BoxGeometry(drapeW, innerSpanH - 0.05, 0.022);
+          rightDrapeGeo.translate(
+            op.x1 - frameCasingThickness - drapeW * 0.5 - 0.01,
+            baseY + op.y0 + frameCasingThickness + (innerSpanH - 0.05) * 0.5,
+            innerZ
+          );
+          const rightDrape = new THREE.Mesh(rightDrapeGeo, curtainMat);
+          rightDrape.name = 'WindowCurtainRight';
+          rightDrape.castShadow = false;
+          rightDrape.receiveShadow = false;
+          rightDrape.userData = { xrayRole: 'frame', isWindowCurtain: true, isNoCollision: true };
+          wallSubGroup.add(rightDrape);
+        }
       } else {
         // Real Door Opening Casing (full wall depth + 0.08m -> +0.04m proud on both interior & exterior sides)
         const doorCasingDepth = thickness + 0.08;

@@ -15,13 +15,45 @@ import { InteriorInteractiveSystem } from '../../buildings/InteriorInteractiveSy
 import type { ApillPhaseCode } from '../../simulation/TrafficSignalSystem';
 import { LotManager } from '../../zones/LotManager';
 import { ROAD_PROFILES } from '../../roads/RoadTypes';
+import type { WeatherType } from '../../world/WeatherSystem';
+import type { CloudDensityMode } from './LightingSystem';
+import type { GraphicsQuality } from './GraphicsPresets';
 
 export interface ArscityDebugBridge {
   getEngine(): Engine;
   loadMap(preset: 'malioboro' | 'empty' | 'saved'): Promise<{ buildings: number; roads: number; stops: number }>;
   clearSelection(): void;
   setTrafficEnabled(enabled: boolean): void;
-  setTimeOfDay(hour: number): void;
+  setTimeOfDay(hour: number, dayOfYear?: number): void;
+  setWeather(weather: WeatherType, immediate?: boolean): void;
+  setCloudDensityMode(mode: CloudDensityMode, immediate?: boolean): void;
+  setRainbowPreview(enabled: boolean, immediate?: boolean): void;
+  setGraphicsQuality(level: GraphicsQuality): void;
+  stepSky(dtSec: number, steps?: number): ReturnType<ArscityDebugBridge['getSkyAuditState']>;
+  getSkyAuditState(): {
+    hour: number;
+    dayOfYear: number;
+    weather: WeatherType;
+    cloudDensityMode: CloudDensityMode;
+    cloudCoverage: number;
+    cloudOctaves: number;
+    cloudSilverLining: boolean;
+    lunarDetail: boolean;
+    cloudTime: number;
+    sunAltitudeDeg: number;
+    sunDirection: [number, number, number];
+    sunDiscVisibility: number;
+    moonDirection: [number, number, number];
+    moonPhase: number;
+    moonPhaseName: string;
+    moonVisibility: number;
+    rainbowIntensity: number;
+    postRainRainbowActive: boolean;
+    rainbowPreviewEnabled: boolean;
+    rainbowAxis: [number, number, number];
+    starOpacity: number;
+    starVisible: boolean;
+  };
   setCameraMode(mode: 'orbit' | 'first_person' | '2d' | 'cinematic_drone'): void;
   setOrbitCamera(pos: [number, number, number], target: [number, number, number]): void;
   setOrbitView(target: [number, number, number], distance: number, azimuthRad: number, polarRad: number): void;
@@ -118,6 +150,64 @@ export interface ArscityDebugBridge {
   } | null;
   openNearestDoor(): { doorId: string; isOpen: boolean } | null;
   placeFloraNearOrigin(type: string, x: number, z: number): { x: number; y: number; z: number } | null;
+  getPerformanceTelemetry(): {
+    fps: number;
+    drawCalls: number;
+    triangles: number;
+    geometries: number;
+    textures: number;
+    programs: number;
+    last2DSwitchMs: number;
+    batchedChunks: number;
+    batchedMeshes: number;
+    consolidatedSourceMeshes: number;
+    preloadSummary: import('./Engine').WorldPreloadSummary | null;
+  };
+  measure2DSwitchLatency(): {
+    enter2DCpuMs: number;
+    enter2DMs: number;
+    exit2DCpuMs: number;
+    exit2DMs: number;
+    newProgramsCompiledIn2D: number;
+    batchedChunksBefore: number;
+    batchedChunksDuring2D: number;
+    batchedChunksAfter: number;
+    drawCalls3D: number;
+    drawCalls2D: number;
+    triangles3D: number;
+    triangles2D: number;
+  };
+  setPerspectiveMode(mode: 'first_person' | 'third_person'): string;
+  setAvatarConfig(partial: Partial<import('../../simulation/PlayerAvatarTypes').PlayerAvatarConfig>): import('../../simulation/PlayerAvatarTypes').PlayerAvatarConfig;
+  sitOnHalte(stopIndex?: number, slotIndex?: number): {
+    seatId: string;
+    stopId: string;
+    stopName: string;
+    position: [number, number, number];
+    yaw: number;
+    seatedNpcCount: number;
+  } | null;
+  stageNpcShowcase(origin: [number, number, number], facingYaw: number): {
+    stagedCount: number;
+    variants: number[];
+    positions: Array<[number, number, number]>;
+  };
+  getV87AuditTelemetry(): {
+    drawCalls: number;
+    triangles: number;
+    last2DSwitchMs: number;
+    batchedChunks: number;
+    halteSeatCount: number;
+    seatedHalteNpcCount: number;
+    medianShrubInstances: number;
+    medianPalmInstances: number;
+    cafeSetInstances: number;
+    bikeRackInstances: number;
+    stringLightInstances: number;
+    npcHasStylizedFaces: boolean;
+    npcVariantCount: number;
+    preloadStages: number;
+  };
 }
 
 export function createArscityDebugBridge(engine: Engine): ArscityDebugBridge {
@@ -177,9 +267,86 @@ export function createArscityDebugBridge(engine: Engine): ArscityDebugBridge {
       engine.brtTransitManager.setCarFreeCorridorPaused(!enabled);
     },
 
-    setTimeOfDay(hour: number) {
-      engine.setTimeOfDay(hour, 172);
-      useUIStore.setState({ timeOfDay: hour });
+    setTimeOfDay(hour: number, dayOfYear: number = 172) {
+      engine.setTimeOfDay(hour, dayOfYear);
+      useUIStore.setState({ timeOfDay: hour, dayOfYear });
+    },
+
+    setWeather(weather: WeatherType, immediate: boolean = false) {
+      engine.setWeather(weather, immediate);
+      useUIStore.setState({ weather });
+    },
+
+    setCloudDensityMode(mode: CloudDensityMode, immediate: boolean = false) {
+      engine.setCloudDensityMode(mode, immediate);
+      useUIStore.setState({ cloudDensityMode: mode });
+    },
+
+    setRainbowPreview(enabled: boolean, immediate: boolean = false) {
+      engine.setRainbowPreview(enabled, immediate);
+      useUIStore.setState({ rainbowPreview: enabled });
+    },
+
+    setGraphicsQuality(level: GraphicsQuality) {
+      engine.setGraphicsQuality(level);
+      useUIStore.setState({ graphicsQuality: level });
+    },
+
+    getSkyAuditState() {
+      const ls = engine.lightingSystem;
+      const u = ls.getSkyDomeUniforms();
+      const sDir = u.uSunDirection.value as THREE.Vector3;
+      const mDir = u.uMoonDirection.value as THREE.Vector3;
+      const rAxis = u.uRainbowAxis.value as THREE.Vector3;
+      const starMat = ls.starPoints?.material as THREE.PointsMaterial | undefined;
+      return {
+        hour: ls.currentHour,
+        dayOfYear: ls.currentDayOfYear,
+        weather: engine.weatherSystem.currentWeather,
+        cloudDensityMode: ls.cloudDensityMode,
+        cloudCoverage: Number((u.uCloudCoverage.value as number).toFixed(4)),
+        cloudOctaves: Number(u.uCloudOctaves.value),
+        cloudSilverLining: Number(u.uCloudSilverLining.value) > 0.5,
+        lunarDetail: Number(u.uLunarDetail.value) > 0.5,
+        cloudTime: Number((u.uCloudTime.value as number).toFixed(3)),
+        sunAltitudeDeg: Number(ls.currentSolarCoords.altitudeDegrees.toFixed(2)),
+        sunDirection: [
+          Number(sDir.x.toFixed(4)),
+          Number(sDir.y.toFixed(4)),
+          Number(sDir.z.toFixed(4)),
+        ],
+        sunDiscVisibility: Number((u.uSunDiscVisibility.value as number).toFixed(4)),
+        moonDirection: [
+          Number(mDir.x.toFixed(4)),
+          Number(mDir.y.toFixed(4)),
+          Number(mDir.z.toFixed(4)),
+        ],
+        moonPhase: Number((u.uMoonPhase.value as number).toFixed(4)),
+        moonPhaseName: ls.currentLunarState.phaseName,
+        moonVisibility: Number((u.uMoonVisibility.value as number).toFixed(4)),
+        rainbowIntensity: Number((u.uRainbowIntensity.value as number).toFixed(4)),
+        postRainRainbowActive: ls.postRainRainbowActive,
+        rainbowPreviewEnabled: ls.rainbowPreviewEnabled,
+        rainbowAxis: [
+          Number(rAxis.x.toFixed(4)),
+          Number(rAxis.y.toFixed(4)),
+          Number(rAxis.z.toFixed(4)),
+        ],
+        starOpacity: Number((starMat?.opacity ?? 0).toFixed(4)),
+        starVisible: Boolean(ls.starPoints?.visible),
+      };
+    },
+
+    stepSky(dtSec: number, steps: number = 1) {
+      for (let i = 0; i < steps; i++) {
+        engine.weatherSystem.update(dtSec, engine.cameraController.activeCamera.position);
+        engine.lightingSystem.updateSky(
+          dtSec,
+          engine.weatherSystem.getWindStrength(),
+          engine.weatherSystem.getWetnessFactor()
+        );
+      }
+      return this.getSkyAuditState();
     },
 
     setCameraMode(mode) {
@@ -728,6 +895,193 @@ export function createArscityDebugBridge(engine: Engine): ArscityDebugBridge {
         { skipAnimation: true }
       );
       return { x, y, z };
+    },
+
+    getPerformanceTelemetry() {
+      const perf = engine.getPerformanceStats();
+      const batch = engine.buildingManager.getBatchedDrawCallStats();
+      return {
+        fps: perf.fps,
+        drawCalls: perf.drawCalls,
+        triangles: perf.triangles,
+        geometries: perf.geometries,
+        textures: perf.textures,
+        programs: perf.programs,
+        last2DSwitchMs: engine.last2DSwitchMs,
+        batchedChunks: batch.batchedChunks,
+        batchedMeshes: batch.batchedMeshes,
+        consolidatedSourceMeshes: batch.consolidatedSourceMeshes,
+        preloadSummary: engine.lastPreloadSummary,
+      };
+    },
+
+    measure2DSwitchLatency() {
+      const batchBefore = engine.buildingManager.getBatchedDrawCallStats().batchedChunks;
+      engine.renderer.render(engine.scene, engine.cameraController.activeCamera);
+      const drawCalls3D = engine.renderer.info.render.calls;
+      const triangles3D = engine.renderer.info.render.triangles;
+      const programsBefore = engine.renderer.info.programs?.length ?? 0;
+
+      const tEnter0 = performance.now();
+      engine.setCameraMode('2d');
+      useUIStore.setState({ cameraMode: '2d' });
+      const enter2DCpuMs = Number((performance.now() - tEnter0).toFixed(2));
+      const batchDuring2D = engine.buildingManager.getBatchedDrawCallStats().batchedChunks;
+      // Honestly include the FIRST actual rendered 2D frame in end-to-end switch latency!
+      engine.renderer.render(engine.scene, engine.cameraController.activeCamera);
+      const enter2DMs = Number((performance.now() - tEnter0).toFixed(2));
+      const programsAfter2D = engine.renderer.info.programs?.length ?? 0;
+      const drawCalls2D = engine.renderer.info.render.calls;
+      const triangles2D = engine.renderer.info.render.triangles;
+
+      const tExit0 = performance.now();
+      engine.setCameraMode('orbit');
+      useUIStore.setState({ cameraMode: 'orbit' });
+      const exit2DCpuMs = Number((performance.now() - tExit0).toFixed(2));
+      engine.renderer.render(engine.scene, engine.cameraController.activeCamera);
+      const exit2DMs = Number((performance.now() - tExit0).toFixed(2));
+      const batchAfter = engine.buildingManager.getBatchedDrawCallStats().batchedChunks;
+
+      return {
+        enter2DCpuMs,
+        enter2DMs,
+        exit2DCpuMs,
+        exit2DMs,
+        newProgramsCompiledIn2D: Math.max(0, programsAfter2D - programsBefore),
+        batchedChunksBefore: batchBefore,
+        batchedChunksDuring2D: batchDuring2D,
+        batchedChunksAfter: batchAfter,
+        drawCalls3D,
+        drawCalls2D,
+        triangles3D,
+        triangles2D,
+      };
+    },
+
+    setPerspectiveMode(mode) {
+      const fp = engine.firstPersonController;
+      const res = fp.setPerspectiveMode(mode);
+      fp.update(0.016);
+      return res;
+    },
+
+    setAvatarConfig(partial) {
+      const fp = engine.firstPersonController;
+      const res = fp.setAvatarConfig(partial);
+      fp.update(0.016);
+      return res;
+    },
+
+    sitOnHalte(stopIndex = 0, slotIndex = 1) {
+      const stops = engine.transitWalkabilitySystem.getReport().stops;
+      if (!stops || stops.length === 0) return null;
+      const st = stops[Math.max(0, Math.min(stops.length - 1, stopIndex))];
+      const iis = InteriorInteractiveSystem.getInstance();
+      const seatId = `halte_seat_${st.id}_${Math.max(0, Math.min(2, slotIndex))}`;
+      const seat = iis.seats.get(seatId);
+      if (!seat) return null;
+
+      if (engine.currentCameraMode !== 'first_person') {
+        engine.setCameraMode('first_person');
+        useUIStore.setState({ cameraMode: 'first_person' });
+      }
+      const fp = engine.firstPersonController;
+      if (fp.isDrivingMode) fp.exitVehicle(false);
+      fp.position.set(seat.worldPosition.x, seat.worldPosition.y + 0.67, seat.worldPosition.z);
+      fp.sitDown(seat);
+      (fp as any).seatYawTarget = null;
+      fp.isPointerLocked = true;
+      fp.yaw = seat.facingAngle + Math.PI - 0.52;
+      fp.pitch = -0.08;
+      fp.setPerspectiveMode('third_person');
+      engine.ambientPedestrianSystem?.syncHalteBenchOccupancy();
+      engine.ambientPedestrianSystem?.update(0.016, engine.cameraController.camera.position);
+      fp.update(0.016);
+
+      return {
+        seatId: seat.id,
+        stopId: st.id,
+        stopName: st.name,
+        position: [st.position.x, st.position.y, st.position.z],
+        yaw: st.yaw,
+        seatedNpcCount: engine.ambientPedestrianSystem?.getSeatedHalteNpcCount() ?? 0,
+      };
+    },
+
+    stageNpcShowcase(origin, facingYaw) {
+      const peds = engine.ambientPedestrianSystem;
+      if (!peds || peds.agents.length < 3) {
+        return { stagedCount: 0, variants: [], positions: [] };
+      }
+      // Pause WASM pedestrian override temporarily during close-up studio inspection so staged poses stay exact
+      peds.attachWasmCore(null);
+      const variants = [0, 3, 5]; // Male Comma, Female Long Wave, Female Hijab Pashmina
+      const offsetsX = [-0.72, 0.0, 0.72];
+      const rightX = Math.cos(facingYaw);
+      const rightZ = -Math.sin(facingYaw);
+      const positions: Array<[number, number, number]> = [];
+      const baseY = engine.terrain ? engine.terrain.getHeightAt(origin[0], origin[2]) : origin[1];
+
+      for (let i = 0; i < 3; i++) {
+        const a = peds.agents[i];
+        const px = origin[0] + rightX * offsetsX[i];
+        const pz = origin[2] + rightZ * offsetsX[i];
+        const py = engine.terrain
+          ? (typeof (engine.terrain as any).getExactGroundSupportY === 'function'
+              ? (engine.terrain as any).getExactGroundSupportY(px, pz, 'sidewalk')
+              : engine.terrain.getHeightAt(px, pz))
+          : baseY;
+        a.seatedAtHalte = false;
+        a.halteSeatId = null;
+        a.halteSeatPos = undefined;
+        a.position.set(px, py, pz);
+        a.headingYaw = facingYaw;
+        a.currentWalkSpeed = 0;
+        a.pauseTimer = 999;
+        a.showcaseLocked = true;
+        a.heightScale = i === 0 ? 1.03 : 0.99;
+        a.styleVariantIndex = variants[i];
+        a.shirtColor.setHex(i === 0 ? 0x243b55 : i === 1 ? 0xd9899a : 0x4f7565);
+        a.pantsColor.setHex(i === 0 ? 0x243042 : 0x3b4859);
+        positions.push([px, py, pz]);
+      }
+      (peds as any).syncInstanceBuffers(true);
+      return { stagedCount: 3, variants, positions };
+    },
+
+    getV87AuditTelemetry() {
+      const perf = engine.getPerformanceStats();
+      const batch = engine.buildingManager.getBatchedDrawCallStats();
+      const iis = InteriorInteractiveSystem.getInstance();
+      let halteSeatCount = 0;
+      for (const id of iis.seats.keys()) {
+        if (id.startsWith('halte_seat_')) halteSeatCount++;
+      }
+      const propBatcher = engine.roadManager?.propBatcher;
+      const propStats = propBatcher?.getStats?.();
+      const countSpecies = (key: string): number => {
+        const bucketStat = propStats?.buckets?.[key];
+        if (bucketStat && typeof bucketStat.count === 'number') return bucketStat.count;
+        const m = propBatcher?.getPartMesh?.(key, '') ?? null;
+        return m ? m.count : 0;
+      };
+      const npcMat = engine.ambientPedestrianSystem?.npcMaterial;
+      return {
+        drawCalls: perf.drawCalls,
+        triangles: perf.triangles,
+        last2DSwitchMs: engine.last2DSwitchMs,
+        batchedChunks: batch.batchedChunks,
+        halteSeatCount,
+        seatedHalteNpcCount: engine.ambientPedestrianSystem?.getSeatedHalteNpcCount() ?? 0,
+        medianShrubInstances: countSpecies('median_shrubs'),
+        medianPalmInstances: countSpecies('median_palms'),
+        cafeSetInstances: countSpecies('sidewalk_cafe_sets'),
+        bikeRackInstances: countSpecies('sidewalk_bike_racks'),
+        stringLightInstances: countSpecies('corridor_string_lights'),
+        npcHasStylizedFaces: Boolean(npcMat?.userData?.hasStylizedNpcFaces),
+        npcVariantCount: Number(npcMat?.userData?.npcVariantCount ?? 0),
+        preloadStages: engine.lastPreloadSummary?.stages ?? 0,
+      };
     },
   };
 }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { RoadManager } from '../roads/RoadManager';
 import { ROAD_PROFILES, type RoadEdge } from '../roads/RoadTypes';
 import { RoadPropPlacer } from '../roads/RoadPropPlacer';
@@ -6,6 +7,167 @@ import type { BuildingManager } from '../buildings/BuildingManager';
 import type { LotManager } from '../zones/LotManager';
 import type { Terrain } from '../world/Terrain';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
+
+export const HALTE_BENCH_SLOT_OFFSETS_X = [-0.82, 0.0, 0.82] as const;
+export const HALTE_BENCH_LOCAL_Z = -0.32;
+export const HALTE_BENCH_CUSHION_LOCAL_Y = 0.62;
+
+interface SharedHalteMaterials {
+  steelNavy: THREE.MeshStandardMaterial;
+  canopyTop: THREE.MeshStandardMaterial;
+  accentPink: THREE.MeshStandardMaterial;
+  graniteDeck: THREE.MeshStandardMaterial;
+  tactileYellow: THREE.MeshStandardMaterial;
+  glassPanel: THREE.MeshStandardMaterial;
+  teakWood: THREE.MeshStandardMaterial;
+  warmLed: THREE.MeshStandardMaterial;
+  steelTrim: THREE.MeshStandardMaterial;
+}
+
+let cachedHalteMaterials: SharedHalteMaterials | null = null;
+const cachedRouteMapTextures = new Map<string, THREE.Texture>();
+
+function getSharedHalteMaterials(): SharedHalteMaterials {
+  if (cachedHalteMaterials) return cachedHalteMaterials;
+  const tag = <T extends THREE.Material>(m: T): T => {
+    m.userData = { ...(m.userData || {}), isSharedHalteMat: true };
+    return m;
+  };
+  cachedHalteMaterials = {
+    steelNavy: tag(new THREE.MeshStandardMaterial({ color: 0x0a2e5b, roughness: 0.42, metalness: 0.35 })),
+    canopyTop: tag(new THREE.MeshStandardMaterial({ color: 0xd3effa, roughness: 0.68, metalness: 0.08 })),
+    accentPink: tag(new THREE.MeshStandardMaterial({ color: 0xfc8296, roughness: 0.48, metalness: 0.06 })),
+    graniteDeck: tag(new THREE.MeshStandardMaterial({ color: 0xc8d2de, roughness: 0.86, metalness: 0.02 })),
+    tactileYellow: tag(new THREE.MeshStandardMaterial({ color: 0xf4c84c, roughness: 0.82, metalness: 0.0 })),
+    glassPanel: tag(
+      new THREE.MeshStandardMaterial({
+        color: 0xd8f1fc,
+        roughness: 0.14,
+        metalness: 0.16,
+        transparent: true,
+        opacity: 0.36,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+      })
+    ),
+    teakWood: tag(new THREE.MeshStandardMaterial({ color: 0x9c663e, roughness: 0.68, metalness: 0.04 })),
+    warmLed: tag(
+      new THREE.MeshStandardMaterial({
+        color: 0xfff3d1,
+        emissive: 0xffd584,
+        emissiveIntensity: 0.85,
+        roughness: 0.35,
+      })
+    ),
+    steelTrim: tag(new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.32, metalness: 0.68 })),
+  };
+  return cachedHalteMaterials;
+}
+
+export function createHalteRouteMapTexture(stopName: string): THREE.Texture {
+  const key = stopName || 'Halte Trans-Nusantara';
+  const existing = cachedRouteMapTextures.get(key);
+  if (existing) return existing;
+
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 512;
+    canvas.height = 320;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      // Crisp matte Archviz transit board background
+      ctx.fillStyle = '#F4FAFE';
+      ctx.fillRect(0, 0, 512, 320);
+
+      // Top Dark Navy header strip
+      ctx.fillStyle = '#071A38';
+      ctx.fillRect(0, 0, 512, 68);
+
+      // Crimson Pink Corridor badge
+      ctx.fillStyle = '#FC8296';
+      ctx.fillRect(18, 16, 118, 36);
+      ctx.fillStyle = '#071A38';
+      ctx.font = 'bold 17px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('KORIDOR 1', 77, 34);
+
+      // Station Title
+      ctx.fillStyle = '#DBF2FC';
+      ctx.font = 'bold 20px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'left';
+      ctx.fillText('TRANS-NUSANTARA BRT', 150, 26);
+      ctx.fillStyle = '#9AD4EE';
+      ctx.font = '600 14px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText(key.slice(0, 34), 150, 48);
+
+      // Architectural transit route schematic line
+      ctx.strokeStyle = '#0A2E5B';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(48, 146);
+      ctx.lineTo(464, 146);
+      ctx.stroke();
+
+      ctx.strokeStyle = '#FC8296';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(48, 146);
+      ctx.lineTo(464, 146);
+      ctx.stroke();
+
+      const stations = ['St. Tugu', 'Malioboro', 'Beringharjo', 'Titik Nol', 'Alun-Alun', 'Terminal'];
+      for (let i = 0; i < stations.length; i++) {
+        const sx = 48 + (i / (stations.length - 1)) * 416;
+        const isCurrent = i === 1 || i === 2;
+        ctx.fillStyle = isCurrent ? '#FC8296' : '#FFFFFF';
+        ctx.strokeStyle = '#071A38';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.arc(sx, 146, isCurrent ? 11 : 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#071A38';
+        ctx.font = isCurrent ? 'bold 12px "Plus Jakarta Sans", sans-serif' : '600 11px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(stations[i], sx, i % 2 === 0 ? 182 : 114);
+      }
+
+      // Schedule & Boarding Info Card
+      ctx.fillStyle = '#E1F1FB';
+      ctx.fillRect(20, 212, 472, 86);
+      ctx.strokeStyle = '#0A2E5B';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(20, 212, 472, 86);
+
+      ctx.fillStyle = '#071A38';
+      ctx.font = 'bold 14px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText('JADWAL OPERASIONAL: 05:30 - 22:00 WIB', 36, 238);
+      ctx.fillStyle = '#1E3A5F';
+      ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
+      ctx.fillText('Interval Kedatangan: 5 Menit  •  Tarif Terpadu Gratis', 36, 264);
+      ctx.fillStyle = '#B83354';
+      ctx.font = 'bold 13px "JetBrains Mono", monospace';
+      ctx.fillText('[E] Duduk di Bangku Halte   |   [F] Naik Bus BRT', 36, 286);
+
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      tex.needsUpdate = true;
+      cachedRouteMapTextures.set(key, tex);
+      return tex;
+    }
+  }
+
+  const fallback = new THREE.DataTexture(new Uint8Array([211, 239, 250, 255]), 1, 1, THREE.RGBAFormat);
+  fallback.needsUpdate = true;
+  cachedRouteMapTextures.set(key, fallback);
+  return fallback;
+}
 
 export const HALTE_SHELTER_HALF_LENGTH_M = 2.75; // 5.44m roof/stripe width along curb
 export const HALTE_SHELTER_HALF_DEPTH_M = 1.30;  // 2.25m roof + front accent trim (+1.29m forward)
@@ -436,6 +598,42 @@ export class TransitWalkabilitySystem {
     return true;
   }
 
+  private registeredHalteSeatIds: string[] = [];
+
+  private unregisterHalteSeats(): void {
+    const iis = InteriorInteractiveSystem.getInstance();
+    for (let i = 0; i < this.registeredHalteSeatIds.length; i++) {
+      iis.seats.delete(this.registeredHalteSeatIds[i]);
+    }
+    this.registeredHalteSeatIds = [];
+  }
+
+  private registerHalteBenchSeats(stop: TransitStopInfo): void {
+    const iis = InteriorInteractiveSystem.getInstance();
+    const cosY = Math.cos(stop.yaw);
+    const sinY = Math.sin(stop.yaw);
+
+    for (let idx = 0; idx < HALTE_BENCH_SLOT_OFFSETS_X.length; idx++) {
+      const lx = HALTE_BENCH_SLOT_OFFSETS_X[idx];
+      const lz = HALTE_BENCH_LOCAL_Z;
+      const wx = stop.position.x + lx * cosY + lz * sinY;
+      const wz = stop.position.z - lx * sinY + lz * cosY;
+      const wy = stop.position.y + HALTE_BENCH_CUSHION_LOCAL_Y;
+      const seatId = `halte_seat_${stop.id}_${idx}`;
+
+      iis.registerSeat({
+        id: seatId,
+        type: 'bench',
+        buildingId: `halte_${stop.id}`,
+        floorIndex: 0,
+        worldPosition: new THREE.Vector3(wx, wy, wz),
+        facingAngle: stop.yaw,
+        label: `Bangku ${stop.name}`,
+      });
+      this.registeredHalteSeatIds.push(seatId);
+    }
+  }
+
   private clearChildGroup(group: THREE.Group): void {
     while (group.children.length > 0) {
       const child = group.children[0];
@@ -445,9 +643,11 @@ export class TransitWalkabilitySystem {
           const m = obj as THREE.Mesh;
           m.geometry?.dispose();
           if (Array.isArray(m.material)) {
-            m.material.forEach((mat) => mat.dispose());
-          } else {
-            m.material?.dispose();
+            m.material.forEach((mat) => {
+              if (!mat.userData?.isSharedHalteMat) mat.dispose();
+            });
+          } else if (m.material && !m.material.userData?.isSharedHalteMat) {
+            m.material.dispose();
           }
         }
       });
@@ -455,6 +655,7 @@ export class TransitWalkabilitySystem {
   }
 
   private clearGroup(): void {
+    this.unregisterHalteSeats();
     this.clearChildGroup(this.corridorRibbonGroup);
     this.clearChildGroup(this.sheltersGroup);
   }
@@ -593,61 +794,155 @@ export class TransitWalkabilitySystem {
       stopId: stop.id,
       stopName: stop.name,
       isManualStop: Boolean(stop.isManual),
+      isRedesignedArchvizHalte: true,
+      seatCount: HALTE_BENCH_SLOT_OFFSETS_X.length,
     };
     shelter.position.copy(stop.position);
     shelter.rotation.y = stop.yaw;
 
-    const frameMat = new THREE.MeshStandardMaterial({ color: 0x0a2e5b, roughness: 0.72, metalness: 0.12 });
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0xd3effa, roughness: 0.84, metalness: 0.0 });
-    const accentMat = new THREE.MeshStandardMaterial({ color: 0xfc8296, roughness: 0.62, metalness: 0.0 });
-    const baseMat = new THREE.MeshStandardMaterial({ color: 0xcbd5e1, roughness: 0.90, metalness: 0.0 });
+    const mats = getSharedHalteMaterials();
 
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.16, 2.0), baseMat);
+    // Collect static parts per material and merge into minimal draw calls (~9 draw calls per Halte instead of 48!)
+    const steelNavyGeos: THREE.BufferGeometry[] = [];
+    const steelTrimGeos: THREE.BufferGeometry[] = [];
+    const canopyTopGeos: THREE.BufferGeometry[] = [];
+    const accentPinkGeos: THREE.BufferGeometry[] = [];
+    const glassGeos: THREE.BufferGeometry[] = [];
+    const roofWoodGeos: THREE.BufferGeometry[] = [];
+    const benchWoodGeos: THREE.BufferGeometry[] = [];
+    const benchNavyGeos: THREE.BufferGeometry[] = [];
+    const benchTrimGeos: THREE.BufferGeometry[] = [];
+
+    const pushBox = (
+      list: THREE.BufferGeometry[],
+      w: number,
+      h: number,
+      d: number,
+      x: number,
+      y: number,
+      z: number,
+      rotX: number = 0
+    ) => {
+      const g = new THREE.BoxGeometry(w, h, d);
+      if (rotX !== 0) g.rotateX(rotX);
+      g.translate(x, y, z);
+      list.push(g);
+    };
+
+    const emitMerged = (
+      parent: THREE.Group,
+      list: THREE.BufferGeometry[],
+      mat: THREE.Material,
+      name: string,
+      castShadow: boolean,
+      receiveShadow: boolean
+    ) => {
+      if (list.length === 0) return;
+      const merged = list.length === 1 ? list[0] : mergeGeometries(list, false);
+      if (list.length > 1) {
+        for (const g of list) g.dispose();
+      }
+      if (!merged) return;
+      const mesh = new THREE.Mesh(merged, mat);
+      mesh.name = name;
+      mesh.castShadow = castShadow;
+      mesh.receiveShadow = receiveShadow;
+      parent.add(mesh);
+    };
+
+    // 1. Granite/Terrazzo Raised Platform Deck + Yellow Tactile Boarding Edge
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.16, 2.0), mats.graniteDeck);
+    deck.name = 'HaltePlatformDeck';
     deck.position.set(0, 0.08, 0);
+    deck.receiveShadow = true;
     shelter.add(deck);
 
-    // Tactile yellow-cream boarding edge strip along street side
-    const tactileStrip = new THREE.Mesh(
-      new THREE.BoxGeometry(4.8, 0.03, 0.24),
-      new THREE.MeshStandardMaterial({ color: 0xfde68a, roughness: 0.85, metalness: 0.0 })
-    );
-    tactileStrip.position.set(0, 0.17, 0.82);
+    const tactileStrip = new THREE.Mesh(new THREE.BoxGeometry(4.85, 0.025, 0.24), mats.tactileYellow);
+    tactileStrip.position.set(0, 0.172, 0.82);
+    tactileStrip.receiveShadow = true;
     shelter.add(tactileStrip);
 
-    const pillarGeo = new THREE.BoxGeometry(0.14, 2.6, 0.14);
-    for (const sx of [-2.1, 0, 2.1]) {
-      const post = new THREE.Mesh(pillarGeo, frameMat);
-      post.position.set(sx, 1.38, -0.74);
-      shelter.add(post);
+    // 2. Architectural Matte-Navy Steel Structural Mullions, Rails, Map Frame & Totem Post
+    for (const sx of [-2.18, -0.72, 0.72, 2.18]) {
+      pushBox(steelNavyGeos, 0.11, 2.58, 0.11, sx, 1.44, -0.76);
+    }
+    pushBox(steelNavyGeos, 4.46, 0.09, 0.10, 0, 2.56, -0.76);
+    pushBox(steelNavyGeos, 4.46, 0.14, 0.10, 0, 0.23, -0.76);
+    pushBox(steelNavyGeos, 1.56, 1.02, 0.06, -1.42, 1.56, -0.70);
+    pushBox(steelNavyGeos, 0.15, 3.15, 0.15, 2.45, 1.575, 0.55);
+
+    // 3. Framed Tempered Archviz Glass Back & Side Windscreens + Side Posts & Rails
+    for (const bx of [-1.45, 0.0, 1.45]) {
+      pushBox(glassGeos, 1.34, 2.22, 0.025, bx, 1.41, -0.76);
+    }
+    for (const sideX of [-2.18, 2.18]) {
+      pushBox(steelNavyGeos, 0.08, 2.56, 0.08, sideX, 1.43, 0.36);
+      pushBox(glassGeos, 0.025, 2.18, 1.04, sideX, 1.40, -0.20);
+      pushBox(steelTrimGeos, 0.06, 0.05, 1.12, sideX, 0.96, -0.20);
     }
 
-    const backScreen = new THREE.Mesh(new THREE.BoxGeometry(4.3, 1.8, 0.08), frameMat);
-    backScreen.position.set(0, 1.12, -0.78);
-    shelter.add(backScreen);
+    // 4. Procedural HD Trans-Nusantara Route Map & Schedule Backlit Lightbox (front + back merged into 1 mesh!)
+    const mapTex = createHalteRouteMapTexture(stop.name);
+    const mapMat = new THREE.MeshStandardMaterial({
+      map: mapTex,
+      emissive: 0xffffff,
+      emissiveMap: mapTex,
+      emissiveIntensity: 0.28,
+      roughness: 0.35,
+      metalness: 0.02,
+    });
+    const mapFrontGeo = new THREE.PlaneGeometry(1.44, 0.90);
+    mapFrontGeo.translate(-1.42, 1.56, -0.665);
+    const mapBackGeo = new THREE.PlaneGeometry(1.44, 0.90);
+    mapBackGeo.rotateY(Math.PI);
+    mapBackGeo.translate(-1.42, 1.56, -0.735);
+    emitMerged(shelter, [mapFrontGeo, mapBackGeo], mapMat, 'HalteRouteMapBoard', false, false);
 
-    const routeMapPanel = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.88, 0.04), canopyMat);
-    routeMapPanel.position.set(0, 1.42, -0.72);
-    shelter.add(routeMapPanel);
+    // 5. Ergonomic 3-Seat Warm Teak Wood-Slat & Matte-Navy Steel Bench (merged cleanly per material -> 3 draw calls!)
+    const benchGroup = new THREE.Group();
+    benchGroup.name = 'HalteErgonomicBench';
+    benchGroup.userData.isInteractiveBench = true;
 
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(5.4, 0.16, 2.25), canopyMat);
-    roof.position.set(0, 2.72, 0.1);
-    shelter.add(roof);
+    for (const lx of [-1.14, 0.0, 1.14]) {
+      pushBox(benchNavyGeos, 0.07, 0.43, 0.38, lx, 0.375, HALTE_BENCH_LOCAL_Z);
+      pushBox(benchNavyGeos, 0.05, 0.44, 0.05, lx, 0.80, HALTE_BENCH_LOCAL_Z - 0.22, -0.14);
+    }
+    for (let si = 0; si < 4; si++) {
+      pushBox(benchWoodGeos, 2.68, 0.036, 0.095, 0, HALTE_BENCH_CUSHION_LOCAL_Y - 0.018, HALTE_BENCH_LOCAL_Z - 0.165 + si * 0.11);
+    }
+    for (let bi = 0; bi < 3; bi++) {
+      pushBox(benchWoodGeos, 2.68, 0.085, 0.032, 0, 0.72 + bi * 0.115, HALTE_BENCH_LOCAL_Z - 0.205 - bi * 0.016, -0.14);
+    }
+    for (const ax of [-1.28, -0.41, 0.41, 1.28]) {
+      pushBox(benchTrimGeos, 0.04, 0.035, 0.40, ax, 0.80, HALTE_BENCH_LOCAL_Z + 0.02);
+      pushBox(benchTrimGeos, 0.035, 0.20, 0.035, ax, 0.70, HALTE_BENCH_LOCAL_Z + 0.18);
+    }
+    emitMerged(benchGroup, benchNavyGeos, mats.steelNavy, 'HalteBenchFrame', false, true);
+    emitMerged(benchGroup, benchWoodGeos, mats.teakWood, 'HalteBenchSlats', false, true);
+    emitMerged(benchGroup, benchTrimGeos, mats.steelTrim, 'HalteBenchArmrests', false, false);
+    shelter.add(benchGroup);
 
-    const stripe = new THREE.Mesh(new THREE.BoxGeometry(5.44, 0.10, 0.14), accentMat);
-    stripe.position.set(0, 2.73, 1.22);
-    shelter.add(stripe);
+    // 6. Cantilevered Canopy Roof, Timber Soffit, Crimson Pink Fascia & Totem Accents
+    pushBox(canopyTopGeos, 5.4, 0.14, 2.30, 0, 2.75, 0.10);
+    pushBox(canopyTopGeos, 0.38, 0.38, 0.115, 2.45, 2.86, 0.55);
+    pushBox(roofWoodGeos, 5.05, 0.035, 2.04, 0, 2.665, 0.08);
+    pushBox(accentPinkGeos, 5.44, 0.11, 0.12, 0, 2.76, 1.24);
+    pushBox(accentPinkGeos, 0.56, 0.56, 0.10, 2.45, 2.86, 0.55);
 
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.42, 0.46), accentMat);
-    bench.position.set(0, 0.36, -0.36);
-    shelter.add(bench);
+    emitMerged(shelter, steelNavyGeos, mats.steelNavy, 'HalteSteelStructure', true, true);
+    emitMerged(shelter, steelTrimGeos, mats.steelTrim, 'HalteSteelTrim', false, false);
+    emitMerged(shelter, glassGeos, mats.glassPanel, 'HalteTemperedGlass', false, false);
+    emitMerged(shelter, canopyTopGeos, mats.canopyTop, 'HalteCanopyRoof', true, true);
+    emitMerged(shelter, roofWoodGeos, mats.teakWood, 'HalteTimberSoffit', false, false);
+    emitMerged(shelter, accentPinkGeos, mats.accentPink, 'HalteAccentTrim', false, false);
 
-    // Trans-Nusantara Halte Totem Pylon on right edge
-    const totemPost = new THREE.Mesh(new THREE.BoxGeometry(0.16, 3.1, 0.16), frameMat);
-    totemPost.position.set(2.45, 1.55, 0.55);
-    shelter.add(totemPost);
-    const totemFlag = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.55, 0.1), accentMat);
-    totemFlag.position.set(2.45, 2.85, 0.55);
-    shelter.add(totemFlag);
+    const ledStrip = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.03, 0.10), mats.warmLed);
+    ledStrip.name = 'HalteRoofLedCove';
+    ledStrip.position.set(0, 2.64, 0.35);
+    shelter.add(ledStrip);
+
+    // Register 3 ergonomic seating slots into InteriorInteractiveSystem for Player & NPCs
+    this.registerHalteBenchSeats(stop);
 
     return shelter;
   }

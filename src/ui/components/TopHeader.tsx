@@ -17,9 +17,11 @@ import {
   Settings,
   Search,
   Layers,
-  Sparkles
+  Sparkles,
+  Rainbow
 } from 'lucide-react';
 import { WeatherType } from '../../world/WeatherSystem';
+import type { CloudDensityMode } from '../../core/engine/LightingSystem';
 import { DATA_LENS_LIST, DATA_LENS_META, type DataLensType } from '../../analysis/DataOverlayManager';
 import { SolarSeason, SOLAR_SEASONS } from '../../core/math/SolarPosition';
 import { SPRING_TACTILE, SPRING_SHEET } from '../motion/appleSprings';
@@ -125,6 +127,10 @@ export const TopHeader: React.FC = React.memo(() => {
   const setTimeOfDay = useUIStore((s) => s.setTimeOfDay);
   const weather = useUIStore((s) => s.weather);
   const setWeather = useUIStore((s) => s.setWeather);
+  const cloudDensityMode = useUIStore((s) => s.cloudDensityMode);
+  const setCloudDensityMode = useUIStore((s) => s.setCloudDensityMode);
+  const rainbowPreview = useUIStore((s) => s.rainbowPreview);
+  const toggleRainbowPreview = useUIStore((s) => s.toggleRainbowPreview);
   const solarSeason = useUIStore((s) => s.solarSeason);
   const setSolarSeason = useUIStore((s) => s.setSolarSeason);
   const gridSnap = useUIStore((s) => s.gridSnap);
@@ -182,6 +188,24 @@ export const TopHeader: React.FC = React.memo(() => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
+  useEffect(() => {
+    if (!showWeatherMenu) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setShowWeatherMenu(false);
+    };
+    const handlePointerDownOutside = (e: MouseEvent) => {
+      if (headerRef.current && !headerRef.current.contains(e.target as Node)) {
+        setShowWeatherMenu(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('mousedown', handlePointerDownOutside);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('mousedown', handlePointerDownOutside);
+    };
+  }, [showWeatherMenu]);
+
   const lastHourRef = useRef<number>(Math.floor(timeOfDay));
   const lastSnappedRef = useRef<number | null>(null);
 
@@ -228,6 +252,13 @@ export const TopHeader: React.FC = React.memo(() => {
     { id: 'rain', label: 'Hujan', icon: CloudRain }
   ];
 
+  const cloudDensityOptions: Array<{ id: CloudDensityMode; label: string }> = [
+    { id: 'auto', label: 'Otomatis' },
+    { id: 'clear', label: 'Cerah' },
+    { id: 'cloudy', label: 'Berawan' },
+    { id: 'overcast', label: 'Mendung' }
+  ];
+
   const currentWeather = weatherOptions.find((w) => w.id === weather) || weatherOptions[0];
   const WeatherIcon = currentWeather.icon;
 
@@ -246,16 +277,6 @@ export const TopHeader: React.FC = React.memo(() => {
       detail: info.detail,
       groupKey: 'weather_status'
     });
-  };
-
-  const cycleWeather = () => {
-    const next: Record<WeatherType, WeatherType> = {
-      clear: 'overcast',
-      overcast: 'rain',
-      rain: 'clear',
-      fog: 'clear'
-    };
-    handleWeatherChange(next[weather] || 'clear');
   };
 
   const handleCameraModeChange = (mode: '2d' | 'orbit' | 'first_person' | 'cinematic_drone', label: string) => {
@@ -364,7 +385,8 @@ export const TopHeader: React.FC = React.memo(() => {
               onClick={() => {
                 syncWeatherPopoverPosition();
                 setShowWeatherMenu(!showWeatherMenu);
-                cycleWeather();
+                setShowLensMenu(false);
+                setShowUtilityMenu(false);
               }}
               onPointerDown={() => proceduralAudio.playTaptic('light')}
               whileTap={{ scale: 0.95 }}
@@ -381,7 +403,7 @@ export const TopHeader: React.FC = React.memo(() => {
                 color: 'var(--label)',
                 boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)'
               }}
-              title="Klik untuk mengganti cuaca (Cerah, Berawan, Hujan)"
+              title="Atur cuaca, kerapatan awan, pelangi & musim surya"
               aria-label={`Cuaca: ${currentWeather.label}`}
             >
               <WeatherIcon size={15} strokeWidth={2} style={{ color: 'currentColor' }} />
@@ -769,6 +791,7 @@ export const TopHeader: React.FC = React.memo(() => {
         <AnimatePresence>
           {showLensMenu && (
             <motion.div
+              className="arscity-hud-panel"
               initial={{ opacity: 0, scale: 0.92, y: -6 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.92, y: -6 }}
@@ -865,6 +888,7 @@ export const TopHeader: React.FC = React.memo(() => {
         <AnimatePresence>
           {showWeatherMenu && (
             <motion.div
+              className="arscity-hud-panel"
               initial={{ opacity: 0, scale: 0.92, y: -6 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.92, y: -6 }}
@@ -875,19 +899,32 @@ export const TopHeader: React.FC = React.memo(() => {
                 left: `${weatherMenuLeft}px`,
                 transform: 'translateX(-50%)',
                 transformOrigin: 'top center',
-                background: 'rgba(7, 22, 46, 0.92)',
+                background: 'rgba(7, 22, 46, 0.94)',
                 backdropFilter: 'blur(18px) saturate(165%)',
                 WebkitBackdropFilter: 'blur(18px) saturate(165%)',
-                border: '1px solid rgba(211, 239, 250, 0.16)',
+                border: '1px solid rgba(211, 239, 250, 0.18)',
                 borderRadius: '16px',
                 boxShadow: '0 14px 36px rgba(3, 10, 24, 0.48)',
-                padding: '8px',
+                padding: '10px',
                 display: 'flex',
                 flexDirection: 'column',
                 gap: '6px',
                 zIndex: 'var(--z-hud-popover)' as any
               }}
             >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 2px 2px 2px' }}>
+                <span style={{ fontSize: '10px', fontWeight: 700, color: '#D3EFFA', textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                  Cuaca & Langit
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowWeatherMenu(false)}
+                  style={{ background: 'none', border: 'none', color: 'rgba(211, 239, 250, 0.78)', cursor: 'pointer', padding: 0, display: 'inline-flex', alignItems: 'center' }}
+                  aria-label="Tutup Menu Cuaca"
+                >
+                  <X size={13} />
+                </button>
+              </div>
               <div style={{ display: 'flex', gap: '4px' }}>
                 {weatherOptions.map((opt) => {
                   const OptIcon = opt.icon;
@@ -925,7 +962,91 @@ export const TopHeader: React.FC = React.memo(() => {
                 })}
               </div>
 
-              <div style={{ marginTop: '8px', paddingTop: '2px' }}>
+              <div style={{ marginTop: '6px', paddingTop: '2px' }}>
+                <div style={{ fontSize: '9px', fontWeight: 600, color: 'var(--label-secondary)', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.04em', fontFamily: 'var(--font-mono)' }}>
+                  Kerapatan Awan
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="Kerapatan Awan"
+                  style={{ display: 'flex', gap: '3px', background: 'var(--fill-control)', border: 'none', padding: '2px', borderRadius: '8px' }}
+                >
+                  {cloudDensityOptions.map((opt) => {
+                    const isSel = cloudDensityMode === opt.id;
+                    return (
+                      <motion.button
+                        key={opt.id}
+                        type="button"
+                        role="radio"
+                        aria-checked={isSel}
+                        onClick={() => {
+                          setCloudDensityMode(opt.id);
+                          proceduralAudio.playTaptic('selection');
+                        }}
+                        whileTap={{ scale: 0.95 }}
+                        whileHover={{ scale: 1.02 }}
+                        style={{
+                          flex: 1,
+                          padding: '4px 6px',
+                          borderRadius: '5px',
+                          background: isSel ? '#FC8296' : 'transparent',
+                          border: 'none',
+                          color: isSel ? '#072D59' : 'var(--label)',
+                          fontSize: '10px',
+                          fontWeight: isSel ? 700 : 500,
+                          cursor: 'pointer',
+                          textAlign: 'center',
+                          whiteSpace: 'nowrap'
+                        }}
+                        title={`Kerapatan awan langit: ${opt.label}`}
+                      >
+                        {opt.label}
+                      </motion.button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div style={{ marginTop: '4px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' }}>
+                <motion.button
+                  type="button"
+                  onClick={() => {
+                    const willEnable = !rainbowPreview;
+                    toggleRainbowPreview();
+                    proceduralAudio.playTaptic('selection');
+                    if (willEnable && (timeOfDay < 5.5 || timeOfDay > 18.0)) {
+                      showSnackbar({
+                        variant: 'info',
+                        title: 'Pratinjau Pelangi Aktif',
+                        detail: 'Geser waktu ke pagi atau sore (06:00–17:45 WIB) untuk melihat pelangi',
+                        groupKey: 'rainbow_hint'
+                      });
+                    }
+                  }}
+                  whileTap={{ scale: 0.95 }}
+                  whileHover={{ scale: 1.02 }}
+                  aria-pressed={rainbowPreview}
+                  aria-label="Pratinjau Pelangi Ganda"
+                  className={`arscity-hud-btn${rainbowPreview ? ' active' : ''}`}
+                  style={{
+                    flex: 1,
+                    padding: '6px 10px',
+                    borderRadius: '10px',
+                    fontSize: '10.5px',
+                    fontWeight: rainbowPreview ? 800 : 600,
+                    cursor: 'pointer'
+                  }}
+                  title="Tampilkan pratinjau pelangi ganda tipis (otomatis muncul seusai hujan)"
+                >
+                  <Rainbow size={13} strokeWidth={2.2} />
+                  <span>Pelangi</span>
+                  <span style={{ fontFamily: 'var(--font-mono)', fontSize: '9.5px', opacity: 0.85 }}>
+                    {rainbowPreview ? 'Aktif' : 'Otomatis'}
+                  </span>
+                </motion.button>
+              </div>
+
+              <div style={{ marginTop: '6px', paddingTop: '2px' }}>
                 <div style={{ fontSize: '9px', fontWeight: 600, color: 'var(--label-secondary)', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.04em', fontFamily: 'var(--font-mono)' }}>
                   Musim Surya & Deklinasi
                 </div>
@@ -973,6 +1094,7 @@ export const TopHeader: React.FC = React.memo(() => {
         <AnimatePresence>
           {showUtilityMenu && (
             <motion.div
+              className="arscity-hud-panel"
               initial={{ opacity: 0, scale: 0.92, y: -8 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.92, y: -8 }}

@@ -1,13 +1,24 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BuildingManager } from '../buildings/BuildingManager';
 import { RoomDefinition, RoomType } from '../buildings/InteriorTypes';
 import { BuildingInstance } from '../buildings/PrefabTypes';
 import { roomStandardsRegistry } from '../buildings/RoomStandards';
 import { InteriorLayoutFactory } from '../buildings/InteriorLayoutFactory';
 
+export interface OrthoViewportBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
+}
+
 interface CachedFloorBuilding {
   signature: string;
   totalFloors: number;
+  worldX: number;
+  worldZ: number;
+  halfSpan: number;
   root: THREE.Group;
   floorGroups: Map<number, THREE.Group>;
   roofSilhouette: THREE.Mesh;
@@ -28,6 +39,14 @@ export class FloorPlanAnnotationOverlay {
   private elevationMaterials: THREE.Material[] = [];
   private elevationTextures: THREE.Texture[] = [];
 
+  // Shared pooled materials & badge cache to prevent shader/canvas churn on 2D entry
+  private sharedWallCutMat: THREE.MeshBasicMaterial;
+  private sharedSilhouetteMat: THREE.MeshBasicMaterial;
+  private sharedRoomFillMats: Map<number, THREE.MeshBasicMaterial> = new Map();
+  private sharedRoomLineMats: Map<number, THREE.LineBasicMaterial> = new Map();
+  private badgeMaterialCache: Map<string, THREE.SpriteMaterial> = new Map();
+  private lastViewportBounds: OrthoViewportBounds | null = null;
+
   constructor(scene: THREE.Scene, buildingManager: BuildingManager) {
     this.scene = scene;
     this.buildingManager = buildingManager;
@@ -40,6 +59,78 @@ export class FloorPlanAnnotationOverlay {
     this.elevationGroup.name = 'ElevationAnnotationOverlayGroup';
     this.elevationGroup.visible = false;
     this.scene.add(this.elevationGroup);
+
+    this.sharedWallCutMat = new THREE.MeshBasicMaterial({
+      color: 0x0f172a, // Dark slate section cut hatch (#0F172A)
+      depthTest: true,
+    });
+    this.sharedWallCutMat.userData.isSharedOverlayMat = true;
+
+    this.sharedSilhouetteMat = new THREE.MeshBasicMaterial({
+      color: 0x072d59,
+      transparent: true,
+      opacity: 0.34,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      clippingPlanes: [],
+    });
+    this.sharedSilhouetteMat.userData.isSharedOverlayMat = true;
+  }
+
+  private getPooledRoomFillMat(zoneColor: number): THREE.MeshBasicMaterial {
+    let mat = this.sharedRoomFillMats.get(zoneColor);
+    if (!mat) {
+      mat = new THREE.MeshBasicMaterial({
+        color: zoneColor,
+        transparent: true,
+        opacity: 0.16,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      mat.userData.isSharedOverlayMat = true;
+      this.sharedRoomFillMats.set(zoneColor, mat);
+    }
+    return mat;
+  }
+
+  private getPooledRoomLineMat(zoneColor: number): THREE.LineBasicMaterial {
+    let mat = this.sharedRoomLineMats.get(zoneColor);
+    if (!mat) {
+      mat = new THREE.LineBasicMaterial({
+        color: zoneColor,
+        transparent: true,
+        opacity: 0.60,
+      });
+      mat.userData.isSharedOverlayMat = true;
+      this.sharedRoomLineMats.set(zoneColor, mat);
+    }
+    return mat;
+  }
+
+  /**
+   * Pre-builds cached floor plan annotation geometry & badge sprites during world preload
+   * so switching to 2D Denah incurs near-zero CPU/GPU work.
+   */
+  public prewarm(): void {
+    this.syncCachedBuildings();
+    this.applyFloorVisibility();
+  }
+
+  public updateViewportCulling(bounds?: OrthoViewportBounds | null): void {
+    this.lastViewportBounds = bounds || null;
+    if (!this.isActive) return;
+    for (const cached of this.cachedBuildings.values()) {
+      if (!this.lastViewportBounds) {
+        cached.root.visible = true;
+      } else {
+        const pad = cached.halfSpan + 8.0;
+        cached.root.visible =
+          cached.worldX + pad >= this.lastViewportBounds.minX &&
+          cached.worldX - pad <= this.lastViewportBounds.maxX &&
+          cached.worldZ + pad >= this.lastViewportBounds.minZ &&
+          cached.worldZ - pad <= this.lastViewportBounds.maxZ;
+      }
+    }
   }
 
   public setActiveFloor(floorIndex: number): void {
@@ -50,10 +141,13 @@ export class FloorPlanAnnotationOverlay {
     }
   }
 
-  public setVisible(visible: boolean, _sliceHeight?: number): void {
+  public setVisible(visible: boolean, _sliceHeight?: number, viewportBounds?: OrthoViewportBounds | null): void {
     this.isActive = visible;
     this.overlayGroup.visible = visible;
     this.elevationGroup.visible = false;
+    if (viewportBounds !== undefined) {
+      this.lastViewportBounds = viewportBounds;
+    }
 
     if (!visible) {
       return;
@@ -61,6 +155,9 @@ export class FloorPlanAnnotationOverlay {
 
     this.syncCachedBuildings();
     this.applyFloorVisibility();
+    if (this.lastViewportBounds) {
+      this.updateViewportCulling(this.lastViewportBounds);
+    }
   }
 
   private getBuildingSignature(bld: BuildingInstance): string {
@@ -78,6 +175,8 @@ export class FloorPlanAnnotationOverlay {
       const sig = this.getBuildingSignature(bld);
       const existing = this.cachedBuildings.get(id);
       if (existing && existing.signature === sig) {
+        existing.worldX = bld.position.x;
+        existing.worldZ = bld.position.z;
         existing.root.position.set(bld.position.x, 0, bld.position.z);
         existing.root.rotation.y = bld.rotationY || 0;
         continue;
@@ -126,12 +225,7 @@ export class FloorPlanAnnotationOverlay {
     root.rotation.y = bld.rotationY || 0;
 
     const floorGroups = new Map<number, THREE.Group>();
-
-    const wallCutMat = new THREE.MeshBasicMaterial({
-      color: 0x0f172a, // Dark slate section cut hatch (#0F172A)
-      depthTest: true
-    });
-    this.createdMaterials.push(wallCutMat);
+    const wallCutMat = this.sharedWallCutMat;
 
     for (let fl = 0; fl < totalFloors; fl++) {
       const floorGroup = new THREE.Group();
@@ -146,6 +240,9 @@ export class FloorPlanAnnotationOverlay {
             : null;
 
       if (layout) {
+        const fillGeosByColor = new Map<number, THREE.BufferGeometry[]>();
+        const linePtsByColor = new Map<number, number[]>();
+
         for (const room of layout.rooms || []) {
           const b = room.boundary || [];
           if (b.length >= 3) {
@@ -157,39 +254,28 @@ export class FloorPlanAnnotationOverlay {
             shape.closePath();
 
             const geo = new THREE.ShapeGeometry(shape);
-            this.createdGeometries.push(geo);
+            geo.rotateX(Math.PI * 0.5);
+            geo.translate(0, floorElevation + 0.04, 0);
 
             const zoneColor = this.getRoomColor(room.type);
-            const mat = new THREE.MeshBasicMaterial({
-              color: zoneColor,
-              transparent: true,
-              opacity: 0.16,
-              side: THREE.DoubleSide,
-              depthWrite: false
-            });
-            this.createdMaterials.push(mat);
-
-            const surfaceMesh = new THREE.Mesh(geo, mat);
-            surfaceMesh.rotation.x = Math.PI * 0.5;
-            surfaceMesh.position.y = floorElevation + 0.04;
-            floorGroup.add(surfaceMesh);
-
-            const points: THREE.Vector3[] = [];
-            for (let i = 0; i <= b.length; i++) {
-              const pt = b[i % b.length];
-              points.push(new THREE.Vector3(pt.x, floorElevation + 0.06, pt.y));
+            let fillList = fillGeosByColor.get(zoneColor);
+            if (!fillList) {
+              fillList = [];
+              fillGeosByColor.set(zoneColor, fillList);
             }
-            const lineGeo = new THREE.BufferGeometry().setFromPoints(points);
-            this.createdGeometries.push(lineGeo);
+            fillList.push(geo);
 
-            const lineMat = new THREE.LineBasicMaterial({
-              color: zoneColor,
-              transparent: true,
-              opacity: 0.60
-            });
-            this.createdMaterials.push(lineMat);
-
-            floorGroup.add(new THREE.Line(lineGeo, lineMat));
+            let segCoords = linePtsByColor.get(zoneColor);
+            if (!segCoords) {
+              segCoords = [];
+              linePtsByColor.set(zoneColor, segCoords);
+            }
+            const lineY = floorElevation + 0.06;
+            for (let i = 0; i < b.length; i++) {
+              const p0 = b[i];
+              const p1 = b[(i + 1) % b.length];
+              segCoords.push(p0.x, lineY, p0.y, p1.x, lineY, p1.y);
+            }
           }
 
           if (room.labelPosition) {
@@ -201,7 +287,30 @@ export class FloorPlanAnnotationOverlay {
           }
         }
 
+        // Merge room zone fills per color per floor
+        for (const [zoneColor, geos] of fillGeosByColor.entries()) {
+          if (geos.length === 0) continue;
+          const mergedFill = geos.length === 1 ? geos[0] : mergeGeometries(geos, false);
+          if (geos.length > 1) {
+            for (const g of geos) g.dispose();
+          }
+          if (mergedFill) {
+            this.createdGeometries.push(mergedFill);
+            floorGroup.add(new THREE.Mesh(mergedFill, this.getPooledRoomFillMat(zoneColor)));
+          }
+        }
+
+        // Merge room boundary lines per color per floor into LineSegments
+        for (const [zoneColor, segCoords] of linePtsByColor.entries()) {
+          if (segCoords.length === 0) continue;
+          const lineGeo = new THREE.BufferGeometry();
+          lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(segCoords, 3));
+          this.createdGeometries.push(lineGeo);
+          floorGroup.add(new THREE.LineSegments(lineGeo, this.getPooledRoomLineMat(zoneColor)));
+        }
+
         const cutY = floorElevation + 1.18;
+        const wallCutGeos: THREE.BufferGeometry[] = [];
 
         if (Array.isArray(layout.walls)) {
           for (const wall of layout.walls) {
@@ -216,11 +325,8 @@ export class FloorPlanAnnotationOverlay {
 
             const wallBoxGeom = new THREE.BoxGeometry(wallLen, 0.03, wall.thickness || 0.15);
             wallBoxGeom.rotateY(-angle);
-            this.createdGeometries.push(wallBoxGeom);
-
-            const wallMesh = new THREE.Mesh(wallBoxGeom, wallCutMat);
-            wallMesh.position.set(midX, cutY, midZ);
-            floorGroup.add(wallMesh);
+            wallBoxGeom.translate(midX, cutY, midZ);
+            wallCutGeos.push(wallBoxGeom);
           }
         }
 
@@ -231,26 +337,35 @@ export class FloorPlanAnnotationOverlay {
           const hl = bldLength / 2;
           const wallThickness = 0.20;
 
-          const fbGeom = new THREE.BoxGeometry(bldWidth, 0.03, wallThickness);
-          this.createdGeometries.push(fbGeom);
-          const frontWall = new THREE.Mesh(fbGeom, wallCutMat);
-          frontWall.position.set(0, cutY, hl - wallThickness / 2);
-          floorGroup.add(frontWall);
+          const frontGeom = new THREE.BoxGeometry(bldWidth, 0.03, wallThickness);
+          frontGeom.translate(0, cutY, hl - wallThickness / 2);
+          wallCutGeos.push(frontGeom);
 
-          const backWall = new THREE.Mesh(fbGeom, wallCutMat);
-          backWall.position.set(0, cutY, -hl + wallThickness / 2);
-          floorGroup.add(backWall);
+          const backGeom = new THREE.BoxGeometry(bldWidth, 0.03, wallThickness);
+          backGeom.translate(0, cutY, -hl + wallThickness / 2);
+          wallCutGeos.push(backGeom);
 
           const lrLen = Math.max(0.2, bldLength - 2 * wallThickness);
-          const lrGeom = new THREE.BoxGeometry(wallThickness, 0.03, lrLen);
-          this.createdGeometries.push(lrGeom);
-          const leftWall = new THREE.Mesh(lrGeom, wallCutMat);
-          leftWall.position.set(-hw + wallThickness / 2, cutY, 0);
-          floorGroup.add(leftWall);
+          const leftGeom = new THREE.BoxGeometry(wallThickness, 0.03, lrLen);
+          leftGeom.translate(-hw + wallThickness / 2, cutY, 0);
+          wallCutGeos.push(leftGeom);
 
-          const rightWall = new THREE.Mesh(lrGeom, wallCutMat);
-          rightWall.position.set(hw - wallThickness / 2, cutY, 0);
-          floorGroup.add(rightWall);
+          const rightGeom = new THREE.BoxGeometry(wallThickness, 0.03, lrLen);
+          rightGeom.translate(hw - wallThickness / 2, cutY, 0);
+          wallCutGeos.push(rightGeom);
+        }
+
+        if (wallCutGeos.length > 0) {
+          const mergedWalls = wallCutGeos.length === 1 ? wallCutGeos[0] : mergeGeometries(wallCutGeos, false);
+          if (wallCutGeos.length > 1) {
+            for (const g of wallCutGeos) g.dispose();
+          }
+          if (mergedWalls) {
+            this.createdGeometries.push(mergedWalls);
+            const wallCutMesh = new THREE.Mesh(mergedWalls, wallCutMat);
+            wallCutMesh.name = `WallCutSection_${fl}`;
+            floorGroup.add(wallCutMesh);
+          }
         }
       }
 
@@ -264,17 +379,7 @@ export class FloorPlanAnnotationOverlay {
     silhouetteGeom.rotateX(-Math.PI / 2);
     this.createdGeometries.push(silhouetteGeom);
 
-    const silhouetteMat = new THREE.MeshBasicMaterial({
-      color: 0x072d59,
-      transparent: true,
-      opacity: 0.34,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-      clippingPlanes: []
-    });
-    this.createdMaterials.push(silhouetteMat);
-
-    const roofSilhouette = new THREE.Mesh(silhouetteGeom, silhouetteMat);
+    const roofSilhouette = new THREE.Mesh(silhouetteGeom, this.sharedSilhouetteMat);
     roofSilhouette.name = 'DimmedRoofSilhouette';
     roofSilhouette.position.y = totalFloors * floorH + 0.05;
     roofSilhouette.visible = false;
@@ -283,6 +388,9 @@ export class FloorPlanAnnotationOverlay {
     return {
       signature,
       totalFloors,
+      worldX: bld.position.x,
+      worldZ: bld.position.z,
+      halfSpan: Math.hypot(bldWidth * 0.5, bldLength * 0.5),
       root,
       floorGroups,
       roofSilhouette
@@ -307,10 +415,11 @@ export class FloorPlanAnnotationOverlay {
       const mat = (m as any).material;
       if (Array.isArray(mat)) {
         mat.forEach((entry) => {
+          if (entry?.userData?.isSharedOverlayMat) return;
           if (entry?.map) entry.map.dispose();
           entry?.dispose?.();
         });
-      } else if (mat) {
+      } else if (mat && !mat.userData?.isSharedOverlayMat) {
         if (mat.map) mat.map.dispose();
         mat.dispose?.();
       }
@@ -347,68 +456,77 @@ export class FloorPlanAnnotationOverlay {
   private createRoomBadgeSprite(room: RoomDefinition): THREE.Sprite | null {
     if (typeof document === 'undefined') return null;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = 380;
-    canvas.height = 160;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-
-    // Background pill frosted glass (Aturan G3)
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.94)';
-    ctx.strokeStyle = room.isCompliant ? '#16a34a' : '#dc2626';
-    ctx.lineWidth = 4;
-
-    const x = 10, y = 10, w = 360, h = 140, r = 24;
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.lineTo(x + w - r, y);
-    ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-    ctx.lineTo(x + w, y + h - r);
-    ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-    ctx.lineTo(x + r, y + h);
-    ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-    ctx.lineTo(x, y + r);
-    ctx.quadraticCurveTo(x, y, x + r, y);
-    ctx.closePath();
-    ctx.fill();
-    ctx.stroke();
-
-    // Text: Room Name (Display Sans, Aturan G3 & G2)
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 26px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.fillText(room.name, 190, 52);
-
-    // Text: Area m² & Ceiling Height (Indonesian numbers, Aturan G2)
-    ctx.fillStyle = '#475569';
-    ctx.font = '600 22px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
     const areaStr = room.areaM2.toFixed(1).replace('.', ',');
     const ceilStr = room.ceilingHeight.toFixed(1).replace('.', ',');
-    ctx.fillText(`${areaStr} m²  •  Plafon ${ceilStr} m`, 190, 92);
+    const cacheKey = `${room.name}|${areaStr}|${ceilStr}|${room.isCompliant ? 1 : 0}`;
+    let mat = this.badgeMaterialCache.get(cacheKey);
 
-    // Compliance Badge
-    ctx.font = '600 17px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-    if (room.isCompliant) {
-      ctx.fillStyle = '#16a34a';
-      ctx.fillText('[SNI 03-1733: STANDAR TERPENUHI]', 190, 126);
-    } else {
-      ctx.fillStyle = '#dc2626';
-      ctx.fillText('[SNI 03-1733: DI BAWAH STANDAR]', 190, 126);
+    if (!mat) {
+      const canvas = document.createElement('canvas');
+      canvas.width = 384;
+      canvas.height = 160;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+
+      ctx.fillStyle = 'rgba(248, 252, 255, 0.96)';
+      ctx.strokeStyle = room.isCompliant ? '#0A2E5B' : '#dc2626';
+      ctx.lineWidth = 5;
+
+      const x = 8, y = 8, w = 368, h = 144, r = 22;
+      ctx.beginPath();
+      ctx.moveTo(x + r, y);
+      ctx.lineTo(x + w - r, y);
+      ctx.quadraticCurveTo(x + w, y, x + w, y + r);
+      ctx.lineTo(x + w, y + h - r);
+      ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+      ctx.lineTo(x + r, y + h);
+      ctx.quadraticCurveTo(x, y + h, x, y + h - r);
+      ctx.lineTo(x, y + r);
+      ctx.quadraticCurveTo(x, y, x + r, y);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      // Subtle compliance top accent strip
+      ctx.fillStyle = room.isCompliant ? '#16a34a' : '#dc2626';
+      ctx.fillRect(26, 12, 332, 8);
+
+      ctx.fillStyle = '#071A38';
+      ctx.font = '800 34px "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(room.name.slice(0, 18), 192, 62);
+
+      ctx.fillStyle = '#1E3A5F';
+      ctx.font = '800 25px "JetBrains Mono", monospace';
+      ctx.fillText(`${areaStr} m² • ${ceilStr} m`, 192, 102);
+
+      ctx.font = '800 18px "Plus Jakarta Sans", -apple-system, sans-serif';
+      if (room.isCompliant) {
+        ctx.fillStyle = '#15803d';
+        ctx.fillText('SNI 03-1733 OK', 192, 134);
+      } else {
+        ctx.fillStyle = '#dc2626';
+        ctx.fillText('DI BAWAH SNI', 192, 134);
+      }
+
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.generateMipmaps = true;
+      texture.minFilter = THREE.LinearMipmapLinearFilter;
+      texture.magFilter = THREE.LinearFilter;
+      texture.anisotropy = 4;
+
+      mat = new THREE.SpriteMaterial({
+        map: texture,
+        transparent: true,
+        depthTest: false
+      });
+      mat.userData.isSharedOverlayMat = true;
+      this.badgeMaterialCache.set(cacheKey, mat);
     }
 
-    const texture = new THREE.CanvasTexture(canvas);
-    texture.minFilter = THREE.LinearFilter;
-    this.createdTextures.push(texture);
-
-    const mat = new THREE.SpriteMaterial({
-      map: texture,
-      transparent: true,
-      depthTest: false
-    });
-    this.createdMaterials.push(mat);
-
     const sprite = new THREE.Sprite(mat);
-    sprite.scale.set(3.2, 1.35, 1.0);
+    sprite.scale.set(4.6, 1.92, 1.0);
     return sprite;
   }
 
@@ -568,6 +686,17 @@ export class FloorPlanAnnotationOverlay {
 
   public dispose(): void {
     this.clear();
+    this.sharedWallCutMat.dispose();
+    this.sharedSilhouetteMat.dispose();
+    for (const m of this.sharedRoomFillMats.values()) m.dispose();
+    this.sharedRoomFillMats.clear();
+    for (const m of this.sharedRoomLineMats.values()) m.dispose();
+    this.sharedRoomLineMats.clear();
+    for (const m of this.badgeMaterialCache.values()) {
+      m.map?.dispose();
+      m.dispose();
+    }
+    this.badgeMaterialCache.clear();
     this.scene.remove(this.overlayGroup);
     this.scene.remove(this.elevationGroup);
   }

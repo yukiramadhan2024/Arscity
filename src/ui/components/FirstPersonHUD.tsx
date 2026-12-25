@@ -29,9 +29,18 @@ import {
   Hand,
   Car,
   TrainFront,
+  User,
+  Bus,
   RotateCcw,
   RotateCw
 } from 'lucide-react';
+import {
+  AVATAR_BOTTOM_COLORS,
+  AVATAR_HAIR_COLORS,
+  AVATAR_SKIN_TONES,
+  AVATAR_TOP_COLORS,
+  type PlayerAvatarHairStyle,
+} from '../../simulation/PlayerAvatarTypes';
 import {
   FIRST_PERSON_FURNITURE_CATALOG,
   FIRST_PERSON_EXTERIOR_CATALOG,
@@ -56,6 +65,9 @@ export const FirstPersonHUD: React.FC = () => {
     stopVideoRecording,
     fpHandsFreeMode,
     fpGhostWalkXRay,
+    fpPerspectiveMode,
+    playerAvatarConfig,
+    setPlayerAvatarConfig,
     engine
   } = useUIStore();
 
@@ -67,6 +79,7 @@ export const FirstPersonHUD: React.FC = () => {
   const [furnitureCategory, setFurnitureCategory] = React.useState<string>('all');
   const [exteriorCategory, setExteriorCategory] = React.useState<string>('all');
   const [showGuide, setShowGuide] = React.useState<boolean>(false);
+  const [showAvatarPanel, setShowAvatarPanel] = React.useState<boolean>(false);
   const [activeMetricExplanation, setActiveMetricExplanation] = React.useState<'lux' | 'temp' | null>(null);
 
   const filteredFurniture = React.useMemo(() => {
@@ -160,6 +173,12 @@ export const FirstPersonHUD: React.FC = () => {
   const activeTrainLabel = fp?.activeTrainLabel ?? null;
   const trainSpeedKmh = fp?.trainSpeedKmh ?? 0;
   const trainActiveStationName = fp?.trainActiveStationName ?? null;
+  const isRidingBrtBus = fp?.isRidingBrtBus ?? false;
+  const activeBrtBusLabel = fp?.activeBrtBusLabel ?? null;
+  const brtBusSpeedKmh = fp?.brtBusSpeedKmh ?? 0;
+  const brtBusActiveStopName = fp?.brtBusActiveStopName ?? null;
+  const perspectiveMode = fp?.perspectiveMode ?? fpPerspectiveMode ?? 'first_person';
+  const isThirdPerson = perspectiveMode === 'third_person';
   const vehicleSpeedKmh = isDrivingMode ? (fp?.activeVehiclePhysics?.getSpeedKmh() ?? 0) : 0;
   const vehicleGear = isDrivingMode ? (fp?.activeVehiclePhysics?.gear ?? 'P') : 'P';
   const vehicleLabel = isDrivingMode ? (fp?.activeVehiclePhysics?.label ?? 'Kendaraan') : '';
@@ -241,8 +260,14 @@ export const FirstPersonHUD: React.FC = () => {
 
       {/* 1. Single Bottom Dock Policy (Gate 2): Duplicate Top Keybinds Bar removed so Tata Perabot shows ONLY 1 bottom control dock + top-left room card */}
 
-      {/* 2. Precision Interactive Aiming Reticle (Center Screen — hidden in 3rd-person Chase Driving Cam) */}
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !(isDrivingMode && vehicleCameraMode === 'chase') && (
+      {/* 2. Precision Interactive Aiming Reticle (Center Screen — hidden in 3rd-person Chase Driving Cam, BRT/Train rides, or Seated 3rd-Person without bus prompt) */}
+      {isFirstPerson &&
+        !isPhotoMode &&
+        !isDrawerOpen &&
+        !isRidingBrtBus &&
+        !isRidingTrain &&
+        !(isDrivingMode && vehicleCameraMode === 'chase') &&
+        !(isSeated && isThirdPerson && !reticleActionLabel) && (
         <div
           style={{
             position: 'absolute',
@@ -1493,7 +1518,7 @@ export const FirstPersonHUD: React.FC = () => {
               fontSize: '10.5px',
             }}
           >
-            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[C]</span>
+            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[V / C]</span>
             <span>{vehicleCameraMode === 'chase' ? 'Kamera Kejar' : 'Kamera Kokpit'}</span>
           </button>
 
@@ -1563,7 +1588,62 @@ export const FirstPersonHUD: React.FC = () => {
         </div>
       )}
 
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && isSeated && (
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && isRidingBrtBus && (
+        <div
+          className="arscity-hud-panel"
+          style={{
+            position: 'absolute',
+            bottom: '20px',
+            left: '50%',
+            transform: 'translateX(-50%)',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '10px',
+            padding: '8px 16px',
+            borderRadius: '9999px',
+            color: '#DBF2FC',
+            fontSize: '11.5px',
+            fontWeight: 600,
+            fontFamily: FONT_SANS,
+            zIndex: 58,
+            pointerEvents: 'auto',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          <Bus size={14} color="#FC8296" />
+          <span>{activeBrtBusLabel || 'Bus Trans-Nusantara'}</span>
+          <span style={{ fontFamily: FONT_MONO, color: '#FC8296' }}>{brtBusSpeedKmh} km/j</span>
+          {brtBusActiveStopName && (
+            <span style={{ color: 'rgba(211, 239, 250, 0.8)' }}>Halte: {brtBusActiveStopName}</span>
+          )}
+          <button
+            type="button"
+            className={`arscity-hud-btn${isThirdPerson ? ' active' : ''}`}
+            onClick={() => {
+              fp?.togglePerspectiveMode();
+              triggerRefresh();
+            }}
+            style={{ borderRadius: '9999px', padding: '4px 10px', fontSize: '10.5px' }}
+          >
+            <span style={{ fontFamily: FONT_MONO }}>[V]</span>
+            <span>{isThirdPerson ? 'Kabin' : '3rd Person'}</span>
+          </button>
+          <button
+            type="button"
+            className="arscity-hud-btn arscity-hud-btn-accent"
+            onClick={() => {
+              fp?.exitBrtBus();
+              triggerRefresh();
+            }}
+            style={{ borderRadius: '9999px', padding: '4px 10px', fontSize: '10.5px', fontWeight: 700 }}
+          >
+            <span style={{ fontFamily: FONT_MONO }}>[F]</span>
+            <span>Turun Bus</span>
+          </button>
+        </div>
+      )}
+
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && !isRidingBrtBus && isSeated && (
         <button
           type="button"
           className="arscity-hud-panel arscity-hud-btn"
@@ -1587,14 +1667,14 @@ export const FirstPersonHUD: React.FC = () => {
             pointerEvents: 'auto'
           }}
         >
-          <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[Spasi / F]</span>
+          <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[E / Spasi / F]</span>
           <span>Berdiri Kembali</span>
         </button>
       )}
 
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && isHandsFree && (
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && !isRidingBrtBus && isHandsFree && (
         <div
-          className="arscity-hud-panel"
+          className="arscity-hud-panel interactive"
           style={{
             position: 'absolute',
             bottom: '20px',
@@ -1609,11 +1689,52 @@ export const FirstPersonHUD: React.FC = () => {
             fontSize: '11px',
             fontWeight: 600,
             fontFamily: FONT_SANS,
-            zIndex: 55,
+            zIndex: 65,
             pointerEvents: 'auto',
             whiteSpace: 'nowrap'
           }}
         >
+          <button
+            type="button"
+            className={`arscity-hud-btn${isThirdPerson ? ' active' : ''}`}
+            data-testid="fp-toggle-third-person-btn"
+            onClick={() => {
+              if (fp) {
+                fp.togglePerspectiveMode();
+              } else {
+                useUIStore.getState().toggleFpPerspectiveMode();
+              }
+              triggerRefresh();
+            }}
+            style={{
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
+            }}
+            title="Alihkan Kamera Orang Pertama / Ketiga [V]"
+          >
+            <Eye size={12} strokeWidth={2.2} />
+            <span style={{ fontFamily: FONT_MONO, color: isThirdPerson ? '#072D59' : '#FD6E8E' }}>[V]</span>
+            <span>{isThirdPerson ? '3rd Person' : '1st Person'}</span>
+          </button>
+          <button
+            type="button"
+            className={`arscity-hud-btn${showAvatarPanel ? ' active' : ''}`}
+            data-testid="fp-avatar-customizer-btn"
+            onClick={() => {
+              fp?.releasePointerLock();
+              setShowAvatarPanel((prev) => !prev);
+            }}
+            style={{
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
+            }}
+            title="Atur Tampilan Avatar Pemain"
+          >
+            <User size={12} strokeWidth={2.2} />
+            <span>Avatar</span>
+          </button>
           <button
             type="button"
             className="arscity-hud-btn"
@@ -1717,6 +1838,212 @@ export const FirstPersonHUD: React.FC = () => {
             <X size={12} strokeWidth={2.2} />
             <span>Orbit</span>
           </button>
+        </div>
+      )}
+
+      {/* Compact Dark Navy Archviz Glass Player Avatar Customizer Panel (side-docked right so live 3rd-person Avatar stays 100% unobstructed!) */}
+      {isFirstPerson && !isPhotoMode && showAvatarPanel && (
+        <div
+          className="arscity-hud-panel interactive"
+          data-testid="fp-avatar-customizer-panel"
+          style={{
+            position: 'absolute',
+            bottom: '78px',
+            right: '20px',
+            width: '316px',
+            borderRadius: '18px',
+            padding: '14px 16px',
+            background: 'rgba(7, 26, 56, 0.94)',
+            border: '1px solid rgba(211, 239, 250, 0.2)',
+            color: '#DBF2FC',
+            fontFamily: FONT_SANS,
+            zIndex: 70,
+            pointerEvents: 'auto',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '10px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontSize: '12.5px', fontWeight: 700 }}>
+              <User size={14} color="#FC8296" />
+              <span>Tampilan Avatar (3rd Person)</span>
+            </div>
+            <button
+              type="button"
+              className="arscity-hud-btn"
+              onClick={() => setShowAvatarPanel(false)}
+              style={{ borderRadius: '8px', padding: '3px 6px' }}
+              aria-label="Tutup panel avatar"
+            >
+              <X size={13} />
+            </button>
+          </div>
+
+          <div style={{ display: 'flex', gap: '6px' }}>
+            {(['male', 'female'] as const).map((g) => (
+              <button
+                key={g}
+                type="button"
+                className={`arscity-hud-btn${playerAvatarConfig.gender === g ? ' active' : ''}`}
+                onClick={() => {
+                  const defaultStyle: PlayerAvatarHairStyle = g === 'female' ? 'long_wave' : 'comma';
+                  setPlayerAvatarConfig({ gender: g, hairStyle: defaultStyle });
+                  if (!isThirdPerson) fp?.setPerspectiveMode('third_person');
+                  triggerRefresh();
+                }}
+                style={{ flex: 1, justifyContent: 'center', borderRadius: '10px', padding: '6px 10px', fontSize: '11px' }}
+              >
+                {g === 'male' ? 'Pria' : 'Wanita'}
+              </button>
+            ))}
+          </div>
+
+          <div>
+            <div style={{ fontSize: '10.5px', color: 'rgba(211, 239, 250, 0.72)', marginBottom: '5px' }}>
+              Gaya Rambut / Hijab
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: '5px' }}>
+              {(
+                [
+                  { id: 'comma', label: 'Comma' },
+                  { id: 'side_part', label: 'Side-Part' },
+                  { id: 'crop', label: 'Crop' },
+                  { id: 'long_wave', label: 'Wave' },
+                  { id: 'chin_bob', label: 'Bob' },
+                  { id: 'hijab', label: 'Hijab' },
+                ] as ReadonlyArray<{ id: PlayerAvatarHairStyle; label: string }>
+              ).map((st) => (
+                <button
+                  key={st.id}
+                  type="button"
+                  className={`arscity-hud-btn${playerAvatarConfig.hairStyle === st.id ? ' active' : ''}`}
+                  onClick={() => {
+                    const nextGender =
+                      st.id === 'long_wave' || st.id === 'chin_bob' || st.id === 'hijab' ? 'female' : 'male';
+                    setPlayerAvatarConfig({ hairStyle: st.id, gender: nextGender });
+                    if (!isThirdPerson) fp?.setPerspectiveMode('third_person');
+                    triggerRefresh();
+                  }}
+                  style={{ justifyContent: 'center', borderRadius: '9px', padding: '5px 6px', fontSize: '10.5px' }}
+                >
+                  {st.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div>
+              <div style={{ fontSize: '10.5px', color: 'rgba(211, 239, 250, 0.72)', marginBottom: '5px' }}>
+                Warna Kulit
+              </div>
+              <div style={{ display: 'flex', gap: '6px' }}>
+                {AVATAR_SKIN_TONES.map((tone, idx) => (
+                  <button
+                    key={tone.hex}
+                    type="button"
+                    title={tone.label}
+                    onClick={() => {
+                      setPlayerAvatarConfig({ skinToneIndex: idx });
+                      triggerRefresh();
+                    }}
+                    style={{
+                      width: '22px',
+                      height: '22px',
+                      borderRadius: '999px',
+                      background: tone.hex,
+                      border: playerAvatarConfig.skinToneIndex === idx ? '2px solid #FC8296' : '1px solid rgba(255,255,255,0.35)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: '10.5px', color: 'rgba(211, 239, 250, 0.72)', marginBottom: '5px' }}>
+                Rambut / Hijab
+              </div>
+              <div style={{ display: 'flex', gap: '5px' }}>
+                {AVATAR_HAIR_COLORS.map((hc, idx) => (
+                  <button
+                    key={hc.hex}
+                    type="button"
+                    title={hc.label}
+                    onClick={() => {
+                      setPlayerAvatarConfig({ hairColorIndex: idx });
+                      triggerRefresh();
+                    }}
+                    style={{
+                      width: '20px',
+                      height: '20px',
+                      borderRadius: '999px',
+                      background: hc.hex,
+                      border: playerAvatarConfig.hairColorIndex === idx ? '2px solid #FC8296' : '1px solid rgba(255,255,255,0.35)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px' }}>
+            <div>
+              <div style={{ fontSize: '10.5px', color: 'rgba(211, 239, 250, 0.72)', marginBottom: '5px' }}>
+                Warna Atasan
+              </div>
+              <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                {AVATAR_TOP_COLORS.map((tc) => (
+                  <button
+                    key={tc.hex}
+                    type="button"
+                    title={tc.label}
+                    onClick={() => {
+                      setPlayerAvatarConfig({ topColorHex: tc.hex });
+                      triggerRefresh();
+                    }}
+                    style={{
+                      width: '20px',
+                      height: '20px',
+                      borderRadius: '6px',
+                      background: tc.hex,
+                      border: playerAvatarConfig.topColorHex === tc.hex ? '2px solid #FC8296' : '1px solid rgba(255,255,255,0.3)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <div style={{ fontSize: '10.5px', color: 'rgba(211, 239, 250, 0.72)', marginBottom: '5px' }}>
+                Warna Bawahan
+              </div>
+              <div style={{ display: 'flex', gap: '5px', flexWrap: 'wrap' }}>
+                {AVATAR_BOTTOM_COLORS.map((bc) => (
+                  <button
+                    key={bc.hex}
+                    type="button"
+                    title={bc.label}
+                    onClick={() => {
+                      setPlayerAvatarConfig({ bottomColorHex: bc.hex });
+                      triggerRefresh();
+                    }}
+                    style={{
+                      width: '20px',
+                      height: '20px',
+                      borderRadius: '6px',
+                      background: bc.hex,
+                      border: playerAvatarConfig.bottomColorHex === bc.hex ? '2px solid #FC8296' : '1px solid rgba(255,255,255,0.3)',
+                      cursor: 'pointer',
+                    }}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -2141,8 +2468,8 @@ export const FirstPersonHUD: React.FC = () => {
 
       {/* 7. Unified Architectural Photo Mode is rendered exclusively by PhotoModeOverlay across Orbit, Drone, & First-Person */}
 
-      {/* 8. Pointer Lock Released Overlay */}
-      {isFirstPerson && !isLocked && !isPhotoMode && !isDrawerOpen && !showGuide && !activeMetricExplanation && (
+      {/* 8. Pointer Lock Released Overlay (hidden while Avatar Customizer or Drawer is open so live 3D preview stays crisp) */}
+      {isFirstPerson && !isLocked && !isPhotoMode && !isDrawerOpen && !showGuide && !activeMetricExplanation && !showAvatarPanel && (
         <div
           style={{
             position: 'absolute',

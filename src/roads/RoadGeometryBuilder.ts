@@ -1062,7 +1062,7 @@ export class RoadGeometryBuilder {
 
         const swMesh = new THREE.Mesh(swGeom, RoadGeometryBuilder.sidewalkMaterial!);
         swMesh.receiveShadow = true;
-        swMesh.castShadow = true;
+        swMesh.castShadow = false;
         return swMesh;
       };
 
@@ -1108,7 +1108,7 @@ export class RoadGeometryBuilder {
         curbGeom.computeVertexNormals();
 
         const curbMesh = new THREE.Mesh(curbGeom, RoadGeometryBuilder.curbMaterial!);
-        curbMesh.castShadow = true;
+        curbMesh.castShadow = false;
         curbMesh.receiveShadow = true;
         return curbMesh;
       };
@@ -1224,7 +1224,7 @@ export class RoadGeometryBuilder {
           curbGeom.computeVertexNormals();
 
           const curbMesh = new THREE.Mesh(curbGeom, RoadGeometryBuilder.curbMaterial!);
-          curbMesh.castShadow = true;
+          curbMesh.castShadow = false;
           curbMesh.receiveShadow = true;
           group.add(curbMesh);
         }
@@ -1410,7 +1410,7 @@ export class RoadGeometryBuilder {
         medCurbGeom.computeVertexNormals();
         const medCurbMesh = new THREE.Mesh(medCurbGeom, RoadGeometryBuilder.curbMaterial!);
         medCurbMesh.name = 'BoulevardMedianCurb';
-        medCurbMesh.castShadow = true;
+        medCurbMesh.castShadow = false;
         medCurbMesh.receiveShadow = true;
         group.add(medCurbMesh);
       }

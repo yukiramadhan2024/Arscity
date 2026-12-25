@@ -1,14 +1,39 @@
 import { chromium } from 'playwright-core';
 import { spawn, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const OUT_DIR = path.join(ROOT_DIR, '.audit-screenshots');
-const PORT = 5173;
-const BASE_URL = `http://localhost:${PORT}`;
+const DEFAULT_PORT = 5173;
+
+async function findFreePort(startPort = DEFAULT_PORT) {
+  const candidates = [startPort, 5179, 5180, 5181, 5182, 5183, 5184, 5185];
+  for (const port of candidates) {
+    // Reject any port already serving HTTP on localhost (IPv4 or IPv6 ::1)
+    let httpAlive = false;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 250);
+      const res = await fetch(`http://localhost:${port}`, { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (res.ok || res.status < 500) httpAlive = true;
+    } catch {}
+    if (httpAlive) continue;
+
+    const ok = await new Promise((resolve) => {
+      const srv = net.createServer();
+      srv.once('error', () => resolve(false));
+      srv.once('listening', () => srv.close(() => resolve(true)));
+      srv.listen(port);
+    });
+    if (ok) return port;
+  }
+  throw new Error('No free local port found for temporary Vite audit server.');
+}
 
 const gateArg = process.argv.find((a) => a.startsWith('--gate='));
 const SELECTED_GATE = gateArg ? gateArg.split('=')[1] : 'all';
@@ -340,14 +365,371 @@ async function runGate3(page, report) {
   await snap(page, 'g3_05_wall_paint_after.png');
 }
 
+async function runGateSky(page, report) {
+  console.log('\n--- Running GATE SKY (Living Sky Dome) Visual Audit ---');
+  await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setTrafficEnabled(false);
+    window.__arscityDebug.setGraphicsQuality('ultra');
+    window.__arscityDebug.setRainbowPreview(false, true);
+    window.__arscityDebug.setCloudDensityMode('auto', true);
+    window.__arscityDebug.setWeather('clear', true);
+  });
+  await waitFrames(page, 14);
+
+  // Interactive UI verification in Orbit mode before sky shots (1280x720 daytime light theme)
+  await page.evaluate(() => {
+    window.__arscityDebug.setTimeOfDay(15.5, 172);
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setCloudDensityMode('auto', true);
+    window.__arscityDebug.setRainbowPreview(false, true);
+  });
+  await waitFrames(page, 8);
+  const weatherBtn = page.locator('button[aria-label^="Cuaca:"]');
+  await weatherBtn.first().click();
+  await waitFrames(page, 8);
+  await snap(page, 'sky_07_ui_weather_popover.png');
+  await page.locator('[aria-label="Kerapatan Awan"] button', { hasText: 'Berawan' }).click();
+  await page.locator('button[aria-label="Pratinjau Pelangi Ganda"]').click();
+  await waitFrames(page, 6);
+  const uiAfterWeatherPopover = await page.evaluate(() => window.__arscityDebug.getSkyAuditState());
+  await page.locator('button[aria-label="Tutup Menu Cuaca"]').click();
+  await waitFrames(page, 6);
+
+  await page.keyboard.press('p');
+  await waitFrames(page, 8);
+  await snap(page, 'sky_08_ui_photo_mode.png');
+  await page.locator('[aria-label="Kerapatan Awan Studio Foto"] button', { hasText: 'Otomatis' }).click();
+  await page.locator('button[aria-label="Pratinjau Pelangi Studio Foto"]').click();
+  await waitFrames(page, 6);
+  const uiAfterPhotoMode = await page.evaluate(() => window.__arscityDebug.getSkyAuditState());
+  await page.locator('button[aria-label="Keluar dari Mode Foto"]').click();
+  await waitFrames(page, 8);
+
+  // Helper inside page: unobstructed rooftop-terrace vantage looking across Malioboro skyline & Living Sky Dome
+  const aimSkyShot = async (dir, pitchDegOverride = null, elevOffsetM = 9.5) => {
+    await page.evaluate(
+      ({ d, pDeg, yOff }) => {
+        const eng = window.__arscityDebug.getEngine();
+        const yaw = Math.atan2(d[0], d[2]);
+        const horiz = Math.max(0.001, Math.hypot(d[0], d[2]));
+        const natPitch = Math.atan2(d[1], horiz);
+        const pitch = pDeg !== null ? (pDeg * Math.PI) / 180 : Math.max(0.18, Math.min(0.68, natPitch - 0.14));
+        const baseY = eng.terrain.getExactGroundSupportY(0.0, 96.0, 'sidewalk');
+        // Open boulevard terrace away from parked MPV cars so zero vehicle prompts obstruct the sky
+        window.__arscityDebug.teleportFP(0.0, baseY + yOff, 96.0, yaw, pitch, { handsFree: true });
+      },
+      { d: dir, pDeg: pitchDegOverride, yOff: elevOffsetM }
+    );
+  };
+
+  // Sky 1: Midday Clouds + Radiant Sun Disc & Mie Halo (09:00 WIB)
+  const sky1State = await page.evaluate(() => {
+    window.__arscityDebug.setRainbowPreview(false, true);
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setCloudDensityMode('auto', true);
+    window.__arscityDebug.setTimeOfDay(9.0, 172);
+    return window.__arscityDebug.stepSky(2.5, 4);
+  });
+  await aimSkyShot(sky1State.sunDirection, 30, 9.5);
+  await snap(page, 'sky_01_midday_clouds_sun.png');
+
+  // Sky 2: Golden-Hour Sunset Clouds + Visible Low Setting Sun above Malioboro Skyline (16:35 WIB, sun ~12 deg)
+  const sky2State = await page.evaluate(() => {
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setCloudDensityMode('cloudy', true);
+    window.__arscityDebug.setTimeOfDay(16.58, 172);
+    return window.__arscityDebug.stepSky(2.0, 3);
+  });
+  await aimSkyShot(sky2State.sunDirection, 14, 11.5);
+  await snap(page, 'sky_02_sunset_golden_clouds.png');
+
+  // Sky 3: Night Gibbous Moon (lunar maria & craters) + Stars + Dark-Blue Silver-Rimmed Clouds (20:15 WIB)
+  const sky3State = await page.evaluate(() => {
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setCloudDensityMode('auto', true);
+    window.__arscityDebug.setTimeOfDay(20.25, 172);
+    return window.__arscityDebug.stepSky(1.0, 3);
+  });
+  await aimSkyShot(sky3State.moonDirection, 28, 9.5);
+  await snap(page, 'sky_03_night_moon_stars.png');
+
+  // Sky 4: Post-Rain Auto-Triggered Thin Double Rainbow (15:35 WIB, rain -> clear, dominant primary ~42 deg + faint secondary ~51 deg)
+  const sky4State = await page.evaluate(() => {
+    window.__arscityDebug.setCloudDensityMode('auto', true);
+    window.__arscityDebug.setTimeOfDay(15.58, 172);
+    window.__arscityDebug.setWeather('rain', true);
+    window.__arscityDebug.stepSky(0.5, 2);
+    window.__arscityDebug.setWeather('clear', false);
+    return window.__arscityDebug.stepSky(0.5, 9);
+  });
+  await aimSkyShot(sky4State.rainbowAxis, 22, 9.5);
+  await snap(page, 'sky_04_post_rain_rainbow.png');
+
+  // Sky 5: Monsoon Rain Overcast Storm Deck (14:30 WIB, thick continuous storm clouds hiding sun)
+  const sky5State = await page.evaluate(() => {
+    window.__arscityDebug.setRainbowPreview(false, true);
+    window.__arscityDebug.setCloudDensityMode('auto', true);
+    window.__arscityDebug.setTimeOfDay(14.5, 172);
+    window.__arscityDebug.setWeather('rain', true);
+    return window.__arscityDebug.stepSky(1.0, 3);
+  });
+  await aimSkyShot(sky5State.sunDirection, 22, 9.5);
+  await snap(page, 'sky_05_overcast_monsoon.png');
+
+  // Sky 6: Crescent Moon (dayOfYear=17) verifying authentic dark earthshine & illumination-scaled halo
+  const sky6State = await page.evaluate(() => {
+    window.__arscityDebug.setTimeOfDay(20.5, 17);
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setCloudDensityMode('clear', true);
+    return window.__arscityDebug.stepSky(1.0, 2);
+  });
+  await aimSkyShot(sky6State.moonDirection, 32, 9.5);
+  await snap(page, 'sky_06_lunar_crescent_earthshine.png');
+
+  // Return to clean Orbit mode
+  await page.evaluate(() => {
+    window.__arscityDebug.setTrafficEnabled(true);
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setCloudDensityMode('auto', true);
+    window.__arscityDebug.setRainbowPreview(false, true);
+    window.__arscityDebug.setCameraMode('orbit');
+  });
+
+  report.gateSky = {
+    uiAfterWeatherPopover: {
+      cloudDensityMode: uiAfterWeatherPopover.cloudDensityMode,
+      rainbowPreviewEnabled: uiAfterWeatherPopover.rainbowPreviewEnabled,
+    },
+    uiAfterPhotoMode: {
+      cloudDensityMode: uiAfterPhotoMode.cloudDensityMode,
+      rainbowPreviewEnabled: uiAfterPhotoMode.rainbowPreviewEnabled,
+    },
+    midday: sky1State,
+    sunset: sky2State,
+    night: sky3State,
+    postRainRainbow: sky4State,
+    monsoonOvercast: sky5State,
+    crescentMoon: sky6State,
+  };
+  console.log('[visual-audit] Gate SKY Audit State:', JSON.stringify(report.gateSky, null, 2));
+}
+
+async function runGateV87(page, report) {
+  console.log('\n--- Running GATE v87 (/boost) Visual & Performance Audit ---');
+
+  // 1. Capture Dark Navy Archviz Glass 5-Stage WorldPreloadOverlay
+  await page.evaluate(() => {
+    const store = window.__ARSCITY_UI_STORE__.getState();
+    store.setWorldPreloadState({
+      active: true,
+      stage: 4,
+      progress: 86,
+      label: 'Kompilasi Shader 3D & 2D',
+      detail: 'Mengompilasi program shader WebGL & varian potongan denah...',
+    });
+  });
+  await snap(page, 'v87_01_preload_overlay.png');
+  await page.evaluate(() => {
+    window.__ARSCITY_UI_STORE__.getState().setWorldPreloadState({ active: false });
+  });
+
+  // Load Malioboro with full 5-stage preload & warmup
+  await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setTimeOfDay(10.5);
+  });
+  await waitFrames(page, 18);
+
+  // 2. Measure 2D Denah switch latency & capture 2D Plan screenshot
+  const latency2D = await page.evaluate(() => {
+    window.__arscityDebug.setOrbitCamera([42, 30, 48], [0, 1.5, 0]);
+    const res = window.__arscityDebug.measure2DSwitchLatency();
+    // Enter 2D again so we can screenshot the crisp 2D Denah view
+    window.__arscityDebug.setCameraMode('2d');
+    return res;
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v87_02_2d_plan_instant.png');
+  await page.evaluate(() => {
+    window.__arscityDebug.setCameraMode('orbit');
+  });
+  await waitFrames(page, 8);
+
+  const telemetry = await page.evaluate(() => window.__arscityDebug.getV87AuditTelemetry());
+  const worldStats = await page.evaluate(() => window.__arscityDebug.getWorldAuditStats());
+
+  // 3. Close-up of Redesigned Handsome Male, Pretty Female & Hijab NPCs (verify faces, layered hair, 0 temple clipping!)
+  await page.evaluate(() => {
+    window.__arscityDebug.setTrafficEnabled(false);
+    window.__arscityDebug.setTimeOfDay(11.0);
+    // Stage 3 NPCs right in sunlit open plaza facing +Z toward camera
+    const staged = window.__arscityDebug.stageNpcShowcase([18, 0, 12], 0);
+    const mid = staged.positions[1] || [18, 0, 12];
+    window.__arscityDebug.setOrbitCamera([mid[0], mid[1] + 1.48, mid[2] + 2.35], [mid[0], mid[1] + 1.38, mid[2]]);
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v87_03_npc_closeup_male_female_hijab.png');
+
+  // 4. Third-Person View ([V]) walking + Customizable Player Avatar + Avatar Panel
+  await page.evaluate(() => {
+    window.__arscityDebug.teleportFP(16, 0, 18, 0.35, -0.08, { handsFree: true });
+    const fp = window.__arscityDebug.getEngine().firstPersonController;
+    fp.releasePointerLock();
+    fp.isPointerLocked = false;
+    window.__arscityDebug.setAvatarConfig({
+      gender: 'female',
+      hairStyle: 'long_wave',
+      skinToneIndex: 1,
+      hairColorIndex: 1,
+      topColorHex: '#E8839B',
+      bottomColorHex: '#1D3354',
+    });
+    window.__arscityDebug.setPerspectiveMode('third_person');
+  });
+  await waitFrames(page, 10);
+  // Open Avatar Customizer popover to verify UI + live avatar together
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-testid="fp-avatar-customizer-btn"]');
+    if (btn) btn.click();
+  });
+  await waitFrames(page, 6);
+  await snap(page, 'v87_04_third_person_walk_and_avatar.png');
+  // Close popover
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-testid="fp-avatar-customizer-btn"]');
+    if (btn) btn.click();
+  });
+  await waitFrames(page, 4);
+
+  // 5. Redesigned Halte Bus Shelter (Tempered Glass, Route Map, Wood-Steel Bench) + Player Sitting in 3rd Person alongside Seated NPCs
+  const halteSitInfo = await page.evaluate(() => {
+    window.__arscityDebug.setAvatarConfig({
+      gender: 'male',
+      hairStyle: 'comma',
+      skinToneIndex: 1,
+      hairColorIndex: 0,
+      topColorHex: '#2D5A88',
+      bottomColorHex: '#1D3354',
+    });
+    const info = window.__arscityDebug.sitOnHalte(0, 1);
+    if (info) {
+      const fp = window.__arscityDebug.getEngine().firstPersonController;
+      // Orbit 3rd-person camera cleanly to front-oblique street view facing the seated player, seated NPC, teak bench & HD route map!
+      fp.seatYawTarget = null;
+      fp.isPointerLocked = true;
+      fp.yaw = info.yaw + Math.PI - 0.52;
+      fp.pitch = -0.08;
+      fp.thirdPersonDistanceM = 3.8;
+      fp.update(0.016);
+    }
+    return info;
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v87_05_halte_shelter_and_seating.png');
+
+  // 6. Third-Person Driving (Scooter with visible stylized avatar riding!)
+  await page.evaluate(() => {
+    const fp = window.__arscityDebug.getEngine().firstPersonController;
+    fp.thirdPersonDistanceM = 3.4;
+    window.__arscityDebug.mountVehicle('compact_scooter', [0, 0, -24], 0, 0x2d5a88);
+    window.__arscityDebug.stepDriving({ throttle: 0.55 }, 16, 0.016);
+  });
+  await waitFrames(page, 8);
+  await snap(page, 'v87_06_third_person_driving.png');
+
+  // 7. Enriched Buildings (Side-wall teak slats, striped awnings, window planters, sheer curtains & window-visible interior) + Flowering Bougainvillea Median & Streetscape
+  await page.evaluate(() => {
+    window.__arscityDebug.exitVehicle();
+    window.__arscityDebug.setCameraMode('orbit');
+    window.__arscityDebug.setTrafficEnabled(true);
+    window.__arscityDebug.setTimeOfDay(15.75);
+    window.__arscityDebug.setOrbitCamera([22, 9.5, 30], [0, 4.2, 4]);
+  });
+  await waitFrames(page, 12);
+  await snap(page, 'v87_07_enriched_buildings_and_median.png');
+
+  // 8. Street-level close-up on building side-wall slats, striped awning, window planters & curtains (clear of poles & trees)
+  await page.evaluate(() => {
+    window.__arscityDebug.setTimeOfDay(11.0);
+    window.__arscityDebug.setOrbitCamera([4.5, 4.4, 24.5], [-16.0, 4.2, 22.0]);
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v87_08_building_facade_and_windows_closeup.png');
+
+  // 9. Nighttime visual verification (20.5 WIB): glowing median bollards, facade wall sconces, Halte LED cove & string-lights
+  await page.evaluate(() => {
+    window.__arscityDebug.setTimeOfDay(20.5);
+    window.__arscityDebug.setOrbitCamera([18, 7.5, 24], [-4, 2.8, 6]);
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v87_09_nighttime_sconces_bollards_halte.png');
+
+  // 10. Live BRT Trans-Nusantara Bus Boarding ([F]), 3rd-Person Chase Ride ([V]), Safe Disembark & Indoor 3P Wall Collision
+  const brtAndIndoor = await page.evaluate(() => {
+    window.__arscityDebug.setTimeOfDay(11.0);
+    const eng = window.__arscityDebug.getEngine();
+    const fp = eng.firstPersonController;
+    const brt = eng.brtTransitManager;
+    const bus = brt?.buses?.[0];
+    let brtResult = null;
+    if (bus) {
+      bus.phase = 'dwelling';
+      bus.speedMps = 0;
+      window.__arscityDebug.teleportFP(bus.position.x + 3.0, bus.position.y + 1.65, bus.position.z, 0, 0, { handsFree: true });
+      fp.update(0.016);
+      const boarded = fp.boardNearestBrtBus(11.5);
+      fp.setPerspectiveMode('third_person');
+      fp.update(0.016);
+      brtResult = { boarded, isRiding: fp.isRidingBrtBus, busLabel: fp.activeBrtBusLabel };
+    }
+    return { brtResult };
+  });
+  await waitFrames(page, 8);
+  await snap(page, 'v87_10_brt_bus_third_person_ride.png');
+
+  const indoorWallCheck = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const fp = eng.firstPersonController;
+    const exitedBus = fp.exitBrtBus();
+    const disembarkPos = fp.position.toArray();
+    const enterInfo = window.__arscityDebug.enterBuildingFloor({ minFloors: 2 }, 1, 'door');
+    fp.setPerspectiveMode('third_person');
+    fp.thirdPersonDistanceM = 3.4;
+    fp.update(0.016);
+    const out = new window.__ARSCITY_THREE__.Vector3();
+    // Face away from the close front/side wall so spring-arm hits the room envelope strictly inside!
+    const probe = fp.computeThirdPersonCameraPos(fp.position.clone(), fp.yaw + Math.PI, 0, out);
+    window.__arscityDebug.setCameraMode('orbit');
+    return { exitedBus, disembarkPos, enterInfo, insideBuildingId: fp.insideBuildingId, probe };
+  });
+
+  report.gateV87 = {
+    latency2D,
+    telemetry,
+    halteSitInfo,
+    brtAndIndoor,
+    indoorWallCheck,
+    buildingCount: worldStats.buildingCount,
+    halteCount: worldStats.halteCount,
+    halteAsphaltOverlaps: worldStats.halteAsphaltOverlaps,
+  };
+  console.log('[visual-audit] Gate v87 Telemetry:', JSON.stringify(report.gateV87, null, 2));
+}
+
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const executablePath = findLocalBrowserExecutable();
+  const port = await findFreePort(DEFAULT_PORT);
+  const baseUrl = `http://localhost:${port}`;
   console.log(`[visual-audit] Using browser: ${executablePath}`);
   console.log(`[visual-audit] Gate target: ${SELECTED_GATE}`);
+  console.log(`[visual-audit] Temporary Vite server port: ${port}`);
 
   const viteCmd = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  const viteProc = spawn(viteCmd, ['vite', '--port', String(PORT), '--strictPort'], {
+  const viteProc = spawn(viteCmd, ['vite', '--port', String(port), '--strictPort'], {
     cwd: ROOT_DIR,
     stdio: ['ignore', 'pipe', 'pipe'],
     shell: process.platform === 'win32',
@@ -359,8 +741,8 @@ async function main() {
   const report = {};
 
   try {
-    await waitForHttp(BASE_URL, 25000);
-    console.log(`[visual-audit] Vite server ready at ${BASE_URL}`);
+    await waitForHttp(baseUrl, 25000);
+    console.log(`[visual-audit] Vite server ready at ${baseUrl}`);
 
     browser = await chromium.launch({
       executablePath,
@@ -386,10 +768,10 @@ async function main() {
       }
     });
     page.on('pageerror', (err) => {
-      pageErrors.push(String(err));
+      pageErrors.push(err?.stack || String(err));
     });
 
-    await page.goto(BASE_URL, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => Boolean(window.__arscityDebug), { timeout: 25000 });
     await waitFrames(page, 10);
 
@@ -401,6 +783,12 @@ async function main() {
     }
     if (SELECTED_GATE === '3' || SELECTED_GATE === 'all') {
       await runGate3(page, report);
+    }
+    if (SELECTED_GATE === 'sky' || SELECTED_GATE === 'all') {
+      await runGateSky(page, report);
+    }
+    if (SELECTED_GATE === 'v87' || SELECTED_GATE === 'all') {
+      await runGateV87(page, report);
     }
 
     report.consoleErrors = consoleErrors;

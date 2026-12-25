@@ -1183,6 +1183,24 @@ export class PrefabMeshBuilder {
       rawInterior.add(furnitureSet);
     }
 
+    // Universal Aesthetic Dressing for ALL enclosed buildings (merged per material -> ~0 extra draw calls):
+    // side-wall teak wood slats, floor cornice trims, commercial striped awnings, window planters,
+    // outdoor AC units + piping, warm entrance wall sconces, & window-visible pendant lamps + furnishings
+    if (!skipEnclosedInterior && !isOpenWallStructure) {
+      FacadeMeshBuilder.buildAestheticFacadeDressing(
+        rawDetailProps,
+        rawInterior,
+        effectiveBuilding,
+        effectiveBuilding.width,
+        effectiveBuilding.length,
+        totalFloors,
+        effectiveBuilding.floorHeight || 3.6,
+        plinthH,
+        interiorEnv,
+        sharedStairwellSpec
+      );
+    }
+
     // Aggregate entranceDoorSpec & real punched window cutout telemetry across rawExterior + any nested shell groups
     let aggEntranceDoorSpec = rawExterior.userData.entranceDoorSpec;
     let aggRealWindowCutouts = rawExterior.userData.realWindowCutoutsCount ?? 0;
@@ -1538,27 +1556,26 @@ export class PrefabMeshBuilder {
         xrayRole: 'door',
       };
 
-      const lowerMesh = new THREE.Mesh(new THREE.BoxGeometry(leafW, lowerPanelH, leafThick), woodLeafMat);
+      // Merge the 4 teak door stile/rail boxes into 1 single DoorLeafMesh geometry (saves 3 draw calls per leaf!)
+      const lowerGeo = new THREE.BoxGeometry(leafW, lowerPanelH, leafThick);
+      lowerGeo.translate(leafCenterX, lowerPanelH * 0.5, 0);
+      const topRailGeo = new THREE.BoxGeometry(leafW, 0.14, leafThick);
+      topRailGeo.translate(leafCenterX, leafH - 0.07, 0);
+      const innerStileGeo = new THREE.BoxGeometry(stileW, upperGlassH, leafThick);
+      innerStileGeo.translate(dirSign * (stileW * 0.5), lowerPanelH + upperGlassH * 0.5, 0);
+      const outerStileGeo = new THREE.BoxGeometry(stileW, upperGlassH, leafThick);
+      outerStileGeo.translate(dirSign * (leafW - stileW * 0.5), lowerPanelH + upperGlassH * 0.5, 0);
+      const mergedWoodGeo = mergeGeometries([lowerGeo, topRailGeo, innerStileGeo, outerStileGeo], false) || lowerGeo;
+      lowerGeo.dispose();
+      topRailGeo.dispose();
+      innerStileGeo.dispose();
+      outerStileGeo.dispose();
+
+      const lowerMesh = new THREE.Mesh(mergedWoodGeo, woodLeafMat);
       lowerMesh.name = 'DoorLeafMesh';
-      lowerMesh.position.set(leafCenterX, lowerPanelH * 0.5, 0);
       lowerMesh.castShadow = true;
       lowerMesh.userData = { ...leafUserData };
       doorPivot.add(lowerMesh);
-
-      const topRail = new THREE.Mesh(new THREE.BoxGeometry(leafW, 0.14, leafThick), woodLeafMat);
-      topRail.position.set(leafCenterX, leafH - 0.07, 0);
-      topRail.userData = { ...leafUserData };
-      doorPivot.add(topRail);
-
-      const innerStile = new THREE.Mesh(new THREE.BoxGeometry(stileW, upperGlassH, leafThick), woodLeafMat);
-      innerStile.position.set(dirSign * (stileW * 0.5), lowerPanelH + upperGlassH * 0.5, 0);
-      innerStile.userData = { ...leafUserData };
-      doorPivot.add(innerStile);
-
-      const outerStile = new THREE.Mesh(new THREE.BoxGeometry(stileW, upperGlassH, leafThick), woodLeafMat);
-      outerStile.position.set(dirSign * (leafW - stileW * 0.5), lowerPanelH + upperGlassH * 0.5, 0);
-      outerStile.userData = { ...leafUserData };
-      doorPivot.add(outerStile);
 
       const visionGlass = new THREE.Mesh(
         new THREE.PlaneGeometry(Math.max(0.08, leafW - stileW * 2), upperGlassH),
@@ -1568,15 +1585,19 @@ export class PrefabMeshBuilder {
       visionGlass.userData = { ...leafUserData, isWindowGlass: true };
       doorPivot.add(visionGlass);
 
-      // Brushed metal 3D lever handles on both exterior (+Z) and interior (-Z) faces
+      // Merge interior & exterior brushed metal lever handles into 1 single draw call
       const handleX = dirSign * Math.max(0.12, leafW - 0.11);
       const handleY = Math.min(1.06, leafH * 0.46);
-      for (const zSide of [-1, 1] as const) {
-        const lever = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.026, 0.044), handleMat);
-        lever.position.set(handleX - dirSign * 0.04, handleY, zSide * (leafThick * 0.5 + 0.022));
-        lever.userData = { ...leafUserData };
-        doorPivot.add(lever);
-      }
+      const leverNeg = new THREE.BoxGeometry(0.13, 0.026, 0.044);
+      leverNeg.translate(handleX - dirSign * 0.04, handleY, -(leafThick * 0.5 + 0.022));
+      const leverPos = new THREE.BoxGeometry(0.13, 0.026, 0.044);
+      leverPos.translate(handleX - dirSign * 0.04, handleY, leafThick * 0.5 + 0.022);
+      const mergedHandleGeo = mergeGeometries([leverNeg, leverPos], false) || leverPos;
+      leverNeg.dispose();
+      leverPos.dispose();
+      const lever = new THREE.Mesh(mergedHandleGeo, handleMat);
+      lever.userData = { ...leafUserData };
+      doorPivot.add(lever);
 
       parentGroup.add(doorPivot);
 
@@ -1891,7 +1912,7 @@ export class PrefabMeshBuilder {
     const aoMat = MaterialLibrary.getInstance().getContactAOSkirtMaterial(0.20);
     const contactAOMesh = new THREE.Mesh(aoGeo, aoMat);
     contactAOMesh.name = 'FoundationContactAOSkirt';
-    contactAOMesh.castShadow = true;
+    contactAOMesh.castShadow = false;
     contactAOMesh.receiveShadow = true;
     contactAOMesh.renderOrder = 1;
     contactAOMesh.userData = {
@@ -1901,8 +1922,9 @@ export class PrefabMeshBuilder {
       partType: 'podium_base',
       buildingId: building.id,
     };
-    if (exterior) {
-      exterior.add(contactAOMesh);
+    const detailProps = group.getObjectByName('DetailPropsGroup') as THREE.Group | undefined;
+    if (detailProps) {
+      detailProps.add(contactAOMesh);
     } else {
       group.add(contactAOMesh);
     }

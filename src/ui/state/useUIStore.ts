@@ -4,7 +4,7 @@ import { WeatherType } from '../../world/WeatherSystem';
 import type { GeographicPresetMode, TerrainSculptMode } from '../../world/Terrain';
 import type { GameMode } from '../../world/MapCustomGenerator';
 import type { DataLensType } from '../../analysis/DataOverlayManager';
-import type { GeographicAtmospherePreset } from '../../core/engine/LightingSystem';
+import type { GeographicAtmospherePreset, CloudDensityMode } from '../../core/engine/LightingSystem';
 import type { PresentationMaquetteMode } from '../../core/engine/MaquetteModeController';
 import { SolarSeason, getSolarSeasonDayOfYear } from '../../core/math/SolarPosition';
 import type { SavedMapMeta } from '../../io/IndexedDBStorage';
@@ -25,7 +25,13 @@ import type { GraphicsQuality } from '../../core/engine/GraphicsPresets';
 import type { UrbanLifeDensity } from '../../simulation/AmbientTrafficSystem';
 import type { CitizenTripProfile } from '../../simulation/CitizenTripManager';
 import { constructionAnimator } from '../../core/ConstructionAnimator';
-export type { UrbanLifeDensity };
+import {
+  type PlayerAvatarConfig,
+  type PlayerPerspectiveMode,
+  loadSavedPlayerAvatarConfig,
+  savePlayerAvatarConfig,
+} from '../../simulation/PlayerAvatarTypes';
+export type { UrbanLifeDensity, PlayerAvatarConfig, PlayerPerspectiveMode };
 export type ViewMode = 'perspective' | 'topdown' | 'inspect';
 export type AppScreen = 'auth' | 'login' | 'hub' | 'game';
 export type CameraMode = 'orbit' | 'first_person' | 'cinematic_drone' | 'drone' | '2d' | 'fps';
@@ -68,6 +74,12 @@ interface UIState {
 
   weather: WeatherType;
   setWeather: (weather: WeatherType) => void;
+
+  cloudDensityMode: CloudDensityMode;
+  setCloudDensityMode: (mode: CloudDensityMode) => void;
+  rainbowPreview: boolean;
+  setRainbowPreview: (enabled: boolean) => void;
+  toggleRainbowPreview: () => void;
 
   gridSnap: number | boolean; // 1, 5, 10 or boolean toggle
   setGridSnap: (step: number | boolean) => void;
@@ -297,13 +309,32 @@ interface UIState {
   isWalkMode: boolean;
   toggleWalkMode: () => void;
 
-  // First-Person Hands-Free & X-Ray Phasing modes
+  // First-Person Hands-Free, X-Ray Phasing, Third-Person View & Avatar
   fpHandsFreeMode: boolean;
   setFpHandsFreeMode: (val: boolean) => void;
   toggleFpHandsFreeMode: () => void;
   fpGhostWalkXRay: boolean;
   setFpGhostWalkXRay: (val: boolean) => void;
   toggleFpGhostWalkXRay: () => void;
+  fpPerspectiveMode: PlayerPerspectiveMode;
+  setFpPerspectiveMode: (mode: PlayerPerspectiveMode) => void;
+  toggleFpPerspectiveMode: () => void;
+  playerAvatarConfig: PlayerAvatarConfig;
+  setPlayerAvatarConfig: (partial: Partial<PlayerAvatarConfig>) => void;
+
+  // World Preload Pipeline (5-stage Archviz Glass Preload Overlay)
+  isPreloadingWorld: boolean;
+  preloadProgress: number;
+  preloadStage: number;
+  preloadStageLabel: string;
+  preloadDetail: string;
+  setWorldPreloadState: (state: {
+    active?: boolean;
+    progress?: number;
+    stage?: number;
+    label?: string;
+    detail?: string;
+  }) => void;
 
   // Authentication & Screen Navigation
   isLoggedIn: boolean;
@@ -389,6 +420,13 @@ const initialUrbanLifeDensity: UrbanLifeDensity =
   savedSettings.urbanLifeDensity === 'high'
     ? savedSettings.urbanLifeDensity
     : 'normal';
+const initialCloudDensityMode: CloudDensityMode =
+  savedSettings.cloudDensityMode === 'auto' ||
+  savedSettings.cloudDensityMode === 'clear' ||
+  savedSettings.cloudDensityMode === 'cloudy' ||
+  savedSettings.cloudDensityMode === 'overcast'
+    ? savedSettings.cloudDensityMode
+    : 'auto';
 
 const applyThemeTokensToDOM = (
   theme: 'light' | 'dark',
@@ -477,7 +515,8 @@ export const useUIStore = create<UIState>((set, get) => {
           noVehicles: state.noVehicles,
           noNpcs: state.noNpcs,
           instantConstruction: state.instantConstruction,
-          urbanLifeDensity: state.urbanLifeDensity
+          urbanLifeDensity: state.urbanLifeDensity,
+          cloudDensityMode: state.cloudDensityMode
         })
       );
     } catch (e) {
@@ -497,6 +536,8 @@ export const useUIStore = create<UIState>((set, get) => {
       set({ engine });
       if (engine) {
         engine.setGraphicsQuality(get().graphicsQuality);
+        engine.setCloudDensityMode?.(get().cloudDensityMode, true);
+        engine.setRainbowPreview?.(get().rainbowPreview, true);
         engine.setUrbanLifeConfig?.(get().urbanLifeEnabled, get().urbanLifeDensity, {
           noVehicles: get().noVehicles,
           noNpcs: get().noNpcs
@@ -603,6 +644,23 @@ export const useUIStore = create<UIState>((set, get) => {
     setWeather: (weather) => {
       set({ weather });
       get().engine?.setWeather(weather);
+    },
+
+    cloudDensityMode: initialCloudDensityMode,
+    setCloudDensityMode: (cloudDensityMode) => {
+      set({ cloudDensityMode });
+      get().engine?.setCloudDensityMode?.(cloudDensityMode);
+      saveSettings();
+    },
+
+    rainbowPreview: false,
+    setRainbowPreview: (rainbowPreview) => {
+      const enabled = Boolean(rainbowPreview);
+      set({ rainbowPreview: enabled });
+      get().engine?.setRainbowPreview?.(enabled);
+    },
+    toggleRainbowPreview: () => {
+      get().setRainbowPreview(!get().rainbowPreview);
     },
 
     gridSnap: 1,
@@ -725,6 +783,50 @@ export const useUIStore = create<UIState>((set, get) => {
     },
     toggleFpGhostWalkXRay: () => {
       get().setFpGhostWalkXRay(!get().fpGhostWalkXRay);
+    },
+
+    fpPerspectiveMode: 'first_person',
+    setFpPerspectiveMode: (mode) => {
+      const next: PlayerPerspectiveMode = mode === 'third_person' ? 'third_person' : 'first_person';
+      set({ fpPerspectiveMode: next });
+      const engine = get().engine;
+      const fp = engine?.firstPersonController as any;
+      if (fp && fp.perspectiveMode !== next && typeof fp.setPerspectiveMode === 'function') {
+        fp.setPerspectiveMode(next);
+      }
+    },
+    toggleFpPerspectiveMode: () => {
+      const next: PlayerPerspectiveMode =
+        get().fpPerspectiveMode === 'third_person' ? 'first_person' : 'third_person';
+      get().setFpPerspectiveMode(next);
+    },
+
+    playerAvatarConfig: loadSavedPlayerAvatarConfig(),
+    setPlayerAvatarConfig: (partial) => {
+      const current = get().playerAvatarConfig;
+      const next: PlayerAvatarConfig = { ...current, ...partial };
+      savePlayerAvatarConfig(next);
+      set({ playerAvatarConfig: next });
+      const engine = get().engine;
+      const fp = engine?.firstPersonController as any;
+      if (fp && typeof fp.setAvatarConfig === 'function') {
+        fp.setAvatarConfig(next);
+      }
+    },
+
+    isPreloadingWorld: false,
+    preloadProgress: 0,
+    preloadStage: 1,
+    preloadStageLabel: 'Menyiapkan Mesin Kota',
+    preloadDetail: 'Menginisialisasi kernel simulasi & material PBR...',
+    setWorldPreloadState: (patch) => {
+      set((prev) => ({
+        isPreloadingWorld: patch.active !== undefined ? patch.active : prev.isPreloadingWorld,
+        preloadProgress: patch.progress !== undefined ? Math.max(0, Math.min(100, patch.progress)) : prev.preloadProgress,
+        preloadStage: patch.stage !== undefined ? patch.stage : prev.preloadStage,
+        preloadStageLabel: patch.label !== undefined ? patch.label : prev.preloadStageLabel,
+        preloadDetail: patch.detail !== undefined ? patch.detail : prev.preloadDetail,
+      }));
     },
 
     isDroneTour: false,
@@ -1447,14 +1549,20 @@ export const useUIStore = create<UIState>((set, get) => {
     },
     loadMap: async (mapType: 'empty' | 'malioboro' | 'saved', mapId?: string, mapName?: string): Promise<boolean> => {
       const store = get();
-      store.setLoadingMap(
-        true,
+      const initialLabel =
         mapType === 'malioboro'
-          ? 'Menyiapkan koridor Malioboro & arsitektur Joglo...'
+          ? 'Menyiapkan Koridor Malioboro & Arsitektur Joglo'
           : mapType === 'empty'
-          ? 'Mengosongkan lahan & menyiapkan grid 3D...'
-          : 'Memuat data peta tersimpan...'
-      );
+          ? 'Menyiapkan Lahan & Grid Arsitektur 3D'
+          : 'Memuat Proyek Kota Tersimpan';
+      store.setLoadingMap(true, initialLabel);
+      store.setWorldPreloadState({
+        active: true,
+        progress: 6,
+        stage: 1,
+        label: 'Inisialisasi WASM & Material PBR',
+        detail: initialLabel,
+      });
       try {
         let success = false;
         if (store.engine) {
@@ -1489,13 +1597,13 @@ export const useUIStore = create<UIState>((set, get) => {
           store.engine.hasUnsavedChanges = false;
         }
 
-        // Delay 400ms for smooth glass transition animation
-        await new Promise((r) => setTimeout(r, 400));
-        set({ isLoadingMap: false });
+        // Smooth fade-out after 100% GPU warmup completion
+        await new Promise((r) => setTimeout(r, 180));
+        set({ isLoadingMap: false, isPreloadingWorld: false });
         return success;
       } catch (err) {
         console.error('[useUIStore] loadMap failed:', err);
-        set({ isLoadingMap: false });
+        set({ isLoadingMap: false, isPreloadingWorld: false });
         return false;
       }
     }

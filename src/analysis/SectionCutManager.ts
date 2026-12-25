@@ -62,6 +62,7 @@ export class SectionCutManager {
   private isDraggingHandle: boolean = false;
   private dragStartY: number = 0;
   private dragStartHeight: number = 2.4;
+  private doubleSideApplied: boolean = false;
 
   constructor(
     renderer: THREE.WebGLRenderer,
@@ -194,14 +195,22 @@ export class SectionCutManager {
     if (mode === 'none') {
       this.renderer.clippingPlanes = [];
       this.visualizerGroup.visible = false;
-      SectionCutManager.applyDoubleSideCutMaterials(this.scene, false);
+      if (this.doubleSideApplied) {
+        SectionCutManager.applyDoubleSideCutMaterials(this.scene, false);
+        this.doubleSideApplied = false;
+      }
     } else if (mode === 'floor_plan') {
       this.horizontalPlane.constant = this.cutHeight;
       this.renderer.clippingPlanes = [this.horizontalPlane];
       this.visualizerGroup.rotation.set(0, 0, 0);
       this.visualizerGroup.visible = true;
       this.updateVisualizerPosition();
-      SectionCutManager.applyDoubleSideCutMaterials(this.scene, true);
+      // Top-down orthographic 2D plan already renders dark #0F172A section-cut wall caps via FloorPlanAnnotationOverlay:
+      // skipping global mat.side = DoubleSide + needsUpdate = true eliminates the synchronous shader recompile storm!
+      if (this.doubleSideApplied) {
+        SectionCutManager.applyDoubleSideCutMaterials(this.scene, false);
+        this.doubleSideApplied = false;
+      }
     } else if (mode === 'vertical_x' || mode === 'vertical_z' || mode === 'section_vertical') {
       if (mode === 'vertical_x') this.verticalAxis = 'x';
       else if (mode === 'vertical_z') this.verticalAxis = 'z';
@@ -209,7 +218,10 @@ export class SectionCutManager {
       this.renderer.clippingPlanes = [this.verticalPlane];
       this.visualizerGroup.visible = true;
       this.updateVisualizerPosition();
-      SectionCutManager.applyDoubleSideCutMaterials(this.scene, true);
+      if (!this.doubleSideApplied) {
+        SectionCutManager.applyDoubleSideCutMaterials(this.scene, true);
+        this.doubleSideApplied = true;
+      }
     }
   }
 
@@ -244,7 +256,10 @@ export class SectionCutManager {
     this.renderer.clippingPlanes = [this.verticalPlane];
     this.visualizerGroup.visible = true;
     this.updateVisualizerPosition();
-    SectionCutManager.applyDoubleSideCutMaterials(this.scene, true);
+    if (!this.doubleSideApplied) {
+      SectionCutManager.applyDoubleSideCutMaterials(this.scene, true);
+      this.doubleSideApplied = true;
+    }
   }
 
   public setCutOffset(offset: number): void {

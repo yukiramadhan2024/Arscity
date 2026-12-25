@@ -16,6 +16,7 @@ export class WeatherSystem {
   private rainParticles: THREE.Points | null = null;
   private rainCount: number = 2500;
   private rainGeometry: THREE.BufferGeometry | null = null;
+  private rainTexture: THREE.CanvasTexture | null = null;
 
   // Dynamic PBR surface wetness factor (0.0 = completely dry, 1.0 = saturated rain puddles over 4s ramp)
   public wetnessFactor: number = 0;
@@ -81,11 +82,7 @@ export class WeatherSystem {
       this.rainCount = newCount;
       if (this.rainParticles) {
         const wasVisible = this.rainParticles.visible;
-        this.scene.remove(this.rainParticles);
-        this.rainGeometry?.dispose();
-        (this.rainParticles.material as THREE.Material).dispose();
-        this.rainParticles = null;
-        this.rainGeometry = null;
+        this.disposeRainParticles();
         if (wasVisible) {
           this.toggleRain(true);
         }
@@ -95,6 +92,98 @@ export class WeatherSystem {
 
   public getRainCount(): number {
     return this.rainCount;
+  }
+
+  public getRainMaterial(): THREE.PointsMaterial | null {
+    return (this.rainParticles?.material as THREE.PointsMaterial) ?? null;
+  }
+
+  public getRainTexture(): THREE.CanvasTexture | null {
+    return this.rainTexture;
+  }
+
+  /**
+   * Procedurally generates a soft-feathered, slightly wind-slanted rain streak
+   * sprite texture (32x64) that tapers cleanly to alpha = 0 on all borders so
+   * WebGL point sprites render as fine atmospheric rain streaks instead of
+   * hard-edged square quads. Returns null safely in headless environments.
+   */
+  public static createRainStreakTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') {
+      return null;
+    }
+
+    const width = 32;
+    const height = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) {
+      return null;
+    }
+
+    ctx.clearRect(0, 0, width, height);
+
+    // Slightly wind-slanted rain streak (~5 deg on square point sprite) with wide transparent margins
+    const topX = width * 0.5 + 1.5;
+    const topY = 6;
+    const botX = width * 0.5 - 1.5;
+    const botY = height - 6;
+
+    // 4 layered soft passes produce a smooth Gaussian cross-section with a crisp luminous core
+    // while longitudinal linear gradients taper cleanly to alpha = 0 at both top and bottom tips
+    const passes: Array<{ lineWidth: number; peakAlpha: number }> = [
+      { lineWidth: 5.2, peakAlpha: 0.14 },
+      { lineWidth: 3.6, peakAlpha: 0.30 },
+      { lineWidth: 2.2, peakAlpha: 0.58 },
+      { lineWidth: 1.15, peakAlpha: 0.96 },
+    ];
+
+    ctx.lineCap = 'round';
+    for (const pass of passes) {
+      const grad = ctx.createLinearGradient(topX, topY, botX, botY);
+      grad.addColorStop(0.0, 'rgba(255, 255, 255, 0.0)');
+      grad.addColorStop(0.18, `rgba(255, 255, 255, ${(0.35 * pass.peakAlpha).toFixed(3)})`);
+      grad.addColorStop(0.55, `rgba(255, 255, 255, ${(0.85 * pass.peakAlpha).toFixed(3)})`);
+      grad.addColorStop(0.80, `rgba(255, 255, 255, ${pass.peakAlpha.toFixed(3)})`);
+      grad.addColorStop(0.93, `rgba(255, 255, 255, ${(0.42 * pass.peakAlpha).toFixed(3)})`);
+      grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+
+      ctx.strokeStyle = grad;
+      ctx.lineWidth = pass.lineWidth;
+      ctx.beginPath();
+      ctx.moveTo(topX, topY);
+      ctx.lineTo(botX, botY);
+      ctx.stroke();
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = THREE.ClampToEdgeWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.generateMipmaps = false;
+    texture.minFilter = THREE.LinearFilter;
+    texture.magFilter = THREE.LinearFilter;
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    return texture;
+  }
+
+  private disposeRainParticles(): void {
+    if (this.rainParticles) {
+      this.scene.remove(this.rainParticles);
+      (this.rainParticles.material as THREE.Material).dispose();
+      this.rainParticles = null;
+    }
+    if (this.rainGeometry) {
+      this.rainGeometry.dispose();
+      this.rainGeometry = null;
+    }
+    if (this.rainTexture) {
+      this.rainTexture.dispose();
+      this.rainTexture = null;
+    }
   }
 
   private toggleRain(enable: boolean): void {
@@ -113,6 +202,8 @@ export class WeatherSystem {
   }
 
   private createRainParticles(): void {
+    this.disposeRainParticles();
+
     this.rainGeometry = new THREE.BufferGeometry();
     const positions = new Float32Array(this.rainCount * 3);
     const radius = 100;
@@ -125,12 +216,17 @@ export class WeatherSystem {
 
     this.rainGeometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
 
+    this.rainTexture = WeatherSystem.createRainStreakTexture();
+
     const rainMaterial = new THREE.PointsMaterial({
-      color: 0x90c2e7,
-      size: 0.6,
+      color: 0xdbe7f2,
+      size: 1.35,
+      map: this.rainTexture,
       transparent: true,
-      opacity: 0.7,
-      depthWrite: false
+      opacity: 0.42,
+      alphaTest: 0.015,
+      depthWrite: false,
+      sizeAttenuation: true,
     });
 
     this.rainParticles = new THREE.Points(this.rainGeometry, rainMaterial);
@@ -246,11 +342,7 @@ export class WeatherSystem {
   }
 
   public dispose(): void {
-    if (this.rainParticles) {
-      this.scene.remove(this.rainParticles);
-      this.rainGeometry?.dispose();
-      (this.rainParticles.material as THREE.Material).dispose();
-    }
+    this.disposeRainParticles();
   }
 }
 

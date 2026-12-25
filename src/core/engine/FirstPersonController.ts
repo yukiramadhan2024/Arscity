@@ -54,6 +54,13 @@ import {
   type VehicleGear,
   type VehicleVisualHandle,
 } from '../../simulation/DrivableVehicleController';
+import { PlayerAvatarMesh } from '../../simulation/PlayerAvatarMesh';
+import {
+  loadSavedPlayerAvatarConfig,
+  savePlayerAvatarConfig,
+  type PlayerAvatarConfig,
+  type PlayerPerspectiveMode,
+} from '../../simulation/PlayerAvatarTypes';
 
 const FURNITURE_CATALOG_BY_ID = new Map<string, FurnitureCatalogItem>(
   FIRST_PERSON_FURNITURE_CATALOG.map((it) => [it.id, it])
@@ -117,11 +124,17 @@ export interface FirstPersonState {
   vehicleSpeedKmh?: number;
   vehicleGear?: VehicleGear;
   vehicleCameraMode?: VehicleCameraMode;
+  perspectiveMode?: PlayerPerspectiveMode;
   isRidingTrain?: boolean;
   nearbyTrainLabel?: string | null;
   activeTrainLabel?: string | null;
   trainSpeedKmh?: number;
   trainActiveStationName?: string | null;
+  isRidingBrtBus?: boolean;
+  nearbyBrtBusLabel?: string | null;
+  activeBrtBusLabel?: string | null;
+  brtBusSpeedKmh?: number;
+  brtBusActiveStopName?: string | null;
 }
 
 export class FirstPersonController {
@@ -173,6 +186,29 @@ export class FirstPersonController {
   public trainActiveStationName: string | null = null;
   private trainFreelookYaw: number = 0;
   private trainFreelookPitch: number = 0;
+
+  // BRT Trans-Nusantara Bus Boarding / Riding Mode ([F] at Halte — Arscity v8.7)
+  public isRidingBrtBus: boolean = false;
+  public activeBrtBusId: string | null = null;
+  public activeBrtBusLabel: string | null = null;
+  public nearbyBrtBusId: string | null = null;
+  public nearbyBrtBusLabel: string | null = null;
+  public brtBusSpeedKmh: number = 0;
+  public brtBusActiveStopName: string | null = null;
+
+  // Third-Person View ([V]) & Customizable Stylized Player Avatar (Arscity v8.7)
+  public perspectiveMode: PlayerPerspectiveMode = 'first_person';
+  public playerAvatar: PlayerAvatarMesh | null = null;
+  public avatarConfig: PlayerAvatarConfig = loadSavedPlayerAvatarConfig();
+  public thirdPersonDistanceM: number = 3.4;
+  public thirdPersonShoulderOffsetM: number = 0.48;
+  private thirdPersonCamPos: THREE.Vector3 = new THREE.Vector3();
+  private thirdPersonCamInitialized: boolean = false;
+  private avatarHeadingYaw: number = 0;
+  private readonly _tpAnchor: THREE.Vector3 = new THREE.Vector3();
+  private readonly _tpIdeal: THREE.Vector3 = new THREE.Vector3();
+  private readonly _tpRayDir: THREE.Vector3 = new THREE.Vector3();
+  private readonly _tpFootPos: THREE.Vector3 = new THREE.Vector3();
   private hasCapturedDrivingFov: boolean = false;
   private tireSprayMesh: THREE.InstancedMesh | null = null;
   private tireSprayMat: THREE.MeshBasicMaterial | null = null;
@@ -752,6 +788,9 @@ export class FirstPersonController {
         InteriorInteractiveSystem.getInstance().toggleDoor(this.hoveredDoor.id, this.position);
         this.updateCenterRaycast();
         this.emitState();
+      } else if (this.isSeated || this.nearbySeat) {
+        e.preventDefault();
+        this.sitOrStand();
       } else if (this.insideBuildingId && this.fpGhostWalkXRay && this.totalFloors > 1) {
         e.preventDefault();
         this.traverseFloor('up');
@@ -789,9 +828,12 @@ export class FirstPersonController {
     } else if (e.code === 'KeyV') {
       if (!this.fpHandsFreeMode && !this.isDrivingMode && this.hoveredFurniture) {
         this.cloneHoveredFurniture();
+      } else if (this.isDrivingMode) {
+        e.preventDefault();
+        this.toggleVehicleCameraMode();
       } else {
         e.preventDefault();
-        this.toggleDrivingMode();
+        this.togglePerspectiveMode();
       }
     } else if (e.code === 'KeyC') {
       if (this.isDrivingMode) {
@@ -813,12 +855,18 @@ export class FirstPersonController {
         this.emitState();
       }
     } else if (e.code === 'KeyF') {
-      if (this.isRidingTrain) {
+      if (this.isRidingBrtBus) {
+        e.preventDefault();
+        this.exitBrtBus();
+      } else if (this.isRidingTrain) {
         e.preventDefault();
         this.exitTrain();
       } else if (this.isDrivingMode) {
         e.preventDefault();
         this.exitVehicle(true);
+      } else if (this.nearbyBrtBusId) {
+        e.preventDefault();
+        this.boardNearestBrtBus(11.5);
       } else if (this.nearbyTrainId && !this.nearbyVehicle) {
         e.preventDefault();
         this.boardNearestTrain(22.0);
@@ -870,7 +918,10 @@ export class FirstPersonController {
         }
       }
     } else if (e.code === 'Escape') {
-      if (this.isRidingTrain) {
+      if (this.isRidingBrtBus) {
+        e.preventDefault();
+        this.exitBrtBus();
+      } else if (this.isRidingTrain) {
         e.preventDefault();
         this.exitTrain();
       } else if (this.grabbedFurniture) {
@@ -1109,6 +1160,22 @@ export class FirstPersonController {
     const groundY = this.calculateGroundHeight(this.position.x, this.position.z, true);
     this.position.y = groundY + this.eyeHeight;
     this.smoothedCameraY = this.position.y;
+    this.avatarHeadingYaw = this.yaw;
+    this.thirdPersonCamInitialized = false;
+    try {
+      const uiSt = useUIStore.getState();
+      if (uiSt.fpPerspectiveMode === 'third_person' || uiSt.fpPerspectiveMode === 'first_person') {
+        this.perspectiveMode = uiSt.fpPerspectiveMode;
+      }
+      if (uiSt.playerAvatarConfig) {
+        this.avatarConfig = { ...uiSt.playerAvatarConfig };
+      }
+    } catch {}
+    this.ensurePlayerAvatar();
+    if (this.playerAvatar) {
+      this.playerAvatar.applyConfig(this.avatarConfig);
+      this.playerAvatar.setVisible(this.perspectiveMode === 'third_person');
+    }
     this.syncIndoorLightingTransition();
 
     // T3.1: Initialize eye light exposure module
@@ -1137,6 +1204,19 @@ export class FirstPersonController {
     this.isDrawerOpen = false;
     this.isPhotoModeOpen = false;
     this.setDrivingMode(false);
+    if (this.isRidingBrtBus) {
+      this.isRidingBrtBus = false;
+      this.activeBrtBusId = null;
+      this.activeBrtBusLabel = null;
+      this.brtBusSpeedKmh = 0;
+      this.brtBusActiveStopName = null;
+    }
+    this.nearbyBrtBusId = null;
+    this.nearbyBrtBusLabel = null;
+    if (this.playerAvatar) {
+      this.playerAvatar.setVisible(false);
+    }
+    this.thirdPersonCamInitialized = false;
     if (this.isRidingTrain) {
       this.isRidingTrain = false;
       this.activeTrainId = null;
@@ -1181,7 +1261,11 @@ export class FirstPersonController {
     this.position.x = seat.worldPosition.x;
     this.position.z = seat.worldPosition.z;
     this.position.y = seat.worldPosition.y + 0.67; // Floor + 1.12m ergonomic seated eye height
-    this.seatYawTarget = seat.facingAngle;
+    // In 1st-person, align gaze outward with seat facing; in 3rd-person, frame a clear front-oblique view outside any shelter back wall
+    this.seatYawTarget =
+      this.perspectiveMode === 'third_person'
+        ? seat.facingAngle + Math.PI - 0.55
+        : seat.facingAngle;
     this.velocityY = 0;
     this.isGrounded = true;
     try {
@@ -1263,6 +1347,11 @@ export class FirstPersonController {
     const safeDt = Math.min(Math.max(deltaTime, 0), 0.05);
     const dt = safeDt;
 
+    if (this.isRidingBrtBus) {
+      this.updateRidingBrtBus();
+      return;
+    }
+
     if (this.isRidingTrain) {
       this.updateRidingTrain();
       return;
@@ -1271,6 +1360,26 @@ export class FirstPersonController {
     if (this.isDrivingMode) {
       this.updateDriving(dt);
       return;
+    }
+
+    // Query nearest boardable Trans-Nusantara BRT bus (works standing OR sitting on Halte bench!)
+    const prevNearbyBusId = this.nearbyBrtBusId;
+    const prevNearbyBusLabel = this.nearbyBrtBusLabel;
+    if (!this.insideBuildingId && this.engine?.brtTransitManager) {
+      const nearBus = this.engine.brtTransitManager.findNearestBoardableBus(this.position, 11.5);
+      if (nearBus) {
+        this.nearbyBrtBusId = nearBus.id;
+        this.nearbyBrtBusLabel = nearBus.lineName;
+      } else {
+        this.nearbyBrtBusId = null;
+        this.nearbyBrtBusLabel = null;
+      }
+    } else {
+      this.nearbyBrtBusId = null;
+      this.nearbyBrtBusLabel = null;
+    }
+    if (this.nearbyBrtBusId !== prevNearbyBusId || this.nearbyBrtBusLabel !== prevNearbyBusLabel) {
+      this.emitState();
     }
 
     // Query nearest boardable KRL/LRT train or Nusantara station when walking outdoors
@@ -1343,13 +1452,22 @@ export class FirstPersonController {
             this.seatYawTarget = null;
           }
         }
-        this.camera.position.set(this.position.x, this.smoothedCameraY, this.position.z);
-        this._scratchLookTarget.set(
-          this.position.x + Math.sin(this.yaw) * Math.cos(this.pitch),
-          this.smoothedCameraY + Math.sin(this.pitch),
-          this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch)
-        );
-        this.camera.lookAt(this._scratchLookTarget);
+        if (this.perspectiveMode === 'third_person') {
+          const seatGroundY = this.seatedSeat
+            ? this.seatedSeat.worldPosition.y - 0.45
+            : this.position.y - 1.12;
+          const seatFaceYaw = this.seatedSeat ? this.seatedSeat.facingAngle : this.yaw;
+          this.updateAvatarAndThirdPersonCamera('sit', 0, dt, seatGroundY, seatFaceYaw);
+        } else {
+          if (this.playerAvatar) this.playerAvatar.setVisible(false);
+          this.camera.position.set(this.position.x, this.smoothedCameraY, this.position.z);
+          this._scratchLookTarget.set(
+            this.position.x + Math.sin(this.yaw) * Math.cos(this.pitch),
+            this.smoothedCameraY + Math.sin(this.pitch),
+            this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch)
+          );
+          this.camera.lookAt(this._scratchLookTarget);
+        }
 
     // Update Driving Mode single vehicle-nose headlight SpotLight (auto ON during 17:40-05:45 WIB or dark rain)
     this.updateVehicleHeadlight();
@@ -1570,14 +1688,30 @@ export class FirstPersonController {
 
     this.currentBobbingOffset = Math.sin(this.bobbingPhase) * this.smoothedBobbingTarget;
 
-    // Apply to Three.js camera
-    this.camera.position.set(this.position.x, this.smoothedCameraY + this.currentBobbingOffset, this.position.z);
-    this._scratchLookTarget.set(
-      this.position.x + Math.sin(this.yaw) * Math.cos(this.pitch),
-      this.smoothedCameraY + this.currentBobbingOffset + Math.sin(this.pitch),
-      this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch)
-    );
-    this.camera.lookAt(this._scratchLookTarget);
+    // Apply to Three.js camera (1st-Person eye OR 3rd-Person spring-arm with wall collision + visible Avatar)
+    const moveSpeedNow = Math.hypot(this.currentVelocityX, this.currentVelocityZ);
+    if (moveSpeedNow > 0.25) {
+      this.avatarHeadingYaw = Math.atan2(this.currentVelocityX, this.currentVelocityZ);
+    } else if (this.perspectiveMode === 'third_person') {
+      let diffY = this.yaw - this.avatarHeadingYaw;
+      while (diffY > Math.PI) diffY -= Math.PI * 2;
+      while (diffY < -Math.PI) diffY += Math.PI * 2;
+      this.avatarHeadingYaw += diffY * Math.min(1, dt * 6.0);
+    }
+
+    if (this.perspectiveMode === 'third_person') {
+      const animMode = moveSpeedNow > 5.4 ? 'run' : moveSpeedNow > 0.2 ? 'walk' : 'idle';
+      this.updateAvatarAndThirdPersonCamera(animMode, moveSpeedNow, dt, groundY, this.avatarHeadingYaw);
+    } else {
+      if (this.playerAvatar) this.playerAvatar.setVisible(false);
+      this.camera.position.set(this.position.x, this.smoothedCameraY + this.currentBobbingOffset, this.position.z);
+      this._scratchLookTarget.set(
+        this.position.x + Math.sin(this.yaw) * Math.cos(this.pitch),
+        this.smoothedCameraY + this.currentBobbingOffset + Math.sin(this.pitch),
+        this.position.z + Math.cos(this.yaw) * Math.cos(this.pitch)
+      );
+      this.camera.lookAt(this._scratchLookTarget);
+    }
 
     // Update Driving Mode single vehicle-nose headlight SpotLight (auto ON during 17:40-05:45 WIB or dark rain)
     this.updateVehicleHeadlight();
@@ -2916,12 +3050,18 @@ export class FirstPersonController {
 
     if (this.fpHandsFreeMode) {
       if (this.isSeated) {
-        this.reticleActionLabel = '[Spasi / F] Berdiri Kembali';
+        // Bottom HUD renders the dedicated clickable [E / Spasi / F] Berdiri Kembali pill;
+        // only surface reticle label when a BRT bus is ready to board so prompts never duplicate!
+        this.reticleActionLabel = this.nearbyBrtBusLabel
+          ? `[F] Naik Bus ${this.nearbyBrtBusLabel}`
+          : null;
+      } else if (this.nearbyBrtBusLabel) {
+        this.reticleActionLabel = `[F] Naik Bus ${this.nearbyBrtBusLabel}`;
       } else if (this.nearbyVehicle) {
         const srcTag = this.nearbyVehicle.source === 'parked' ? ' (Parkir)' : '';
         this.reticleActionLabel = `[Klik Kiri / F] Kendarai ${this.nearbyVehicle.label}${srcTag}`;
       } else if (this.nearbySeat) {
-        this.reticleActionLabel = `[Klik Kiri / F] Duduk di ${this.nearbySeat.label}`;
+        this.reticleActionLabel = `[E / F / Klik] Duduk di ${this.nearbySeat.label}`;
       } else if (isInside && this.insideBuildingId) {
         // Aiming up near ceiling fixture triggers warm 2700K room lighting switch prompt
         if (this.centerRaycaster.ray.direction.y > 0.35) {
@@ -4245,6 +4385,325 @@ export class FirstPersonController {
     return this.vehicleCameraMode;
   }
 
+  // ===== THIRD-PERSON VIEW ([V]) & CUSTOMIZABLE PLAYER AVATAR =====
+
+  public ensurePlayerAvatar(): PlayerAvatarMesh | null {
+    const activeScene = this.resolveAttachedScene();
+    if (!activeScene) return this.playerAvatar;
+    if (!this.playerAvatar) {
+      this.playerAvatar = new PlayerAvatarMesh(this.avatarConfig);
+      this.playerAvatar.setVisible(false);
+      activeScene.add(this.playerAvatar.root);
+    } else if (!this.playerAvatar.root.parent) {
+      activeScene.add(this.playerAvatar.root);
+    }
+    return this.playerAvatar;
+  }
+
+  public setPerspectiveMode(mode: PlayerPerspectiveMode): PlayerPerspectiveMode {
+    const next: PlayerPerspectiveMode = mode === 'third_person' ? 'third_person' : 'first_person';
+    if (this.perspectiveMode === next) return next;
+    this.perspectiveMode = next;
+    if (this.isDrivingMode) {
+      const targetVehCam: VehicleCameraMode = next === 'third_person' ? 'chase' : 'hood';
+      if (this.vehicleCameraMode !== targetVehCam) {
+        this.vehicleCameraMode = targetVehCam;
+        this.activeVehiclePhysics.cameraMode = targetVehCam;
+      }
+    }
+    this.thirdPersonCamInitialized = false;
+    this.ensurePlayerAvatar();
+    if (this.playerAvatar) {
+      this.playerAvatar.setVisible(this.isActive && !this.isDrivingMode && !this.isRidingTrain && !this.isRidingBrtBus && next === 'third_person');
+    }
+    try {
+      useUIStore.setState({ fpPerspectiveMode: next });
+      proceduralAudio.playClick();
+    } catch {}
+    this.emitState();
+    return next;
+  }
+
+  public togglePerspectiveMode(): PlayerPerspectiveMode {
+    return this.setPerspectiveMode(this.perspectiveMode === 'third_person' ? 'first_person' : 'third_person');
+  }
+
+  public setAvatarConfig(partial: Partial<PlayerAvatarConfig>): PlayerAvatarConfig {
+    this.avatarConfig = { ...this.avatarConfig, ...partial };
+    savePlayerAvatarConfig(this.avatarConfig);
+    this.ensurePlayerAvatar();
+    this.playerAvatar?.applyConfig(this.avatarConfig);
+    try {
+      useUIStore.setState({ playerAvatarConfig: { ...this.avatarConfig } });
+    } catch {}
+    return this.avatarConfig;
+  }
+
+  /**
+   * Computes spring-arm 3rd-person camera coordinates behind & slightly over the avatar's shoulder,
+   * pulling forward automatically on building wall collisions and clamping above terrain.
+   */
+  public computeThirdPersonCameraPos(
+    anchor: THREE.Vector3,
+    yaw: number,
+    pitch: number,
+    outPos: THREE.Vector3,
+    desiredDistance: number = this.thirdPersonDistanceM,
+    shoulderOffset: number = this.thirdPersonShoulderOffsetM
+  ): { hitWall: boolean; effectiveDistance: number } {
+    const fwdX = Math.sin(yaw);
+    const fwdZ = Math.cos(yaw);
+    const rightX = -Math.cos(yaw);
+    const rightZ = Math.sin(yaw);
+
+    const clampedPitch = THREE.MathUtils.clamp(pitch, -0.68, 0.72);
+    const horizDist = Math.cos(clampedPitch) * desiredDistance;
+    const vertOffset = -Math.sin(clampedPitch) * desiredDistance + 0.35;
+
+    this._tpIdeal.set(
+      anchor.x - fwdX * horizDist + rightX * shoulderOffset,
+      anchor.y + vertOffset,
+      anchor.z - fwdZ * horizDist + rightZ * shoulderOffset
+    );
+
+    const groundY = this.terrain ? this.terrain.getHeightAt(this._tpIdeal.x, this._tpIdeal.z) : 0;
+    if (this._tpIdeal.y < groundY + 0.45) {
+      this._tpIdeal.y = groundY + 0.45;
+    }
+
+    let hitWall = false;
+    let effectiveDistance = anchor.distanceTo(this._tpIdeal);
+
+    if (!this.fpGhostWalkXRay && effectiveDistance > 0.35) {
+      this._tpRayDir.subVectors(this._tpIdeal, anchor).multiplyScalar(1 / effectiveDistance);
+
+      // 1. Analytical Indoor Envelope & Ceiling Clamp (handles FrontSide back-faces of exterior walls!)
+      if (this.insideBuildingId && this.buildingManager) {
+        const bld = this.buildingManager.buildings.get(this.insideBuildingId);
+        if (bld) {
+          const rot = bld.rotationY || 0;
+          const cos = Math.cos(rot);
+          const sin = Math.sin(rot);
+          const adx = anchor.x - bld.position.x;
+          const adz = anchor.z - bld.position.z;
+          const aLocalX = adx * cos - adz * sin;
+          const aLocalZ = adx * sin + adz * cos;
+
+          const dLocalX = this._tpRayDir.x * cos - this._tpRayDir.z * sin;
+          const dLocalZ = this._tpRayDir.x * sin + this._tpRayDir.z * cos;
+          const dLocalY = this._tpRayDir.y;
+
+          const hw = Math.max(0.8, (bld.width || 8) * 0.5 - 0.38);
+          const hl = Math.max(0.8, (bld.length || 8) * 0.5 - 0.38);
+          const bldBaseY = bld.position.y + 0.35;
+          const flH = bld.floorHeight || 3.4;
+          const floorMinY = bldBaseY + Math.max(0, this.currentFloor - 1) * flH + 0.35;
+          const floorMaxY = bldBaseY + Math.max(1, this.currentFloor) * flH - 0.25;
+
+          let tMinHit = effectiveDistance;
+          const testPlane = (originCoord: number, dirCoord: number, planeVal: number) => {
+            if (Math.abs(dirCoord) < 1e-5) return;
+            const t = (planeVal - originCoord) / dirCoord;
+            if (t > 0.05 && t < tMinHit) {
+              tMinHit = t;
+            }
+          };
+
+          if (dLocalX > 0) testPlane(aLocalX, dLocalX, hw);
+          else if (dLocalX < 0) testPlane(aLocalX, dLocalX, -hw);
+          if (dLocalZ > 0) testPlane(aLocalZ, dLocalZ, hl);
+          else if (dLocalZ < 0) testPlane(aLocalZ, dLocalZ, -hl);
+          if (dLocalY > 0) testPlane(anchor.y, dLocalY, floorMaxY);
+          else if (dLocalY < 0) testPlane(anchor.y, dLocalY, floorMinY);
+
+          if (tMinHit < effectiveDistance) {
+            const safeDist = Math.max(0.55, tMinHit - 0.08);
+            this._tpIdeal.copy(anchor).addScaledVector(this._tpRayDir, safeDist);
+            effectiveDistance = safeDist;
+            hitWall = true;
+          }
+        }
+      }
+
+      // 2. 3D Building & Interior Partition Raycast (forward + reverse check catches single-sided walls cleanly)
+      if (
+        this.buildingManager?.masterGroup &&
+        this.buildingManager.masterGroup.children.length > 0 &&
+        effectiveDistance > 0.4
+      ) {
+        this.horizontalRaycaster.set(anchor, this._tpRayDir);
+        this.horizontalRaycaster.far = effectiveDistance;
+        const nearbyBlds = this.filterNearbyRayTargets(
+          this.buildingManager.masterGroup.children,
+          anchor,
+          effectiveDistance + 1.5,
+          this._nearbyTargetsScratch,
+          this.horizontalRaycaster.ray
+        );
+        if (nearbyBlds.length > 0) {
+          const hits = this.horizontalRaycaster.intersectObjects(nearbyBlds, true);
+          for (const hit of hits) {
+            if (hit.object.userData?.isNoCollision) continue;
+            if (hit.distance > 0.25 && hit.distance < effectiveDistance) {
+              const safeDist = Math.max(0.55, hit.distance - 0.28);
+              this._tpIdeal.copy(anchor).addScaledVector(this._tpRayDir, safeDist);
+              effectiveDistance = safeDist;
+              hitWall = true;
+              break;
+            }
+          }
+          // Reverse raycast (_tpIdeal -> anchor) catches FrontSide backfaces of exterior walls / partitions!
+          if (!hitWall && effectiveDistance > 0.6) {
+            const revDir = this._scratchCamDir.copy(this._tpRayDir).negate();
+            this.horizontalRaycaster.set(this._tpIdeal, revDir);
+            this.horizontalRaycaster.far = effectiveDistance - 0.25;
+            const revHits = this.horizontalRaycaster.intersectObjects(nearbyBlds, true);
+            let farthestRevDist = -1;
+            for (const hit of revHits) {
+              if (hit.object.userData?.isNoCollision) continue;
+              if (hit.distance > 0.02 && hit.distance < effectiveDistance - 0.25) {
+                if (hit.distance > farthestRevDist) farthestRevDist = hit.distance;
+              }
+            }
+            if (farthestRevDist > 0) {
+              const wallDistFromAnchor = effectiveDistance - farthestRevDist;
+              const safeDist = Math.max(0.55, wallDistFromAnchor - 0.28);
+              this._tpIdeal.copy(anchor).addScaledVector(this._tpRayDir, safeDist);
+              effectiveDistance = safeDist;
+              hitWall = true;
+            }
+          }
+        }
+      }
+    }
+
+    outPos.copy(this._tpIdeal);
+    return { hitWall, effectiveDistance };
+  }
+
+  private updateAvatarAndThirdPersonCamera(
+    animMode: 'idle' | 'walk' | 'run' | 'sit' | 'drive',
+    speedMps: number,
+    dt: number,
+    footGroundY: number,
+    headingYaw: number
+  ): void {
+    const avatar = this.ensurePlayerAvatar();
+    if (avatar) {
+      avatar.setVisible(true);
+      this._tpFootPos.set(this.position.x, footGroundY, this.position.z);
+      avatar.updateAnimation(animMode, speedMps, dt, this._tpFootPos, headingYaw, this.yaw, this.pitch);
+    }
+
+    const anchorHeight = animMode === 'sit' ? 1.12 : 1.52;
+    this._tpAnchor.set(this.position.x, footGroundY + anchorHeight, this.position.z);
+    const targetDist = animMode === 'sit' ? 2.85 : this.thirdPersonDistanceM;
+    const shoulder = animMode === 'sit' ? 0.35 : this.thirdPersonShoulderOffsetM;
+    const idealOut = new THREE.Vector3();
+    this.computeThirdPersonCameraPos(this._tpAnchor, this.yaw, this.pitch, idealOut, targetDist, shoulder);
+
+    if (!this.thirdPersonCamInitialized || this.thirdPersonCamPos.distanceToSquared(idealOut) > 64) {
+      this.thirdPersonCamPos.copy(idealOut);
+      this.thirdPersonCamInitialized = true;
+    } else {
+      const lam = 16.0;
+      this.thirdPersonCamPos.x = THREE.MathUtils.damp(this.thirdPersonCamPos.x, idealOut.x, lam, dt);
+      this.thirdPersonCamPos.y = THREE.MathUtils.damp(this.thirdPersonCamPos.y, idealOut.y, lam, dt);
+      this.thirdPersonCamPos.z = THREE.MathUtils.damp(this.thirdPersonCamPos.z, idealOut.z, lam, dt);
+    }
+
+    this.camera.position.copy(this.thirdPersonCamPos);
+    const lookFwd = 6.0;
+    this._scratchLookTarget.set(
+      this._tpAnchor.x + Math.sin(this.yaw) * Math.cos(this.pitch) * lookFwd,
+      this._tpAnchor.y + Math.sin(this.pitch) * lookFwd,
+      this._tpAnchor.z + Math.cos(this.yaw) * Math.cos(this.pitch) * lookFwd
+    );
+    this.camera.lookAt(this._scratchLookTarget);
+  }
+
+  // ===== BRT TRANS-NUSANTARA BUS BOARDING ([F] AT HALTE) =====
+
+  public boardNearestBrtBus(maxRadiusM: number = 11.5): boolean {
+    const brt = this.engine?.brtTransitManager;
+    if (!brt || !brt.enabled) return false;
+    const bus = brt.findNearestBoardableBus(this.position, maxRadiusM);
+    if (!bus) return false;
+    return this.boardBrtBus(bus.id);
+  }
+
+  public boardBrtBus(busId: string): boolean {
+    const brt = this.engine?.brtTransitManager;
+    if (!brt || !brt.enabled) return false;
+    const bus = brt.getBusById(busId);
+    if (!bus) return false;
+    if (this.isDrivingMode) this.exitVehicle(false);
+    if (this.isRidingTrain) this.exitTrain();
+    if (this.isSeated) this.standUp();
+    if (this.playerAvatar) this.playerAvatar.setVisible(false);
+
+    this.isRidingBrtBus = true;
+    this.activeBrtBusId = bus.id;
+    this.activeBrtBusLabel = bus.lineName;
+    this.nearbyBrtBusId = null;
+    this.nearbyBrtBusLabel = null;
+    this.reticleActionLabel = null;
+    this.updateRidingBrtBus();
+    try {
+      proceduralAudio.playPlacementChord();
+    } catch {}
+    this.emitState();
+    return true;
+  }
+
+  public exitBrtBus(): boolean {
+    if (!this.isRidingBrtBus) return false;
+    const brt = this.engine?.brtTransitManager;
+    const disembark =
+      brt && this.activeBrtBusId
+        ? brt.getSafeDisembarkPosition(this.activeBrtBusId)
+        : this.position.clone();
+
+    this.isRidingBrtBus = false;
+    this.activeBrtBusId = null;
+    this.activeBrtBusLabel = null;
+    this.brtBusSpeedKmh = 0;
+    this.brtBusActiveStopName = null;
+    this.position.set(disembark.x, disembark.y + 1.65, disembark.z);
+    this.camera.position.copy(this.position);
+    this.velocityY = 0;
+    this.currentVelocityX = 0;
+    this.currentVelocityZ = 0;
+    this.thirdPersonCamInitialized = false;
+    try {
+      proceduralAudio.playClick();
+    } catch {}
+    this.emitState();
+    return true;
+  }
+
+  private updateRidingBrtBus(): void {
+    const brt = this.engine?.brtTransitManager;
+    if (!brt || !brt.enabled || !this.activeBrtBusId) {
+      this.exitBrtBus();
+      return;
+    }
+    const camMode = this.perspectiveMode === 'third_person' ? 'chase' : 'cabin';
+    const pose = brt.getBusCameraPose(this.activeBrtBusId, camMode);
+    if (!pose) {
+      this.exitBrtBus();
+      return;
+    }
+    this.position.copy(pose.position);
+    this.camera.position.copy(pose.position);
+    this.camera.lookAt(pose.lookAt);
+    this.yaw = pose.headingYaw;
+    this.brtBusSpeedKmh = pose.speedKmh;
+    this.brtBusActiveStopName = pose.activeStopName;
+    this.activeBrtBusLabel = pose.lineName;
+    this.emitState();
+  }
+
   public toggleVehicleHeadlightManual(): boolean {
     if (!this.isDrivingMode) return false;
     const currentlyOn = this.manualHeadlightOverride ?? this.shouldVehicleHeadlightBeOn();
@@ -4604,7 +5063,34 @@ export class FirstPersonController {
         carPos.z + fwdZ * 2.4
       );
       this.camera.lookAt(this._scratchLookTarget);
+
+      // Show customizable player avatar riding scooter or seated inside vehicle in 3rd-person chase cam
+      const driverAvatar = this.ensurePlayerAvatar();
+      if (driverAvatar) {
+        const isScooter = isScooterArchetype(this.activeVehiclePhysics.archetype);
+        driverAvatar.setVisible(true);
+        const seatOffsetFwd = isScooter ? -0.18 : -0.05;
+        const seatOffsetSide = isScooter ? 0.0 : -0.32;
+        const seatBaseY = isScooter ? carPos.y + 0.24 : carPos.y + 0.14;
+        const rightX = -Math.cos(this.activeVehiclePhysics.headingYaw);
+        const rightZ = Math.sin(this.activeVehiclePhysics.headingYaw);
+        this._tpFootPos.set(
+          carPos.x + fwdX * seatOffsetFwd + rightX * seatOffsetSide,
+          seatBaseY,
+          carPos.z + fwdZ * seatOffsetFwd + rightZ * seatOffsetSide
+        );
+        driverAvatar.updateAnimation(
+          'drive',
+          Math.abs(this.activeVehiclePhysics.forwardSpeed),
+          dt,
+          this._tpFootPos,
+          this.activeVehiclePhysics.headingYaw,
+          this.activeVehiclePhysics.headingYaw,
+          0
+        );
+      }
     } else {
+      if (this.playerAvatar) this.playerAvatar.setVisible(false);
       const lookYaw = this.yaw + this.activeVehiclePhysics.chaseOrbitYawOffset;
       const lookPitch =
         -this.activeVehiclePhysics.chaseOrbitPitch * 0.65 +
@@ -4960,16 +5446,26 @@ export class FirstPersonController {
       vehicleSpeedKmh: this.isDrivingMode ? this.activeVehiclePhysics.getSpeedKmh() : 0,
       vehicleGear: this.isDrivingMode ? this.activeVehiclePhysics.gear : 'P',
       vehicleCameraMode: this.vehicleCameraMode,
+      perspectiveMode: this.perspectiveMode,
       isRidingTrain: this.isRidingTrain,
       nearbyTrainLabel: this.nearbyTrainLabel,
       activeTrainLabel: this.activeTrainLabel,
       trainSpeedKmh: this.trainSpeedKmh,
-      trainActiveStationName: this.trainActiveStationName
+      trainActiveStationName: this.trainActiveStationName,
+      isRidingBrtBus: this.isRidingBrtBus,
+      nearbyBrtBusLabel: this.nearbyBrtBusLabel,
+      activeBrtBusLabel: this.activeBrtBusLabel,
+      brtBusSpeedKmh: this.brtBusSpeedKmh,
+      brtBusActiveStopName: this.brtBusActiveStopName
     });
   }
 
   public dispose(): void {
     this.exit();
+    if (this.playerAvatar) {
+      this.playerAvatar.dispose();
+      this.playerAvatar = null;
+    }
     this.stopVehicleHorn();
     try {
       proceduralAudio.stopTireScreech();

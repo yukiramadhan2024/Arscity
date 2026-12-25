@@ -6,13 +6,14 @@ import {
   PhotoLensId,
   CompositionGridMode,
 } from '../../core/engine/CameraController';
-import type { GeographicAtmospherePreset } from '../../core/engine/LightingSystem';
+import type { GeographicAtmospherePreset, CloudDensityMode } from '../../core/engine/LightingSystem';
 import type { PresentationMaquetteMode } from '../../core/engine/MaquetteModeController';
 import {
   Camera,
   X,
   Grid,
   Sun,
+  Cloud,
   CloudRain,
   CloudFog,
   Sunset,
@@ -22,6 +23,7 @@ import {
   Plus,
   Play,
   Box,
+  Rainbow,
 } from 'lucide-react';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 
@@ -44,6 +46,13 @@ const WEATHER_PRESETS: {
   { id: 'monsoon_rain', label: 'Hujan', icon: 'rain' },
 ];
 
+const CLOUD_DENSITY_OPTIONS: { id: CloudDensityMode; label: string }[] = [
+  { id: 'auto', label: 'Otomatis' },
+  { id: 'clear', label: 'Cerah' },
+  { id: 'cloudy', label: 'Berawan' },
+  { id: 'overcast', label: 'Mendung' },
+];
+
 function formatHourWib(hour: number): string {
   const clamped = Math.max(0, Math.min(23.99, hour));
   const hh = Math.floor(clamped);
@@ -61,6 +70,10 @@ export const PhotoModeOverlay: React.FC = () => {
     setTimeOfDay,
     activeAtmospherePreset,
     setAtmospherePreset,
+    cloudDensityMode,
+    setCloudDensityMode,
+    rainbowPreview,
+    toggleRainbowPreview,
   } = useUIStore();
 
   const [activeLens, setActiveLens] = useState<PhotoLensId>('50mm');
@@ -554,11 +567,11 @@ export const PhotoModeOverlay: React.FC = () => {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '8px',
-                minWidth: '215px',
-                flex: '1 1 210px',
+                minWidth: '195px',
+                flex: '1 1 200px',
               }}
             >
-              <span style={{ fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap' }}>Jam</span>
+              <span style={{ fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap', flexShrink: 0 }}>Jam</span>
               <input
                 type="range"
                 aria-label="Jam Matahari (05:00 - 23:00 WIB)"
@@ -567,7 +580,7 @@ export const PhotoModeOverlay: React.FC = () => {
                 step={0.25}
                 value={Math.max(5, Math.min(23, timeOfDay))}
                 onChange={(e) => setTimeOfDay(parseFloat(e.target.value))}
-                style={{ flex: 1, accentColor: '#0A2E5B', cursor: 'pointer' }}
+                style={{ flex: 1, minWidth: 0, width: '100%', accentColor: '#0A2E5B', cursor: 'pointer' }}
               />
               <span
                 style={{
@@ -575,6 +588,7 @@ export const PhotoModeOverlay: React.FC = () => {
                   fontSize: '11px',
                   fontWeight: 700,
                   minWidth: '64px',
+                  flexShrink: 0,
                   textAlign: 'right',
                 }}
               >
@@ -588,11 +602,11 @@ export const PhotoModeOverlay: React.FC = () => {
                 display: 'flex',
                 alignItems: 'center',
                 gap: '8px',
-                minWidth: '185px',
-                flex: '1 1 180px',
+                minWidth: '190px',
+                flex: '1 1 190px',
               }}
             >
-              <span style={{ fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap' }}>Exposure</span>
+              <span style={{ fontSize: '11px', fontWeight: 800, whiteSpace: 'nowrap', flexShrink: 0 }}>Exposure</span>
               <input
                 type="range"
                 aria-label="Exposure (-1.0 EV hingga +1.0 EV)"
@@ -601,14 +615,16 @@ export const PhotoModeOverlay: React.FC = () => {
                 step={0.1}
                 value={exposureEv}
                 onChange={(e) => handleExposureChange(parseFloat(e.target.value))}
-                style={{ flex: 1, accentColor: '#FC8296', cursor: 'pointer' }}
+                style={{ flex: 1, minWidth: 0, width: '100%', accentColor: '#FC8296', cursor: 'pointer' }}
               />
               <span
                 style={{
                   fontFamily: '"JetBrains Mono", monospace',
                   fontSize: '11px',
                   fontWeight: 700,
-                  minWidth: '50px',
+                  minWidth: '54px',
+                  flexShrink: 0,
+                  whiteSpace: 'nowrap',
                   textAlign: 'right',
                 }}
               >
@@ -665,7 +681,7 @@ export const PhotoModeOverlay: React.FC = () => {
             </button>
           </div>
 
-          {/* Row 3: Architectural Clay/Balsa Maquette, Shadow Timelapse, Keyframe & WebM Recorder */}
+          {/* Row 3: Living Sky Controls (Kerapatan Awan + Pelangi), Maquette, Shadow Timelapse, Keyframe & WebM Recorder */}
           <div
             style={{
               display: 'flex',
@@ -677,6 +693,90 @@ export const PhotoModeOverlay: React.FC = () => {
               borderTop: '1px solid rgba(10, 46, 91, 0.16)',
             }}
           >
+            {/* Living Sky: Kerapatan Awan & Pelangi */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <span
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '4px',
+                  fontSize: '10.5px',
+                  fontWeight: 800,
+                  textTransform: 'uppercase',
+                  letterSpacing: '0.03em',
+                }}
+              >
+                <Cloud size={13} strokeWidth={2.2} />
+                <span>Awan</span>
+              </span>
+              <div
+                role="radiogroup"
+                aria-label="Kerapatan Awan Studio Foto"
+                style={{
+                  display: 'flex',
+                  background: '#FFFFFF',
+                  border: '1.5px solid #0A2E5B',
+                  borderRadius: '10px',
+                  padding: '2px',
+                  gap: '2px',
+                }}
+              >
+                {CLOUD_DENSITY_OPTIONS.map((opt) => {
+                  const selected = cloudDensityMode === opt.id;
+                  return (
+                    <button
+                      type="button"
+                      key={opt.id}
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => {
+                        setCloudDensityMode(opt.id);
+                        proceduralAudio.playClick();
+                      }}
+                      style={{
+                        fontSize: '10.5px',
+                        fontWeight: 700,
+                        padding: '3px 8px',
+                        borderRadius: '7px',
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: selected ? '#0A2E5B' : 'transparent',
+                        color: selected ? '#D3EFFA' : '#0A2E5B',
+                      }}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                aria-pressed={rainbowPreview}
+                aria-label="Pratinjau Pelangi Studio Foto"
+                onClick={() => {
+                  toggleRainbowPreview();
+                  proceduralAudio.playClick();
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '5px',
+                  fontSize: '11px',
+                  fontWeight: 800,
+                  padding: '4px 10px',
+                  borderRadius: '9px',
+                  border: '1.5px solid #0A2E5B',
+                  cursor: 'pointer',
+                  background: rainbowPreview ? '#FC8296' : '#FFFFFF',
+                  color: '#0A2E5B',
+                }}
+              >
+                <Rainbow size={13} strokeWidth={2.2} />
+                <span>Pelangi</span>
+              </button>
+            </div>
+
             {/* Maquette Mode */}
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
               <Box size={13} strokeWidth={2.2} />

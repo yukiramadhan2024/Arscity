@@ -11,6 +11,10 @@ import {
   PEDESTRIAN_SHIRT_PALETTE,
   PEDESTRIAN_PANTS_PALETTE,
   type ArticulatedPedestrianGeometries,
+  applyStylizedNpcShader,
+  createStyledNpcInstancedGeometry,
+  writeNpcInstanceStyle,
+  markNpcInstanceStyleNeedsUpdate,
 } from './ProceduralPedestrianBuilder';
 
 export type IndoorVenueZone = 'cafe' | 'ruko' | 'office' | 'pendopo';
@@ -199,35 +203,14 @@ export class IndoorNpcSystem {
       roughness: 0.78,
       metalness: 0.04,
     });
-    // Mask per-instance shirt/trouser tinting strictly to cloth vertices (aTintMask = 1.0) so skin, hair & shoes stay natural
-    this.clothMat.userData = { ...(this.clothMat.userData || {}), hasPedestrianTintMask: true };
-    this.clothMat.customProgramCacheKey = () => 'arscity_indoor_npc_tint_mask_v8_5';
-    this.clothMat.onBeforeCompile = (shader) => {
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <common>',
-        '#include <common>\nattribute float aTintMask;'
-      );
-      shader.vertexShader = shader.vertexShader.replace(
-        '#include <color_vertex>',
-        `#if defined( USE_COLOR_ALPHA )
-\tvColor = vec4( 1.0 );
-#elif defined( USE_COLOR )
-\tvColor = vec3( 1.0 );
-#endif
-#if defined( USE_COLOR_ALPHA ) || defined( USE_COLOR )
-\tvColor *= color;
-#endif
-#ifdef USE_INSTANCING_COLOR
-\tvColor.xyz *= mix( vec3( 1.0 ), instanceColor.xyz, aTintMask );
-#endif`
-      );
-    };
+    applyStylizedNpcShader(this.clothMat, 'arscity_indoor_npc_tint_mask_v8_5');
 
     const cap = IndoorNpcSystem.MAX_ACTIVE_INDOOR_NPCS;
     const makeInst = (geo: THREE.BufferGeometry, name: string): THREE.InstancedMesh => {
-      const m = new THREE.InstancedMesh(geo, this.clothMat, cap);
+      const styledGeo = createStyledNpcInstancedGeometry(geo, cap);
+      const m = new THREE.InstancedMesh(styledGeo, this.clothMat, cap);
       m.name = name;
-      m.castShadow = true;
+      m.castShadow = false;
       m.receiveShadow = false;
       m.frustumCulled = false;
       m.count = 0;
@@ -705,17 +688,17 @@ export class IndoorNpcSystem {
           ? -0.42
           : -swing;
 
-      this._offsetVec.set(0.178 * s, 0.472 * s, 0).applyQuaternion(this._rootQuat);
+      this._offsetVec.set(0.158 * s, 0.472 * s, 0).applyQuaternion(this._rootQuat);
       this._socketPos.copy(this._hipPos).add(this._offsetVec);
-      this._euler.set(leftArmRot, 0, 0.055, 'XYZ');
+      this._euler.set(leftArmRot, 0, 0.045, 'XYZ');
       this._localQuat.setFromEuler(this._euler);
       this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
       this._mat.compose(this._socketPos, this._partQuat, this._scale);
       this.leftArmMesh.setMatrixAt(i, this._mat);
 
-      this._offsetVec.set(-0.178 * s, 0.472 * s, 0).applyQuaternion(this._rootQuat);
+      this._offsetVec.set(-0.158 * s, 0.472 * s, 0).applyQuaternion(this._rootQuat);
       this._socketPos.copy(this._hipPos).add(this._offsetVec);
-      this._euler.set(rightArmRot, 0, -0.055, 'XYZ');
+      this._euler.set(rightArmRot, 0, -0.045, 'XYZ');
       this._localQuat.setFromEuler(this._euler);
       this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
       this._mat.compose(this._socketPos, this._partQuat, this._scale);
@@ -729,6 +712,19 @@ export class IndoorNpcSystem {
         this.rightThighMesh.setColorAt(i, a.pantsColor);
         this.leftCalfMesh.setColorAt(i, a.pantsColor);
         this.rightCalfMesh.setColorAt(i, a.pantsColor);
+        writeNpcInstanceStyle(
+          [
+            this.torsoHeadMesh,
+            this.leftArmMesh,
+            this.rightArmMesh,
+            this.leftThighMesh,
+            this.rightThighMesh,
+            this.leftCalfMesh,
+            this.rightCalfMesh,
+          ],
+          i,
+          a.id * 19 + 5
+        );
       }
     }
 
@@ -741,6 +737,15 @@ export class IndoorNpcSystem {
     this.rightCalfMesh.instanceMatrix.needsUpdate = true;
 
     if (updateColors) {
+      markNpcInstanceStyleNeedsUpdate([
+        this.torsoHeadMesh,
+        this.leftArmMesh,
+        this.rightArmMesh,
+        this.leftThighMesh,
+        this.rightThighMesh,
+        this.leftCalfMesh,
+        this.rightCalfMesh,
+      ]);
       if (this.torsoHeadMesh.instanceColor) this.torsoHeadMesh.instanceColor.needsUpdate = true;
       if (this.leftArmMesh.instanceColor) this.leftArmMesh.instanceColor.needsUpdate = true;
       if (this.rightArmMesh.instanceColor) this.rightArmMesh.instanceColor.needsUpdate = true;

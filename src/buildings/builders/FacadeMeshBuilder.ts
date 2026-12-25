@@ -817,4 +817,445 @@ export class FacadeMeshBuilder {
     this.addDetailBox(group, sW * 0.8, 0.02, sD * 0.8, x, y + sH * 0.5 + 0.015, sZ, lightMat);
     this.addDetailBox(group, sW * 0.8, 0.02, sD * 0.8, x, y - sH * 0.5 - 0.015, sZ, lightMat);
   }
+
+  private static awningMaterialCache: Map<number, THREE.MeshStandardMaterial> = new Map();
+
+  public static getStripedAwningMaterial(variantIdx: number): THREE.MeshStandardMaterial {
+    const idx = ((Math.floor(variantIdx) % 3) + 3) % 3;
+    const existing = this.awningMaterialCache.get(idx);
+    if (existing) return existing;
+
+    const stripeColors = [
+      ['#0A2E5B', '#F4EFE6'], // Matte Navy + Warm Linen
+      ['#D96B84', '#F7F2EC'], // Dusty Rose Nusantara + Warm Cream
+      ['#3F6E5D', '#F4EFE6'], // Tropical Sage + Warm Linen
+    ][idx];
+
+    let tex: THREE.Texture | null = null;
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 256;
+      canvas.height = 128;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        const stripeCount = 8;
+        const sw = canvas.width / stripeCount;
+        for (let i = 0; i < stripeCount; i++) {
+          ctx.fillStyle = stripeColors[i % 2];
+          ctx.fillRect(i * sw, 0, sw + 0.5, canvas.height);
+        }
+        // Subtle fabric weave shading along scalloped lower edge
+        ctx.fillStyle = 'rgba(7, 26, 56, 0.14)';
+        ctx.fillRect(0, canvas.height - 14, canvas.width, 14);
+        const cTex = new THREE.CanvasTexture(canvas);
+        cTex.colorSpace = THREE.SRGBColorSpace;
+        cTex.wrapS = THREE.RepeatWrapping;
+        cTex.wrapT = THREE.ClampToEdgeWrapping;
+        cTex.needsUpdate = true;
+        tex = cTex;
+      }
+    }
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: tex ? 0xffffff : new THREE.Color(stripeColors[0]),
+      map: tex,
+      roughness: 0.82,
+      metalness: 0.02,
+      side: THREE.DoubleSide,
+    });
+    mat.userData.isSharedMaterial = true;
+    this.awningMaterialCache.set(idx, mat);
+    return mat;
+  }
+
+  /**
+   * Universal Aesthetic Building Dressing (Arscity v8.7):
+   * Enriches EVERY enclosed building (merged per material in DetailPropsGroup & InteriorDetails -> ~0 extra draw calls):
+   * 1. Vertical teak wood-slat relief panels & corner architectural pilasters on bare side walls (±X)
+   * 2. Perimeter inter-floor shadow cornice bands
+   * 3. Striped commercial shopfront awnings on commercial/ruko/cafe/retail/hotel ground floors
+   * 4. Balcony & windowsill terracotta planter boxes with lush tropical foliage & pastel blooms
+   * 5. Discreet outdoor AC condenser units + vertical piping on Floor 2+ side corners
+   * 6. Warm architectural facade wall sconces flanking entrances (auto-glow at night)
+   * 7. Window-visible warm pendant lamps (DetailPropsGroup) + lightweight interior furnishings (InteriorDetails, strictly inset)
+   */
+  public static buildAestheticFacadeDressing(
+    detailGroup: THREE.Group,
+    interiorGroup: THREE.Group,
+    building: {
+      id?: string;
+      presetKey?: string;
+      category?: string;
+      name?: string;
+      hasFrontArcade?: boolean;
+      roofType?: string;
+      userData?: Record<string, any>;
+    },
+    w: number,
+    l: number,
+    floors: number,
+    flH: number,
+    plinthH: number,
+    interiorEnv: {
+      width: number;
+      length: number;
+      centerX: number;
+      centerZ: number;
+      floorBaseY: number;
+    },
+    stairwellSpec?: StairwellSpec
+  ): void {
+    if (!Number.isFinite(w) || !Number.isFinite(l) || w < 3.5 || l < 3.5) return;
+
+    const matLib = MaterialLibrary.getInstance();
+    const woodMat = this.getMaterial('wood', '#8b5e3c');
+    const trimMat = this.getMaterial('concrete_board', '#cbd5e1');
+    const darkMetalMat = this.getMaterial('dark_metal', '#1e293b');
+    const acBodyMat = matLib.getPooledStandardMaterial('aesthetic_ac_body', () =>
+      new THREE.MeshStandardMaterial({ color: 0xe6ebf0, roughness: 0.62, metalness: 0.12 })
+    );
+    const terracottaMat = matLib.getPooledStandardMaterial('aesthetic_planter_terracotta', () =>
+      new THREE.MeshStandardMaterial({ color: 0xb96c4d, roughness: 0.84, metalness: 0.02 })
+    );
+    const foliageMat = matLib.getPooledStandardMaterial('aesthetic_planter_foliage', () =>
+      new THREE.MeshStandardMaterial({ color: 0x2f6d3c, roughness: 0.86, metalness: 0.0 })
+    );
+    const blossomMat = matLib.getPooledStandardMaterial('aesthetic_planter_blossom', () =>
+      new THREE.MeshStandardMaterial({ color: 0xee7b96, roughness: 0.78, metalness: 0.0 })
+    );
+    const pendantShadeMat = matLib.getPooledStandardMaterial('aesthetic_pendant_shade', () =>
+      new THREE.MeshStandardMaterial({ color: 0x243447, roughness: 0.55, metalness: 0.25 })
+    );
+    const warmLightMat = this.getMaterial('warm_light', '#ffdf9e');
+
+    const safeFloors = Math.max(1, Math.min(12, Math.round(floors)));
+    const dressedFloors = Math.min(3, safeFloors);
+    const halfW = w * 0.5;
+    const halfL = l * 0.5;
+    const totalWallH = safeFloors * flH;
+
+    // Deterministic style seed from presetKey + dimensions
+    const pkStr = `${building.presetKey || ''}_${building.category || ''}`;
+    let seedHash = 7;
+    for (let i = 0; i < pkStr.length; i++) {
+      seedHash = (seedHash * 31 + pkStr.charCodeAt(i)) | 0;
+    }
+    seedHash = Math.abs(seedHash);
+
+    const pkLower = pkStr.toLowerCase();
+    const isCommercial =
+      building.category === 'commercial' ||
+      pkLower.includes('ruko') ||
+      pkLower.includes('cafe') ||
+      pkLower.includes('kafe') ||
+      pkLower.includes('kopi') ||
+      pkLower.includes('toko') ||
+      pkLower.includes('retail') ||
+      pkLower.includes('hotel') ||
+      pkLower.includes('resto') ||
+      pkLower.includes('warung');
+
+    const dressRoot = new THREE.Group();
+    dressRoot.name = 'AestheticBuildingDressing';
+    dressRoot.userData.isAestheticDressing = true;
+
+    const addNoShadowBox = (
+      parent: THREE.Group,
+      bw: number,
+      bh: number,
+      bd: number,
+      x: number,
+      y: number,
+      z: number,
+      mat: THREE.Material,
+      rotX = 0,
+      rotY = 0
+    ): THREE.Mesh => {
+      const geo = new THREE.BoxGeometry(bw, bh, bd);
+      if (rotX) geo.rotateX(rotX);
+      if (rotY) geo.rotateY(rotY);
+      geo.translate(x, y, z);
+      const m = new THREE.Mesh(geo, mat);
+      m.castShadow = false;
+      m.receiveShadow = true;
+      parent.add(m);
+      return m;
+    };
+
+    // 1. SIDE-WALL VERTICAL TEAK WOOD-SLAT RELIEF & ARCHITECTURAL PILASTERS (fixes blank side walls!)
+    const slatHeight = Math.min(totalWallH - 0.35, dressedFloors * flH - 0.25);
+    if (slatHeight >= 2.2) {
+      const slatBaseY = plinthH + 0.18 + slatHeight * 0.5;
+      for (const sideX of [-1, 1] as const) {
+        const wallOuterX = sideX * (halfW + 0.095);
+        // Place corner architectural relief piers & warm teak vertical louvers clear of side windows (near ±(halfL - 0.58))
+        const zAnchors = l >= 7.0 ? [-halfL + 0.58, halfL - 0.58] : [halfL - 0.52];
+        for (const zCenter of zAnchors) {
+          // Matte backing rail (strictly clear of ±(halfW + 0.01) window frames -> 0 coplanar Z-fighting!)
+          addNoShadowBox(dressRoot, 0.036, slatHeight, 0.72, sideX * (halfW + 0.052), slatBaseY, zCenter, darkMetalMat);
+          // 4 vertical warm teak wood slats creating rich shadow cadence on bare side walls
+          for (let s = 0; s < 4; s++) {
+            const sz = zCenter - 0.27 + s * 0.18;
+            addNoShadowBox(dressRoot, 0.052, slatHeight - 0.08, 0.075, wallOuterX, slatBaseY, sz, woodMat);
+          }
+        }
+      }
+    }
+
+    // 2. INTER-FLOOR PERIMETER SHADOW CORNICE BANDS (breaks flat boxy multi-story facades cleanly)
+    const bandFloors = Math.min(4, safeFloors);
+    for (let f = 1; f <= bandFloors; f++) {
+      const bandY = plinthH + f * flH - 0.08;
+      // Front & rear cornice ledges (strictly proud +0.06m outside ±halfL)
+      addNoShadowBox(dressRoot, w + 0.16, 0.12, 0.08, 0, bandY, halfL + 0.055, trimMat);
+      addNoShadowBox(dressRoot, w + 0.16, 0.12, 0.08, 0, bandY, -halfL - 0.055, trimMat);
+      // Left & right cornice ledges
+      addNoShadowBox(dressRoot, 0.08, 0.12, l + 0.08, -halfW - 0.055, bandY, 0, trimMat);
+      addNoShadowBox(dressRoot, 0.08, 0.12, l + 0.08, halfW + 0.055, bandY, 0, trimMat);
+    }
+
+    // 3. STRIPED SHOPFRONT AWNING / CANOPY (classic ruko / retail / warung without front arcade or glass-curtain pergola)
+    const nameLower = `${building.name || ''} ${building.presetKey || ''}`.toLowerCase();
+    const isGlassPergolaStorefront =
+      nameLower.includes('cafe') ||
+      nameLower.includes('kafe') ||
+      nameLower.includes('kopi') ||
+      nameLower.includes('showroom') ||
+      nameLower.includes('glass') ||
+      nameLower.includes('pendopo') ||
+      nameLower.includes('gazebo');
+    if (isCommercial && !building.hasFrontArcade && !isGlassPergolaStorefront && w >= 4.2) {
+      const awningMat = this.getStripedAwningMaterial(seedHash % 3);
+      const awningW = Math.min(w - 0.8, Math.max(2.6, w * 0.78));
+      const awningDepth = 0.94;
+      const awningY = plinthH + Math.min(2.94, flH * 0.82);
+      const awningZ = halfL + awningDepth * 0.48;
+
+      // Wall-mounted header bar so awning anchors solidly to facade (never floats!)
+      addNoShadowBox(dressRoot, awningW + 0.08, 0.09, 0.07, 0, awningY + 0.14, halfL + 0.04, darkMetalMat);
+      // Sloped striped canopy top
+      addNoShadowBox(dressRoot, awningW, 0.05, awningDepth, 0, awningY, awningZ, awningMat, 0.28);
+      // Vertical scalloped front valance strip
+      addNoShadowBox(dressRoot, awningW, 0.16, 0.035, 0, awningY - 0.19, halfL + awningDepth * 0.94, awningMat);
+      // Twin matte dark-metal diagonal support brackets anchored cleanly to facade
+      for (const side of [-1, 1] as const) {
+        const bx = side * (awningW * 0.44);
+        addNoShadowBox(dressRoot, 0.045, 0.045, awningDepth * 0.92, bx, awningY - 0.14, halfL + awningDepth * 0.45, darkMetalMat, 0.34);
+        addNoShadowBox(dressRoot, 0.04, 0.56, 0.04, bx, awningY - 0.24, halfL + 0.045, darkMetalMat);
+      }
+    }
+
+    // 4. BALCONY & WINDOWSILL PLANTER BOXES WITH TROPICAL FOLIAGE & BLOOMS (Floors 1-3)
+    const winPlanterYOffset = Math.max(0.68, Math.min(0.95, flH * 0.24));
+    for (let f = 0; f < dressedFloors; f++) {
+      const fy = plinthH + f * flH + winPlanterYOffset;
+      // Front facade window planters on upper floors (clear of ground-floor porch columns & entrance doors!)
+      if (f >= 1) {
+        const xPositions = w >= 6.2 ? [-w * 0.28, w * 0.28] : [0];
+        for (const px of xPositions) {
+          const pW = Math.min(1.18, w * 0.22);
+          const pZ = halfL + 0.225;
+          addNoShadowBox(dressRoot, pW, 0.20, 0.22, px, fy - 0.10, pZ, terracottaMat);
+          // 3 sculpted leafy clusters + pastel bloom tuft
+          for (let ci = -1; ci <= 1; ci++) {
+            const bushGeo = new THREE.DodecahedronGeometry(0.145, 0);
+            bushGeo.scale(1.15, 0.92, 0.95);
+            bushGeo.translate(px + ci * (pW * 0.28), fy + 0.09, pZ + 0.02);
+            const bush = new THREE.Mesh(bushGeo, foliageMat);
+            bush.castShadow = false;
+            dressRoot.add(bush);
+          }
+          if ((seedHash + f) % 2 === 0) {
+            const bloomGeo = new THREE.DodecahedronGeometry(0.08, 0);
+            bloomGeo.translate(px, fy + 0.17, pZ + 0.08);
+            const bloom = new THREE.Mesh(bloomGeo, blossomMat);
+            bloom.castShadow = false;
+            dressRoot.add(bloom);
+          }
+        }
+      }
+
+      // Side facade window planter on Floor 1 / 2 (adds vibrant greenery to street-facing side walls!)
+      if (l >= 5.2 && f <= 1) {
+        for (const sideX of [-1, 1] as const) {
+          const pX = sideX * (halfW + 0.225);
+          for (const pz of [-l * 0.22, l * 0.22]) {
+            addNoShadowBox(dressRoot, 0.22, 0.19, 1.05, pX, fy - 0.10, pz, terracottaMat);
+            for (let ci = -1; ci <= 1; ci++) {
+              const bushGeo = new THREE.DodecahedronGeometry(0.13, 0);
+              bushGeo.translate(pX + sideX * 0.02, fy + 0.08, pz + ci * 0.28);
+              const bush = new THREE.Mesh(bushGeo, foliageMat);
+              bush.castShadow = false;
+              dressRoot.add(bush);
+            }
+          }
+        }
+      }
+    }
+
+    // 5. DISCREET OUTDOOR AC CONDENSER UNITS + VERTICAL CONDUIT PIPING (Floor 2+ side/rear corner)
+    if (safeFloors >= 2) {
+      const acSide: 1 | -1 = seedHash % 2 === 0 ? 1 : -1;
+      const acZ = -halfL + 1.15;
+      const acFloors = Math.min(3, safeFloors);
+      for (let f = 1; f < acFloors; f++) {
+        const acY = plinthH + f * flH + 0.62;
+        const acX = acSide * (halfW + 0.22);
+        // Outdoor AC box
+        addNoShadowBox(dressRoot, 0.30, 0.52, 0.72, acX, acY, acZ, acBodyMat);
+        // Dark louver exhaust grille
+        addNoShadowBox(dressRoot, 0.03, 0.36, 0.36, acX + acSide * 0.155, acY, acZ + 0.10, darkMetalMat);
+        // Twin wall support brackets
+        addNoShadowBox(dressRoot, 0.32, 0.04, 0.04, acSide * (halfW + 0.18), acY - 0.28, acZ - 0.24, darkMetalMat);
+        addNoShadowBox(dressRoot, 0.32, 0.04, 0.04, acSide * (halfW + 0.18), acY - 0.28, acZ + 0.24, darkMetalMat);
+      }
+      // Clean vertical refrigerant conduit piping down corner
+      const pipeH = Math.max(2.0, (acFloors - 1) * flH + 0.6);
+      addNoShadowBox(dressRoot, 0.055, pipeH, 0.055, acSide * (halfW + 0.045), plinthH + pipeH * 0.5, acZ - 0.42, trimMat);
+    }
+
+    // 6. WARM ARCHITECTURAL FACADE WALL SCONCES FLANKING FRONT ENTRANCE (glows warmly at night!)
+    const sconceOffsetX = Math.min(halfW - 0.45, Math.max(1.35, Math.min(w * 0.32, 2.25)));
+    const sconceY = plinthH + Math.min(2.25, flH * 0.64);
+    for (const side of [-1, 1] as const) {
+      const sx = side * sconceOffsetX;
+      addNoShadowBox(dressRoot, 0.10, 0.26, 0.10, sx, sconceY, halfL + 0.075, darkMetalMat);
+      addNoShadowBox(dressRoot, 0.08, 0.04, 0.08, sx, sconceY + 0.145, halfL + 0.075, warmLightMat);
+      addNoShadowBox(dressRoot, 0.08, 0.04, 0.08, sx, sconceY - 0.145, halfL + 0.075, warmLightMat);
+    }
+
+    // 7. WINDOW-VISIBLE WARM PENDANT LAMPS (Floors 1-3 in DetailPropsGroup -> visible through windows even from street/Orbit!)
+    const safeIntW = Math.max(1.6, interiorEnv.width - 1.35);
+    const safeIntL = Math.max(1.6, interiorEnv.length - 1.35);
+    if (safeIntW >= 1.8 && safeIntL >= 1.8) {
+      for (let f = 0; f < dressedFloors; f++) {
+        const ceilY = interiorEnv.floorBaseY + (f + 1) * flH;
+        const lampY = ceilY - 0.58;
+        const lampZ = interiorEnv.centerZ + Math.min(safeIntL * 0.32, 1.8);
+        const lampXs = safeIntW >= 4.2 ? [interiorEnv.centerX - safeIntW * 0.26, interiorEnv.centerX + safeIntW * 0.26] : [interiorEnv.centerX];
+        for (const lx of lampXs) {
+          // Slim suspension rod
+          addNoShadowBox(dressRoot, 0.025, 0.48, 0.025, lx, ceilY - 0.26, lampZ, darkMetalMat);
+          // Warm architectural pendant shade + glowing 2700K bulb
+          const shadeGeo = new THREE.ConeGeometry(0.22, 0.18, 10, 1, true);
+          shadeGeo.translate(lx, lampY, lampZ);
+          const shade = new THREE.Mesh(shadeGeo, pendantShadeMat);
+          shade.castShadow = false;
+          dressRoot.add(shade);
+
+          const bulbGeo = new THREE.SphereGeometry(0.085, 8, 6);
+          bulbGeo.translate(lx, lampY - 0.06, lampZ);
+          const bulb = new THREE.Mesh(bulbGeo, warmLightMat);
+          bulb.castShadow = false;
+          dressRoot.add(bulb);
+        }
+      }
+    }
+
+    // 7b. ROOFTOP ARCHITECTURAL DETAILS ON FLAT ROOFS (skylight/vent, parapet trim & angled solar panel)
+    const roofTypeLower = String(building.roofType || 'flat').toLowerCase();
+    const isFlatRoof = roofTypeLower === 'flat' || roofTypeLower === '' || roofTypeLower === 'modern_flat';
+    if (isFlatRoof && w >= 5.0 && l >= 5.0) {
+      const roofDeckY = plinthH + safeFloors * flH + 0.12;
+      const skylightGlassMat = matLib.getPooledStandardMaterial('aesthetic_rooftop_skylight', () =>
+        new THREE.MeshStandardMaterial({ color: 0x264468, roughness: 0.22, metalness: 0.45 })
+      );
+      const solarCellMat = matLib.getPooledStandardMaterial('aesthetic_rooftop_solar', () =>
+        new THREE.MeshStandardMaterial({ color: 0x162b4d, roughness: 0.28, metalness: 0.55 })
+      );
+
+      // Framed glazed rooftop skylight & ventilation louver box (strictly inside roof footprint -> 0 wall overlap!)
+      const skyW = Math.min(2.2, w * 0.26);
+      const skyL = Math.min(1.6, l * 0.20);
+      const skyX = -w * 0.18;
+      const skyZ = -l * 0.08;
+      addNoShadowBox(dressRoot, skyW + 0.14, 0.24, skyL + 0.14, skyX, roofDeckY + 0.12, skyZ, darkMetalMat);
+      addNoShadowBox(dressRoot, skyW, 0.06, skyL, skyX, roofDeckY + 0.25, skyZ, skylightGlassMat);
+
+      // Compact HVAC / exhaust vent louver housing opposite water tank
+      addNoShadowBox(dressRoot, 0.95, 0.42, 0.72, w * 0.22, roofDeckY + 0.21, -l * 0.22, acBodyMat);
+      addNoShadowBox(dressRoot, 0.78, 0.04, 0.56, w * 0.22, roofDeckY + 0.43, -l * 0.22, darkMetalMat);
+
+      // Low-profile tilted rooftop solar panel array on medium/large flat roofs
+      if (w >= 6.5 && l >= 6.5) {
+        const panelW = Math.min(2.4, w * 0.28);
+        const panelD = 1.25;
+        const pX = w * 0.16;
+        const pZ = l * 0.14;
+        addNoShadowBox(dressRoot, panelW, 0.05, panelD, pX, roofDeckY + 0.34, pZ, solarCellMat, 0.24);
+        addNoShadowBox(dressRoot, panelW + 0.06, 0.04, 0.06, pX, roofDeckY + 0.14, pZ - panelD * 0.36, darkMetalMat);
+        addNoShadowBox(dressRoot, 0.06, 0.38, 0.06, pX - panelW * 0.38, roofDeckY + 0.19, pZ - panelD * 0.36, darkMetalMat);
+        addNoShadowBox(dressRoot, 0.06, 0.38, 0.06, pX + panelW * 0.38, roofDeckY + 0.19, pZ - panelD * 0.36, darkMetalMat);
+      }
+    }
+
+    detailGroup.add(dressRoot);
+
+    // 8. LIGHTWEIGHT WINDOW-VISIBLE INTERIOR FURNISHINGS (Floors 1-3 in InteriorDetails, strictly inset >= 0.65m per side!)
+    if (!building.userData?.autoFurnish && safeIntW >= 2.2 && safeIntL >= 2.2) {
+      const furnRoot = new THREE.Group();
+      furnRoot.name = 'WindowVisibleInteriorFurnishings';
+      const shelfWoodMat = woodMat;
+      const upholsteryMat = matLib.getPooledStandardMaterial('aesthetic_interior_fabric', () =>
+        new THREE.MeshStandardMaterial({ color: 0x3b5978, roughness: 0.88, metalness: 0.0 })
+      );
+      const bookAccentMat = matLib.getPooledStandardMaterial('aesthetic_interior_accent', () =>
+        new THREE.MeshStandardMaterial({ color: 0xd98396, roughness: 0.80, metalness: 0.0 })
+      );
+
+      for (let f = 0; f < dressedFloors; f++) {
+        const fy = interiorEnv.floorBaseY + f * flH;
+        // Center table & pair of chairs strictly inside safe inset bounds, avoiding stairwell hole
+        let tx = interiorEnv.centerX;
+        let tz = interiorEnv.centerZ + safeIntL * 0.14;
+        if (stairwellSpec) {
+          const nearStair =
+            Math.abs(tx - stairwellSpec.x) < stairwellSpec.width * 0.65 + 0.9 &&
+            Math.abs(tz - stairwellSpec.z) < stairwellSpec.runLength * 0.65 + 0.9;
+          if (nearStair) {
+            tx = interiorEnv.centerX - Math.sign(stairwellSpec.x - interiorEnv.centerX || 1) * Math.min(safeIntW * 0.28, 1.6);
+          }
+        }
+        // Clamp strictly within inset box
+        const maxOffX = Math.max(0.2, safeIntW * 0.5 - 0.72);
+        const maxOffZ = Math.max(0.2, safeIntL * 0.5 - 0.72);
+        tx = THREE.MathUtils.clamp(tx, interiorEnv.centerX - maxOffX, interiorEnv.centerX + maxOffX);
+        tz = THREE.MathUtils.clamp(tz, interiorEnv.centerZ - maxOffZ, interiorEnv.centerZ + maxOffZ);
+
+        // Table top + central pedestal
+        addNoShadowBox(furnRoot, 1.15, 0.06, 0.72, tx, fy + 0.74, tz, shelfWoodMat);
+        addNoShadowBox(furnRoot, 0.14, 0.72, 0.14, tx, fy + 0.36, tz, darkMetalMat);
+
+        // Twin architectural accent chairs flanking the table
+        for (const side of [-1, 1] as const) {
+          const cx = THREE.MathUtils.clamp(tx + side * 0.76, interiorEnv.centerX - maxOffX, interiorEnv.centerX + maxOffX);
+          addNoShadowBox(furnRoot, 0.42, 0.06, 0.42, cx, fy + 0.44, tz, upholsteryMat);
+          addNoShadowBox(furnRoot, 0.06, 0.44, 0.42, cx + side * 0.18, fy + 0.66, tz, upholsteryMat);
+          addNoShadowBox(furnRoot, 0.38, 0.42, 0.05, cx, fy + 0.21, tz, darkMetalMat);
+        }
+
+        // Wall-side display bookcase/shelving visible through side/front windows (strictly inset & non-coplanar!)
+        const shelfX = interiorEnv.centerX - maxOffX;
+        const shelfZ = interiorEnv.centerZ - maxOffZ * 0.45;
+        addNoShadowBox(furnRoot, 0.36, 1.72, 1.12, shelfX, fy + 0.86, shelfZ, shelfWoodMat);
+        addNoShadowBox(furnRoot, 0.24, 0.22, 0.82, shelfX + 0.12, fy + 1.24, shelfZ, bookAccentMat);
+
+        // Indoor corner cylindrical terracotta planter pot (round profile -> realistic + zero wall coplanarity!)
+        const potX = interiorEnv.centerX + maxOffX * 0.85;
+        const potZ = interiorEnv.centerZ + maxOffZ * 0.38;
+        const potGeo = new THREE.CylinderGeometry(0.17, 0.12, 0.34, 10);
+        potGeo.translate(potX, fy + 0.17, potZ);
+        const potMesh = new THREE.Mesh(potGeo, terracottaMat);
+        potMesh.castShadow = false;
+        furnRoot.add(potMesh);
+        const plantGeo = new THREE.DodecahedronGeometry(0.24, 0);
+        plantGeo.translate(potX, fy + 0.56, potZ);
+        const plantMesh = new THREE.Mesh(plantGeo, foliageMat);
+        plantMesh.castShadow = false;
+        furnRoot.add(plantMesh);
+      }
+
+      interiorGroup.add(furnRoot);
+    }
+  }
 }

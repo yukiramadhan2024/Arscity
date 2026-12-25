@@ -6,6 +6,7 @@ import { useUIStore } from '../ui/state/useUIStore';
 import { HudLayout } from '../ui/components/HudLayout';
 import { LoginPage } from '../ui/components/LoginPage';
 import { WorldHubModal } from '../ui/components/WorldHubModal';
+import { WorldPreloadOverlay } from '../ui/components/WorldPreloadOverlay';
 import { SnackbarHost } from '../ui/components/SnackbarHost';
 import { saveActiveCity } from '../io/LocalStorageManager';
 import { useSnackbarStore } from '../ui/state/useSnackbarStore';
@@ -298,6 +299,9 @@ export const App: React.FC = () => {
           <NewMapCustomizerModal />
         </Suspense>
       )}
+
+      {/* Full Dark Navy Archviz Glass 5-Stage World Preload Curtain */}
+      <WorldPreloadOverlay />
 
       {/* Global Apple Dynamic Island Feedback Host */}
       <SnackbarHost />

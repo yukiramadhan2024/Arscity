@@ -17,9 +17,14 @@ import {
   PEDESTRIAN_PANTS_PALETTE,
   PEDESTRIAN_UMBRELLA_PALETTE,
   PedestrianVariant,
+  applyStylizedNpcShader,
+  createStyledNpcInstancedGeometry,
+  writeNpcInstanceStyle,
+  markNpcInstanceStyleNeedsUpdate,
 } from './ProceduralPedestrianBuilder';
 import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
 import type { TrafficSignalSystem } from './TrafficSignalSystem';
+import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
 
 export type PedestrianZoneKind = 'sidewalk' | 'plaza';
 
@@ -47,6 +52,12 @@ export interface PedestrianAgentState {
   isBriskHeatSeeking?: boolean;
   isWaitingForBrt?: boolean;
   brtStopId?: string;
+  halteSeatId?: string | null;
+  seatedAtHalte?: boolean;
+  halteSeatPos?: THREE.Vector3;
+  halteSeatYaw?: number;
+  styleVariantIndex?: number;
+  showcaseLocked?: boolean;
   isWaitingAtZebraCross?: boolean;
   isCrossingZebra?: boolean;
   isCfdParticipant?: boolean;
@@ -254,16 +265,17 @@ export class AmbientPedestrianSystem {
     this.npcMaterial = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.0,
+      roughness: 0.80,
+      metalness: 0.02,
     });
-    applyTintMaskColorHook(this.npcMaterial);
+    applyStylizedNpcShader(this.npcMaterial, 'arscity_npc_tint_mask_v5_5');
 
     const geos = ProceduralPedestrianBuilder.getArticulatedGeometries();
     const cap = this.capacity;
 
     const makePartMesh = (geo: THREE.BufferGeometry, name: string, castShadow: boolean = true): THREE.InstancedMesh => {
-      const m = new THREE.InstancedMesh(geo, this.npcMaterial, cap);
+      const styledGeo = createStyledNpcInstancedGeometry(geo, cap);
+      const m = new THREE.InstancedMesh(styledGeo, this.npcMaterial, cap);
       m.name = name;
       m.castShadow = castShadow;
       m.receiveShadow = true;
@@ -592,6 +604,15 @@ export class AmbientPedestrianSystem {
       }
     }
 
+    // Override matrices cleanly for NPCs seated on Halte Trans-Nusantara ergonomic benches
+    this.syncHalteBenchOccupancy();
+    for (let i = 0; i < count; i++) {
+      const a = this.agents[i];
+      if (a && a.seatedAtHalte && a.halteSeatPos && !this.activeRiggedAgentIds.has(a.id)) {
+        this.writeSeatedHalteAgentMatrices(i, a);
+      }
+    }
+
     if (updateColors) {
       const shirtIdx = core.i32View(ex.pedestrian_shirt_colors_ptr(), count);
       const pantsIdx = core.i32View(ex.pedestrian_pants_colors_ptr(), count);
@@ -607,10 +628,13 @@ export class AmbientPedestrianSystem {
         this.leftCalfMesh.setColorAt(i, tmpPants);
         this.rightThighMesh.setColorAt(i, tmpPants);
         this.rightCalfMesh.setColorAt(i, tmpPants);
+        const ag = this.agents[i];
+        writeNpcInstanceStyle(partMeshes, i, (ag?.id ?? i) * 17 + 3, ag?.styleVariantIndex);
       }
       for (const m of partMeshes) {
         if (m.instanceColor) m.instanceColor.needsUpdate = true;
       }
+      markNpcInstanceStyleNeedsUpdate(partMeshes);
     }
 
     for (const m of partMeshes) {
@@ -723,10 +747,13 @@ export class AmbientPedestrianSystem {
       const dx = a.position.x - stopPos.x;
       const dz = a.position.z - stopPos.z;
       if (dx * dx + dz * dz <= radiusSq) {
-        if (a.isWaitingForBrt) {
-          // Commuter just boarded/alighted -> release pause and stroll away briskly
+        if (a.isWaitingForBrt || a.seatedAtHalte) {
+          // Commuter just boarded/alighted -> release seat & stroll away briskly
           a.isWaitingForBrt = false;
           a.brtStopId = undefined;
+          a.seatedAtHalte = false;
+          a.halteSeatId = null;
+          a.halteSeatPos = undefined;
           a.pauseTimer = 0;
           a.currentWalkSpeed = a.baseWalkSpeed * 1.1;
           affected++;
@@ -748,17 +775,193 @@ export class AmbientPedestrianSystem {
     return count;
   }
 
+  public getSeatedHalteNpcCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.agents.length; i++) {
+      if (this.agents[i].seatedAtHalte) count++;
+    }
+    return count;
+  }
+
+  /**
+   * Assigns up to 2 waiting NPCs per Halte to free `halte_seat_*` slots (always keeping >= 1 slot free
+   * for the player and vacating immediately if the player sits on an NPC-claimed seat).
+   */
+  public syncHalteBenchOccupancy(): void {
+    const iis = InteriorInteractiveSystem.getInstance();
+    const playerSeatId = iis.playerOccupiedSeatId;
+
+    if (this.brtHalteStops.length === 0 || iis.seats.size === 0) {
+      for (let i = 0; i < this.agents.length; i++) {
+        this.agents[i].seatedAtHalte = false;
+        this.agents[i].halteSeatId = null;
+        this.agents[i].halteSeatPos = undefined;
+      }
+      return;
+    }
+
+    const claimedSeats = new Set<string>();
+    const countPerStop = new Map<string, number>();
+
+    // 1. Keep existing valid seated NPCs (vacate immediately if seat disappeared or player sat there)
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      if (!a.seatedAtHalte || !a.halteSeatId) continue;
+      const seat = iis.seats.get(a.halteSeatId);
+      if (!seat || a.halteSeatId === playerSeatId) {
+        a.seatedAtHalte = false;
+        a.halteSeatId = null;
+        a.halteSeatPos = undefined;
+        continue;
+      }
+      claimedSeats.add(a.halteSeatId);
+      const stopKey = a.brtStopId || seat.buildingId;
+      countPerStop.set(stopKey, (countPerStop.get(stopKey) ?? 0) + 1);
+      a.halteSeatPos = seat.worldPosition.clone();
+      a.halteSeatYaw = seat.facingAngle;
+      a.position.set(seat.worldPosition.x, seat.worldPosition.y - 0.45, seat.worldPosition.z);
+      a.headingYaw = seat.facingAngle;
+      a.currentWalkSpeed = 0;
+    }
+
+    // 2. Seat up to 2 waiting/nearby NPCs on free bench slots per Halte (preferring outer slots 0 & 2 so center stays welcoming)
+    for (let s = 0; s < this.brtHalteStops.length; s++) {
+      const st = this.brtHalteStops[s];
+      let seatedHere = countPerStop.get(st.id) ?? 0;
+      if (seatedHere >= 2) continue;
+
+      const candidateSlots = [`halte_seat_${st.id}_0`, `halte_seat_${st.id}_2`, `halte_seat_${st.id}_1`];
+      for (const seatId of candidateSlots) {
+        if (seatedHere >= 2) break;
+        if (seatId === playerSeatId || claimedSeats.has(seatId)) continue;
+        const seat = iis.seats.get(seatId);
+        if (!seat) continue;
+
+        // Pick closest non-seated agent within 45m of this Halte
+        let bestAgent: PedestrianAgentState | null = null;
+        let bestDistSq = 45.0 * 45.0;
+        for (let i = 0; i < this.agents.length; i++) {
+          const ag = this.agents[i];
+          if (ag.seatedAtHalte) continue;
+          const dx = ag.position.x - seat.worldPosition.x;
+          const dz = ag.position.z - seat.worldPosition.z;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            bestAgent = ag;
+          }
+        }
+        if (!bestAgent) break;
+
+        bestAgent.isWaitingForBrt = true;
+        bestAgent.brtStopId = st.id;
+        bestAgent.seatedAtHalte = true;
+        bestAgent.halteSeatId = seatId;
+        bestAgent.halteSeatPos = seat.worldPosition.clone();
+        bestAgent.halteSeatYaw = seat.facingAngle;
+        bestAgent.position.set(seat.worldPosition.x, seat.worldPosition.y - 0.45, seat.worldPosition.z);
+        bestAgent.headingYaw = seat.facingAngle;
+        bestAgent.currentWalkSpeed = 0;
+        claimedSeats.add(seatId);
+        seatedHere++;
+        countPerStop.set(st.id, seatedHere);
+      }
+    }
+  }
+
+  private writeSeatedHalteAgentMatrices(i: number, a: PedestrianAgentState): void {
+    const seatPos = a.halteSeatPos;
+    if (!seatPos) return;
+    const s = a.heightScale;
+    const yaw = a.halteSeatYaw ?? a.headingYaw;
+    const thighLen = ProceduralPedestrianBuilder.THIGH_LENGTH_M;
+
+    this._scale.setScalar(s);
+    this._euler.set(0, yaw, 0, 'YXZ');
+    this._rootQuat.setFromEuler(this._euler);
+
+    // Pelvis rests cleanly on teak bench cushion top
+    const hipY = seatPos.y + 0.04 * s;
+    this._hipPos.set(seatPos.x, hipY, seatPos.z);
+
+    // Subtle relaxed waiting head/torso glance left-right toward approaching buses
+    const glanceYaw = Math.sin(this.simTime * 0.55 + a.id * 2.1) * 0.22;
+    this._euler.set(-0.04, glanceYaw, 0, 'YXZ');
+    this._localQuat.setFromEuler(this._euler);
+    this._torsoQuat.copy(this._rootQuat).multiply(this._localQuat);
+    this._mat.compose(this._hipPos, this._torsoQuat, this._scale);
+    this.torsoHeadMesh.setMatrixAt(i, this._mat);
+
+    // 90-degree bent legs (thighs forward -1.48 rad, calves vertical +1.42 rad)
+    const hipPitch = -1.48;
+    const kneeBend = 1.42;
+
+    this._offsetVec.set(0.095 * s, 0, 0).applyQuaternion(this._rootQuat);
+    this._socketPos.copy(this._hipPos).add(this._offsetVec);
+    this._euler.set(hipPitch, 0, 0.03, 'XYZ');
+    this._localQuat.setFromEuler(this._euler);
+    this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
+    this._mat.compose(this._socketPos, this._partQuat, this._scale);
+    this.leftThighMesh.setMatrixAt(i, this._mat);
+
+    this._offsetVec.set(0, -thighLen * s, 0).applyQuaternion(this._partQuat);
+    this._kneePos.copy(this._socketPos).add(this._offsetVec);
+    this._euler.set(hipPitch + kneeBend, 0, 0, 'XYZ');
+    this._localQuat.setFromEuler(this._euler);
+    this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
+    this._mat.compose(this._kneePos, this._partQuat, this._scale);
+    this.leftCalfMesh.setMatrixAt(i, this._mat);
+
+    this._offsetVec.set(-0.095 * s, 0, 0).applyQuaternion(this._rootQuat);
+    this._socketPos.copy(this._hipPos).add(this._offsetVec);
+    this._euler.set(hipPitch, 0, -0.03, 'XYZ');
+    this._localQuat.setFromEuler(this._euler);
+    this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
+    this._mat.compose(this._socketPos, this._partQuat, this._scale);
+    this.rightThighMesh.setMatrixAt(i, this._mat);
+
+    this._offsetVec.set(0, -thighLen * s, 0).applyQuaternion(this._partQuat);
+    this._kneePos.copy(this._socketPos).add(this._offsetVec);
+    this._euler.set(hipPitch + kneeBend, 0, 0, 'XYZ');
+    this._localQuat.setFromEuler(this._euler);
+    this._partQuat.copy(this._rootQuat).multiply(this._localQuat);
+    this._mat.compose(this._kneePos, this._partQuat, this._scale);
+    this.rightCalfMesh.setMatrixAt(i, this._mat);
+
+    // Relaxed arms resting cleanly ON TOP of lap/thighs & inside Halte bench armrests (0 armrest/thigh clipping!)
+    const armRest = -0.72 + Math.sin(this.simTime * 1.4 + a.id) * 0.02;
+    this._offsetVec.set(0.156 * s, 0.470 * s, 0).applyQuaternion(this._torsoQuat);
+    this._socketPos.copy(this._hipPos).add(this._offsetVec);
+    this._euler.set(armRest, -0.08, -0.10, 'XYZ');
+    this._localQuat.setFromEuler(this._euler);
+    this._partQuat.copy(this._torsoQuat).multiply(this._localQuat);
+    this._mat.compose(this._socketPos, this._partQuat, this._scale);
+    this.leftArmMesh.setMatrixAt(i, this._mat);
+
+    this._offsetVec.set(-0.156 * s, 0.470 * s, 0).applyQuaternion(this._torsoQuat);
+    this._socketPos.copy(this._hipPos).add(this._offsetVec);
+    this._euler.set(armRest, 0.08, 0.10, 'XYZ');
+    this._localQuat.setFromEuler(this._euler);
+    this._partQuat.copy(this._torsoQuat).multiply(this._localQuat);
+    this._mat.compose(this._socketPos, this._partQuat, this._scale);
+    this.rightArmMesh.setMatrixAt(i, this._mat);
+  }
+
   private updateBrtWaitingNpcFlags(): void {
     if (this.brtHalteStops.length === 0) {
       for (let i = 0; i < this.agents.length; i++) {
         this.agents[i].isWaitingForBrt = false;
         this.agents[i].brtStopId = undefined;
+        this.agents[i].seatedAtHalte = false;
+        this.agents[i].halteSeatId = null;
+        this.agents[i].halteSeatPos = undefined;
       }
       return;
     }
     const radiusSq = 18.0 * 18.0;
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
+      if (a.seatedAtHalte) continue;
       let matchedStopId: string | undefined;
       for (let s = 0; s < this.brtHalteStops.length; s++) {
         const st = this.brtHalteStops[s];
@@ -778,6 +981,7 @@ export class AmbientPedestrianSystem {
         a.brtStopId = undefined;
       }
     }
+    this.syncHalteBenchOccupancy();
   }
 
   public setDistrictMicroclimate(tempC: number, kdhPercent: number): void {
@@ -1579,6 +1783,10 @@ export class AmbientPedestrianSystem {
 
     for (let i = 0; i < this.agents.length; i++) {
       const a = this.agents[i];
+      if (a.showcaseLocked || a.seatedAtHalte) {
+        a.currentWalkSpeed = 0;
+        continue;
+      }
 
       // Natural storefront/plaza/rain-shelter/shade-comfort relaxed idle state machine
       const isHeavyRain = this.currentWetness > 0.35;
@@ -1830,6 +2038,8 @@ export class AmbientPedestrianSystem {
     const thighLen = ProceduralPedestrianBuilder.THIGH_LENGTH_M;
     const baseHipY = ProceduralPedestrianBuilder.HIP_HEIGHT_M;
 
+    this.syncHalteBenchOccupancy();
+
     for (let i = 0; i < activeCount; i++) {
       const a = this.agents[i];
       if (this.activeRiggedAgentIds.has(a.id)) {
@@ -1840,6 +2050,19 @@ export class AmbientPedestrianSystem {
         this.rightCalfMesh.setMatrixAt(i, this._zeroMatrix);
         this.leftArmMesh.setMatrixAt(i, this._zeroMatrix);
         this.rightArmMesh.setMatrixAt(i, this._zeroMatrix);
+        continue;
+      }
+      if (a.seatedAtHalte && a.halteSeatPos) {
+        this.writeSeatedHalteAgentMatrices(i, a);
+        if (updateColors) {
+          this.torsoHeadMesh.setColorAt(i, a.shirtColor);
+          this.leftArmMesh.setColorAt(i, a.shirtColor);
+          this.rightArmMesh.setColorAt(i, a.shirtColor);
+          this.leftThighMesh.setColorAt(i, a.pantsColor);
+          this.leftCalfMesh.setColorAt(i, a.pantsColor);
+          this.rightThighMesh.setColorAt(i, a.pantsColor);
+          this.rightCalfMesh.setColorAt(i, a.pantsColor);
+        }
         continue;
       }
       const s = a.heightScale;
@@ -1939,18 +2162,18 @@ export class AmbientPedestrianSystem {
         : -Math.sin(this.simTime * 1.8 + a.id) * 0.035;
 
       // Left Shoulder socket (tucked cleanly into shoulder contour)
-      this._offsetVec.set(0.178 * s, 0.472 * s, 0).applyQuaternion(this._torsoQuat);
+      this._offsetVec.set(0.158 * s, 0.472 * s, 0).applyQuaternion(this._torsoQuat);
       this._socketPos.copy(this._hipPos).add(this._offsetVec);
-      this._euler.set(leftArmSwing, 0, 0.055, 'XYZ');
+      this._euler.set(leftArmSwing, 0, 0.045, 'XYZ');
       this._localQuat.setFromEuler(this._euler);
       this._partQuat.copy(this._torsoQuat).multiply(this._localQuat);
       this._mat.compose(this._socketPos, this._partQuat, this._scale);
       this.leftArmMesh.setMatrixAt(i, this._mat);
 
       // Right Shoulder socket (tucked cleanly into shoulder contour)
-      this._offsetVec.set(-0.178 * s, 0.472 * s, 0).applyQuaternion(this._torsoQuat);
+      this._offsetVec.set(-0.158 * s, 0.472 * s, 0).applyQuaternion(this._torsoQuat);
       this._socketPos.copy(this._hipPos).add(this._offsetVec);
-      this._euler.set(rightArmSwing, 0, -0.055, 'XYZ');
+      this._euler.set(rightArmSwing, 0, -0.045, 'XYZ');
       this._localQuat.setFromEuler(this._euler);
       this._partQuat.copy(this._torsoQuat).multiply(this._localQuat);
       this._mat.compose(this._socketPos, this._partQuat, this._scale);
@@ -1987,6 +2210,15 @@ export class AmbientPedestrianSystem {
       this.leftArmMesh,
       this.rightArmMesh,
     ];
+    for (let i = 0; i < activeCount; i++) {
+      const a = this.agents[i];
+      if (updateColors) {
+        writeNpcInstanceStyle(partMeshes, i, a.id * 17 + 3, a.styleVariantIndex);
+      }
+    }
+    if (updateColors) {
+      markNpcInstanceStyleNeedsUpdate(partMeshes);
+    }
     for (const m of partMeshes) {
       m.count = activeCount;
       m.instanceMatrix.needsUpdate = true;

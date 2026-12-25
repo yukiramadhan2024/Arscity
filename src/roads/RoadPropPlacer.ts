@@ -12,6 +12,7 @@ import { blenderAssetManager } from '../assets/BlenderAssetManager';
 import type { InstancedWorldBatcher } from '../world/InstancedWorldBatcher';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
+import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
 
 export interface RoadPropPlacementContext {
   edge: RoadEdge;
@@ -77,7 +78,32 @@ export class RoadPropPlacer {
   private static potFoliageMat: THREE.MeshStandardMaterial | null = null;
   private static streetBinGeom: THREE.BufferGeometry | null = null;
   private static streetBinMat: THREE.MeshStandardMaterial | null = null;
+
+  // Arscity v8.7 Rich GPU-Instanced Median & Streetscape Dressing (0 FPS drop)
+  private static medianShrubLeafGeom: THREE.BufferGeometry | null = null;
+  private static medianShrubBloomGeom: THREE.BufferGeometry | null = null;
+  private static medianShrubCurbGeom: THREE.BufferGeometry | null = null;
+  private static medianShrubLeafMat: THREE.MeshStandardMaterial | null = null;
+  private static medianShrubBloomMat: THREE.MeshStandardMaterial | null = null;
+  private static medianPalmTrunkGeom: THREE.BufferGeometry | null = null;
+  private static medianPalmFrondGeom: THREE.BufferGeometry | null = null;
+  private static medianPalmTrunkMat: THREE.MeshStandardMaterial | null = null;
+  private static medianPalmFrondMat: THREE.MeshStandardMaterial | null = null;
+  private static bikeRackGeom: THREE.BufferGeometry | null = null;
+  private static bikeRackMat: THREE.MeshStandardMaterial | null = null;
+  private static streetSignPostGeom: THREE.BufferGeometry | null = null;
+  private static streetSignBoardGeom: THREE.BufferGeometry | null = null;
+  private static streetSignBoardMat: THREE.MeshStandardMaterial | null = null;
+  private static cafeWoodGeom: THREE.BufferGeometry | null = null;
+  private static cafeCanopyGeom: THREE.BufferGeometry | null = null;
+  private static cafeCanopyMat: THREE.MeshStandardMaterial | null = null;
+  private static stringLightWireGeom: THREE.BufferGeometry | null = null;
+  private static stringLightBulbGeom: THREE.BufferGeometry | null = null;
+  private static stringLightWireMat: THREE.MeshStandardMaterial | null = null;
+  private static stringLightBulbMat: THREE.MeshStandardMaterial | null = null;
+
   private static placedPropsByEdge = new Map<string, Array<{ x: number; z: number; r: number }>>();
+  private static registeredBenchSeatIdsByEdge = new Map<string, string[]>();
 
   /**
    * Returns true if (x, z) is within `clearanceM` of any placed roadside pole, tree, bench, or bollard.
@@ -96,10 +122,20 @@ export class RoadPropPlacer {
   }
 
   public static clearEdgeProps(edgeId?: string): void {
+    const iis = InteriorInteractiveSystem.getInstance();
     if (edgeId) {
       RoadPropPlacer.placedPropsByEdge.delete(edgeId);
+      const seatIds = RoadPropPlacer.registeredBenchSeatIdsByEdge.get(edgeId);
+      if (seatIds) {
+        for (const sid of seatIds) iis.seats.delete(sid);
+        RoadPropPlacer.registeredBenchSeatIdsByEdge.delete(edgeId);
+      }
     } else {
       RoadPropPlacer.placedPropsByEdge.clear();
+      for (const seatIds of RoadPropPlacer.registeredBenchSeatIdsByEdge.values()) {
+        for (const sid of seatIds) iis.seats.delete(sid);
+      }
+      RoadPropPlacer.registeredBenchSeatIdsByEdge.clear();
     }
   }
 
@@ -383,6 +419,176 @@ export class RoadPropPlacer {
       }
     }
 
+    // 3. Rich Median Landscaping & Boulevard Palms (fixes flat empty green median strips!)
+    const medianShrubTransforms: THREE.Matrix4[] = [];
+    const medianPalmTransforms: THREE.Matrix4[] = [];
+    if (profile.hasMedian && profile.medianWidth > 0) {
+      const medCurbH = profile.curbHeight || 0.16;
+      const medSpanStart = Math.max(startRadius + 4.5, 6.0);
+      const medSpanEnd = edge.length - Math.max(endRadius + 4.5, 6.0);
+      let medIdx = 0;
+      for (let md = medSpanStart; md < medSpanEnd; md += 5.5) {
+        const mt = md / edge.length;
+        const mpt = graph.sampleBezier(edge.controlPoints, mt);
+        const { norm: mNorm, gy: mGy, isBridge: mBridge } = sampleAtT(mt);
+        if (mBridge) continue;
+        const overlapsCross = roadManager
+          ? roadManager.isPointOnRoadAsphalt(mpt.x, mpt.z, 0.35, edge.id)
+          : false;
+        if (overlapsCross) continue;
+
+        const medYaw = Math.atan2(-mNorm.z, mNorm.x);
+        const shrubPos = new THREE.Vector3(mpt.x, mGy + medCurbH, mpt.z);
+        const shrubScaleX = Math.min(1.35, Math.max(0.68, profile.medianWidth * 0.45));
+        const shrubScaleY = 0.88 + (medIdx % 3) * 0.12;
+        const sm = new THREE.Matrix4().compose(
+          shrubPos,
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), medYaw),
+          new THREE.Vector3(shrubScaleX, shrubScaleY, 1.0)
+        );
+        medianShrubTransforms.push(sm);
+
+        // Warm architectural median bollard light standing cleanly between flower planters every ~11m
+        if (medIdx % 2 === 0 && md + 2.75 < medSpanEnd) {
+          const bt = Math.min(0.99, (md + 2.75) / edge.length);
+          const bPt = graph.sampleBezier(edge.controlPoints, bt);
+          const { gy: bGy, isBridge: bBridge } = sampleAtT(bt);
+          const bOverlapsCross = roadManager
+            ? roadManager.isPointOnRoadAsphalt(bPt.x, bPt.z, 0.35, edge.id)
+            : false;
+          if (!bBridge && !bOverlapsCross) {
+            const mbm = new THREE.Matrix4();
+            mbm.setPosition(bPt.x, bGy + medCurbH, bPt.z);
+            bollardTransforms.push(mbm);
+          }
+        }
+
+        // Slender ornamental boulevard palms on wide medians (>= 2.0m) every 22m
+        if (profile.medianWidth >= 2.0 && medIdx % 4 === 0 && md > medSpanStart + 2.0 && md < medSpanEnd - 4.0) {
+          const palmScale = 0.92 + ((medIdx * 7) % 4) * 0.06;
+          const pm = new THREE.Matrix4().compose(
+            shrubPos,
+            new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), medIdx * 1.9),
+            new THREE.Vector3(palmScale, palmScale, palmScale)
+          );
+          medianPalmTransforms.push(pm);
+        }
+        medIdx++;
+      }
+    }
+
+    // 4. Sidewalk Micro-Dressing: Bike Racks, Street Signs, Cafe Terrace Sets, & Corridor String-Lights
+    const bikeRackTransforms: THREE.Matrix4[] = [];
+    const streetSignTransforms: THREE.Matrix4[] = [];
+    const cafeSetTransforms: THREE.Matrix4[] = [];
+    const stringLightTransforms: THREE.Matrix4[] = [];
+
+    if (swWidth >= 1.8 && edge.length > startRadius + endRadius + 14.0) {
+      const signT = Math.min(0.88, Math.max(0.12, (startRadius + 5.5) / edge.length));
+      const signBase = graph.sampleBezier(edge.controlPoints, signT);
+      const { norm: signNorm, gy: signGy, isBridge: signBridge } = sampleAtT(signT);
+      if (!signBridge) {
+        const signPos = signBase.clone().addScaledVector(signNorm, profile.width * 0.5 + Math.min(0.85, swWidth * 0.35));
+        signPos.y = resolvePropY(signPos.x, signPos.z, signGy, false);
+        const signOverlap = roadManager ? roadManager.isPointOnRoadAsphalt(signPos.x, signPos.z, 0.4, edge.id) : false;
+        if (!signOverlap) {
+          const sm = new THREE.Matrix4();
+          sm.makeRotationY(Math.atan2(signNorm.x, signNorm.z));
+          sm.setPosition(signPos);
+          streetSignTransforms.push(sm);
+        }
+      }
+    }
+
+    if (swWidth >= 2.4 && edge.length > startRadius + endRadius + 24.0) {
+      for (let bd = startRadius + 14.0; bd < edge.length - endRadius - 10.0; bd += 34.0) {
+        const bt = bd / edge.length;
+        const bpt = graph.sampleBezier(edge.controlPoints, bt);
+        const { norm: bNorm, gy: bGy, isBridge: bBridge } = sampleAtT(bt);
+        if (bBridge) continue;
+        const side: 1 | -1 = Math.floor(bd / 34) % 2 === 0 ? -1 : 1;
+        const rackPos = bpt.clone().addScaledVector(bNorm, side * (profile.width * 0.5 + Math.min(swWidth - 0.55, Math.max(1.1, swWidth * 0.52))));
+        rackPos.y = resolvePropY(rackPos.x, rackPos.z, bGy, false);
+        const rackOverlap = roadManager ? roadManager.isPointOnRoadAsphalt(rackPos.x, rackPos.z, 0.45, edge.id) : false;
+        if (!rackOverlap) {
+          const rm = new THREE.Matrix4();
+          rm.makeRotationY(Math.atan2(-bNorm.z, bNorm.x));
+          rm.setPosition(rackPos);
+          bikeRackTransforms.push(rm);
+        }
+      }
+    }
+
+    // Cafe / Angkringan terrace table & stool sets along wide commercial/arterial sidewalks (outer building edge, clear of curb & tactile strip!)
+    if (swWidth >= 3.0 && edge.length > startRadius + endRadius + 20.0) {
+      const cafeLat = profile.width * 0.5 + swWidth - 0.72;
+      for (let cd = startRadius + 11.0; cd < edge.length - endRadius - 11.0; cd += 26.0) {
+        const ct = cd / edge.length;
+        const cpt = graph.sampleBezier(edge.controlPoints, ct);
+        const { norm: cNorm, gy: cGy, isBridge: cBridge } = sampleAtT(ct);
+        if (cBridge) continue;
+        const cSide: 1 | -1 = Math.floor(cd / 26) % 2 === 0 ? 1 : -1;
+        const cafePos = cpt.clone().addScaledVector(cNorm, cSide * cafeLat);
+        cafePos.y = resolvePropY(cafePos.x, cafePos.z, cGy, false);
+        const cafeOverlap = roadManager ? roadManager.isPointOnRoadAsphalt(cafePos.x, cafePos.z, 0.55, edge.id) : false;
+        if (!cafeOverlap) {
+          const cm = new THREE.Matrix4();
+          cm.makeRotationY(Math.atan2(cSide * cNorm.x, cSide * cNorm.z));
+          cm.setPosition(cafePos);
+          cafeSetTransforms.push(cm);
+        }
+      }
+    }
+
+    // Warm overhead corridor festoon string-lights along arterial/pedestrian sidewalks (suspended cleanly between poles at y = +4.65m)
+    if (profile.hasStreetLights && swWidth >= 2.2 && lightTransforms.length >= 2) {
+      const poleSideOffset = profile.width * 0.5 + Math.min(0.95, Math.max(0.55, swWidth * 0.28));
+      const spanLen = Math.min(18.0, Math.max(8.0, profile.lightSpacing || 16.0));
+      for (let sd = startRadius + spanLen * 0.5; sd < edge.length - endRadius - spanLen * 0.5; sd += spanLen) {
+        const st = sd / edge.length;
+        const spt = graph.sampleBezier(edge.controlPoints, st);
+        const { norm: sNorm, gy: sGy, isBridge: sBridge } = sampleAtT(st);
+        if (sBridge) continue;
+        const stringPos = spt.clone().addScaledVector(sNorm, poleSideOffset);
+        stringPos.y = resolvePropY(stringPos.x, stringPos.z, sGy, false);
+        const yaw = Math.atan2(-sNorm.z, sNorm.x);
+        const sm = new THREE.Matrix4().compose(
+          stringPos,
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
+          new THREE.Vector3(1.0, 1.0, Math.min(1.25, spanLen / 12.0))
+        );
+        stringLightTransforms.push(sm);
+      }
+    }
+
+    // Register roadside sidewalk benches as sittable InteractiveSeat slots cleanly per edge
+    const iisRoad = InteriorInteractiveSystem.getInstance();
+    const prevEdgeBenchSeats = RoadPropPlacer.registeredBenchSeatIdsByEdge.get(edge.id);
+    if (prevEdgeBenchSeats) {
+      for (const sid of prevEdgeBenchSeats) iisRoad.seats.delete(sid);
+    }
+    const newEdgeBenchSeats: string[] = [];
+    const tmpBenchPos = new THREE.Vector3();
+    const tmpBenchQuat = new THREE.Quaternion();
+    const tmpBenchScale = new THREE.Vector3();
+    const tmpBenchEuler = new THREE.Euler(0, 0, 0, 'YXZ');
+    for (let bi = 0; bi < benchTransforms.length; bi++) {
+      benchTransforms[bi].decompose(tmpBenchPos, tmpBenchQuat, tmpBenchScale);
+      tmpBenchEuler.setFromQuaternion(tmpBenchQuat, 'YXZ');
+      const seatId = `bench_seat_${edge.id}_${bi}`;
+      iisRoad.registerSeat({
+        id: seatId,
+        type: 'bench',
+        buildingId: `sidewalk_${edge.id}`,
+        floorIndex: 0,
+        worldPosition: new THREE.Vector3(tmpBenchPos.x, tmpBenchPos.y + 0.46, tmpBenchPos.z),
+        facingAngle: tmpBenchEuler.y,
+        label: 'Bangku Trotoar',
+      });
+      newEdgeBenchSeats.push(seatId);
+    }
+    RoadPropPlacer.registeredBenchSeatIdsByEdge.set(edge.id, newEdgeBenchSeats);
+
     // Record placed roadside prop coordinates so Halte BRT shelters cleanly avoid streetlight poles & trees
     const recorded: Array<{ x: number; z: number; r: number }> = [];
     const pushList = (list: THREE.Matrix4[], radius: number): void => {
@@ -397,6 +603,9 @@ export class RoadPropPlacer {
     pushList(bollardTransforms, 0.45);
     pushList(potTransforms, 0.45);
     pushList(binTransforms, 0.45);
+    pushList(bikeRackTransforms, 0.75);
+    pushList(streetSignTransforms, 0.45);
+    pushList(cafeSetTransforms, 0.95);
     RoadPropPlacer.placedPropsByEdge.set(edge.id, recorded);
 
     const batcher = roadManager?.propBatcher;
@@ -410,6 +619,12 @@ export class RoadPropPlacer {
         planterTransforms,
         potTransforms,
         binTransforms,
+        medianShrubTransforms,
+        medianPalmTransforms,
+        bikeRackTransforms,
+        streetSignTransforms,
+        cafeSetTransforms,
+        stringLightTransforms,
       });
       return;
     }
@@ -454,6 +669,12 @@ export class RoadPropPlacer {
       planterTransforms: THREE.Matrix4[];
       potTransforms?: THREE.Matrix4[];
       binTransforms?: THREE.Matrix4[];
+      medianShrubTransforms?: THREE.Matrix4[];
+      medianPalmTransforms?: THREE.Matrix4[];
+      bikeRackTransforms?: THREE.Matrix4[];
+      streetSignTransforms?: THREE.Matrix4[];
+      cafeSetTransforms?: THREE.Matrix4[];
+      stringLightTransforms?: THREE.Matrix4[];
     }
   ): void {
     this.initMaterials();
@@ -538,8 +759,8 @@ export class RoadPropPlacer {
         batcher.registerSpecies(
           'road_benches',
           [
-            { name: 'RoadBenchWood', geometry: this.benchWoodGeom!, material: this.benchWoodMat!, castShadow: true },
-            { name: 'RoadBenchIron', geometry: this.benchIronGeom!, material: this.benchIronMat!, castShadow: false },
+            { name: 'RoadBenchWood', geometry: this.benchWoodGeom!, material: this.benchWoodMat!, castShadow: false, receiveShadow: true },
+            { name: 'RoadBenchIron', geometry: this.benchIronGeom!, material: this.benchIronMat!, castShadow: false, receiveShadow: true },
           ],
           64
         );
@@ -586,8 +807,8 @@ export class RoadPropPlacer {
         batcher.registerSpecies(
           'sidewalk_pots',
           [
-            { name: 'SidewalkTerracottaPots', geometry: this.potTerracottaGeom!, material: this.potTerracottaMat!, castShadow: true, receiveShadow: true },
-            { name: 'SidewalkPotFoliage', geometry: this.potFoliageGeom!, material: this.potFoliageMat!, castShadow: true, receiveShadow: true },
+            { name: 'SidewalkTerracottaPots', geometry: this.potTerracottaGeom!, material: this.potTerracottaMat!, castShadow: false, receiveShadow: true },
+            { name: 'SidewalkPotFoliage', geometry: this.potFoliageGeom!, material: this.potFoliageMat!, castShadow: false, receiveShadow: true },
           ],
           128
         );
@@ -602,13 +823,109 @@ export class RoadPropPlacer {
         batcher.registerSpecies(
           'sidewalk_bins',
           [
-            { name: 'SidewalkStreetBins', geometry: this.streetBinGeom!, material: this.streetBinMat!, castShadow: true, receiveShadow: true },
+            { name: 'SidewalkStreetBins', geometry: this.streetBinGeom!, material: this.streetBinMat!, castShadow: false, receiveShadow: true },
           ],
           64
         );
       }
       for (let i = 0; i < payload.binTransforms.length; i++) {
         batcher.upsertInstance(`${edgeId}:bin:${i}`, 'sidewalk_bins', payload.binTransforms[i]);
+      }
+    }
+
+    if (payload.medianShrubTransforms && payload.medianShrubTransforms.length > 0) {
+      if (!batcher.hasSpecies('median_shrubs')) {
+        batcher.registerSpecies(
+          'median_shrubs',
+          [
+            { name: 'MedianShrubCurbs', geometry: this.medianShrubCurbGeom!, material: this.planterCurbMat!, castShadow: false, receiveShadow: true },
+            { name: 'MedianShrubFoliage', geometry: this.medianShrubLeafGeom!, material: this.medianShrubLeafMat!, castShadow: false, receiveShadow: true },
+            { name: 'MedianBougainvilleaBlooms', geometry: this.medianShrubBloomGeom!, material: this.medianShrubBloomMat!, castShadow: false, receiveShadow: false },
+          ],
+          192
+        );
+      }
+      for (let i = 0; i < payload.medianShrubTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:med_shrub:${i}`, 'median_shrubs', payload.medianShrubTransforms[i]);
+      }
+    }
+
+    if (payload.medianPalmTransforms && payload.medianPalmTransforms.length > 0) {
+      if (!batcher.hasSpecies('median_palms')) {
+        batcher.registerSpecies(
+          'median_palms',
+          [
+            { name: 'MedianPalmTrunks', geometry: this.medianPalmTrunkGeom!, material: this.medianPalmTrunkMat!, castShadow: true, receiveShadow: true },
+            { name: 'MedianPalmFronds', geometry: this.medianPalmFrondGeom!, material: this.medianPalmFrondMat!, castShadow: true, receiveShadow: true },
+          ],
+          96
+        );
+      }
+      for (let i = 0; i < payload.medianPalmTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:med_palm:${i}`, 'median_palms', payload.medianPalmTransforms[i]);
+      }
+    }
+
+    if (payload.bikeRackTransforms && payload.bikeRackTransforms.length > 0) {
+      if (!batcher.hasSpecies('sidewalk_bike_racks')) {
+        batcher.registerSpecies(
+          'sidewalk_bike_racks',
+          [
+            { name: 'SidewalkBikeRacks', geometry: this.bikeRackGeom!, material: this.bikeRackMat!, castShadow: false, receiveShadow: true },
+          ],
+          64
+        );
+      }
+      for (let i = 0; i < payload.bikeRackTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:bike_rack:${i}`, 'sidewalk_bike_racks', payload.bikeRackTransforms[i]);
+      }
+    }
+
+    if (payload.streetSignTransforms && payload.streetSignTransforms.length > 0) {
+      if (!batcher.hasSpecies('sidewalk_street_signs')) {
+        batcher.registerSpecies(
+          'sidewalk_street_signs',
+          [
+            { name: 'StreetSignPosts', geometry: this.streetSignPostGeom!, material: this.lightPoleMat!, castShadow: false, receiveShadow: true },
+            { name: 'StreetSignBoards', geometry: this.streetSignBoardGeom!, material: this.streetSignBoardMat!, castShadow: false, receiveShadow: false },
+          ],
+          64
+        );
+      }
+      for (let i = 0; i < payload.streetSignTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:street_sign:${i}`, 'sidewalk_street_signs', payload.streetSignTransforms[i]);
+      }
+    }
+
+    if (payload.cafeSetTransforms && payload.cafeSetTransforms.length > 0) {
+      if (!batcher.hasSpecies('sidewalk_cafe_sets')) {
+        batcher.registerSpecies(
+          'sidewalk_cafe_sets',
+          [
+            { name: 'SidewalkCafeWood', geometry: this.cafeWoodGeom!, material: this.benchWoodMat!, castShadow: false, receiveShadow: true },
+            { name: 'SidewalkCafeParasols', geometry: this.cafeCanopyGeom!, material: this.cafeCanopyMat!, castShadow: false, receiveShadow: true },
+          ],
+          64
+        );
+      }
+      for (let i = 0; i < payload.cafeSetTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:cafe_set:${i}`, 'sidewalk_cafe_sets', payload.cafeSetTransforms[i]);
+      }
+    }
+
+    if (payload.stringLightTransforms && payload.stringLightTransforms.length > 0) {
+      if (!batcher.hasSpecies('corridor_string_lights')) {
+        batcher.registerSpecies(
+          'corridor_string_lights',
+          [
+            { name: 'CorridorStringWires', geometry: this.stringLightWireGeom!, material: this.stringLightWireMat!, castShadow: false, receiveShadow: false },
+            { name: 'CorridorStringBulbs', geometry: this.stringLightBulbGeom!, material: this.stringLightBulbMat!, castShadow: false, receiveShadow: false },
+          ],
+          128
+        );
+      }
+      for (let i = 0; i < payload.stringLightTransforms.length; i++) {
+        batcher.upsertInstance(`${edgeId}:string_light:${i}`, 'corridor_string_lights', payload.stringLightTransforms[i]);
       }
     }
   }
@@ -835,13 +1152,18 @@ export class RoadPropPlacer {
     this.treeTrunkMat.userData.isSharedMaterial = true;
     this.treeFoliageGeom.userData.isSharedGeometry = true;
 
-    // 3. Cached Companion Bollard Light
-    this.bollardPostGeom = new THREE.CylinderGeometry(0.08, 0.08, 0.85, 10);
-    this.bollardPostGeom.translate(0, 0.425, 0);
+    // 3. Cached Companion & Median Bollard Light (glow lens proudly outside 0.08m post so warm night glow is clearly visible!)
+    const bShaft = new THREE.CylinderGeometry(0.08, 0.085, 0.68, 10);
+    bShaft.translate(0, 0.34, 0);
+    const bCap = new THREE.CylinderGeometry(0.092, 0.092, 0.06, 10);
+    bCap.translate(0, 0.85, 0);
+    this.bollardPostGeom = mergeGeometries([bShaft, bCap], false) || bShaft;
+    bShaft.dispose();
+    bCap.dispose();
     this.bollardPostGeom.userData.isSharedGeometry = true;
 
-    this.bollardGlowGeom = new THREE.CylinderGeometry(0.07, 0.07, 0.15, 10);
-    this.bollardGlowGeom.translate(0, 0.75, 0);
+    this.bollardGlowGeom = new THREE.CylinderGeometry(0.086, 0.086, 0.16, 10);
+    this.bollardGlowGeom.translate(0, 0.74, 0);
     this.bollardGlowGeom.userData.isSharedGeometry = true;
 
     this.bollardPostMat = new THREE.MeshStandardMaterial({ color: 0x18181b, roughness: 0.4, metalness: 0.8 });
@@ -954,6 +1276,160 @@ export class RoadPropPlacer {
       metalness: 0.18,
     });
     this.streetBinMat.userData.isSharedMaterial = true;
+
+    // 7. Median Flowering Bougainvillea & Layered Tropical Shrub Planters
+    const medCurb = new THREE.BoxGeometry(1.12, 0.24, 3.25);
+    medCurb.translate(0, 0.12, 0);
+    this.medianShrubCurbGeom = medCurb;
+
+    const leafParts: THREE.BufferGeometry[] = [];
+    for (let zi = -1; zi <= 1; zi++) {
+      const bush = new THREE.DodecahedronGeometry(0.42, 0);
+      bush.scale(1.18, 0.85, 1.35);
+      bush.translate((zi % 2) * 0.08, 0.44, zi * 0.92);
+      leafParts.push(bush);
+    }
+    const lowShrubL = new THREE.DodecahedronGeometry(0.30, 0);
+    lowShrubL.scale(1.05, 0.75, 1.15);
+    lowShrubL.translate(-0.24, 0.34, -0.42);
+    leafParts.push(lowShrubL);
+    const lowShrubR = new THREE.DodecahedronGeometry(0.30, 0);
+    lowShrubR.scale(1.05, 0.75, 1.15);
+    lowShrubR.translate(0.24, 0.34, 0.44);
+    leafParts.push(lowShrubR);
+    this.medianShrubLeafGeom = mergeGeometries(leafParts, false);
+    for (const g of leafParts) g.dispose();
+
+    const bloomParts: THREE.BufferGeometry[] = [];
+    for (const [bx, by, bz] of [
+      [-0.18, 0.68, -0.82],
+      [0.20, 0.74, -0.08],
+      [-0.14, 0.66, 0.78],
+      [0.24, 0.56, 1.05],
+      [-0.22, 0.58, -1.06],
+    ]) {
+      const bl = new THREE.DodecahedronGeometry(0.16, 0);
+      bl.translate(bx, by, bz);
+      bloomParts.push(bl);
+    }
+    this.medianShrubBloomGeom = mergeGeometries(bloomParts, false);
+    for (const g of bloomParts) g.dispose();
+
+    this.medianShrubLeafMat = new THREE.MeshStandardMaterial({ color: 0x2e6f3d, roughness: 0.86, metalness: 0.0 });
+    this.medianShrubLeafMat.userData.isSharedMaterial = true;
+    this.medianShrubBloomMat = new THREE.MeshStandardMaterial({ color: 0xec6f93, roughness: 0.74, metalness: 0.0 });
+    this.medianShrubBloomMat.userData.isSharedMaterial = true;
+
+    // 8. Ornamental Median Boulevard Palm (slender ringed trunk + fanned crown)
+    const pTrunk = new THREE.CylinderGeometry(0.11, 0.19, 4.4, 8);
+    pTrunk.translate(0, 2.2, 0);
+    this.medianPalmTrunkGeom = pTrunk;
+
+    const frondParts: THREE.BufferGeometry[] = [];
+    for (let fi = 0; fi < 7; fi++) {
+      const ang = (fi / 7) * Math.PI * 2;
+      const frond = new THREE.ConeGeometry(0.42, 1.85, 5).toNonIndexed();
+      frond.scale(1.0, 1.0, 0.25);
+      frond.rotateX(1.18);
+      frond.rotateY(ang);
+      frond.translate(Math.sin(ang) * 0.85, 4.48, Math.cos(ang) * 0.85);
+      frondParts.push(frond);
+    }
+    const crownCap = new THREE.DodecahedronGeometry(0.36, 0);
+    crownCap.translate(0, 4.42, 0);
+    frondParts.push(crownCap);
+    this.medianPalmFrondGeom = mergeGeometries(frondParts, false);
+    for (const g of frondParts) g.dispose();
+
+    this.medianPalmTrunkMat = new THREE.MeshStandardMaterial({ color: 0x7a6554, roughness: 0.90, metalness: 0.0 });
+    this.medianPalmTrunkMat.userData.isSharedMaterial = true;
+    this.medianPalmFrondMat = new THREE.MeshStandardMaterial({ color: 0x3b7a45, roughness: 0.80, metalness: 0.0 });
+    this.medianPalmFrondMat.userData.isSharedMaterial = true;
+
+    // 9. Stainless Inverted-U Sidewalk Bike Racks (3 hoops on base bar)
+    const rackParts: THREE.BufferGeometry[] = [];
+    const baseRail = new THREE.BoxGeometry(0.12, 0.03, 1.55);
+    baseRail.translate(0, 0.015, 0);
+    rackParts.push(baseRail);
+    for (const rz of [-0.55, 0, 0.55]) {
+      const lPost = new THREE.CylinderGeometry(0.024, 0.024, 0.72, 6);
+      lPost.translate(-0.24, 0.36, rz);
+      rackParts.push(lPost);
+      const rPost = new THREE.CylinderGeometry(0.024, 0.024, 0.72, 6);
+      rPost.translate(0.24, 0.36, rz);
+      rackParts.push(rPost);
+      const topBar = new THREE.CylinderGeometry(0.024, 0.024, 0.52, 6);
+      topBar.rotateZ(Math.PI / 2);
+      topBar.translate(0, 0.72, rz);
+      rackParts.push(topBar);
+    }
+    this.bikeRackGeom = mergeGeometries(rackParts, false);
+    for (const g of rackParts) g.dispose();
+    this.bikeRackMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, roughness: 0.32, metalness: 0.72 });
+    this.bikeRackMat.userData.isSharedMaterial = true;
+
+    // 10. Indonesian Architectural Street Signage Post
+    const signPost = new THREE.CylinderGeometry(0.04, 0.048, 2.75, 8);
+    signPost.translate(0, 1.375, 0);
+    this.streetSignPostGeom = signPost;
+    const signBoard = new THREE.BoxGeometry(0.82, 0.24, 0.045);
+    signBoard.translate(0.32, 2.52, 0);
+    this.streetSignBoardGeom = signBoard;
+    this.streetSignBoardMat = new THREE.MeshStandardMaterial({ color: 0x166534, roughness: 0.55, metalness: 0.08 });
+    this.streetSignBoardMat.userData.isSharedMaterial = true;
+
+    // 11. Sidewalk Cafe / Angkringan Terrace Table + 2 Stools + Patio Parasol
+    const cafeWParts: THREE.BufferGeometry[] = [];
+    const tblTop = new THREE.CylinderGeometry(0.44, 0.44, 0.05, 10);
+    tblTop.translate(0, 0.74, 0);
+    cafeWParts.push(tblTop);
+    const tblPed = new THREE.CylinderGeometry(0.045, 0.06, 0.72, 8);
+    tblPed.translate(0, 0.36, 0);
+    cafeWParts.push(tblPed);
+    const paraPole = new THREE.CylinderGeometry(0.026, 0.026, 2.15, 6);
+    paraPole.translate(0, 1.075, 0);
+    cafeWParts.push(paraPole);
+    for (const sz of [-0.62, 0.62]) {
+      const stoolSeat = new THREE.CylinderGeometry(0.18, 0.18, 0.045, 8);
+      stoolSeat.translate(0, 0.46, sz);
+      cafeWParts.push(stoolSeat);
+      const stoolLeg = new THREE.CylinderGeometry(0.032, 0.05, 0.44, 6);
+      stoolLeg.translate(0, 0.22, sz);
+      cafeWParts.push(stoolLeg);
+    }
+    this.cafeWoodGeom = mergeGeometries(cafeWParts, false);
+    for (const g of cafeWParts) g.dispose();
+
+    const paraCanopy = new THREE.ConeGeometry(1.05, 0.32, 8);
+    paraCanopy.translate(0, 2.24, 0);
+    this.cafeCanopyGeom = paraCanopy;
+    this.cafeCanopyMat = new THREE.MeshStandardMaterial({ color: 0xf4ece1, roughness: 0.80, metalness: 0.02 });
+    this.cafeCanopyMat.userData.isSharedMaterial = true;
+
+    // 12. Warm Overhead Corridor String-Lights (Festoon Garland, geometry translated +4.55m above ground origin)
+    const wire = new THREE.CylinderGeometry(0.014, 0.014, 12.0, 5);
+    wire.rotateX(Math.PI / 2);
+    wire.translate(0, 4.55, 0);
+    this.stringLightWireGeom = wire;
+    const bulbParts: THREE.BufferGeometry[] = [];
+    for (let bi = -2; bi <= 2; bi++) {
+      const zOff = bi * 2.1;
+      const sagY = 4.55 - 0.26 * (1 - (bi / 2.6) * (bi / 2.6));
+      const b = new THREE.SphereGeometry(0.068, 6, 5);
+      b.translate(0, sagY - 0.08, zOff);
+      bulbParts.push(b);
+    }
+    this.stringLightBulbGeom = mergeGeometries(bulbParts, false);
+    for (const g of bulbParts) g.dispose();
+    this.stringLightWireMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.85 });
+    this.stringLightWireMat.userData.isSharedMaterial = true;
+    this.stringLightBulbMat = new THREE.MeshStandardMaterial({
+      color: 0xfff5db,
+      emissive: 0xffc864,
+      emissiveIntensity: 0.35,
+      roughness: 0.32,
+    });
+    this.stringLightBulbMat.userData.isSharedMaterial = true;
   }
 
   /**
@@ -984,6 +1460,10 @@ export class RoadPropPlacer {
 
     if (this.bollardGlowMat) {
       this.bollardGlowMat.color.lerpColors(new THREE.Color(0x334155), new THREE.Color(0xffe099), clamped);
+    }
+
+    if (this.stringLightBulbMat) {
+      this.stringLightBulbMat.emissiveIntensity = isNightActive ? 0.55 + clamped * 2.2 : 0.22;
     }
 
     for (const obj of this.registeredGlowMeshes) {
@@ -1176,9 +1656,11 @@ export class RoadPropPlacer {
 
     const count = transforms.length;
     const wood = new THREE.InstancedMesh(this.benchWoodGeom!, this.benchWoodMat!, count);
-    wood.castShadow = true;
+    wood.castShadow = false;
+    wood.receiveShadow = true;
     const iron = new THREE.InstancedMesh(this.benchIronGeom!, this.benchIronMat!, count);
     iron.castShadow = false;
+    iron.receiveShadow = true;
 
     for (let i = 0; i < count; i++) {
       wood.setMatrixAt(i, transforms[i]);
@@ -1218,11 +1700,11 @@ export class RoadPropPlacer {
     const count = transforms.length;
     const pots = new THREE.InstancedMesh(this.potTerracottaGeom!, this.potTerracottaMat!, count);
     pots.name = 'SidewalkTerracottaPots';
-    pots.castShadow = true;
+    pots.castShadow = false;
     pots.receiveShadow = true;
     const foliage = new THREE.InstancedMesh(this.potFoliageGeom!, this.potFoliageMat!, count);
     foliage.name = 'SidewalkPotFoliage';
-    foliage.castShadow = true;
+    foliage.castShadow = false;
     foliage.receiveShadow = true;
     for (let i = 0; i < count; i++) {
       pots.setMatrixAt(i, transforms[i]);
@@ -1240,7 +1722,7 @@ export class RoadPropPlacer {
     const count = transforms.length;
     const bins = new THREE.InstancedMesh(this.streetBinGeom!, this.streetBinMat!, count);
     bins.name = 'SidewalkStreetBins';
-    bins.castShadow = true;
+    bins.castShadow = false;
     bins.receiveShadow = true;
     for (let i = 0; i < count; i++) {
       bins.setMatrixAt(i, transforms[i]);

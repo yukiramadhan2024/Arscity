@@ -51,6 +51,7 @@ export class MaterialLibrary {
   private ktx2ManifestMap: Map<string, string> = new Map();
   private ktx2ManifestLoaded: boolean = false;
   private pendingGpuUploads: Array<() => void> = [];
+  private inflightTexturePromises: Set<Promise<void>> = new Set();
   private staggeredFallbackRaf: number | null = null;
   public static readonly MAX_TEXTURE_UPLOADS_PER_FRAME = 2;
   private weatheringIntensity: number = 0.85;
@@ -1045,8 +1046,104 @@ export class MaterialLibrary {
     return tex;
   }
 
+  private createInstantPlaceholderTexture(url: string, isColor: boolean, isAO?: boolean): THREE.Texture {
+    // 2x2 solid calibrated placeholder (< 0.01ms vs expensive 512x512 Gaussian+Sobel procedural synth)
+    let fillHex = '#c8c8c8';
+    if (!isColor) {
+      if (isAO || url.includes('/ao')) {
+        fillHex = '#ffffff';
+      } else if (url.includes('/normal')) {
+        fillHex = '#8080ff'; // Flat tangent-space normal (0, 0, 1)
+      } else {
+        fillHex = '#d4d4d4'; // Neutral high-roughness ~0.83 linear placeholder
+      }
+    } else if (url.includes('asphalt') || url.includes('aspal')) {
+      fillHex = '#3c4046';
+    } else if (url.includes('grass') || url.includes('rumput') || url.includes('foliage') || url.includes('daun')) {
+      fillHex = '#5f8a48';
+    } else if (url.includes('brick') || url.includes('bata') || url.includes('genteng') || url.includes('roof_tile')) {
+      fillHex = '#9e503a';
+    } else if (url.includes('wood') || url.includes('kayu') || url.includes('bark')) {
+      fillHex = '#8a6240';
+    } else if (url.includes('soil') || url.includes('tanah')) {
+      fillHex = '#7c6248';
+    } else if (url.includes('concrete') || url.includes('beton') || url.includes('paving') || url.includes('stone')) {
+      fillHex = '#a6adb5';
+    } else {
+      fillHex = '#e6e4de';
+    }
+
+    if (typeof document !== 'undefined') {
+      const canvas = document.createElement('canvas');
+      canvas.width = 2;
+      canvas.height = 2;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = fillHex;
+        ctx.fillRect(0, 0, 2, 2);
+      }
+      const tex = new THREE.CanvasTexture(canvas);
+      tex.userData = { isInstantPlaceholder: true };
+      return tex;
+    }
+    const tex = new THREE.Texture();
+    tex.userData = { isInstantPlaceholder: true };
+    return tex;
+  }
+
   /**
-   * Safe asynchronous texture loader with sRGB / linear handling
+   * Eagerly waits for all in-flight CC0 PBR texture fetches (up to timeoutMs), flushes
+   * the entire GPU upload queue, and initializes textures on WebGLRenderer so zero
+   * textures pop-in or stall during gameplay.
+   */
+  public async preloadAllActiveTextures(
+    renderer?: THREE.WebGLRenderer | null,
+    timeoutMs: number = 1800,
+    onProgress?: (loaded: number, total: number) => void
+  ): Promise<{ total: number; loaded: number }> {
+    const inflight = Array.from(this.inflightTexturePromises);
+    const total = Math.max(inflight.length, this.textureCache.size);
+    let settled = 0;
+
+    if (inflight.length > 0) {
+      const tracked = inflight.map((p) =>
+        p.finally(() => {
+          settled++;
+          onProgress?.(settled, inflight.length);
+        })
+      );
+      await Promise.race([
+        Promise.allSettled(tracked),
+        new Promise<void>((resolve) => setTimeout(resolve, Math.max(50, timeoutMs))),
+      ]);
+    }
+
+    // Flush EVERY queued texture source swap immediately during preload (instead of 2/frame)
+    while (this.pendingGpuUploads.length > 0) {
+      this.flushTextureUploadQueue(64);
+    }
+
+    // Pre-upload every cached texture to GPU VRAM during preload screen
+    if (renderer && typeof renderer.initTexture === 'function') {
+      for (const tex of this.textureCache.values()) {
+        if (tex && tex.image) {
+          try {
+            renderer.initTexture(tex);
+          } catch {
+            // Safe ignore in headless / mock contexts
+          }
+        }
+      }
+    }
+
+    return { total, loaded: this.realTexturesLoadedCount };
+  }
+
+  /**
+   * Safe asynchronous texture loader with sRGB / linear handling.
+   * Uses a tiny instant 2x2 solid placeholder in browser mode (avoiding synchronous 512x512
+   * Gaussian+Sobel CPU stalls) and runs procedural fallbackGen ONLY on network/load error
+   * or in headless/Node environments without DOM Image streaming.
    */
   public loadTexture(
     url: string,
@@ -1060,8 +1157,12 @@ export class MaterialLibrary {
 
     this.totalTexturesAttempted++;
 
+    const canStreamRealAsset = typeof window !== 'undefined' && typeof Image !== 'undefined';
+
     let initialTex: THREE.Texture;
-    if (fallbackGen) {
+    if (canStreamRealAsset) {
+      initialTex = this.createInstantPlaceholderTexture(url, isColor, options?.isAO);
+    } else if (fallbackGen) {
       try {
         initialTex = fallbackGen();
       } catch {
@@ -1086,7 +1187,17 @@ export class MaterialLibrary {
     this.textureCache.set(url, initialTex);
 
     // Stream real CC0 photo asset (KTX2 dual-loader if manifest provides .ktx2, else JPG 2K/1K with staggered upload queue)
-    if (typeof window !== 'undefined' && typeof Image !== 'undefined') {
+    if (canStreamRealAsset) {
+      let resolveLoad!: () => void;
+      const loadPromise = new Promise<void>((res) => {
+        resolveLoad = res;
+      });
+      this.inflightTexturePromises.add(loadPromise);
+      const finishTracking = () => {
+        this.inflightTexturePromises.delete(loadPromise);
+        resolveLoad();
+      };
+
       const applyLoaded = (loadedTex: THREE.Texture, usedKtx2: boolean = false) => {
         this.enqueueTextureUpload(() => {
           // Adaptive resolution tiering for non-compressed JPG images on low/medium presets
@@ -1114,6 +1225,7 @@ export class MaterialLibrary {
             ...(initialTex.userData || {}),
             sourceUrl: url,
             realLoaded: true,
+            isInstantPlaceholder: false,
             ktx2: usedKtx2,
           };
           initialTex.needsUpdate = true;
@@ -1128,6 +1240,38 @@ export class MaterialLibrary {
 
           this.realTexturesLoadedCount++;
         });
+        finishTracking();
+      };
+
+      const applyProceduralFallback = (err: unknown) => {
+        console.warn(`[MaterialLibrary] Failed to load real texture at "${url}", using procedural fallback.`, err);
+        this.fallbackMaterials.add(url);
+        if (fallbackGen) {
+          this.enqueueTextureUpload(() => {
+            try {
+              const fbTex = fallbackGen();
+              if (fbTex && fbTex.source) {
+                initialTex.dispose();
+                initialTex.source = fbTex.source;
+                initialTex.userData = {
+                  ...(initialTex.userData || {}),
+                  sourceUrl: url,
+                  isInstantPlaceholder: false,
+                  isProceduralFallback: true,
+                };
+                initialTex.needsUpdate = true;
+                const listeners = this.textureSourceListeners.get(initialTex);
+                if (listeners) {
+                  for (const cb of listeners) cb(fbTex.source);
+                  this.textureSourceListeners.delete(initialTex);
+                }
+              }
+            } catch {
+              // Retain 2x2 solid placeholder safely
+            }
+          });
+        }
+        finishTracking();
       };
 
       const tryStandard = () => {
@@ -1135,10 +1279,7 @@ export class MaterialLibrary {
           url,
           (tex) => applyLoaded(tex, false),
           undefined,
-          (err) => {
-            console.warn(`[MaterialLibrary] Failed to load real texture at "${url}", using procedural fallback.`, err);
-            this.fallbackMaterials.add(url);
-          }
+          applyProceduralFallback
         );
       };
 

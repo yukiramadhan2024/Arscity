@@ -124,6 +124,7 @@ export class LandscapeManager {
   public is2DSymbolMode: boolean = false;
   public onLandscapeUpdated?: () => void;
   private orbitFullDetailApplied: boolean = false;
+  private firstPersonFullDetailApplied: boolean = false;
   private wasmCore: WasmCoreInstance | null = null;
 
   public attachWasmCore(core: WasmCoreInstance | null): void {
@@ -298,6 +299,7 @@ export class LandscapeManager {
       });
       this.masterGroup.userData._cachedBoundingSphere = undefined;
       this.orbitFullDetailApplied = false;
+      this.firstPersonFullDetailApplied = false;
 
       if (!options?.skipAnimation) {
         constructionAnimator.animateLandscapePlacement(proxyGroup, {
@@ -321,6 +323,7 @@ export class LandscapeManager {
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.itemGroups.set(item.id, group);
     this.orbitFullDetailApplied = false;
+    this.firstPersonFullDetailApplied = false;
 
     if (!options?.skipAnimation) {
       constructionAnimator.animateLandscapePlacement(group, {
@@ -1024,6 +1027,7 @@ export class LandscapeManager {
       }
     }
     this.orbitFullDetailApplied = false;
+    this.firstPersonFullDetailApplied = false;
     if (this.onLandscapeUpdated) this.onLandscapeUpdated();
   }
 
@@ -1041,6 +1045,7 @@ export class LandscapeManager {
     this.itemZones.clear();
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.orbitFullDetailApplied = false;
+    this.firstPersonFullDetailApplied = false;
     if (this.onLandscapeUpdated) this.onLandscapeUpdated();
   }
 
@@ -1068,6 +1073,7 @@ export class LandscapeManager {
       });
     }
     this.orbitFullDetailApplied = true;
+    this.firstPersonFullDetailApplied = true;
   }
 
   /**
@@ -1107,7 +1113,7 @@ export class LandscapeManager {
       this.setOrbitFullDetailMode();
       return;
     }
-    this.orbitFullDetailApplied = false;
+    if (this.firstPersonFullDetailApplied) return;
 
     for (const [id] of this.items.entries()) {
       const grp = this.itemGroups.get(id);
@@ -1120,6 +1126,8 @@ export class LandscapeManager {
         child.visible = true;
       });
     }
+    this.firstPersonFullDetailApplied = true;
+    this.orbitFullDetailApplied = true;
   }
 
   /**

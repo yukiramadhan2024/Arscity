@@ -1116,109 +1116,121 @@ export class CitySerializer {
         engine.lotManager.rebuildLotMesh(parcel);
       });
 
-      // Reconstruct Buildings (Prefabs & Custom Buildings unified)
-      data.buildings.forEach((b: any) => {
-        const instance: BuildingInstance = {
-          id: b.id,
-          presetKey: b.presetKey,
-          name: b.name,
-          category: b.category as 'residential' | 'commercial' | 'public',
-          position: new THREE.Vector3(b.position[0], b.position[1], b.position[2]),
-          rotationY: b.rotationY,
-          width: b.width,
-          length: b.length,
-          floorCount: b.floorCount,
-          floorHeight: b.floorHeight,
-          roofType: b.roofType as BuildingInstance['roofType'],
-          roofOverhang: b.roofOverhang,
-          wallMaterial: b.wallMaterial as BuildingInstance['wallMaterial'],
-          wallColor: b.wallColor,
-          roofMaterial: b.roofMaterial as BuildingInstance['roofMaterial'],
-          lotId: b.lotId,
-          isCustom: b.isCustom,
-          footprintPolygon: b.footprintPolygon?.map((p: any) => new THREE.Vector2(p[0], p[1])),
-          floors: b.floors?.map((fl: any) => ({
-            floorIndex: fl.floorIndex,
-            height: fl.height,
-            footprint: fl.footprint.map((p: any) => new THREE.Vector2(p[0], p[1])),
-            walls: fl.walls || [],
-          })),
-          customRoof: b.customRoof,
-          archetype: b.archetype,
-          hasSolarPV: b.hasSolarPV,
-          customColor: b.customColor,
-          wallTexture: b.wallTexture,
-          massingShape: b.massingShape,
-          windowStyle: b.windowStyle,
-          hasBalcony: b.hasBalcony,
-          hasSunLouvers: b.hasSunLouvers,
-          hasVerticalGarden: b.hasVerticalGarden,
-          hasFrontArcade: b.hasFrontArcade,
-          useBasePlinthMaterial: b.useBasePlinthMaterial,
-          baseMaterial: b.baseMaterial,
-          mullionColor: b.mullionColor,
-          hasSkylight: b.hasSkylight,
-          apronDepth: b.apronDepth,
-          foundationSkirtDepth: b.foundationSkirtDepth,
-          userData: {
-            ...(b.userData || {}),
-            ...(b.parkingPolicy ? { parkingPolicy: b.parkingPolicy } : {}),
-            ...(b.paintedWallSurfaces ? { paintedWallSurfaces: { ...b.paintedWallSurfaces } } : {}),
-            ...(b.paintedWallMaterials ? { paintedWallMaterials: { ...b.paintedWallMaterials } } : {}),
-            placedFurniture: (b.placedFurniture || []).map((fur: any) => ({
-              ...fur,
-              slot: fur.slot || 'floor',
-              parentId: fur.parentId || undefined,
+      // Reconstruct Buildings (Prefabs & Custom Buildings unified) inside a batch to prevent O(N^2) rebuild cascades
+      const canBatchBuildings =
+        typeof engine.buildingManager.beginBatch === 'function' &&
+        typeof engine.buildingManager.endBatch === 'function';
+      if (canBatchBuildings) {
+        engine.buildingManager.beginBatch();
+      }
+      try {
+        data.buildings.forEach((b: any) => {
+          const instance: BuildingInstance = {
+            id: b.id,
+            presetKey: b.presetKey,
+            name: b.name,
+            category: b.category as 'residential' | 'commercial' | 'public',
+            position: new THREE.Vector3(b.position[0], b.position[1], b.position[2]),
+            rotationY: b.rotationY,
+            width: b.width,
+            length: b.length,
+            floorCount: b.floorCount,
+            floorHeight: b.floorHeight,
+            roofType: b.roofType as BuildingInstance['roofType'],
+            roofOverhang: b.roofOverhang,
+            wallMaterial: b.wallMaterial as BuildingInstance['wallMaterial'],
+            wallColor: b.wallColor,
+            roofMaterial: b.roofMaterial as BuildingInstance['roofMaterial'],
+            lotId: b.lotId,
+            isCustom: b.isCustom,
+            footprintPolygon: b.footprintPolygon?.map((p: any) => new THREE.Vector2(p[0], p[1])),
+            floors: b.floors?.map((fl: any) => ({
+              floorIndex: fl.floorIndex,
+              height: fl.height,
+              footprint: fl.footprint.map((p: any) => new THREE.Vector2(p[0], p[1])),
+              walls: fl.walls || [],
             })),
-            floorMaterial: b.floorMaterial,
-          },
-        };
-        engine.buildingManager.addBuilding(instance, { skipAnimation: true });
-      });
-
-      // Backward-compatibility: Reconstruct Legacy Custom Buildings if present
-      if (data.customBuildings && data.customBuildings.length > 0) {
-        data.customBuildings.forEach((cb) => {
-          if (!engine.buildingManager.buildings.has(cb.id)) {
-            const instance: BuildingInstance = {
-              id: cb.id,
-              presetKey: 'custom',
-              name: cb.name,
-              category: 'residential',
-              position: new THREE.Vector3(cb.position[0], cb.position[1], cb.position[2]),
-              rotationY: cb.rotationY,
-              width: 10,
-              length: 10,
-              floorCount: cb.floors.length || 1,
-              floorHeight: cb.floors[0]?.height || 3.2,
-              roofType: cb.roof?.type as any || 'hip',
-              roofOverhang: cb.roof?.overhang || 1.2,
-              wallMaterial: cb.wallMaterial as any || 'plaster',
-              wallColor: cb.wallColor || '#f8fafc',
-              roofMaterial: 'clay_tile',
-              isCustom: true,
-              footprintPolygon: cb.floors[0]?.footprint?.map((pt) => new THREE.Vector2(pt[0], pt[1])),
-              floors: cb.floors.map((fl) => ({
-                floorIndex: fl.floorIndex,
-                height: fl.height,
-                footprint: fl.footprint.map((pt) => new THREE.Vector2(pt[0], pt[1])),
-                walls: fl.walls as any,
+            customRoof: b.customRoof,
+            archetype: b.archetype,
+            hasSolarPV: b.hasSolarPV,
+            customColor: b.customColor,
+            wallTexture: b.wallTexture,
+            massingShape: b.massingShape,
+            windowStyle: b.windowStyle,
+            hasBalcony: b.hasBalcony,
+            hasSunLouvers: b.hasSunLouvers,
+            hasVerticalGarden: b.hasVerticalGarden,
+            hasFrontArcade: b.hasFrontArcade,
+            useBasePlinthMaterial: b.useBasePlinthMaterial,
+            baseMaterial: b.baseMaterial,
+            mullionColor: b.mullionColor,
+            hasSkylight: b.hasSkylight,
+            apronDepth: b.apronDepth,
+            foundationSkirtDepth: b.foundationSkirtDepth,
+            userData: {
+              ...(b.userData || {}),
+              ...(b.parkingPolicy ? { parkingPolicy: b.parkingPolicy } : {}),
+              ...(b.paintedWallSurfaces ? { paintedWallSurfaces: { ...b.paintedWallSurfaces } } : {}),
+              ...(b.paintedWallMaterials ? { paintedWallMaterials: { ...b.paintedWallMaterials } } : {}),
+              placedFurniture: (b.placedFurniture || []).map((fur: any) => ({
+                ...fur,
+                slot: fur.slot || 'floor',
+                parentId: fur.parentId || undefined,
               })),
-              customRoof: cb.roof as any,
-              massingShape: cb.massingShape,
-              windowStyle: cb.windowStyle,
-              hasBalcony: cb.hasBalcony,
-              hasSunLouvers: cb.hasSunLouvers,
-              hasVerticalGarden: cb.hasVerticalGarden,
-              hasFrontArcade: cb.hasFrontArcade,
-              useBasePlinthMaterial: cb.useBasePlinthMaterial,
-              baseMaterial: cb.baseMaterial,
-              mullionColor: cb.mullionColor,
-              hasSkylight: cb.hasSkylight,
-            };
-            engine.buildingManager.addBuilding(instance, { skipAnimation: true });
-          }
+              floorMaterial: b.floorMaterial,
+            },
+          };
+          engine.buildingManager.addBuilding(instance, { skipAnimation: true });
         });
+
+        // Backward-compatibility: Reconstruct Legacy Custom Buildings if present
+        if (data.customBuildings && data.customBuildings.length > 0) {
+          data.customBuildings.forEach((cb) => {
+            if (!engine.buildingManager.buildings.has(cb.id)) {
+              const instance: BuildingInstance = {
+                id: cb.id,
+                presetKey: 'custom',
+                name: cb.name,
+                category: 'residential',
+                position: new THREE.Vector3(cb.position[0], cb.position[1], cb.position[2]),
+                rotationY: cb.rotationY,
+                width: 10,
+                length: 10,
+                floorCount: cb.floors.length || 1,
+                floorHeight: cb.floors[0]?.height || 3.2,
+                roofType: cb.roof?.type as any || 'hip',
+                roofOverhang: cb.roof?.overhang || 1.2,
+                wallMaterial: cb.wallMaterial as any || 'plaster',
+                wallColor: cb.wallColor || '#f8fafc',
+                roofMaterial: 'clay_tile',
+                isCustom: true,
+                footprintPolygon: cb.floors[0]?.footprint?.map((pt) => new THREE.Vector2(pt[0], pt[1])),
+                floors: cb.floors.map((fl) => ({
+                  floorIndex: fl.floorIndex,
+                  height: fl.height,
+                  footprint: fl.footprint.map((pt) => new THREE.Vector2(pt[0], pt[1])),
+                  walls: fl.walls as any,
+                })),
+                customRoof: cb.roof as any,
+                massingShape: cb.massingShape,
+                windowStyle: cb.windowStyle,
+                hasBalcony: cb.hasBalcony,
+                hasSunLouvers: cb.hasSunLouvers,
+                hasVerticalGarden: cb.hasVerticalGarden,
+                hasFrontArcade: cb.hasFrontArcade,
+                useBasePlinthMaterial: cb.useBasePlinthMaterial,
+                baseMaterial: cb.baseMaterial,
+                mullionColor: cb.mullionColor,
+                hasSkylight: cb.hasSkylight,
+              };
+              engine.buildingManager.addBuilding(instance, { skipAnimation: true });
+            }
+          });
+        }
+      } finally {
+        if (canBatchBuildings) {
+          engine.buildingManager.endBatch(true);
+        }
       }
 
       // Restore Landscapes

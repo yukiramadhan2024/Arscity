@@ -103,10 +103,10 @@ export class PostProcessingManager {
         this.bloomPass = null;
       }
 
-      // 5. SMAA Anti-Aliasing (High & Ultra) to remove jagged roof and window lines
+      // 5. SMAA Anti-Aliasing on High (2x MSAA); skipped on Ultra where 4x hardware MSAA already renders crisper edges with zero extra full-screen passes
       try {
         this.smaaPass = new SMAAPass(targetWidth, targetHeight);
-        this.smaaPass.enabled = quality === 'high' || quality === 'ultra';
+        this.smaaPass.enabled = quality === 'high';
         this.composer.addPass(this.smaaPass);
       } catch (smaaErr) {
         console.warn('[PostProcessingManager] SMAAPass init fallback:', smaaErr);
@@ -179,7 +179,7 @@ export class PostProcessingManager {
       this.applyNightBloomState();
     }
     if (this.smaaPass) {
-      this.smaaPass.enabled = quality === 'high' || quality === 'ultra';
+      this.smaaPass.enabled = quality === 'high';
     }
   }
 

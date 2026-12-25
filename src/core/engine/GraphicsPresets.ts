@@ -19,6 +19,9 @@ export interface GraphicsPresetConfig {
   maxUndoHistory: number;
   keepGlassBlur: boolean;
   glassBlurPx: string;
+  cloudOctaves: number;
+  cloudSilverLining: boolean;
+  lunarMariaDetail: boolean;
 }
 
 export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
@@ -39,6 +42,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     maxUndoHistory: 100,
     keepGlassBlur: false,
     glassBlurPx: '0px',
+    cloudOctaves: 2,
+    cloudSilverLining: false,
+    lunarMariaDetail: false,
   },
   medium: {
     id: 'medium',
@@ -57,6 +63,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     maxUndoHistory: 200,
     keepGlassBlur: true,
     glassBlurPx: '16px',
+    cloudOctaves: 3,
+    cloudSilverLining: false,
+    lunarMariaDetail: false,
   },
   high: {
     id: 'high',
@@ -75,6 +84,9 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     maxUndoHistory: 300,
     keepGlassBlur: true,
     glassBlurPx: '24px',
+    cloudOctaves: 5,
+    cloudSilverLining: true,
+    lunarMariaDetail: true,
   },
   ultra: {
     id: 'ultra',
@@ -93,5 +105,8 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     maxUndoHistory: 1000,
     keepGlassBlur: true,
     glassBlurPx: '24px',
+    cloudOctaves: 5,
+    cloudSilverLining: true,
+    lunarMariaDetail: true,
   },
 };

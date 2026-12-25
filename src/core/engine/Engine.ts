@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { CameraController } from './CameraController';
-import { LightingSystem, GeographicAtmospherePreset } from './LightingSystem';
+import { LightingSystem, GeographicAtmospherePreset, type CloudDensityMode } from './LightingSystem';
 import { Terrain, GeographicPresetMode } from '../../world/Terrain';
 import { GridSystem } from '../../world/GridSystem';
 import { WeatherSystem, WeatherType } from '../../world/WeatherSystem';
@@ -115,6 +115,25 @@ export interface PerformanceStats {
   geometries: number;
   textures: number;
   programs: number;
+  last2DSwitchMs?: number;
+}
+
+export interface WorldPreloadProgress {
+  stage: number;
+  totalStages: number;
+  progress: number;
+  label: string;
+  detail: string;
+}
+
+export interface WorldPreloadSummary {
+  totalMs: number;
+  stages: number;
+  batchedChunks: number;
+  batchedMeshes: number;
+  texturesUploaded: number;
+  shadersPrewarmed: boolean;
+  warmupFrames: number;
 }
 
 export class Engine {
@@ -211,6 +230,8 @@ export class Engine {
   public activeCityId: string | null = null;
   public hasUnsavedChanges: boolean = false;
   public gameMode: GameMode = 'simulation';
+  public last2DSwitchMs: number = 0;
+  public lastPreloadSummary: WorldPreloadSummary | null = null;
 
   public setGameMode(mode: GameMode): void {
     this.gameMode = mode;
@@ -295,6 +316,8 @@ export class Engine {
   private frameCount: number = 0;
   private lastFpsUpdateTime: number = 0;
   public currentFps: number = 60;
+  private lastFrameDrawCalls: number = 0;
+  private lastFrameTriangles: number = 0;
   public onFpsUpdate?: (fps: number) => void;
   public onRoadStatsChanged?: (lengthKm: number) => void;
   public onBuildingStatsChanged?: (count: number, areaM2: number) => void;
@@ -1260,23 +1283,40 @@ export class Engine {
     return focusGroundY + ((selectedFloor - 1) * 3.6) + 2.2;
   }
 
+  public compute2DViewportBounds(): { minX: number; maxX: number; minZ: number; maxZ: number } | null {
+    const ortho = this.cameraController?.orthoCamera;
+    if (!ortho) return null;
+    const zoom = Math.max(0.05, ortho.zoom || 1);
+    const halfW = Math.max(Math.abs(ortho.left), Math.abs(ortho.right)) / zoom;
+    const halfH = Math.max(Math.abs(ortho.top), Math.abs(ortho.bottom)) / zoom;
+    const halfSpan = Math.max(halfW, halfH) + 18.0;
+    const cx = Number.isFinite(ortho.position.x) ? ortho.position.x : (this.cameraController.target?.x ?? 0);
+    const cz = Number.isFinite(ortho.position.z) ? ortho.position.z : (this.cameraController.target?.z ?? 0);
+    return {
+      minX: cx - halfSpan,
+      maxX: cx + halfSpan,
+      minZ: cz - halfSpan,
+      maxZ: cz + halfSpan,
+    };
+  }
+
   public set2DPlanMode(enabled: boolean): void {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     this.is2DPlanMode = enabled;
-    if (this.buildingManager) {
-      this.buildingManager.setChunkBatchingEnabled(!enabled);
-    }
+    // Keep THREE.BatchedMesh chunks intact across 2D transitions — global renderer.clippingPlanes
+    // clips BatchedMesh natively without teardown/rebuild stalls.
     if (this.cameraController) {
       this.cameraController.setOrthographicMode(enabled, 'plan');
     }
     if (this.raycastManager && this.cameraController) {
       this.raycastManager.setCamera(this.cameraController.activeCamera);
     }
+    const sliceHeight = this.compute2DSliceHeight(this.active2DFloorIndex);
     if (this.sectionCutManager) {
       if (this.cameraController) {
         this.sectionCutManager.setCamera(this.cameraController.activeCamera);
       }
       if (enabled) {
-        const sliceHeight = this.compute2DSliceHeight(this.active2DFloorIndex);
         this.slicePlane.constant = sliceHeight;
         this.sectionCutManager.setCutHeight(sliceHeight);
         this.sectionCutManager.setCutMode('floor_plan');
@@ -1285,12 +1325,18 @@ export class Engine {
         this.sectionCutManager.setCutMode('none');
       }
     }
+    const viewportBounds = enabled ? this.compute2DViewportBounds() : null;
     if (this.floorPlanAnnotationOverlay) {
       this.floorPlanAnnotationOverlay.setActiveFloor(this.active2DFloorIndex);
-      this.floorPlanAnnotationOverlay.setVisible(enabled, this.compute2DSliceHeight(this.active2DFloorIndex));
+      this.floorPlanAnnotationOverlay.setVisible(enabled, sliceHeight, viewportBounds);
     }
     if (this.landscapeManager) {
       this.landscapeManager.set2DSymbolMode(enabled);
+    }
+    const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const elapsedMs = Number((t1 - t0).toFixed(2));
+    if (enabled || this.last2DSwitchMs === 0) {
+      this.last2DSwitchMs = elapsedMs;
     }
   }
 
@@ -1302,10 +1348,11 @@ export class Engine {
     if (this.sectionCutManager) {
       this.sectionCutManager.setCutHeight(sliceHeight);
     }
+    const viewportBounds = this.is2DPlanMode ? this.compute2DViewportBounds() : null;
     if (this.floorPlanAnnotationOverlay) {
       this.floorPlanAnnotationOverlay.setActiveFloor(safeIdx);
       if (this.is2DPlanMode) {
-        this.floorPlanAnnotationOverlay.setVisible(true, sliceHeight);
+        this.floorPlanAnnotationOverlay.setVisible(true, sliceHeight, viewportBounds);
       }
     }
     if (this.is2DPlanMode && this.buildingManager && this.cameraController) {
@@ -1317,7 +1364,10 @@ export class Engine {
         60,
         this.currentQuality,
         null,
-        safeIdx
+        safeIdx,
+        55.0,
+        false,
+        viewportBounds
       );
     }
   }
@@ -1376,6 +1426,7 @@ export class Engine {
       if (this.onCameraModeChanged) this.onCameraModeChanged('2d');
 
       const indoorId2D = this.firstPersonController ? this.firstPersonController.getInsideBuildingId() : null;
+      const viewportBounds2D = this.compute2DViewportBounds();
       this.buildingManager.updateLOD(
         this.cameraController.camera.position,
         '2d',
@@ -1384,7 +1435,10 @@ export class Engine {
         60,
         this.currentQuality,
         indoorId2D,
-        this.active2DFloorIndex
+        this.active2DFloorIndex,
+        55.0,
+        false,
+        viewportBounds2D
       );
       return;
     } else if (this.is2DPlanMode || this.currentCameraMode === '2d') {
@@ -1657,6 +1711,10 @@ export class Engine {
       const isSection = this.sectionCutManager.currentMode !== 'none';
       const preset = GRAPHICS_PRESETS[this.currentQuality];
       const cutoff = preset ? Math.min(preset.propDrawDistance, 60) : 60;
+      const orthoBounds = this.is2DPlanMode ? this.compute2DViewportBounds() : null;
+      if (this.is2DPlanMode && this.floorPlanAnnotationOverlay) {
+        this.floorPlanAnnotationOverlay.updateViewportCulling(orthoBounds);
+      }
       this.buildingManager.updateLOD(
         this.cameraController.camera.position,
         this.currentCameraMode,
@@ -1667,7 +1725,8 @@ export class Engine {
         indoorId,
         this.active2DFloorIndex,
         55.0,
-        isFpXRay
+        isFpXRay,
+        orthoBounds
       );
       if (this.onLODZoneCountsChanged) {
         const counts = this.getLODZoneCounts();
@@ -1770,6 +1829,11 @@ export class Engine {
       }
     }
     this.weatherSystem.update(deltaTime, this.cameraController.camera.position);
+    this.lightingSystem.updateSky(
+      deltaTime,
+      this.weatherSystem.getWindStrength(),
+      this.weatherSystem.getWetnessFactor()
+    );
     const curWetness = this.weatherSystem.wetnessFactor;
     if (
       Math.abs(curWetness - this.lastWetnessPuddleSync) > 0.02 ||
@@ -1981,6 +2045,9 @@ export class Engine {
     this.solarAnalyzer.processAmortizedStep(5);
 
     // Render: uses PostProcessingManager if enabled in 3D perspective modes, otherwise direct WebGLRenderer (safe & sharp for Orthographic 2D Plan)
+    const prevAutoReset = this.renderer.info.autoReset;
+    this.renderer.info.autoReset = false;
+    this.renderer.info.reset();
     if (this.postProcessingManager.isEnabled() && !this.is2DPlanMode && !this.cameraController.isOrthographic) {
       this.postProcessingManager.update(
         this.cameraController.camera.position,
@@ -1991,6 +2058,9 @@ export class Engine {
     } else {
       this.renderer.render(this.scene, this.cameraController.activeCamera);
     }
+    this.lastFrameDrawCalls = this.renderer.info.render.calls;
+    this.lastFrameTriangles = this.renderer.info.render.triangles;
+    this.renderer.info.autoReset = prevAutoReset;
   };
 
   /**
@@ -2586,7 +2656,7 @@ export class Engine {
 
   public setWeather(weather: WeatherType, immediate: boolean = false): void {
     this.weatherSystem.setWeather(weather, immediate ? { immediate: true } : undefined);
-    this.lightingSystem.setWeatherOvercast(weather === 'rain' || (weather as string) === 'overcast');
+    this.lightingSystem.setWeatherState(weather, immediate);
     this.lightingSystem.syncAerialFogWithSkyDome();
     this.postProcessingManager?.setNightBloomFactor(this.lightingSystem.currentNightGlowFactor);
     this.buildingManager?.refreshNightLighting(this.lightingSystem.currentNightGlowFactor, this.lightingSystem.currentHour);
@@ -2598,6 +2668,14 @@ export class Engine {
       this.ambientTrafficSystem?.setWetness(this.weatherSystem.wetnessFactor);
       this.ambientPedestrianSystem?.setWetness(this.weatherSystem.wetnessFactor);
     }
+  }
+
+  public setCloudDensityMode(mode: CloudDensityMode, immediate: boolean = false): void {
+    this.lightingSystem?.setCloudDensityMode(mode, immediate);
+  }
+
+  public setRainbowPreview(enabled: boolean, immediate: boolean = false): void {
+    this.lightingSystem?.setRainbowPreview(enabled, immediate);
   }
 
   /**
@@ -2740,14 +2818,226 @@ export class Engine {
   }
 
   public getPerformanceStats(): PerformanceStats {
+    const drawCalls = this.lastFrameDrawCalls > 0 ? this.lastFrameDrawCalls : this.renderer.info.render.calls;
+    const triangles = this.lastFrameTriangles > 0 ? this.lastFrameTriangles : this.renderer.info.render.triangles;
     return {
       fps: this.currentFps,
-      drawCalls: this.renderer.info.render.calls,
-      triangles: this.renderer.info.render.triangles,
+      drawCalls,
+      triangles,
       geometries: this.renderer.info.memory.geometries,
       textures: this.renderer.info.memory.textures,
       programs: this.renderer.info.programs?.length || 0,
+      last2DSwitchMs: this.last2DSwitchMs,
     };
+  }
+
+  /**
+   * 5-Stage World Preload & GPU Warm-Up Pipeline (Arscity v8.7):
+   * 1. WASM SIMD128 & Material PBR initialization
+   * 2. BatchedMesh chunk pre-batching & FloorPlanAnnotationOverlay pre-warm
+   * 3. GPU PBR texture pre-upload (flush pending & preload active textures)
+   * 4. WebGL shader pre-compilation (3D Perspective + 2D Orthographic clipping variant)
+   * 5. 4K Shadow bake + 3 silent GPU warm-up frames so gameplay starts at full FPS with 0 stutter
+   */
+  public async preloadAndWarmupWorld(
+    onProgress?: (p: WorldPreloadProgress) => void
+  ): Promise<WorldPreloadSummary> {
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const hasRealGl = Boolean(
+      typeof window !== 'undefined' &&
+      this.renderer &&
+      typeof (this.renderer as any).getContext === 'function' &&
+      (this.renderer as any).getContext()
+    );
+
+    const yieldFrame = async (): Promise<void> => {
+      if (!hasRealGl || typeof requestAnimationFrame !== 'function') return;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    };
+
+    const emit = (stage: number, progress: number, label: string, detail: string) => {
+      const payload: WorldPreloadProgress = { stage, totalStages: 5, progress, label, detail };
+      onProgress?.(payload);
+      try {
+        const st = useUIStore.getState();
+        if (st.isPreloadingWorld) {
+          st.setWorldPreloadState({ stage, progress, label, detail });
+        }
+      } catch {}
+    };
+
+    // Stage 1: WASM SIMD & Material PBR
+    emit(1, 16, 'WASM SIMD & Material PBR', 'Memastikan kernel simulasi & material arsitektur siap...');
+    try {
+      const ready = await WasmCoreBridge.init();
+      if (ready && !this.wasmCore && !this.isDisposed) {
+        const core = WasmCoreBridge.createInstanceSync();
+        if (core) {
+          this.wasmCore = core;
+          this.terrain?.attachWasmCore(core);
+          this.roadManager?.attachWasmCore(core);
+          this.landscapeManager?.attachWasmCore(core);
+          this.ambientTrafficSystem?.attachWasmCore(core);
+          this.ambientPedestrianSystem?.attachWasmCore(core);
+          this.firstPersonController?.attachWasmCore(core);
+          this.floodSimulationSystem?.attachWasmCore(core);
+        }
+      }
+    } catch {}
+    await yieldFrame();
+
+    // Stage 2: BatchedMesh Pre-batching & 2D Floor Plan Pre-warm
+    emit(2, 42, 'Batching Geometri & Denah 2D', 'Menggabungkan chunk bangunan & menyiapkan denah arsitektur...');
+    let batchedChunks = 0;
+    let batchedMeshes = 0;
+    if (this.buildingManager) {
+      this.buildingManager.flushDirtyChunkBatches();
+      const bStats = this.buildingManager.getBatchedDrawCallStats();
+      batchedChunks = bStats.batchedChunks;
+      batchedMeshes = bStats.batchedMeshes;
+      this.buildingManager.updateLOD(
+        this.cameraController.camera.position,
+        this.currentCameraMode,
+        this.sectionCutManager.currentMode !== 'none',
+        this.isSubsurfaceLensActive,
+        60,
+        this.currentQuality,
+        null,
+        this.active2DFloorIndex
+      );
+    }
+    this.floorPlanAnnotationOverlay?.prewarm();
+    await yieldFrame();
+
+    // Stage 3: GPU PBR Texture Pre-Upload
+    emit(3, 68, 'Pra-Unggah Tekstur PBR GPU', 'Mengunggah tekstur batu, kayu, aspal, & kaca ke memori GPU...');
+    let texturesUploaded = 0;
+    try {
+      const matLib = MaterialLibrary.getInstance();
+      if (hasRealGl) {
+        const texRes = await matLib.preloadAllActiveTextures(this.renderer, 1600, (loaded, total) => {
+          const subPct = total > 0 ? 68 + Math.round((loaded / total) * 14) : 78;
+          emit(3, subPct, 'Pra-Unggah Tekstur PBR GPU', `Mengunggah tekstur PBR (${loaded}/${total})...`);
+        });
+        texturesUploaded = texRes.loaded;
+      } else {
+        texturesUploaded = matLib.flushTextureUploadQueue(64);
+      }
+    } catch {}
+    await yieldFrame();
+
+    // Stage 4: WebGL Shader Pre-Compilation (3D Perspective + FULL 2D Denah Clipping/Interior/Furniture/Overlay Variant)
+    // Uses frame-yielding renderer.compile() rather than Three.js r160's compileAsync()
+    // (r160's compileAsync polls `program.isReady()` without null-checking materials without a currentProgram).
+    emit(4, 82, 'Kompilasi Shader 3D & 2D', 'Mengompilasi program shader WebGL 3D...');
+    await yieldFrame();
+    let shadersPrewarmed = false;
+    if (hasRealGl && this.renderer) {
+      try {
+        this.renderer.compile(this.scene, this.cameraController.camera);
+        await yieldFrame();
+
+        // Temporarily activate REAL 2D Plan visibility (InteriorDetails, DynamicFurnitureGroup,
+        // FloorPlanAnnotationOverlay, Landscape 2D symbols, & clipping plane) so EVERY 2D shader
+        // program compiles NOW during preload instead of freezing on the user's first click to 2D Denah!
+        emit(4, 88, 'Kompilasi Shader 3D & 2D', 'Mengompilasi shader potongan denah 2D & interior...');
+        await yieldFrame();
+
+        const was2D = this.is2DPlanMode;
+        const prevShadowUpdate = this.renderer.shadowMap.needsUpdate;
+        this.set2DPlanMode(true);
+        if (this.buildingManager) {
+          this.buildingManager.updateLOD(
+            this.cameraController.camera.position,
+            '2d',
+            true,
+            false,
+            60,
+            this.currentQuality,
+            null,
+            this.active2DFloorIndex,
+            55.0,
+            false,
+            null // No viewport cull -> compile EVERY building's interior & furniture materials!
+          );
+          for (const bldId of this.buildingManager.buildings.keys()) {
+            const grp = this.buildingManager.getBuildingGroup(bldId);
+            if (!grp) continue;
+            const dyn = grp.userData?.dynamicFurnitureGroup || grp.getObjectByName('DynamicFurnitureGroup');
+            if (dyn) {
+              dyn.visible = true;
+              for (const c of dyn.children) c.visible = true;
+            }
+          }
+        }
+        // Compile & render 1 silent 2D frame with clippingPlanes active (skip 4K shadow rebuild during compile pass)
+        this.renderer.shadowMap.needsUpdate = false;
+        this.renderer.compile(this.scene, this.cameraController.orthoCamera);
+        this.renderer.render(this.scene, this.cameraController.orthoCamera);
+        await yieldFrame();
+
+        // Restore exact pre-Stage-4 mode cleanly
+        if (!was2D) {
+          this.set2DPlanMode(false);
+          if (this.buildingManager) {
+            this.buildingManager.updateLOD(
+              this.cameraController.camera.position,
+              this.currentCameraMode,
+              this.sectionCutManager.currentMode !== 'none',
+              this.isSubsurfaceLensActive,
+              60,
+              this.currentQuality,
+              null,
+              this.active2DFloorIndex
+            );
+          }
+        }
+        this.renderer.shadowMap.needsUpdate = prevShadowUpdate;
+        this.last2DSwitchMs = 0;
+        shadersPrewarmed = true;
+      } catch (err) {
+        console.warn('[Engine] Shader pre-compilation warning:', err);
+      }
+    }
+    await yieldFrame();
+
+    // Stage 5: 4K Shadow Bake + 3 Silent GPU Warm-up Frames (both PostProcessing & direct WebGLRenderer paths)
+    emit(5, 95, 'Pemanasan Frame & Bayangan 4K', 'Menstabilkan pipeline bayangan & pasca-proses GPU...');
+    let warmupFrames = 0;
+    this.lightingSystem?.markShadowsDirty();
+    if (hasRealGl && !this.isDisposed) {
+      for (let f = 0; f < 3; f++) {
+        try {
+          if (f === 0) {
+            // Ensure direct WebGLRenderer 3D path is also warm for instant 2D->3D transitions
+            this.renderer.render(this.scene, this.cameraController.camera);
+          }
+          if (this.postProcessingManager.isEnabled() && !this.is2DPlanMode && !this.cameraController.isOrthographic) {
+            this.postProcessingManager.setCamera(this.cameraController.activeCamera);
+            this.postProcessingManager.render();
+          } else {
+            this.renderer.render(this.scene, this.cameraController.activeCamera);
+          }
+          warmupFrames++;
+        } catch {}
+        await yieldFrame();
+      }
+    }
+
+    emit(5, 100, 'Dunia Arscity Siap', 'Seluruh aset 3D, tekstur PBR, & shader terkompilasi penuh.');
+
+    const totalMs = Number(((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0).toFixed(1));
+    const summary: WorldPreloadSummary = {
+      totalMs,
+      stages: 5,
+      batchedChunks,
+      batchedMeshes,
+      texturesUploaded,
+      shadersPrewarmed,
+      warmupFrames,
+    };
+    this.lastPreloadSummary = summary;
+    return summary;
   }
 
   /**
@@ -2887,6 +3177,7 @@ export class Engine {
       this.setWeather('clear', true);
       this.cameraController.resetCamera();
       this.cameraController.focusAt(new THREE.Vector3(0, 0, 0), 75);
+      await this.preloadAndWarmupWorld();
       return true;
     }
 
@@ -2901,6 +3192,7 @@ export class Engine {
         this.setTimeOfDay(16.25, 172); // 16:15 WIB golden hour shadows
         this.buildingManager.selectBuilding('bld_joglo_yogyakarta');
         if (this.onSelectionChanged) this.onSelectionChanged();
+        await this.preloadAndWarmupWorld();
       }
       return success;
     }
@@ -2919,6 +3211,7 @@ export class Engine {
       const success = this.loadWorldState(data);
       if (success) {
         this.cameraController.focusAt(new THREE.Vector3(0, 0, 0), 90);
+        await this.preloadAndWarmupWorld();
       }
       return success;
     }
@@ -3120,9 +3413,10 @@ export class Engine {
     this.indoorNpcSystem?.setEnabled(this.urbanLifeEnabled && !this.noNpcs);
     this.syncLotParkedVehicles();
 
-    // Focus camera
+    // Focus camera & run 5-stage GPU preload/warmup before revealing 3D canvas
     this.cameraController.resetCamera();
     this.cameraController.focusAt(new THREE.Vector3(0, 0, 0), 120);
+    await this.preloadAndWarmupWorld();
 
     // 6. Persist map and metadata
     try {

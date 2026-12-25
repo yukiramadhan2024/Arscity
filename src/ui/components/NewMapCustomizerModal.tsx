@@ -170,6 +170,7 @@ export const NewMapCustomizerModal: React.FC = () => {
   const closeNewMapCustomizer = useUIStore((s) => s.closeNewMapCustomizer);
   const engine = useUIStore((s) => s.engine);
   const setLoadingMap = useUIStore((s) => s.setLoadingMap);
+  const setWorldPreloadState = useUIStore((s) => s.setWorldPreloadState);
   const setActiveMap = useUIStore((s) => s.setActiveMap);
 
   const [cityName, setCityName] = useState('Kota Tropis Nusantara');
@@ -571,6 +572,13 @@ export const NewMapCustomizerModal: React.FC = () => {
     if (!engine || isSubmitting) return;
     setIsSubmitting(true);
     setLoadingMap(true, 'Menyiapkan kontur, sungai, jaringan jalan, dan tata ruang kota...');
+    setWorldPreloadState({
+      active: true,
+      progress: 8,
+      stage: 1,
+      label: 'Inisialisasi WASM & Material PBR',
+      detail: 'Membangun topografi, jaringan jalan, & bangunan kota baru...',
+    });
 
     const config: CustomMapConfig = {
       cityName: cityName.trim() || 'Kota Tropis Nusantara',
@@ -609,6 +617,7 @@ export const NewMapCustomizerModal: React.FC = () => {
     } finally {
       setIsSubmitting(false);
       setLoadingMap(false);
+      setWorldPreloadState({ active: false });
     }
   };
 

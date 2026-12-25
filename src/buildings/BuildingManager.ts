@@ -170,13 +170,14 @@ export class BuildingManager {
     totalBuildings: 0,
   };
 
-  // Chunk-based Partitioning & BatchedMesh Optimization
-  public static readonly CHUNK_SIZE: number = 64;
+  // Chunk-based Partitioning & BatchedMesh Optimization (128m macro-chunks maximize BatchedMesh consolidation!)
+  public static readonly CHUNK_SIZE: number = 128;
   private chunkMap: Map<string, Set<string>> = new Map();
   private dirtyChunks: Set<string> = new Set();
   private batchedMeshChunks: Map<string, THREE.BatchedMesh[]> = new Map();
   private batchedSourceMeshes: Map<string, THREE.Mesh[]> = new Map();
   private batchBuildingLookup: WeakMap<THREE.BatchedMesh, string[]> = new WeakMap();
+  private batched2DVisibilityDirty: boolean = false;
   public chunkBatchingEnabled: boolean = true;
 
   public onStatsChanged?: (count: number, totalBuiltAreaM2: number) => void;
@@ -1227,8 +1228,9 @@ export class BuildingManager {
 
   /**
    * Evaluates dynamic batching for static chunks using THREE.BatchedMesh.
-   * Consolidates opaque ExteriorShell meshes sharing the exact same material & attribute layout per 64x64m chunk
-   * into zero-downgrade THREE.BatchedMesh draw calls while preserving raycast resolution & X-Ray/Selection unbatching.
+   * Consolidates opaque ExteriorShell, DetailPropsGroup, and LotGroundContextGroup meshes sharing the
+   * exact same material, shadow casting, & attribute layout per 128x128m chunk into zero-downgrade
+   * THREE.BatchedMesh draw calls while preserving raycast resolution, 2D floor/viewport visibility & X-Ray/Selection unbatching.
    */
   public evaluateChunkBatching(targetChunkKey?: string): {
     chunksBatched: number;
@@ -1252,28 +1254,40 @@ export class BuildingManager {
       this.dirtyChunks.delete(cKey);
 
       const buildingIds = this.chunkMap.get(cKey);
-      if (!buildingIds || buildingIds.size < 4) {
+      if (!buildingIds || buildingIds.size < 2) {
         continue;
       }
 
-      const eligible: Array<{ id: string; grp: THREE.Group; ext: THREE.Object3D }> = [];
+      const eligible: Array<{
+        id: string;
+        grp: THREE.Group;
+        layers: Array<{ layerTag: 'exterior' | 'detail' | 'lot'; root: THREE.Object3D; castShadow: boolean }>;
+      }> = [];
       for (const id of buildingIds) {
         if (id === this.selectedBuildingId) continue;
         const grp = this.buildingGroups.get(id);
         if (!grp || !grp.visible || grp.scale.y < 0.99 || constructionAnimator.isActivelyStepping(grp)) {
           continue;
         }
-        const ext = grp.getObjectByName('ExteriorShell') || grp.userData?.exteriorShell;
-        if (ext && ext.visible) {
-          eligible.push({ id, grp, ext });
+        const ext = grp.userData?.exteriorShell || grp.getObjectByName('ExteriorShell');
+        const details = grp.userData?.detailPropsGroup || grp.getObjectByName('DetailPropsGroup');
+        const lotContext = grp.userData?.lotGroundContext || grp.getObjectByName('LotGroundContextGroup');
+        const layers: Array<{ layerTag: 'exterior' | 'detail' | 'lot'; root: THREE.Object3D; castShadow: boolean }> = [];
+        if (ext && ext.visible) layers.push({ layerTag: 'exterior', root: ext, castShadow: true });
+        if (details && details.visible) layers.push({ layerTag: 'detail', root: details, castShadow: false });
+        if (lotContext && lotContext.visible) layers.push({ layerTag: 'lot', root: lotContext, castShadow: false });
+        if (layers.length > 0) {
+          eligible.push({ id, grp, layers });
         }
       }
 
-      if (eligible.length < 4) {
+      if (eligible.length < 2) {
         continue;
       }
 
       interface BatchBucket {
+        layerTag: 'exterior' | 'detail' | 'lot';
+        castShadow: boolean;
         material: THREE.Material;
         isIndexed: boolean;
         items: Array<{ bldId: string; mesh: THREE.Mesh; vertCount: number; indexCount: number }>;
@@ -1282,55 +1296,71 @@ export class BuildingManager {
       }
       const buckets = new Map<string, BatchBucket>();
 
-      for (const { id, grp, ext } of eligible) {
+      for (const { id, grp, layers } of eligible) {
         grp.updateMatrixWorld(true);
-        ext.traverse((child: THREE.Object3D) => {
-          if (!(child as THREE.Mesh).isMesh || (child as THREE.InstancedMesh).isInstancedMesh || (child as any).isBatchedMesh) {
-            return;
-          }
-          const mesh = child as THREE.Mesh;
-          if (!mesh.visible || Array.isArray(mesh.material) || !mesh.material || !mesh.geometry) {
-            return;
-          }
-          if (mesh.material.transparent || mesh.userData?.isAnimated || mesh.userData?.skipBatching || mesh.userData?.isGhost) {
-            return;
-          }
-          const geom = mesh.geometry;
-          const posAttr = geom.getAttribute('position');
-          if (!posAttr || posAttr.count <= 0) return;
+        for (const { layerTag, root, castShadow } of layers) {
+          root.traverse((child: THREE.Object3D) => {
+            if (
+              !(child as THREE.Mesh).isMesh ||
+              (child as THREE.InstancedMesh).isInstancedMesh ||
+              (child as any).isBatchedMesh
+            ) {
+              return;
+            }
+            const mesh = child as THREE.Mesh;
+            if (!mesh.visible || Array.isArray(mesh.material) || !mesh.material || !mesh.geometry) {
+              return;
+            }
+            if (
+              mesh.material.transparent ||
+              mesh.userData?.isWindowGlass ||
+              mesh.userData?.isAnimated ||
+              mesh.userData?.skipBatching ||
+              mesh.userData?.isGhost ||
+              mesh.userData?.isContactAOSkirt
+            ) {
+              return;
+            }
+            const geom = mesh.geometry;
+            const posAttr = geom.getAttribute('position');
+            if (!posAttr || posAttr.count <= 0) return;
 
-          const attrSignature = Object.keys(geom.attributes)
-            .sort()
-            .map((k) => {
-              const a = geom.getAttribute(k) as THREE.BufferAttribute;
-              return `${k}:${a.itemSize}:${a.normalized ? 1 : 0}`;
-            })
-            .join(',');
-          const isIndexed = geom.index !== null;
-          const bucketKey = `${mesh.material.uuid}|${isIndexed ? 'I' : 'N'}|${attrSignature}`;
+            const attrSignature = Object.keys(geom.attributes)
+              .sort()
+              .map((k) => {
+                const a = geom.getAttribute(k) as THREE.BufferAttribute;
+                return `${k}:${a.itemSize}:${a.normalized ? 1 : 0}`;
+              })
+              .join(',');
+            const isIndexed = geom.index !== null;
+            const meshCastShadow = castShadow && mesh.castShadow;
+            const bucketKey = `${layerTag}|${meshCastShadow ? 'S1' : 'S0'}|${mesh.material.uuid}|${isIndexed ? 'I' : 'N'}|${attrSignature}`;
 
-          let bucket = buckets.get(bucketKey);
-          if (!bucket) {
-            bucket = {
-              material: mesh.material,
-              isIndexed,
-              items: [],
-              totalVerts: 0,
-              totalIndices: 0,
-            };
-            buckets.set(bucketKey, bucket);
-          }
+            let bucket = buckets.get(bucketKey);
+            if (!bucket) {
+              bucket = {
+                layerTag,
+                castShadow: meshCastShadow,
+                material: mesh.material,
+                isIndexed,
+                items: [],
+                totalVerts: 0,
+                totalIndices: 0,
+              };
+              buckets.set(bucketKey, bucket);
+            }
 
-          const idxCount = isIndexed && geom.index ? geom.index.count : 0;
-          bucket.items.push({
-            bldId: id,
-            mesh,
-            vertCount: posAttr.count,
-            indexCount: idxCount,
+            const idxCount = isIndexed && geom.index ? geom.index.count : 0;
+            bucket.items.push({
+              bldId: id,
+              mesh,
+              vertCount: posAttr.count,
+              indexCount: idxCount,
+            });
+            bucket.totalVerts += posAttr.count;
+            bucket.totalIndices += idxCount;
           });
-          bucket.totalVerts += posAttr.count;
-          bucket.totalIndices += idxCount;
-        });
+        }
       }
 
       const chunkBatches: THREE.BatchedMesh[] = [];
@@ -1350,8 +1380,8 @@ export class BuildingManager {
             maxIndexAlloc,
             bucket.material
           );
-          batched.name = `BatchedExteriorChunk_${cKey}`;
-          batched.castShadow = true;
+          batched.name = `Batched_${bucket.layerTag}_Chunk_${cKey}`;
+          batched.castShadow = bucket.castShadow;
           batched.receiveShadow = true;
           batched.frustumCulled = true;
 
@@ -1370,6 +1400,7 @@ export class BuildingManager {
           batched.computeBoundingBox();
           batched.computeBoundingSphere();
           batched.userData.chunkKey = cKey;
+          batched.userData.batchLayer = bucket.layerTag;
           batched.userData.isChunkBatchedMesh = true;
           this.batchBuildingLookup.set(batched, bldIdsByBatch);
           this.masterGroup.add(batched);
@@ -2202,7 +2233,7 @@ export class BuildingManager {
     }
 
     // 1. LOD2 Massing Check (> 250m, never active in First-Person Mode)
-    const lod2Massing = grp.getObjectByName('LOD2MassingGroup') || grp.userData?.lod2MassingGroup;
+    const lod2Massing = grp.userData?.lod2MassingGroup || grp.getObjectByName('LOD2MassingGroup');
     const isLOD2Far = !forceFullDetail && zone === 2;
 
     if (lod2Massing) {
@@ -2210,7 +2241,7 @@ export class BuildingManager {
     }
 
     // Exterior shell visible in Zone 0, 1, First-Person (100% up to 4500m), or if LOD2 massing is not active
-    const ext = grp.getObjectByName('ExteriorShell') || grp.userData?.exteriorShell;
+    const ext = grp.userData?.exteriorShell || grp.getObjectByName('ExteriorShell');
     if (ext) {
       ext.visible = isFirstPerson || !isLOD2Far || !lod2Massing;
     }
@@ -2218,16 +2249,16 @@ export class BuildingManager {
     const isAnimatingNow = constructionAnimator.isActivelyStepping(grp);
 
     // Detail props (window frames, balcony railings, equipment): visible in Zone 0, 1, and 100% in First-Person
-    const details = grp.getObjectByName('DetailPropsGroup') || grp.userData?.detailPropsGroup;
+    const details = grp.userData?.detailPropsGroup || grp.getObjectByName('DetailPropsGroup');
     if (details && !isAnimatingNow) {
       details.visible = forceFullDetail || zone === 0 || zone === 1;
     }
 
     // Lot Ground Context: 100% visible in First-Person and Zone 0/1
-    const lotContext = grp.getObjectByName('LotGroundContextGroup') || grp.userData?.lotGroundContext;
+    const lotContext = grp.userData?.lotGroundContext || grp.getObjectByName('LotGroundContextGroup');
     if (lotContext && !isAnimatingNow) {
       lotContext.visible = forceFullDetail || zone !== 2;
-      const lotDetails = lotContext.getObjectByName('LotDetailProps') || lotContext.userData?.detailPropsGroup;
+      const lotDetails = lotContext.userData?.detailPropsGroup || lotContext.getObjectByName('LotDetailProps');
       if (lotDetails) {
         lotDetails.visible = forceFullDetail || zone === 0;
       }
@@ -2239,7 +2270,7 @@ export class BuildingManager {
       ? isIndoorHost || effectiveXRay || footprintDistance < BuildingManager.FP_INTERIOR_CULL_RADIUS_M
       : forceFullDetail || (currentIndoorBuildingId !== null ? isIndoorHost : zone === 0 || isOpenWall);
 
-    const interiorGroup = grp.getObjectByName('InteriorDetails') || grp.userData?.interiorDetails;
+    const interiorGroup = grp.userData?.interiorDetails || grp.getObjectByName('InteriorDetails');
     if (interiorGroup) {
       interiorGroup.visible = showInterior;
     }
@@ -2248,7 +2279,7 @@ export class BuildingManager {
       ? isIndoorHost || effectiveXRay || footprintDistance < BuildingManager.FP_INTERIOR_CULL_RADIUS_M
       : forceFullDetail || (currentIndoorBuildingId !== null ? isIndoorHost : footprintDistance < 30.0);
 
-    const dynamicFurniture = grp.getObjectByName('DynamicFurnitureGroup') || grp.userData?.dynamicFurnitureGroup;
+    const dynamicFurniture = grp.userData?.dynamicFurnitureGroup || grp.getObjectByName('DynamicFurnitureGroup');
     const keepUnculled = isFirstPerson
       ? isIndoorHost || footprintDistance < BuildingManager.FP_FRUSTUM_UNCULLED_RADIUS_M
       : isIndoorHost;
@@ -2735,7 +2766,8 @@ export class BuildingManager {
     currentIndoorBuildingId: string | null = null,
     active2DFloorIndex: number = 0,
     _fpNearRadius: number = BuildingManager.FP_INTERIOR_CULL_RADIUS_M,
-    isXRayActive: boolean = false
+    isXRayActive: boolean = false,
+    orthoViewportBounds?: { minX: number; maxX: number; minZ: number; maxZ: number } | null
   ): void {
     const isFirstPerson = cameraMode === 'first_person';
     const is2D = cameraMode === '2d';
@@ -2746,20 +2778,32 @@ export class BuildingManager {
       const grp = this.buildingGroups.get(id);
       if (!grp) continue;
 
-      const isSelected = id === this.selectedBuildingId;
       const isIndoorHost = currentIndoorBuildingId !== null && id === currentIndoorBuildingId;
-      const footprintDist = BuildingManager.getDistanceToBuildingFootprint(bld, cameraPosition);
+      const footprintDist = isFirstPerson
+        ? BuildingManager.getDistanceToBuildingFootprint(bld, cameraPosition)
+        : 0;
       const totalFloors = Math.max(1, bld.floorCount || 1);
       const hasRequested2DFloor = !is2D || safeFloorIdx < totalFloors;
 
-      // Architectural Layer Groups
-      const lod2Massing = grp.getObjectByName('LOD2MassingGroup') || grp.userData?.lod2MassingGroup;
-      const ext = grp.getObjectByName('ExteriorShell') || grp.userData?.exteriorShell;
-      const details = grp.getObjectByName('DetailPropsGroup') || grp.userData?.detailPropsGroup;
-      const lotContext = grp.getObjectByName('LotGroundContextGroup') || grp.userData?.lotGroundContext;
-      const interior = grp.getObjectByName('InteriorDetails') || grp.userData?.interiorDetails;
-      const dynamicFurniture = grp.getObjectByName('DynamicFurnitureGroup') || grp.userData?.dynamicFurnitureGroup;
-      const subsurface = grp.getObjectByName('SubsurfaceFoundation') || grp.userData?.subsurfaceFoundation;
+      // Orthographic viewport culling for 2D interior & furniture (preserves 100% quality inside view, eliminates off-screen work)
+      let in2DViewport = true;
+      if (is2D && orthoViewportBounds) {
+        const halfRad = Math.hypot((bld.width || 10) * 0.5, (bld.length || 10) * 0.5) + 18.0;
+        in2DViewport =
+          bld.position.x + halfRad >= orthoViewportBounds.minX &&
+          bld.position.x - halfRad <= orthoViewportBounds.maxX &&
+          bld.position.z + halfRad >= orthoViewportBounds.minZ &&
+          bld.position.z - halfRad <= orthoViewportBounds.maxZ;
+      }
+
+      // Architectural Layer Groups — prefer cached userData pointers before subtree scan
+      const lod2Massing = grp.userData?.lod2MassingGroup || grp.getObjectByName('LOD2MassingGroup');
+      const ext = grp.userData?.exteriorShell || grp.getObjectByName('ExteriorShell');
+      const details = grp.userData?.detailPropsGroup || grp.getObjectByName('DetailPropsGroup');
+      const lotContext = grp.userData?.lotGroundContext || grp.getObjectByName('LotGroundContextGroup');
+      const interior = grp.userData?.interiorDetails || grp.getObjectByName('InteriorDetails');
+      const dynamicFurniture = grp.userData?.dynamicFurnitureGroup || grp.getObjectByName('DynamicFurnitureGroup');
+      const subsurface = grp.userData?.subsurfaceFoundation || grp.getObjectByName('SubsurfaceFoundation');
 
       // =========================================================================
       // 1. NON-FIRST-PERSON MODES (Orbit, Drone, 2D Floor Plan)
@@ -2775,22 +2819,22 @@ export class BuildingManager {
         // In 2D Plan mode, buildings with fewer floors than active floor show silhouette
         const isAnimatingNow = constructionAnimator.isActivelyStepping(grp);
         if (ext && !isAnimatingNow) ext.visible = !is2D || hasRequested2DFloor;
-        if (details && !isAnimatingNow) details.visible = hasRequested2DFloor;
+        if (details && !isAnimatingNow) details.visible = hasRequested2DFloor && (!is2D || in2DViewport);
         if (lotContext && !isAnimatingNow) {
           lotContext.visible = true;
-          const lotDetails = lotContext.getObjectByName('LotDetailProps') || lotContext.userData?.detailPropsGroup;
-          if (lotDetails) lotDetails.visible = hasRequested2DFloor;
+          const lotDetails = lotContext.userData?.detailPropsGroup || lotContext.getObjectByName('LotDetailProps');
+          if (lotDetails) lotDetails.visible = hasRequested2DFloor && (!is2D || in2DViewport);
         }
 
-        // Interior details: only visible when in 2D Floor Plan mode (if building has active floor) or section cut
+        // Interior details: only visible when in 2D Floor Plan mode (in viewport & floor exists) or vertical section cut
         if (interior) {
-          interior.visible = is2D ? hasRequested2DFloor : isSectionCutActive;
+          interior.visible = is2D ? (hasRequested2DFloor && in2DViewport) : isSectionCutActive;
         }
 
         // Placed furniture: hide in 3D Orbit / Drone to maintain 144 FPS,
-        // EXCEPT when 2D Floor Plan is active (matching active floor) or section cut is active
+        // EXCEPT when 2D Floor Plan is active (matching active floor & in viewport) or section cut is active
         if (dynamicFurniture) {
-          if ((is2D && hasRequested2DFloor) || (!is2D && isSectionCutActive)) {
+          if ((is2D && hasRequested2DFloor && in2DViewport) || (!is2D && isSectionCutActive)) {
             dynamicFurniture.visible = true;
             dynamicFurniture.frustumCulled = false;
             const targetFloor = is2D ? safeFloorIdx : 0;
@@ -2803,9 +2847,9 @@ export class BuildingManager {
           }
         }
 
-        // Subsurface foundation
+        // Subsurface foundation: NEVER shown in normal 2D plan unless X-Ray lens is explicitly active
         if (subsurface) {
-          subsurface.visible = isSubsurfaceLensActive || isSectionCutActive;
+          subsurface.visible = is2D ? isSubsurfaceLensActive : (isSubsurfaceLensActive || isSectionCutActive);
         }
 
         const orbitMatLib = MaterialLibrary.getInstance();
@@ -2876,6 +2920,43 @@ export class BuildingManager {
 
       this.buildingZones.set(id, 0);
       grp.userData.currentZone = 0;
+    }
+
+    // Sync BatchedMesh per-building visibility cleanly across 2D floor cuts / viewport culling vs 3D full detail
+    if (this.batchedMeshChunks.size > 0 && (is2D || this.batched2DVisibilityDirty)) {
+      for (const batches of this.batchedMeshChunks.values()) {
+        for (const batched of batches) {
+          const lookup = this.batchBuildingLookup.get(batched);
+          if (!lookup) continue;
+          const bLayer = batched.userData?.batchLayer as 'exterior' | 'detail' | 'lot' | undefined;
+          for (let bi = 0; bi < lookup.length; bi++) {
+            const bldId = lookup[bi];
+            if (!is2D) {
+              batched.setVisibleAt(bi, true);
+              continue;
+            }
+            const bld = this.buildings.get(bldId);
+            if (!bld) {
+              batched.setVisibleAt(bi, false);
+              continue;
+            }
+            const totalFloors = Math.max(1, bld.floorCount || 1);
+            const hasFloor = safeFloorIdx < totalFloors;
+            let inView = true;
+            if (orthoViewportBounds && (bLayer === 'detail' || bLayer === 'lot')) {
+              const halfRad = Math.hypot((bld.width || 10) * 0.5, (bld.length || 10) * 0.5) + 18.0;
+              inView =
+                bld.position.x + halfRad >= orthoViewportBounds.minX &&
+                bld.position.x - halfRad <= orthoViewportBounds.maxX &&
+                bld.position.z + halfRad >= orthoViewportBounds.minZ &&
+                bld.position.z - halfRad <= orthoViewportBounds.maxZ;
+            }
+            const showSlot = bLayer === 'lot' ? inView : (hasFloor && (bLayer === 'exterior' || inView));
+            batched.setVisibleAt(bi, showSlot);
+          }
+        }
+      }
+      this.batched2DVisibilityDirty = is2D;
     }
   }
 

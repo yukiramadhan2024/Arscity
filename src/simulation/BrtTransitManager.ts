@@ -739,6 +739,144 @@ export class BrtTransitManager {
     }
   }
 
+  public getBusById(busId: string): BrtBusAgent | null {
+    for (let i = 0; i < this.buses.length; i++) {
+      if (this.buses[i].id === busId) return this.buses[i];
+    }
+    return null;
+  }
+
+  /**
+   * Finds the nearest Trans-Nusantara BRT bus that a player at a Halte or curbside can board.
+   * Prioritizes dwelling/slow buses within `maxRadiusM` (default 11.0m).
+   */
+  public findNearestBoardableBus(worldPos: THREE.Vector3, maxRadiusM: number = 11.0): BrtBusAgent | null {
+    if (!this.enabled || this.carFreePaused || this.buses.length === 0) return null;
+    const maxDistSq = maxRadiusM * maxRadiusM;
+    let best: BrtBusAgent | null = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < this.buses.length; i++) {
+      const bus = this.buses[i];
+      const dx = bus.position.x - worldPos.x;
+      const dz = bus.position.z - worldPos.z;
+      const dSq = dx * dx + dz * dz;
+      if (dSq > maxDistSq) continue;
+      // Allow boarding when dwelling, approaching/departing slowly, or very close
+      if (bus.phase !== 'dwelling' && bus.speedMps > 4.5 && dSq > 6.5 * 6.5) continue;
+      const score = dSq * (bus.phase === 'dwelling' ? 0.5 : 1.0);
+      if (score < bestScore) {
+        bestScore = score;
+        best = bus;
+      }
+    }
+    return best;
+  }
+
+  public getBusCameraPose(
+    busId: string,
+    mode: 'cabin' | 'chase' = 'cabin'
+  ): {
+    position: THREE.Vector3;
+    lookAt: THREE.Vector3;
+    headingYaw: number;
+    speedKmh: number;
+    lineName: string;
+    activeStopName: string | null;
+  } | null {
+    const bus = this.getBusById(busId);
+    if (!bus) return null;
+    const fwdX = Math.sin(bus.headingYaw);
+    const fwdZ = Math.cos(bus.headingYaw);
+    const activeStop = bus.activeStopId
+      ? this.stopStates.find((s) => s.stop.id === bus.activeStopId)?.stop.name ?? null
+      : null;
+
+    if (mode === 'chase') {
+      const pos = new THREE.Vector3(
+        bus.position.x - fwdX * 11.2,
+        bus.position.y + 4.4,
+        bus.position.z - fwdZ * 11.2
+      );
+      const lookAt = new THREE.Vector3(
+        bus.position.x + fwdX * 3.0,
+        bus.position.y + 2.0,
+        bus.position.z + fwdZ * 3.0
+      );
+      return {
+        position: pos,
+        lookAt,
+        headingYaw: bus.headingYaw,
+        speedKmh: Math.round(bus.speedMps * 3.6),
+        lineName: bus.lineName,
+        activeStopName: activeStop,
+      };
+    }
+
+    // Cabin passenger window vantage inside bus
+    const pos = new THREE.Vector3(
+      bus.position.x + fwdX * 2.2,
+      bus.position.y + 2.15,
+      bus.position.z + fwdZ * 2.2
+    );
+    const lookAt = new THREE.Vector3(
+      bus.position.x + fwdX * 14.0,
+      bus.position.y + 1.95,
+      bus.position.z + fwdZ * 14.0
+    );
+    return {
+      position: pos,
+      lookAt,
+      headingYaw: bus.headingYaw,
+      speedKmh: Math.round(bus.speedMps * 3.6),
+      lineName: bus.lineName,
+      activeStopName: activeStop,
+    };
+  }
+
+  public getSafeDisembarkPosition(busId: string): THREE.Vector3 {
+    const bus = this.getBusById(busId);
+    if (!bus) return new THREE.Vector3(0, 0, 0);
+
+    const resolveGroundY = (x: number, z: number): number =>
+      this.terrain
+        ? typeof (this.terrain as any).getExactGroundSupportY === 'function'
+          ? (this.terrain as any).getExactGroundSupportY(x, z, 'sidewalk')
+          : this.terrain.getHeightAt(x, z)
+        : bus.position.y;
+
+    // 1. If dwelling at or passing right beside a Halte stop, disembark cleanly onto the Halte sidewalk!
+    let targetStop = bus.activeStopId
+      ? this.stopStates.find((s) => s.stop.id === bus.activeStopId)?.stop ?? null
+      : null;
+    if (!targetStop && this.stopStates.length > 0) {
+      let bestDistSq = 16.0 * 16.0;
+      for (const st of this.stopStates) {
+        const dx = st.stop.position.x - bus.position.x;
+        const dz = st.stop.position.z - bus.position.z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          targetStop = st.stop;
+        }
+      }
+    }
+    if (targetStop) {
+      const fwdX = Math.sin(targetStop.yaw);
+      const fwdZ = Math.cos(targetStop.yaw);
+      const tx = targetStop.position.x + fwdX * 1.45;
+      const tz = targetStop.position.z + fwdZ * 1.45;
+      return new THREE.Vector3(tx, resolveGroundY(tx, tz), tz);
+    }
+
+    // 2. Indonesian Left-Hand Traffic (LHT): outer sidewalk curb is on the LEFT of bus forward (+cos(yaw), -sin(yaw))!
+    const leftX = Math.cos(bus.headingYaw);
+    const leftZ = -Math.sin(bus.headingYaw);
+    const tx = bus.position.x + leftX * 3.6;
+    const tz = bus.position.z + leftZ * 3.6;
+    return new THREE.Vector3(tx, resolveGroundY(tx, tz), tz);
+  }
+
   public getSnapshot(): BrtTransitSnapshot {
     let totalOnboard = 0;
     let dwellingCount = 0;
