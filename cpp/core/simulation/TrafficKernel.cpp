@@ -147,7 +147,12 @@ float TrafficKernel::sampleSurfaceY(float x, float z, float fallbackY, const ter
 }
 
 float TrafficKernel::computeLaneOffset(const TrafficRoadEdge& edge, bool isScooter, float* outBiasLeft) const noexcept {
-    const float base = maxf(1.35f, minf(edge.width * 0.25f, 2.45f));
+    // Arterial boulevards (roadType == 0, width >= 20m) carry a central green median (half-width ~1.25m);
+    // keep vehicular lanes well clear of the median strip while preserving the +1.65m scooter curb bias.
+    const bool hasBoulevardMedian = (edge.roadTypeCode == 0 && edge.width >= 20.0f);
+    const float base = hasBoulevardMedian
+        ? minf(edge.width * 0.5f - 2.6f, maxf(3.65f, edge.width * 0.16f))
+        : maxf(1.35f, minf(edge.width * 0.25f, 2.45f));
     if (isScooter && edge.width >= WIDE_ROAD_MIN_WIDTH_M) {
         const float curbMax = edge.width * 0.5f - 0.85f;
         const float offset = minf(curbMax, base + SCOOTER_LANE_BIAS_M);

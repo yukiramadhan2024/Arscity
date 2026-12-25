@@ -595,21 +595,13 @@ export const BottomToolbar: React.FC = React.memo(() => {
 
                     <motion.button
                       whileTap={{ scale: 0.95 }}
+                      className="arscity-hud-btn"
                       onPointerDown={() => proceduralAudio.playTaptic('light')}
                       onClick={handleRotateBuilding}
                       style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        gap: '4px',
                         padding: '4px 10px',
                         borderRadius: '9999px',
-                        background: '#FFFFFF',
-                        border: '1.5px solid #072D59',
-                        boxShadow: '0 3px 10px rgba(3, 10, 24, 0.28)',
-                        color: '#072D59',
                         fontSize: '11px',
-                        fontWeight: 700,
-                        cursor: 'pointer'
                       }}
                       title="Putar Orientasi Bangunan (R)"
                     >
@@ -939,15 +931,11 @@ export const BottomToolbar: React.FC = React.memo(() => {
                   gap: '3px',
                   padding: '4px 8px',
                   borderRadius: '9999px',
-                  border: roadElevationOffset === 0 ? '1.5px solid #072D59' : '1px solid var(--border)',
-                  background: roadElevationOffset === 0 ? '#D3EFFA' : 'var(--surface-raised)',
-                  color: roadElevationOffset === 0 ? '#072D59' : 'var(--label)',
                   fontSize: '10.5px',
-                  fontWeight: roadElevationOffset === 0 ? 800 : 500,
-                  cursor: 'pointer',
+                  fontWeight: roadElevationOffset === 0 ? 800 : 600,
                   whiteSpace: 'nowrap'
                 }}
-                className="font-mono tabular-nums"
+                className={`arscity-hud-btn font-mono tabular-nums${roadElevationOffset === 0 ? ' active' : ''}`}
               >
                 <span>0m</span>
               </motion.button>
@@ -1020,18 +1008,11 @@ export const BottomToolbar: React.FC = React.memo(() => {
                 onPointerDown={() => proceduralAudio.playTaptic('selection')}
                 onClick={() => setBrtTransitEnabled(!brtTransitEnabled)}
                 title="Aktifkan koridor & armada Bus BRT Trans-Nusantara (-25% mobil pribadi radius 250m)"
+                className={`arscity-hud-btn${brtTransitEnabled ? ' active' : ''}`}
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
                   padding: '4px 10px',
                   borderRadius: '9999px',
-                  border: brtTransitEnabled ? '1.5px solid #072D59' : '1px solid var(--border)',
-                  background: brtTransitEnabled ? '#D3EFFA' : 'var(--surface-raised)',
-                  color: brtTransitEnabled ? '#072D59' : 'var(--label)',
                   fontSize: '11px',
-                  fontWeight: brtTransitEnabled ? 700 : 500,
-                  cursor: 'pointer',
                   whiteSpace: 'nowrap'
                 }}
               >
@@ -1093,16 +1074,11 @@ export const BottomToolbar: React.FC = React.memo(() => {
                       setRailElevationMode('krl_surface');
                     }}
                     title="Rel KRL Permukaan 0m dengan palang perlintasan otomatis (PageDown)"
-                    className="font-mono tabular-nums"
+                    className={`arscity-hud-btn font-mono tabular-nums${railSubMode === 'track' && railElevationMode === 'krl_surface' ? ' active' : ''}`}
                     style={{
                       padding: '4px 8px',
                       borderRadius: '9999px',
-                      border: railSubMode === 'track' && railElevationMode === 'krl_surface' ? '1.5px solid #072D59' : '1px solid var(--border)',
-                      background: railSubMode === 'track' && railElevationMode === 'krl_surface' ? '#D3EFFA' : 'var(--surface-raised)',
-                      color: railSubMode === 'track' && railElevationMode === 'krl_surface' ? '#072D59' : 'var(--label)',
                       fontSize: '10.5px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
                       whiteSpace: 'nowrap'
                     }}
                   >
@@ -1115,16 +1091,11 @@ export const BottomToolbar: React.FC = React.memo(() => {
                       setRailElevationMode('lrt_elevated');
                     }}
                     title="Rel LRT Layang +7m dengan viaduk beton & pilar (PageUp)"
-                    className="font-mono tabular-nums"
+                    className={`arscity-hud-btn font-mono tabular-nums${railSubMode === 'track' && railElevationMode === 'lrt_elevated' ? ' active' : ''}`}
                     style={{
                       padding: '4px 8px',
                       borderRadius: '9999px',
-                      border: railSubMode === 'track' && railElevationMode === 'lrt_elevated' ? '1.5px solid #072D59' : '1px solid var(--border)',
-                      background: railSubMode === 'track' && railElevationMode === 'lrt_elevated' ? '#D3EFFA' : 'var(--surface-raised)',
-                      color: railSubMode === 'track' && railElevationMode === 'lrt_elevated' ? '#072D59' : 'var(--label)',
                       fontSize: '10.5px',
-                      fontWeight: 700,
-                      cursor: 'pointer',
                       whiteSpace: 'nowrap'
                     }}
                   >
@@ -1161,18 +1132,11 @@ export const BottomToolbar: React.FC = React.memo(() => {
                     }
                   }}
                   title="Naik / Ikuti Kereta KRL/LRT Nusantara (Esc untuk keluar)"
+                  className={`arscity-hud-btn${followingTrainId ? ' active' : ''}`}
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: '4px',
                     padding: '4px 9px',
                     borderRadius: '9999px',
-                    border: followingTrainId ? '1.5px solid #072D59' : '1px solid var(--border)',
-                    background: followingTrainId ? '#FC8296' : '#D3EFFA',
-                    color: '#072D59',
                     fontSize: '10.5px',
-                    fontWeight: 800,
-                    cursor: 'pointer',
                     whiteSpace: 'nowrap'
                   }}
                 >

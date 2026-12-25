@@ -525,26 +525,22 @@ export const SideUtilityDock: React.FC<SideUtilityDockProps> = React.memo(({ onO
           }}
         >
           <div
-            className="modal-sheet"
+            className="modal-sheet arscity-hud-panel"
             style={{
               width: '380px',
               maxWidth: '92vw',
-              background: 'linear-gradient(145deg, #DBF2FC 0%, #EBF7FD 100%)',
-              border: '2px solid #072D59',
               borderRadius: '24px',
               padding: '24px',
-              boxShadow: '0 12px 36px rgba(7, 45, 89, 0.20)',
               display: 'flex',
               flexDirection: 'column',
               gap: '14px',
-              color: '#072D59',
-              ['--btn-3d-shadow-color' as string]: '#072D59'
+              color: '#DBF2FC'
             }}
           >
-            <div style={{ fontSize: '17px', fontWeight: 800, color: '#072D59', letterSpacing: '-0.02em' }}>
+            <div style={{ fontSize: '17px', fontWeight: 800, color: '#DBF2FC', letterSpacing: '-0.02em' }}>
               Kembali ke Layar Awal?
             </div>
-            <div style={{ fontSize: '13px', color: 'rgba(7, 45, 89, 0.76)', lineHeight: 1.5, fontWeight: 500 }}>
+            <div style={{ fontSize: '13px', color: 'rgba(219, 242, 252, 0.78)', lineHeight: 1.5, fontWeight: 500 }}>
               Ada perubahan tata kota yang belum disimpan. Apakah Anda ingin menyimpan perubahan ini ke slot penyimpanan aktif?
             </div>
             <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginTop: '4px' }}>

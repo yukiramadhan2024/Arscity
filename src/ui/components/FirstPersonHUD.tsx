@@ -28,7 +28,9 @@ import {
   Eye,
   Hand,
   Car,
-  TrainFront
+  TrainFront,
+  RotateCcw,
+  RotateCw
 } from 'lucide-react';
 import {
   FIRST_PERSON_FURNITURE_CATALOG,
@@ -202,33 +204,6 @@ export const FirstPersonHUD: React.FC = () => {
     }
   };
 
-  const closePhotoModeAndRelock = () => {
-    setIsPhotoMode(false);
-    if (fp) {
-      fp.setPhotoModeActive(false);
-    }
-  };
-
-  const keycapPillStyle: React.CSSProperties = {
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: '4px',
-    padding: '2px 7px',
-    borderRadius: '9999px',
-    background: 'var(--fill-control)',
-    color: 'var(--label-secondary)',
-    fontSize: '10px',
-    fontWeight: 600,
-    fontFamily: FONT_SANS
-  };
-
-  const keycapCodeStyle: React.CSSProperties = {
-    fontFamily: FONT_MONO,
-    fontWeight: 700,
-    fontSize: '10px',
-    color: 'var(--accent)'
-  };
-
   const hasInteractiveHover = Boolean(
     fp?.hoveredDoor ||
       fp?.hoveredLightTarget ||
@@ -264,185 +239,7 @@ export const FirstPersonHUD: React.FC = () => {
         />
       )}
 
-      {/* 1. Matte Pastel Keybinds Capsule (Top Center — Hidden in Hands-Free Mode so only 1 bottom HUD renders) */}
-      {isFirstPerson && !isPhotoMode && !isHandsFree && (
-        <div
-          style={{
-            position: 'absolute',
-            top: '18px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            padding: '5px 10px',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '6px',
-            background: '#072D59',
-            border: '1.5px solid #DBF2FC',
-            boxShadow: '0 4px 0 #051E3D',
-            fontSize: '11px',
-            color: '#DBF2FC',
-            fontWeight: 600,
-            pointerEvents: 'auto',
-            borderRadius: '9999px',
-            whiteSpace: 'nowrap',
-            fontFamily: FONT_SANS
-          }}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              if (fp) {
-                fp.toggleHandsFreeMode();
-              } else {
-                useUIStore.getState().toggleFpHandsFreeMode();
-              }
-              triggerRefresh();
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              background: isHandsFree ? '#FD6E8E' : '#DBF2FC',
-              border: '1px solid #072D59',
-              borderRadius: '9999px',
-              cursor: 'pointer',
-              color: '#072D59',
-              fontWeight: 700,
-              fontSize: '10px',
-              padding: '3px 10px',
-              fontFamily: FONT_SANS
-            }}
-            title="Alihkan Hands-Free / Mode Tata Perabot [H]"
-          >
-            <Hand size={12} strokeWidth={2.2} />
-            <span style={{ fontFamily: FONT_MONO }}>[H]</span>
-            <span>{isHandsFree ? 'Hands-Free Aktif' : 'Hands-Free'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (fp) {
-                if (fp.fpHandsFreeMode) {
-                  fp.setHandsFreeMode(false);
-                } else {
-                  fp.toggleDrawer();
-                }
-              } else {
-                useUIStore.getState().setFpHandsFreeMode(false);
-              }
-              triggerRefresh();
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              background: !isHandsFree ? '#FD6E8E' : '#0A3B73',
-              border: '1px solid rgba(219, 242, 252, 0.35)',
-              borderRadius: '9999px',
-              cursor: 'pointer',
-              color: !isHandsFree ? '#072D59' : '#DBF2FC',
-              fontWeight: 700,
-              fontSize: '10px',
-              padding: '3px 10px',
-              fontFamily: FONT_SANS
-            }}
-            title="Buka Mode Tata Perabot & Katalog [Tab]"
-          >
-            <PackageOpen size={12} strokeWidth={2.2} />
-            <span style={{ fontFamily: FONT_MONO }}>[Tab]</span>
-            <span>{isHandsFree ? 'Buka Mode Tata Perabot' : 'Katalog'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              if (fp) {
-                fp.toggleGhostWalkXRay();
-              } else {
-                useUIStore.getState().toggleFpGhostWalkXRay();
-              }
-              triggerRefresh();
-            }}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              background: isXRayGhost ? '#FD6E8E' : '#0A3B73',
-              border: '1px solid rgba(219, 242, 252, 0.35)',
-              borderRadius: '9999px',
-              cursor: 'pointer',
-              color: isXRayGhost ? '#072D59' : '#DBF2FC',
-              fontWeight: 700,
-              fontSize: '10px',
-              padding: '3px 10px',
-              fontFamily: FONT_SANS
-            }}
-            title="Mode Tembus Gedung & Tembus Pandang (X-Ray) [N]"
-          >
-            <Eye size={12} strokeWidth={2.2} />
-            <span style={{ fontFamily: FONT_MONO }}>[N]</span>
-            <span>{isXRayGhost ? 'X-Ray Aktif' : 'Tembus Gedung'}</span>
-          </button>
-
-          {!isHandsFree && (
-            <>
-              <span style={keycapPillStyle}>
-                <span style={keycapCodeStyle}>[1-9]</span>
-                <span>Slot</span>
-              </span>
-              <span style={keycapPillStyle}>
-                <span style={keycapCodeStyle}>[G]</span>
-                <span>Geser</span>
-              </span>
-              <span style={keycapPillStyle}>
-                <span style={keycapCodeStyle}>[V]</span>
-                <span>Salin</span>
-              </span>
-              <span style={keycapPillStyle}>
-                <span style={keycapCodeStyle}>[R]</span>
-                <span>Putar</span>
-              </span>
-              <span style={keycapPillStyle}>
-                <span style={keycapCodeStyle}>[X]</span>
-                <span>Hapus</span>
-              </span>
-            </>
-          )}
-
-          <span style={keycapPillStyle}>
-            <span style={keycapCodeStyle}>[F]</span>
-            <span>Duduk</span>
-          </span>
-          <span style={keycapPillStyle}>
-            <span style={keycapCodeStyle}>[P]</span>
-            <span>Kamera</span>
-          </span>
-
-          <button
-            type="button"
-            onClick={() => {
-              fp?.releasePointerLock();
-              setShowGuide(true);
-            }}
-            style={{
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              width: '22px',
-              height: '22px',
-              borderRadius: '50%',
-              background: 'var(--fill-control)',
-              border: 'none',
-              color: 'var(--accent)',
-              cursor: 'pointer'
-            }}
-            title="Panduan Kontrol Pejalan Kaki"
-          >
-            <HelpCircle size={12} strokeWidth={2.2} />
-          </button>
-        </div>
-      )}
+      {/* 1. Single Bottom Dock Policy (Gate 2): Duplicate Top Keybinds Bar removed so Tata Perabot shows ONLY 1 bottom control dock + top-left room card */}
 
       {/* 2. Precision Interactive Aiming Reticle (Center Screen — hidden in 3rd-person Chase Driving Cam) */}
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && !(isDrivingMode && vehicleCameraMode === 'chase') && (
@@ -487,11 +284,10 @@ export const FirstPersonHUD: React.FC = () => {
 
           {reticleActionLabel && (
             <div
+              className="arscity-hud-panel"
               style={{
                 padding: '5px 12px',
-                background: '#072D59',
-                border: `1.5px solid ${reticleHighlighted ? '#FD6E8E' : '#DBF2FC'}`,
-                boxShadow: '0 3px 0 rgba(7, 45, 89, 0.35)',
+                border: `1px solid ${reticleHighlighted ? '#FD6E8E' : 'rgba(211, 239, 250, 0.24)'}`,
                 borderRadius: '9999px',
                 fontSize: '11px',
                 fontWeight: 600,
@@ -569,14 +365,14 @@ export const FirstPersonHUD: React.FC = () => {
         </div>
       )}
 
-      {/* 4. Compact Futuristic Room & Pedestrian Telemetry Card (Top Left — Zero Divider Lines) */}
+      {/* 4. Compact Dark Navy Archviz Room & Pedestrian Telemetry Card (Top Left) */}
       {isFirstPerson && !isPhotoMode && (
         <div
-          className="glass-surface interactive"
+          className="arscity-hud-panel interactive"
           style={{
             position: 'absolute',
-            top: '68px',
-            left: '24px',
+            top: '20px',
+            left: '20px',
             width: isInsideBuilding ? '292px' : '248px',
             borderRadius: '18px',
             padding: '12px 14px',
@@ -584,9 +380,6 @@ export const FirstPersonHUD: React.FC = () => {
             display: 'flex',
             flexDirection: 'column',
             gap: '10px',
-            boxShadow: 'var(--shadow-elevation-medium, 0 10px 30px rgba(0, 0, 0, 0.22))',
-            background: 'var(--surface)',
-            backdropFilter: 'blur(26px) saturate(185%)',
             fontFamily: FONT_SANS
           }}
         >
@@ -919,13 +712,11 @@ export const FirstPersonHUD: React.FC = () => {
           }}
         >
           <div
+            className="arscity-hud-panel"
             style={{
               width: '92%',
               maxWidth: '960px',
               height: '520px',
-              background: 'var(--surface)',
-              backdropFilter: 'blur(30px) saturate(190%)',
-              boxShadow: '0 -16px 48px rgba(0, 0, 0, 0.35)',
               borderTopLeftRadius: '24px',
               borderTopRightRadius: '24px',
               padding: '20px 24px',
@@ -1558,6 +1349,7 @@ export const FirstPersonHUD: React.FC = () => {
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && nearbyVehicle && (
         <button
           type="button"
+          className="arscity-hud-panel arscity-hud-btn"
           onClick={() => {
             if (fp) {
               fp.enterNearestVehicle(7.5);
@@ -1570,21 +1362,12 @@ export const FirstPersonHUD: React.FC = () => {
             bottom: '76px',
             left: '50%',
             transform: 'translateX(-50%)',
-            background: '#072D59',
-            border: '1.5px solid #FD6E8E',
-            color: '#DBF2FC',
+            borderColor: '#FD6E8E',
             borderRadius: '9999px',
             padding: '6px 14px',
             fontSize: '11px',
-            fontWeight: 700,
-            fontFamily: FONT_SANS,
-            boxShadow: '0 3px 0 rgba(7, 45, 89, 0.35)',
-            cursor: 'pointer',
             zIndex: 55,
             pointerEvents: 'auto',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: '6px'
           }}
         >
           <Car size={13} strokeWidth={2.2} color="#FD6E8E" />
@@ -1596,6 +1379,7 @@ export const FirstPersonHUD: React.FC = () => {
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && isDrivingMode && (
         <div
           data-testid="driving-telemetry-bar"
+          className="arscity-hud-panel"
           style={{
             position: 'absolute',
             bottom: '20px',
@@ -1606,9 +1390,6 @@ export const FirstPersonHUD: React.FC = () => {
             gap: '8px',
             padding: '7px 14px',
             borderRadius: '9999px',
-            background: '#072D59',
-            border: '1.5px solid #DBF2FC',
-            boxShadow: '0 4px 0 rgba(7, 45, 89, 0.35)',
             color: '#DBF2FC',
             fontSize: '11px',
             fontWeight: 600,
@@ -1622,8 +1403,9 @@ export const FirstPersonHUD: React.FC = () => {
             style={{
               padding: '3px 8px',
               borderRadius: '9999px',
-              background: vehicleGear === 'R' ? '#FD6E8E' : '#DBF2FC',
-              color: '#072D59',
+              background: vehicleGear === 'R' ? '#FD6E8E' : '#072D59',
+              border: '1px solid rgba(211, 239, 250, 0.28)',
+              color: vehicleGear === 'R' ? '#072D59' : '#DBF2FC',
               fontFamily: FONT_MONO,
               fontWeight: 800,
               fontSize: '11px'
@@ -1663,7 +1445,7 @@ export const FirstPersonHUD: React.FC = () => {
               gap: '5px',
               padding: '3px 9px',
               borderRadius: '9999px',
-              background: 'rgba(219, 242, 252, 0.12)',
+              background: 'rgba(219, 242, 252, 0.10)',
               color: '#DBF2FC',
               fontSize: '10.5px',
               fontWeight: 700
@@ -1699,93 +1481,84 @@ export const FirstPersonHUD: React.FC = () => {
 
           <button
             type="button"
+            className="arscity-hud-btn"
             onClick={() => {
               fp?.toggleVehicleCameraMode();
               fp?.lockPointer();
               triggerRefresh();
             }}
             style={{
-              background: 'rgba(219, 242, 252, 0.14)',
-              color: '#DBF2FC',
-              border: '1px solid rgba(219, 242, 252, 0.35)',
               borderRadius: '9999px',
               padding: '4px 10px',
               fontSize: '10.5px',
-              fontWeight: 700,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
             }}
           >
-            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E', marginRight: '4px' }}>[C]</span>
-            {vehicleCameraMode === 'chase' ? 'Kamera Kejar' : 'Kamera Kokpit'}
+            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[C]</span>
+            <span>{vehicleCameraMode === 'chase' ? 'Kamera Kejar' : 'Kamera Kokpit'}</span>
           </button>
 
           <button
             type="button"
+            className={`arscity-hud-btn${isVehicleHeadlightOn ? ' active' : ''}`}
             onClick={() => {
               fp?.toggleVehicleHeadlightManual();
               fp?.lockPointer();
               triggerRefresh();
             }}
             style={{
-              background: isVehicleHeadlightOn ? '#DBF2FC' : 'rgba(219, 242, 252, 0.14)',
-              color: isVehicleHeadlightOn ? '#072D59' : '#DBF2FC',
-              border: '1px solid rgba(219, 242, 252, 0.35)',
               borderRadius: '9999px',
               padding: '4px 10px',
               fontSize: '10.5px',
-              fontWeight: 700,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
             }}
           >
-            <span style={{ fontFamily: FONT_MONO, marginRight: '4px' }}>[L]</span>
-            Lampu
+            <span style={{ fontFamily: FONT_MONO }}>[L]</span>
+            <span>Lampu</span>
           </button>
 
           <button
             type="button"
-            onClick={() => {
-              fp?.honkVehicleHorn();
+            className="arscity-hud-btn"
+            onPointerDown={() => {
+              fp?.startVehicleHorn();
+            }}
+            onPointerUp={() => {
+              fp?.stopVehicleHorn();
               fp?.lockPointer();
             }}
+            onPointerLeave={() => {
+              fp?.stopVehicleHorn();
+            }}
+            onPointerCancel={() => {
+              fp?.stopVehicleHorn();
+            }}
             style={{
-              background: 'rgba(219, 242, 252, 0.14)',
-              color: '#DBF2FC',
-              border: '1px solid rgba(219, 242, 252, 0.35)',
               borderRadius: '9999px',
               padding: '4px 10px',
               fontSize: '10.5px',
-              fontWeight: 700,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
             }}
+            title="Tahan [G] untuk Klakson Panjang"
           >
-            <span style={{ fontFamily: FONT_MONO, marginRight: '4px' }}>[G]</span>
-            Klakson
+            <span style={{ fontFamily: FONT_MONO }}>[G]</span>
+            <span>Tahan Klakson</span>
           </button>
 
           <button
             type="button"
+            className="arscity-hud-btn arscity-hud-btn-accent"
             onClick={() => {
               fp?.exitVehicle(true);
               fp?.lockPointer();
               triggerRefresh();
             }}
             style={{
-              background: '#FD6E8E',
-              color: '#072D59',
-              border: 'none',
               borderRadius: '9999px',
               padding: '4px 11px',
               fontSize: '10.5px',
               fontWeight: 800,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
             }}
           >
-            <span style={{ fontFamily: FONT_MONO, marginRight: '4px' }}>[F]</span>
-            Keluar Mobil
+            <span style={{ fontFamily: FONT_MONO }}>[F]</span>
+            <span>Keluar Mobil</span>
           </button>
         </div>
       )}
@@ -1793,6 +1566,7 @@ export const FirstPersonHUD: React.FC = () => {
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && isSeated && (
         <button
           type="button"
+          className="arscity-hud-panel arscity-hud-btn"
           onClick={() => {
             if (fp) {
               fp.standUp();
@@ -1805,27 +1579,22 @@ export const FirstPersonHUD: React.FC = () => {
             bottom: '76px',
             left: '50%',
             transform: 'translateX(-50%)',
-            background: '#072D59',
-            border: '1.5px solid #FD6E8E',
-            color: '#DBF2FC',
+            borderColor: '#FD6E8E',
             borderRadius: '9999px',
             padding: '6px 14px',
             fontSize: '11px',
-            fontWeight: 700,
-            fontFamily: FONT_SANS,
-            boxShadow: '0 3px 0 rgba(7, 45, 89, 0.35)',
-            cursor: 'pointer',
             zIndex: 55,
             pointerEvents: 'auto'
           }}
         >
-          <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E', marginRight: '6px' }}>[Spasi / F]</span>
-          Berdiri Kembali
+          <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[Spasi / F]</span>
+          <span>Berdiri Kembali</span>
         </button>
       )}
 
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && isHandsFree && (
         <div
+          className="arscity-hud-panel"
           style={{
             position: 'absolute',
             bottom: '20px',
@@ -1836,9 +1605,6 @@ export const FirstPersonHUD: React.FC = () => {
             gap: '8px',
             padding: '7px 14px',
             borderRadius: '9999px',
-            background: '#072D59',
-            border: '1.5px solid #DBF2FC',
-            boxShadow: '0 4px 0 rgba(7, 45, 89, 0.35)',
             color: '#DBF2FC',
             fontSize: '11px',
             fontWeight: 600,
@@ -1850,6 +1616,7 @@ export const FirstPersonHUD: React.FC = () => {
         >
           <button
             type="button"
+            className="arscity-hud-btn"
             onClick={() => {
               if (fp) {
                 fp.toggleHandsFreeMode();
@@ -1860,17 +1627,9 @@ export const FirstPersonHUD: React.FC = () => {
               triggerRefresh();
             }}
             style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              background: 'transparent',
-              border: 'none',
-              padding: '2px 4px',
-              color: '#DBF2FC',
-              fontSize: '11px',
-              fontWeight: 700,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
+              borderRadius: '9999px',
+              padding: '4px 10px',
+              fontSize: '10.5px',
             }}
             title="Alihkan Hands-Free / Mode Tata Perabot [H]"
           >
@@ -1880,6 +1639,7 @@ export const FirstPersonHUD: React.FC = () => {
           </button>
           <button
             type="button"
+            className="arscity-hud-btn"
             onClick={() => {
               if (fp) {
                 fp.setHandsFreeMode(false);
@@ -1888,21 +1648,17 @@ export const FirstPersonHUD: React.FC = () => {
               }
             }}
             style={{
-              background: '#DBF2FC',
-              color: '#072D59',
-              border: 'none',
               borderRadius: '9999px',
               padding: '4px 10px',
               fontSize: '10.5px',
-              fontWeight: 700,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
             }}
           >
-            <span style={{ fontFamily: FONT_MONO }}>[Tab]</span> Buka Mode Tata Perabot
+            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[Tab]</span>
+            <span>Buka Mode Tata Perabot</span>
           </button>
           <button
             type="button"
+            className={`arscity-hud-btn${isXRay ? ' active' : ''}`}
             onClick={() => {
               if (fp) {
                 fp.toggleGhostWalkXRay();
@@ -1911,18 +1667,13 @@ export const FirstPersonHUD: React.FC = () => {
               }
             }}
             style={{
-              background: isXRay ? '#FD6E8E' : 'rgba(219, 242, 252, 0.14)',
-              color: isXRay ? '#072D59' : '#DBF2FC',
-              border: '1px solid rgba(219, 242, 252, 0.35)',
               borderRadius: '9999px',
               padding: '4px 10px',
               fontSize: '10.5px',
-              fontWeight: 700,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
             }}
           >
-            <span style={{ fontFamily: FONT_MONO }}>[N]</span> Tembus Gedung (X-Ray)
+            <span style={{ fontFamily: FONT_MONO }}>[N]</span>
+            <span>Tembus Gedung (X-Ray)</span>
           </button>
           {isInsideBuilding && totalFloors > 1 && (
             <div style={{ display: 'inline-flex', alignItems: 'center', gap: '3px', marginLeft: '2px' }}>
@@ -1930,21 +1681,17 @@ export const FirstPersonHUD: React.FC = () => {
                 <button
                   key={fl}
                   type="button"
+                  className={`arscity-hud-btn${fl === currentFloor ? ' active' : ''}`}
                   onClick={() => {
                     fp?.goToFloor(fl);
                     fp?.lockPointer();
                     triggerRefresh();
                   }}
                   style={{
-                    background: fl === currentFloor ? '#FD6E8E' : 'rgba(219, 242, 252, 0.14)',
-                    color: fl === currentFloor ? '#072D59' : '#DBF2FC',
-                    border: 'none',
                     borderRadius: '9999px',
                     padding: '3px 7px',
                     fontSize: '10px',
-                    fontWeight: 700,
                     fontFamily: FONT_MONO,
-                    cursor: 'pointer'
                   }}
                 >
                   Lt.{fl}
@@ -1954,23 +1701,16 @@ export const FirstPersonHUD: React.FC = () => {
           )}
           <button
             type="button"
+            className="arscity-hud-btn arscity-hud-btn-accent"
             onClick={() => {
               fp?.releasePointerLock();
               setCameraMode('orbit');
             }}
             style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '4px',
-              background: 'rgba(219, 242, 252, 0.12)',
-              color: '#DBF2FC',
-              border: '1px solid rgba(219, 242, 252, 0.3)',
               borderRadius: '9999px',
               padding: '4px 10px',
               fontSize: '10.5px',
-              fontWeight: 700,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
+              fontWeight: 800,
             }}
             title="Keluar ke Mode Orbit (ESC)"
           >
@@ -1982,55 +1722,50 @@ export const FirstPersonHUD: React.FC = () => {
 
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && !isHandsFree && (
         <div
+          data-testid="fp-builder-bottom-dock"
+          className="arscity-hud-panel"
           style={{
             position: 'absolute',
-            bottom: '22px',
+            bottom: '20px',
             left: '50%',
             transform: 'translateX(-50%)',
-            height: '64px',
-            background: '#072D59',
-            border: '1.5px solid #DBF2FC',
-            boxShadow: '0 4px 0 rgba(7, 45, 89, 0.35)',
-            borderRadius: '20px',
-            padding: '7px 12px',
+            maxWidth: 'calc(100vw - 24px)',
+            height: '60px',
+            borderRadius: '18px',
+            padding: '5px 8px',
             display: 'flex',
             alignItems: 'center',
-            gap: '10px',
+            gap: '4px',
             zIndex: 55,
             pointerEvents: 'auto',
-            fontFamily: FONT_SANS
+            fontFamily: FONT_SANS,
+            overflowX: 'auto'
           }}
         >
           {/* Left: Catalog Drawer Button */}
           <button
             type="button"
+            className="arscity-hud-btn"
             onClick={() => {
               if (fp) fp.toggleDrawer(true);
               triggerRefresh();
             }}
             style={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '8px 12px',
-              background: '#DBF2FC',
-              border: 'none',
-              borderRadius: '12px',
-              color: '#072D59',
-              fontSize: '11px',
-              fontWeight: 700,
-              fontFamily: FONT_SANS,
-              cursor: 'pointer'
+              padding: '6px 9px',
+              borderRadius: '10px',
+              fontSize: '10.5px',
+              flexShrink: 0,
             }}
-            title="Buka Katalog Lengkap [Tab]"
+            title="Buka Katalog Lengkap [Tab] • Pilih slot [1-9]"
           >
-            <PackageOpen size={15} strokeWidth={2.2} />
-            <span style={{ fontFamily: FONT_MONO }}>[Tab]</span>
+            <PackageOpen size={14} strokeWidth={2.2} color="#FD6E8E" />
+            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[Tab]</span>
             <span>Katalog</span>
+            <span className="arscity-hud-kbd" style={{ fontSize: '8.5px' }}>[1-9]</span>
           </button>
 
           {/* Center: 9 Curated Fast-Access Hotbar Slots */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '3px', flexShrink: 0 }}>
             {hotbarItems.map((item, idx) => {
               const isSelected = isInsideBuilding
                 ? selectedFurnitureId === item.id && activeTool === 'pointer'
@@ -2040,6 +1775,7 @@ export const FirstPersonHUD: React.FC = () => {
                 <button
                   type="button"
                   key={item.id}
+                  className="arscity-hud-btn"
                   onClick={() => {
                     if (fp) {
                       fp.selectHotbarIndex(idx);
@@ -2049,20 +1785,18 @@ export const FirstPersonHUD: React.FC = () => {
                   }}
                   style={{
                     position: 'relative',
-                    width: '68px',
-                    height: '50px',
-                    borderRadius: '12px',
-                    background: isSelected ? 'var(--fill-control)' : 'var(--surface-raised)',
-                    border: 'none',
-                    boxShadow: isSelected ? 'inset 0 0 0 2px var(--accent)' : 'none',
+                    width: '46px',
+                    height: '44px',
+                    borderRadius: '9px',
+                    background: isSelected ? 'rgba(253, 110, 142, 0.20)' : 'rgba(15, 40, 78, 0.62)',
+                    borderColor: isSelected ? '#FD6E8E' : 'rgba(211, 239, 250, 0.16)',
                     display: 'flex',
                     flexDirection: 'column',
                     alignItems: 'center',
                     justifyContent: 'center',
-                    padding: '3px 4px',
-                    cursor: 'pointer',
-                    color: isSelected ? 'var(--accent)' : 'var(--label)',
-                    transition: 'all 0.12s ease',
+                    gap: '1px',
+                    padding: '2px 2px',
+                    color: isSelected ? '#FD6E8E' : '#DBF2FC',
                     fontFamily: FONT_SANS
                   }}
                   title={`[${idx + 1}] ${item.name}`}
@@ -2070,19 +1804,19 @@ export const FirstPersonHUD: React.FC = () => {
                   <span
                     style={{
                       position: 'absolute',
-                      top: '3px',
-                      left: '5px',
+                      top: '2px',
+                      left: '3px',
                       fontFamily: FONT_MONO,
                       fontVariantNumeric: 'tabular-nums',
-                      fontSize: '9px',
+                      fontSize: '8px',
                       fontWeight: 700,
-                      color: isSelected ? 'var(--accent)' : 'var(--label-secondary)'
+                      color: isSelected ? '#FD6E8E' : 'rgba(211, 239, 250, 0.68)'
                     }}
                   >
                     {idx + 1}
                   </span>
 
-                  <div style={{ marginTop: '5px' }}>
+                  <div style={{ marginTop: '4px' }}>
                     {isInsideBuilding
                       ? getFurnitureIcon((item as FurnitureCatalogItem).category)
                       : getExteriorIcon((item as ExteriorCatalogItem).category)}
@@ -2090,13 +1824,13 @@ export const FirstPersonHUD: React.FC = () => {
 
                   <span
                     style={{
-                      fontSize: '8.5px',
+                      fontSize: '7.5px',
                       fontWeight: 600,
-                      maxWidth: '62px',
+                      maxWidth: '42px',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
-                      marginTop: '2px',
+                      marginTop: '1px',
                       fontFamily: FONT_SANS
                     }}
                   >
@@ -2107,10 +1841,57 @@ export const FirstPersonHUD: React.FC = () => {
             })}
           </div>
 
-          {/* Right: Quick Tools (Painter [C], Laser [M], Light [L], Photo [P], Floor, Exit) */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+          {/* Right: 2-Way Rotation ([Q] Left / [E] Right) & Quick Tools */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
             <button
               type="button"
+              className="arscity-hud-btn"
+              data-testid="fp-rotate-left-btn"
+              onClick={() => {
+                if (fp) {
+                  fp.rotatePlacement(-Math.PI / 12);
+                  fp.lockPointer();
+                  triggerRefresh();
+                }
+              }}
+              style={{
+                height: '34px',
+                padding: '0 7px',
+                borderRadius: '9px',
+                fontSize: '10px',
+              }}
+              title="Putar Perabot ke Kiri -15° ([Q] / [Shift+R])"
+            >
+              <RotateCcw size={13} strokeWidth={2.2} />
+              <span style={{ fontFamily: FONT_MONO }}>[Q]</span>
+            </button>
+
+            <button
+              type="button"
+              className="arscity-hud-btn"
+              data-testid="fp-rotate-right-btn"
+              onClick={() => {
+                if (fp) {
+                  fp.rotatePlacement(Math.PI / 12);
+                  fp.lockPointer();
+                  triggerRefresh();
+                }
+              }}
+              style={{
+                height: '34px',
+                padding: '0 7px',
+                borderRadius: '9px',
+                fontSize: '10px',
+              }}
+              title="Putar Perabot ke Kanan +15° ([E] / [R])"
+            >
+              <RotateCw size={13} strokeWidth={2.2} />
+              <span style={{ fontFamily: FONT_MONO }}>[E]</span>
+            </button>
+
+            <button
+              type="button"
+              className={`arscity-hud-btn${activeTool === 'material_painter' ? ' active' : ''}`}
               onClick={() => {
                 if (fp) {
                   fp.cancelGrabFurniture();
@@ -2121,24 +1902,18 @@ export const FirstPersonHUD: React.FC = () => {
                 }
               }}
               style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: activeTool === 'material_painter' ? 'var(--accent)' : 'var(--surface-raised)',
-                color: activeTool === 'material_painter' ? 'var(--on-accent, #072D59)' : 'var(--label)',
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer'
+                width: '34px',
+                height: '34px',
+                borderRadius: '9px',
               }}
-              title="Kuas Material Permukaan [C]"
+              title="Kuas Cat & Material Dinding [C]"
             >
-              <Paintbrush size={15} strokeWidth={2} />
+              <Paintbrush size={14} strokeWidth={2} />
             </button>
 
             <button
               type="button"
+              className={`arscity-hud-btn${activeTool === 'laser_measure' ? ' active' : ''}`}
               onClick={() => {
                 if (fp) {
                   fp.cancelGrabFurniture();
@@ -2149,24 +1924,18 @@ export const FirstPersonHUD: React.FC = () => {
                 }
               }}
               style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: activeTool === 'laser_measure' ? 'var(--accent)' : 'var(--surface-raised)',
-                color: activeTool === 'laser_measure' ? 'var(--on-accent, #072D59)' : 'var(--label)',
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer'
+                width: '34px',
+                height: '34px',
+                borderRadius: '9px',
               }}
               title="Pita Laser Pengukur Jarak [M]"
             >
-              <Ruler size={15} strokeWidth={2} />
+              <Ruler size={14} strokeWidth={2} />
             </button>
 
             <button
               type="button"
+              className="arscity-hud-btn"
               onClick={() => {
                 if (fp) {
                   fp.toggleCeilingLight();
@@ -2175,24 +1944,20 @@ export const FirstPersonHUD: React.FC = () => {
                 }
               }}
               style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: fp?.isCeilingLightOn ? 'rgba(245, 158, 11, 0.2)' : 'var(--surface-raised)',
-                color: fp?.isCeilingLightOn ? 'var(--warn, #F59E0B)' : 'var(--label)',
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer'
+                width: '34px',
+                height: '34px',
+                borderRadius: '9px',
+                borderColor: fp?.isCeilingLightOn ? 'rgba(245, 158, 11, 0.55)' : undefined,
+                color: fp?.isCeilingLightOn ? '#F59E0B' : undefined,
               }}
               title="Lampu Plafon 2 Ruangan Terdekat [L]"
             >
-              <Lightbulb size={15} strokeWidth={2} />
+              <Lightbulb size={14} strokeWidth={2} />
             </button>
 
             <button
               type="button"
+              className="arscity-hud-btn"
               onClick={() => {
                 if (fp) {
                   fp.setPhotoModeActive(true);
@@ -2200,20 +1965,30 @@ export const FirstPersonHUD: React.FC = () => {
                 setIsPhotoMode(true);
               }}
               style={{
-                width: '36px',
-                height: '36px',
-                borderRadius: '10px',
-                background: 'var(--surface-raised)',
-                color: 'var(--label)',
-                border: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                cursor: 'pointer'
+                width: '34px',
+                height: '34px',
+                borderRadius: '9px',
               }}
               title="Mode Kamera DSLR [P]"
             >
-              <Camera size={15} strokeWidth={2} />
+              <Camera size={14} strokeWidth={2} />
+            </button>
+
+            <button
+              type="button"
+              className="arscity-hud-btn"
+              onClick={() => {
+                fp?.releasePointerLock();
+                setShowGuide(true);
+              }}
+              style={{
+                width: '34px',
+                height: '34px',
+                borderRadius: '9px',
+              }}
+              title="Panduan Kontrol Pejalan Kaki"
+            >
+              <HelpCircle size={14} strokeWidth={2} />
             </button>
 
             {isInsideBuilding && totalFloors > 1 && (
@@ -2221,36 +1996,33 @@ export const FirstPersonHUD: React.FC = () => {
                 style={{
                   display: 'flex',
                   alignItems: 'center',
-                  gap: '4px',
-                  background: 'var(--surface-raised)',
-                  borderRadius: '10px',
-                  padding: '4px 7px'
+                  gap: '3px',
+                  background: 'rgba(15, 40, 78, 0.65)',
+                  border: '1px solid rgba(211, 239, 250, 0.18)',
+                  borderRadius: '9px',
+                  padding: '2px 5px'
                 }}
               >
-                <div style={{ display: 'flex', alignItems: 'center', gap: '3px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '2px' }}>
                   {Array.from({ length: totalFloors }, (_, i) => i + 1).map((fl) => (
                     <button
                       key={fl}
                       type="button"
+                      className={`arscity-hud-btn${fl === currentFloor ? ' active' : ''}`}
                       onClick={() => {
                         fp?.goToFloor(fl);
                         fp?.lockPointer();
                         triggerRefresh();
                       }}
                       style={{
-                        background: fl === currentFloor ? 'var(--accent)' : 'transparent',
-                        color: fl === currentFloor ? 'var(--on-accent, #072D59)' : 'var(--label)',
-                        border: 'none',
                         borderRadius: '6px',
-                        padding: '2px 5px',
-                        cursor: 'pointer',
-                        fontSize: '10px',
-                        fontWeight: fl === currentFloor ? 700 : 500,
+                        padding: '2px 4px',
+                        fontSize: '9.5px',
                         fontFamily: FONT_MONO
                       }}
                       title={`Pindah ke Lantai ${fl}`}
                     >
-                      Lt. {fl}
+                      L{fl}
                     </button>
                   ))}
                 </div>
@@ -2264,15 +2036,15 @@ export const FirstPersonHUD: React.FC = () => {
                   style={{
                     background: 'transparent',
                     border: 'none',
-                    padding: '2px',
+                    padding: '1px',
                     cursor: 'pointer',
-                    color: 'var(--accent)',
+                    color: '#FD6E8E',
                     display: 'flex',
                     alignItems: 'center'
                   }}
                   title="Naik Lantai"
                 >
-                  <ChevronUp size={13} strokeWidth={2.5} />
+                  <ChevronUp size={12} strokeWidth={2.5} />
                 </button>
                 <button
                   type="button"
@@ -2284,21 +2056,22 @@ export const FirstPersonHUD: React.FC = () => {
                   style={{
                     background: 'transparent',
                     border: 'none',
-                    padding: '2px',
+                    padding: '1px',
                     cursor: 'pointer',
-                    color: 'var(--accent)',
+                    color: '#FD6E8E',
                     display: 'flex',
                     alignItems: 'center'
                   }}
                   title="Turun Lantai"
                 >
-                  <ChevronDown size={13} strokeWidth={2.5} />
+                  <ChevronDown size={12} strokeWidth={2.5} />
                 </button>
               </div>
             )}
 
             <button
               type="button"
+              className="arscity-hud-btn"
               onClick={() => {
                 if (fp) {
                   fp.toggleHandsFreeMode();
@@ -2308,28 +2081,21 @@ export const FirstPersonHUD: React.FC = () => {
                 triggerRefresh();
               }}
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '8px 11px',
-                background: '#0A3B73',
-                border: '1px solid rgba(219, 242, 252, 0.35)',
-                borderRadius: '10px',
-                color: '#DBF2FC',
-                fontSize: '11px',
-                fontWeight: 700,
-                fontFamily: FONT_SANS,
-                cursor: 'pointer'
+                height: '34px',
+                padding: '0 8px',
+                borderRadius: '9px',
+                fontSize: '10px',
               }}
               title="Kembali ke Hands-Free Mode (Jelajah Murni) [H]"
             >
-              <Hand size={13} strokeWidth={2} />
+              <Hand size={12} strokeWidth={2} />
               <span style={{ fontFamily: FONT_MONO }}>[H]</span>
-              <span>Hands-Free</span>
+              <span>Jelajah</span>
             </button>
 
             <button
               type="button"
+              className={`arscity-hud-btn${isXRayGhost ? ' active' : ''}`}
               onClick={() => {
                 if (fp) {
                   fp.toggleGhostWalkXRay();
@@ -2339,49 +2105,34 @@ export const FirstPersonHUD: React.FC = () => {
                 triggerRefresh();
               }}
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '5px',
-                padding: '8px 11px',
-                background: isXRayGhost ? '#FD6E8E' : '#0A3B73',
-                border: '1px solid rgba(219, 242, 252, 0.35)',
-                borderRadius: '10px',
-                color: isXRayGhost ? '#072D59' : '#DBF2FC',
-                fontSize: '11px',
-                fontWeight: 700,
-                fontFamily: FONT_SANS,
-                cursor: 'pointer'
+                height: '34px',
+                padding: '0 8px',
+                borderRadius: '9px',
+                fontSize: '10px',
               }}
               title="Toggle Mode Tembus Gedung & X-Ray [N]"
             >
-              <Eye size={13} strokeWidth={2} />
+              <Eye size={12} strokeWidth={2} />
               <span style={{ fontFamily: FONT_MONO }}>[N]</span>
-              <span>X-Ray</span>
             </button>
 
             <button
               type="button"
+              className="arscity-hud-btn arscity-hud-btn-accent"
               onClick={() => {
                 fp?.releasePointerLock();
                 setCameraMode('orbit');
               }}
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '4px',
-                padding: '8px 12px',
-                background: '#DBF2FC',
-                border: '1px solid #072D59',
-                borderRadius: '10px',
-                color: '#072D59',
-                fontSize: '11px',
-                fontWeight: 700,
-                fontFamily: FONT_SANS,
-                cursor: 'pointer'
+                height: '34px',
+                padding: '0 9px',
+                borderRadius: '9px',
+                fontSize: '10px',
+                fontWeight: 800,
               }}
               title="Keluar ke Mode Orbit (ESC)"
             >
-              <X size={13} strokeWidth={2} />
+              <X size={12} strokeWidth={2.2} />
               <span>Orbit</span>
             </button>
           </div>
@@ -2414,12 +2165,10 @@ export const FirstPersonHUD: React.FC = () => {
           }}
         >
           <div
+            className="arscity-hud-panel"
             style={{
-              background: '#072D59',
-              border: '2px solid #DBF2FC',
               borderRadius: '20px',
               padding: '24px 32px',
-              boxShadow: '0 6px 0 #051E3D',
               textAlign: 'center',
               maxWidth: '390px',
               display: 'flex',
@@ -2442,9 +2191,9 @@ export const FirstPersonHUD: React.FC = () => {
                 width: '44px',
                 height: '44px',
                 borderRadius: '50%',
-                background: '#DBF2FC',
-                color: '#072D59',
-                border: '1.5px solid #FD6E8E',
+                background: 'rgba(15, 40, 78, 0.85)',
+                color: '#FD6E8E',
+                border: '1px solid rgba(253, 110, 142, 0.45)',
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center'
@@ -2463,6 +2212,7 @@ export const FirstPersonHUD: React.FC = () => {
             <div style={{ display: 'flex', gap: '8px', marginTop: '6px' }}>
               <button
                 type="button"
+                className="arscity-hud-btn arscity-hud-btn-accent"
                 onClick={() => {
                   if (fp) {
                     fp.lockPointer();
@@ -2473,19 +2223,15 @@ export const FirstPersonHUD: React.FC = () => {
                 style={{
                   padding: '8px 18px',
                   borderRadius: '10px',
-                  background: '#FD6E8E',
-                  color: '#072D59',
-                  border: '1.5px solid #072D59',
                   fontSize: '12px',
                   fontWeight: 700,
-                  fontFamily: FONT_SANS,
-                  cursor: 'pointer'
                 }}
               >
                 Lanjut Eksplorasi
               </button>
               <button
                 type="button"
+                className="arscity-hud-btn"
                 onClick={(e) => {
                   e.stopPropagation();
                   setCameraMode('orbit');
@@ -2493,16 +2239,11 @@ export const FirstPersonHUD: React.FC = () => {
                 style={{
                   padding: '8px 14px',
                   borderRadius: '10px',
-                  background: '#DBF2FC',
-                  color: '#072D59',
-                  border: '1.5px solid #072D59',
                   fontSize: '12px',
-                  fontWeight: 600,
-                  fontFamily: FONT_SANS,
-                  cursor: 'pointer'
                 }}
               >
-                Orbit <span style={{ fontFamily: FONT_MONO }}>[ESC]</span>
+                <span>Orbit</span>
+                <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[ESC]</span>
               </button>
             </div>
           </div>
@@ -2530,13 +2271,12 @@ export const FirstPersonHUD: React.FC = () => {
           }}
         >
           <div
+            className="arscity-hud-panel"
             style={{
-              background: 'var(--surface)',
               borderRadius: '20px',
               padding: '24px',
               maxWidth: '480px',
               width: '92%',
-              boxShadow: '0 24px 48px rgba(0, 0, 0, 0.28)',
               display: 'flex',
               flexDirection: 'column',
               gap: '16px'
@@ -2683,13 +2423,12 @@ export const FirstPersonHUD: React.FC = () => {
           }}
         >
           <div
+            className="arscity-hud-panel"
             style={{
-              background: 'var(--surface)',
               borderRadius: '18px',
               padding: '20px 24px',
               maxWidth: '400px',
               width: '90%',
-              boxShadow: '0 20px 40px rgba(0, 0, 0, 0.25)',
               textAlign: 'left'
             }}
             onClick={(e) => e.stopPropagation()}

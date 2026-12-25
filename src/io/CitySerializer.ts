@@ -83,6 +83,8 @@ export interface SerializedBuilding {
   hasSkylight?: boolean;
   placedFurniture?: any[];
   floorMaterial?: string;
+  paintedWallSurfaces?: Record<string, string>;
+  paintedWallMaterials?: Record<string, string>;
   apronDepth?: number;
   foundationSkirtDepth?: number;
   parkingPolicy?: string;
@@ -486,10 +488,26 @@ export class CitySerializer {
         hasSkylight: building.hasSkylight,
         placedFurniture: building.userData?.placedFurniture || [],
         floorMaterial: building.userData?.floorMaterial,
+        paintedWallSurfaces: building.userData?.paintedWallSurfaces
+          ? { ...building.userData.paintedWallSurfaces }
+          : undefined,
+        paintedWallMaterials: building.userData?.paintedWallMaterials
+          ? { ...building.userData.paintedWallMaterials }
+          : undefined,
         apronDepth: building.apronDepth,
         foundationSkirtDepth: building.foundationSkirtDepth,
         parkingPolicy: building.userData?.parkingPolicy,
-        userData: building.userData ? { ...building.userData } : undefined,
+        userData: building.userData
+          ? {
+              ...building.userData,
+              ...(building.userData.paintedWallSurfaces
+                ? { paintedWallSurfaces: { ...building.userData.paintedWallSurfaces } }
+                : {}),
+              ...(building.userData.paintedWallMaterials
+                ? { paintedWallMaterials: { ...building.userData.paintedWallMaterials } }
+                : {}),
+            }
+          : undefined,
       });
     });
 
@@ -1145,6 +1163,8 @@ export class CitySerializer {
           userData: {
             ...(b.userData || {}),
             ...(b.parkingPolicy ? { parkingPolicy: b.parkingPolicy } : {}),
+            ...(b.paintedWallSurfaces ? { paintedWallSurfaces: { ...b.paintedWallSurfaces } } : {}),
+            ...(b.paintedWallMaterials ? { paintedWallMaterials: { ...b.paintedWallMaterials } } : {}),
             placedFurniture: (b.placedFurniture || []).map((fur: any) => ({
               ...fur,
               slot: fur.slot || 'floor',

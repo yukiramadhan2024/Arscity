@@ -8,6 +8,7 @@ import { LandscapeItem } from '../../world/LandscapeManager';
 import { showSnackbar } from '../../ui/state/useSnackbarStore';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 import { FIRST_PERSON_MATERIAL_PALETTE } from '../../buildings/FirstPersonFurnitureCatalog';
+import { PrefabMeshBuilder } from '../../buildings/PrefabMeshBuilder';
 import { constructionAnimator } from '../ConstructionAnimator';
 
 function formatLandscapeTitle(type: string): string {
@@ -1493,30 +1494,95 @@ export class PaintSurfaceCommand implements ICommand {
   private buildingId: string;
   private surface: 'wall' | 'floor';
   private newMaterial: string;
+  private wallSurfaceId?: string;
+  private customColorHex?: string;
   private prevMaterial: string;
+  private prevWallColor: string;
+  private prevFloorColor?: string;
+  private prevPaintedSurfaces?: Record<string, string>;
+  private prevPaintedMaterials?: Record<string, string>;
 
-  constructor(engine: Engine, buildingId: string, surface: 'wall' | 'floor', material: string) {
+  constructor(
+    engine: Engine,
+    buildingId: string,
+    surface: 'wall' | 'floor',
+    material: string,
+    wallSurfaceId?: string,
+    customColorHex?: string
+  ) {
     this.engine = engine;
     this.buildingId = buildingId;
     this.surface = surface;
     this.newMaterial = material;
+    this.wallSurfaceId = wallSurfaceId;
+    this.customColorHex = customColorHex;
 
     const bld = engine.buildingManager.buildings.get(buildingId);
     this.prevMaterial = (surface === 'wall' ? bld?.wallMaterial : bld?.userData?.floorMaterial || bld?.roofMaterial) || 'concrete';
+    this.prevWallColor = bld?.wallColor || '#f8fafc';
+    this.prevFloorColor = bld?.userData?.floorColor;
+    this.prevPaintedSurfaces = bld?.userData?.paintedWallSurfaces
+      ? { ...bld.userData.paintedWallSurfaces }
+      : undefined;
+    this.prevPaintedMaterials = bld?.userData?.paintedWallMaterials
+      ? { ...bld.userData.paintedWallMaterials }
+      : undefined;
     (this as any)._prevFloorMaterial = bld?.userData?.floorMaterial;
     this.description = `Kuas Material ${material} (${surface})`;
+  }
+
+  private resolveTargetColorHex(): string {
+    if (this.customColorHex && /^#[0-9a-fA-F]{6}$/.test(this.customColorHex)) {
+      return this.customColorHex;
+    }
+    if (/^#[0-9a-fA-F]{6}$/.test(this.newMaterial)) {
+      return this.newMaterial;
+    }
+    const paletteItem = FIRST_PERSON_MATERIAL_PALETTE.find((m) => m.id === this.newMaterial);
+    return paletteItem?.color || '#65a30d';
   }
 
   public execute(): void {
     const bld = this.engine.buildingManager.buildings.get(this.buildingId);
     if (!bld) return;
+    const targetHex = this.resolveTargetColorHex();
+    bld.userData = bld.userData || {};
+
     if (this.surface === 'wall') {
-      bld.wallMaterial = this.newMaterial as any;
+      if (this.wallSurfaceId) {
+        // Surface-scoped wall paint: update ONLY this surface's color & material override
+        // without clobbering global building.wallColor / building.wallMaterial.
+        bld.userData.paintedWallSurfaces = {
+          ...(bld.userData.paintedWallSurfaces || {}),
+          [this.wallSurfaceId]: targetHex,
+        };
+        bld.userData.paintedWallMaterials = {
+          ...(bld.userData.paintedWallMaterials || {}),
+          [this.wallSurfaceId]: this.newMaterial,
+        };
+      } else {
+        // Global building wall repaint when wallSurfaceId is omitted
+        bld.wallMaterial = this.newMaterial as any;
+        bld.wallColor = targetHex;
+        bld.userData.paintedWallSurfaces = {
+          __all_walls__: targetHex,
+        };
+        bld.userData.paintedWallMaterials = {
+          __all_walls__: this.newMaterial,
+        };
+      }
     } else {
-      bld.userData = bld.userData || {};
       bld.userData.floorMaterial = this.newMaterial;
+      bld.userData.floorColor = targetHex;
     }
+
     this.engine.buildingManager.updateBuilding(bld);
+    // Immediately apply cloned per-surface paint material onto the live building group (zero-latency visual update)
+    const liveGroup = (this.engine.buildingManager as any)?.getBuildingGroup?.(this.buildingId);
+    if (liveGroup && this.surface === 'wall') {
+      PrefabMeshBuilder.applyWallPaintToGroup(liveGroup, bld);
+    }
+
     try {
       proceduralAudio.playClick();
       showSnackbar({
@@ -1532,13 +1598,31 @@ export class PaintSurfaceCommand implements ICommand {
   public undo(): void {
     const bld = this.engine.buildingManager.buildings.get(this.buildingId);
     if (!bld) return;
+    bld.userData = bld.userData || {};
     if (this.surface === 'wall') {
-      bld.wallMaterial = this.prevMaterial as any;
+      if (!this.wallSurfaceId) {
+        bld.wallMaterial = this.prevMaterial as any;
+        bld.wallColor = this.prevWallColor;
+      }
+      if (this.prevPaintedSurfaces) {
+        bld.userData.paintedWallSurfaces = { ...this.prevPaintedSurfaces };
+      } else {
+        delete bld.userData.paintedWallSurfaces;
+      }
+      if (this.prevPaintedMaterials) {
+        bld.userData.paintedWallMaterials = { ...this.prevPaintedMaterials };
+      } else {
+        delete bld.userData.paintedWallMaterials;
+      }
     } else {
-      bld.userData = bld.userData || {};
       bld.userData.floorMaterial = (this as any)._prevFloorMaterial;
+      bld.userData.floorColor = this.prevFloorColor;
     }
     this.engine.buildingManager.updateBuilding(bld);
+    const liveGroup = (this.engine.buildingManager as any)?.getBuildingGroup?.(this.buildingId);
+    if (liveGroup && this.surface === 'wall' && (bld.userData.paintedWallSurfaces || bld.userData.paintedWallMaterials)) {
+      PrefabMeshBuilder.applyWallPaintToGroup(liveGroup, bld);
+    }
     try {
       proceduralAudio.playClick();
     } catch {}

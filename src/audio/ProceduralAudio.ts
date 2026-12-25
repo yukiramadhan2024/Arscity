@@ -41,6 +41,8 @@ export class ProceduralAudio {
       if (this.isRainPlaying) {
         this.stopRainAmbience();
       }
+      this.stopVehicleHorn();
+      this.stopTireScreech();
       this.silenceBiomeSoundscape();
     }
     return !this.enabled;
@@ -52,6 +54,8 @@ export class ProceduralAudio {
       if (this.isRainPlaying) {
         this.stopRainAmbience();
       }
+      this.stopVehicleHorn();
+      this.stopTireScreech();
       this.silenceBiomeSoundscape();
     }
   }
@@ -1165,7 +1169,40 @@ export class ProceduralAudio {
     } catch { }
   }
 
-  public playVehicleHorn(isScooter: boolean = false): void {
+  // --- Continuous Holdable Vehicle Horn (Hold [G]) & Drift Tire Screech ---
+  private hornActive: boolean = false;
+  private hornIsScooter: boolean = false;
+  private hornOscs: OscillatorNode[] = [];
+  private hornMasterGain: GainNode | null = null;
+  private hornFilter: BiquadFilterNode | null = null;
+
+  private screechInitialized: boolean = false;
+  private screechGainNode: GainNode | null = null;
+  private screechSquealOsc: OscillatorNode | null = null;
+  private screechFilter: BiquadFilterNode | null = null;
+  private screechIntensity: number = 0;
+
+  public isVehicleHornActive(): boolean {
+    return this.hornActive;
+  }
+
+  public getVehicleHornFrequencies(isScooter: boolean = false): readonly [number, number] {
+    return isScooter ? [440, 554] : [400, 500];
+  }
+
+  /**
+   * Starts a sustained dual-oscillator harmonic horn that plays continuously while [G] is held.
+   * Car: 400Hz + 500Hz warm dual-tone; Scooter: 440Hz + 554Hz crisp harmonic horn.
+   */
+  public startVehicleHorn(isScooter: boolean = false): void {
+    if (!this.enabled) return;
+    if (this.hornActive && this.hornIsScooter === isScooter) return;
+    if (this.hornActive) {
+      this.stopVehicleHorn();
+    }
+    this.hornActive = true;
+    this.hornIsScooter = isScooter;
+
     const ctx = this.initContext();
     if (!ctx) return;
 
@@ -1173,22 +1210,119 @@ export class ProceduralAudio {
       const now = ctx.currentTime;
       const filter = ctx.createBiquadFilter();
       filter.type = 'lowpass';
-      filter.frequency.setValueAtTime(isScooter ? 2200 : 1400, now);
+      filter.frequency.setValueAtTime(isScooter ? 2100 : 1450, now);
+      filter.Q.setValueAtTime(1.1, now);
 
-      const duration = isScooter ? 0.15 : 0.24;
+      const master = ctx.createGain();
+      const targetLevel = (isScooter ? 0.13 : 0.16) * this.volume;
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.linearRampToValueAtTime(targetLevel, now + 0.018);
+
+      filter.connect(master);
+      master.connect(ctx.destination);
+
+      const [f1, f2] = this.getVehicleHornFrequencies(isScooter);
+      const oscs: OscillatorNode[] = [];
+      for (let i = 0; i < 2; i++) {
+        const freq = i === 0 ? f1 : f2;
+        const mainOsc = ctx.createOscillator();
+        mainOsc.type = isScooter ? 'triangle' : 'sawtooth';
+        mainOsc.frequency.setValueAtTime(freq, now);
+
+        const bodyOsc = ctx.createOscillator();
+        bodyOsc.type = 'sine';
+        bodyOsc.frequency.setValueAtTime(freq, now);
+
+        const voiceMix = ctx.createGain();
+        voiceMix.gain.setValueAtTime(0.32, now);
+        mainOsc.connect(voiceMix);
+        voiceMix.connect(filter);
+
+        const sineMix = ctx.createGain();
+        sineMix.gain.setValueAtTime(0.55, now);
+        bodyOsc.connect(sineMix);
+        sineMix.connect(filter);
+
+        mainOsc.start(now);
+        bodyOsc.start(now);
+        oscs.push(mainOsc, bodyOsc);
+      }
+
+      this.hornOscs = oscs;
+      this.hornMasterGain = master;
+      this.hornFilter = filter;
+    } catch { }
+  }
+
+  /**
+   * Releases the sustained vehicle horn smoothly (65ms exponential release).
+   */
+  public stopVehicleHorn(): void {
+    const wasActive = this.hornActive;
+    this.hornActive = false;
+    if (!wasActive && this.hornOscs.length === 0) return;
+
+    const oscs = this.hornOscs;
+    const master = this.hornMasterGain;
+    const filter = this.hornFilter;
+    this.hornOscs = [];
+    this.hornMasterGain = null;
+    this.hornFilter = null;
+
+    if (!this.ctx || !master) {
+      for (const o of oscs) {
+        try { o.stop(); o.disconnect(); } catch { }
+      }
+      return;
+    }
+
+    try {
+      const now = this.ctx.currentTime;
+      const releaseDur = 0.065;
+      master.gain.cancelScheduledValues(now);
+      master.gain.setValueAtTime(Math.max(0.0001, master.gain.value), now);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + releaseDur);
+      for (const o of oscs) {
+        try {
+          o.stop(now + releaseDur + 0.015);
+        } catch { }
+      }
+      setTimeout(() => {
+        for (const o of oscs) {
+          try { o.disconnect(); } catch { }
+        }
+        try { filter?.disconnect(); } catch { }
+        try { master.disconnect(); } catch { }
+      }, 110);
+    } catch { }
+  }
+
+  public playVehicleHorn(isScooter: boolean = false): void {
+    // Avoid doubling audio when continuous hold horn is already active
+    if (this.hornActive) return;
+    const ctx = this.initContext();
+    if (!ctx) return;
+
+    try {
+      const now = ctx.currentTime;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(isScooter ? 2100 : 1450, now);
+
+      const duration = isScooter ? 0.18 : 0.28;
       const master = ctx.createGain();
       master.gain.setValueAtTime(0.001, now);
-      master.gain.linearRampToValueAtTime((isScooter ? 0.13 : 0.16) * this.volume, now + 0.012);
+      master.gain.linearRampToValueAtTime((isScooter ? 0.13 : 0.16) * this.volume, now + 0.014);
       master.gain.setValueAtTime((isScooter ? 0.11 : 0.15) * this.volume, now + duration * 0.72);
       master.gain.exponentialRampToValueAtTime(0.001, now + duration);
 
       filter.connect(master);
       master.connect(ctx.destination);
 
-      const freqs = isScooter ? [660, 880] : [415, 523];
+      const freqs = this.getVehicleHornFrequencies(isScooter);
       for (const freq of freqs) {
         const osc = ctx.createOscillator();
-        osc.type = isScooter ? 'square' : 'triangle';
+        osc.type = 'triangle';
         osc.frequency.setValueAtTime(freq, now);
         osc.connect(filter);
         osc.start(now);
@@ -1199,6 +1333,92 @@ export class ProceduralAudio {
 
   public playCarHorn(): void {
     this.playVehicleHorn(false);
+  }
+
+  private ensureTireScreechNodes(): void {
+    if (this.screechInitialized || !this.enabled) return;
+    const ctx = this.initContext();
+    if (!ctx) return;
+    try {
+      const now = ctx.currentTime;
+      const bufferSize = Math.max(2048, Math.floor(ctx.sampleRate * 1.5));
+      const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < bufferSize; i++) {
+        data[i] = Math.random() * 2 - 1;
+      }
+      const noiseSrc = ctx.createBufferSource();
+      noiseSrc.buffer = buffer;
+      noiseSrc.loop = true;
+
+      const bp = ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(980, now);
+      bp.Q.setValueAtTime(5.5, now);
+
+      const squeal = ctx.createOscillator();
+      squeal.type = 'triangle';
+      squeal.frequency.setValueAtTime(940, now);
+      const squealMix = ctx.createGain();
+      squealMix.gain.setValueAtTime(0.22, now);
+
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.0, now);
+
+      noiseSrc.connect(bp);
+      bp.connect(master);
+      squeal.connect(squealMix);
+      squealMix.connect(bp);
+      master.connect(ctx.destination);
+
+      noiseSrc.start(now);
+      squeal.start(now);
+
+      this.screechFilter = bp;
+      this.screechSquealOsc = squeal;
+      this.screechGainNode = master;
+      this.screechInitialized = true;
+    } catch {
+      this.screechInitialized = false;
+    }
+  }
+
+  /**
+   * Modulates synthetic drift tire screech smoothly with normalized slip intensity (0..1).
+   */
+  public updateTireScreech(intensity: number, isScooter: boolean = false): number {
+    const clamped = this.enabled ? Math.max(0, Math.min(1, Number.isFinite(intensity) ? intensity : 0)) : 0;
+    this.screechIntensity = clamped;
+
+    if (clamped > 0.02 && !this.screechInitialized && typeof window !== 'undefined') {
+      this.ensureTireScreechNodes();
+    }
+    if (this.ctx && this.screechGainNode) {
+      try {
+        const now = this.ctx.currentTime;
+        const targetGain = clamped > 0.02 ? clamped * (isScooter ? 0.11 : 0.15) * this.volume : 0.0;
+        const targetFreq = (isScooter ? 1160 : 920) + clamped * 260;
+        this.screechGainNode.gain.linearRampToValueAtTime(targetGain, now + 0.05);
+        this.screechFilter?.frequency.linearRampToValueAtTime(targetFreq, now + 0.05);
+        this.screechSquealOsc?.frequency.linearRampToValueAtTime(targetFreq * 0.96, now + 0.05);
+      } catch { }
+    }
+    return this.screechIntensity;
+  }
+
+  public stopTireScreech(): void {
+    this.screechIntensity = 0;
+    if (this.ctx && this.screechGainNode) {
+      try {
+        const now = this.ctx.currentTime;
+        this.screechGainNode.gain.cancelScheduledValues(now);
+        this.screechGainNode.gain.setValueAtTime(0.0, now);
+      } catch { }
+    }
+  }
+
+  public getTireScreechIntensity(): number {
+    return this.screechIntensity;
   }
 
   // --- Dynamic Biome & Weather Soundscape (100% Procedural Web Audio API, 0 MP3 files) ---

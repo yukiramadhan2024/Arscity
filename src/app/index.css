@@ -1826,4 +1826,36 @@ input[type="range"].ios-slider:focus-visible {
   white-space: nowrap;
 }
 
+.arscity-hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  background: rgba(15, 40, 78, 0.74);
+  border: 1px solid rgba(211, 239, 250, 0.22);
+  color: #DBF2FC;
+  font-family: var(--font-sans);
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.arscity-hud-btn:hover {
+  background: rgba(26, 62, 114, 0.88);
+  border-color: rgba(211, 239, 250, 0.38);
+}
+
+.arscity-hud-btn.active,
+.arscity-hud-btn-accent {
+  background: #FD6E8E;
+  border: 1px solid #FD6E8E;
+  color: #072D59;
+}
+
+.arscity-hud-btn.active:hover,
+.arscity-hud-btn-accent:hover {
+  background: #FC8296;
+  border-color: #FC8296;
+}
+
 

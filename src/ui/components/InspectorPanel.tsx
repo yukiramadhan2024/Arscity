@@ -1871,7 +1871,7 @@ export const InspectorPanel: React.FC = () => {
 
           {/* Saran / Rekomendasi Koridor */}
           {corridorAnalysis.recommendations && corridorAnalysis.recommendations.length > 0 && (
-            <div style={{ padding: '8px 12px', background: 'var(--surface, #FFFFFF)', borderTop: '1px solid var(--separator)' }}>
+            <div style={{ padding: '8px 12px', background: 'rgba(15, 40, 78, 0.55)', borderTop: '1px solid var(--separator)' }}>
               <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--label-secondary)', textTransform: 'uppercase', marginBottom: '4px' }}>
                 Saran Penataan Koridor
               </div>

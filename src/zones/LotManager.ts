@@ -13,7 +13,12 @@ import type { RoadManager } from '../roads/RoadManager';
 import type { LandscapeManager } from '../world/LandscapeManager';
 import type { Terrain } from '../world/Terrain';
 import type { LotParkedVehicleSlot } from '../simulation/AmbientTrafficSystem';
-import { VEHICLE_PAINT_PALETTE, type VehicleArchetype } from '../simulation/ProceduralVehicleBuilder';
+import {
+  VEHICLE_PAINT_PALETTE,
+  VEHICLE_ARCHETYPE_SPECS,
+  type VehicleArchetype,
+} from '../simulation/ProceduralVehicleBuilder';
+import type { BuildingInstance } from '../buildings/PrefabTypes';
 
 export const DISTRICT_GRASS_PALETTE = ['#5B8C5A', '#689B63', '#4F7D4E', '#72A36B'] as const;
 
@@ -2732,13 +2737,151 @@ export class LotManager {
   }
 
   /**
+   * 2D Oriented Bounding Box (SAT) overlap test for parked vehicles vs building footprints.
+   * Matches Three.js right-handed Y-rotation: world = c + lx*(cos,-sin) + lz*(sin,cos).
+   */
+  private static makeObb2D(
+    cx: number,
+    cz: number,
+    rotY: number,
+    hw: number,
+    hl: number
+  ): { cx: number; cz: number; ux: number; uz: number; vx: number; vz: number; hw: number; hl: number } {
+    const c = Math.cos(rotY);
+    const s = Math.sin(rotY);
+    return { cx, cz, ux: c, uz: -s, vx: s, vz: c, hw, hl };
+  }
+
+  private static obbsOverlap2D(
+    a: { cx: number; cz: number; ux: number; uz: number; vx: number; vz: number; hw: number; hl: number },
+    b: { cx: number; cz: number; ux: number; uz: number; vx: number; vz: number; hw: number; hl: number }
+  ): boolean {
+    const dx = b.cx - a.cx;
+    const dz = b.cz - a.cz;
+    const axes: ReadonlyArray<[number, number]> = [
+      [a.ux, a.uz],
+      [a.vx, a.vz],
+      [b.ux, b.uz],
+      [b.vx, b.vz],
+    ];
+    for (let i = 0; i < 4; i++) {
+      const [ax, az] = axes[i];
+      const dist = Math.abs(dx * ax + dz * az);
+      const projA = Math.abs(a.ux * ax + a.uz * az) * a.hw + Math.abs(a.vx * ax + a.vz * az) * a.hl;
+      const projB = Math.abs(b.ux * ax + b.uz * az) * b.hw + Math.abs(b.vx * ax + b.vz * az) * b.hl;
+      if (dist >= projA + projB) return false;
+    }
+    return true;
+  }
+
+  private static buildBuildingSafetyObbs(
+    bld: BuildingInstance,
+    safetyMarginM: number = 0.65
+  ): Array<{ cx: number; cz: number; ux: number; uz: number; vx: number; vz: number; hw: number; hl: number }> {
+    const rot = bld.rotationY || 0;
+    const c = Math.cos(rot);
+    const s = Math.sin(rot);
+    let minLx = -(bld.width || 10) * 0.5;
+    let maxLx = (bld.width || 10) * 0.5;
+    let minLz = -(bld.length || 10) * 0.5;
+    let maxLz = (bld.length || 10) * 0.5;
+
+    const poly =
+      bld.footprintPolygon && bld.footprintPolygon.length >= 3
+        ? bld.footprintPolygon
+        : bld.floors?.[0]?.footprint && bld.floors[0].footprint.length >= 3
+          ? bld.floors[0].footprint
+          : null;
+    if (poly) {
+      for (const pt of poly) {
+        if (pt.x < minLx) minLx = pt.x;
+        if (pt.x > maxLx) maxLx = pt.x;
+        if (pt.y < minLz) minLz = pt.y;
+        if (pt.y > maxLz) maxLz = pt.y;
+      }
+    }
+    if (bld.subParts?.main_tower) {
+      const mt = bld.subParts.main_tower;
+      const ox = mt.offsetX ?? 0;
+      const oz = mt.offsetZ ?? 0;
+      const mw = mt.partWidth * 0.5;
+      const md = mt.partDepth * 0.5;
+      minLx = Math.min(minLx, ox - mw);
+      maxLx = Math.max(maxLx, ox + mw);
+      minLz = Math.min(minLz, oz - md);
+      maxLz = Math.max(maxLz, oz + md);
+    }
+    if (bld.subParts?.podium_base) {
+      const pb = bld.subParts.podium_base;
+      const ox = pb.offsetX ?? 0;
+      const oz = pb.offsetZ ?? 0;
+      const pw = pb.partWidth * 0.5 + 0.08;
+      const pd = pb.partDepth * 0.5 + 0.08;
+      minLx = Math.min(minLx, ox - pw);
+      maxLx = Math.max(maxLx, ox + pw);
+      minLz = Math.min(minLz, oz - pd);
+      maxLz = Math.max(maxLz, oz + pd);
+    }
+
+    const localCx = (minLx + maxLx) * 0.5;
+    const localCz = (minLz + maxLz) * 0.5;
+    const hw = (maxLx - minLx) * 0.5 + safetyMarginM;
+    const hl = (maxLz - minLz) * 0.5 + safetyMarginM;
+    const wx = bld.position.x + localCx * c + localCz * s;
+    const wz = bld.position.z - localCx * s + localCz * c;
+
+    const obbs = [LotManager.makeObb2D(wx, wz, rot, hw, hl)];
+
+    if (bld.subParts?.side_wing) {
+      const sw = bld.subParts.side_wing;
+      const baseTowerW = Math.max(bld.width || 10, bld.subParts?.main_tower?.partWidth ?? 0);
+      const offX = (sw.offsetX !== undefined ? sw.offsetX : baseTowerW * 0.5 + sw.partWidth * 0.5 - 0.09);
+      const offZ = sw.offsetZ ?? 0;
+      const wCx = bld.position.x + offX * c + offZ * s;
+      const wCz = bld.position.z - offX * s + offZ * c;
+      obbs.push(LotManager.makeObb2D(wCx, wCz, rot, sw.partWidth * 0.5 + safetyMarginM, sw.partDepth * 0.5 + safetyMarginM));
+    }
+
+    return obbs;
+  }
+
+  /**
+   * Public geometric audit helper: returns true if a parked vehicle's OBB intersects a building's
+   * footprint OBB (inflated by `safetyMarginM`).
+   */
+  public static doesVehicleOverlapBuilding(
+    position: { x: number; z: number },
+    headingYaw: number,
+    kind: VehicleArchetype,
+    building: BuildingInstance,
+    safetyMarginM: number = 0.55
+  ): boolean {
+    const spec = VEHICLE_ARCHETYPE_SPECS[kind];
+    const vObb = LotManager.makeObb2D(
+      position.x,
+      position.z,
+      headingYaw,
+      (spec?.width ?? 1.85) * 0.5 + 0.12,
+      (spec?.length ?? 4.4) * 0.5 + 0.15
+    );
+    const bObbs = LotManager.buildBuildingSafetyObbs(building, safetyMarginM);
+    for (let i = 0; i < bObbs.length; i++) {
+      if (LotManager.obbsOverlap2D(vObb, bObbs[i])) return true;
+    }
+    return false;
+  }
+
+  /**
    * Collects neatly aligned parked vehicle slots (cars & scooters) from:
    * - `parking_lot` open stalls (fluctuating dynamically by commuter hours when `hour` is given)
    * - residential/commercial/office/mixed_use/public_facility carports when `parkingPolicy` is 'standard' or 'generous'
-   * Returned slots are rendered via GPU-instanced `AmbientTrafficSystem.syncLotParkedVehicles()`
-   * and 100% remain drivable with `[F]` (no animated cars cutting into stalls).
+   * Every candidate slot is strictly SAT-checked against ALL building footprints (with safety margin),
+   * road asphalt, and sibling parked vehicles so 0 parked vehicles ever clip or poke through a building wall.
    */
-  public collectParkedVehicleSlots(hour?: number): LotParkedVehicleSlot[] {
+  public collectParkedVehicleSlots(
+    hour?: number,
+    buildingsOverride?: ReadonlyArray<BuildingInstance>
+  ): LotParkedVehicleSlot[] {
     if (typeof hour === 'number' && Number.isFinite(hour)) {
       this.currentOccupancyHour = hour;
     }
@@ -2746,6 +2889,94 @@ export class LotManager {
     const commuterProfile =
       typeof effectiveHour === 'number' ? getParkingCommuterOccupancy(effectiveHour) : null;
     const slots: LotParkedVehicleSlot[] = [];
+
+    // Collect all buildings for strict OBB clearance verification
+    const allBuildings: ReadonlyArray<BuildingInstance> =
+      buildingsOverride ??
+      (this.buildingManager?.buildings ? Array.from(this.buildingManager.buildings.values()) : []);
+    const allBuildingObbs: Array<{ cx: number; cz: number; ux: number; uz: number; vx: number; vz: number; hw: number; hl: number }> = [];
+    for (let i = 0; i < allBuildings.length; i++) {
+      const obbs = LotManager.buildBuildingSafetyObbs(allBuildings[i], 0.65);
+      for (let j = 0; j < obbs.length; j++) {
+        allBuildingObbs.push(obbs[j]);
+      }
+    }
+    const placedVehicleObbs: Array<{ cx: number; cz: number; ux: number; uz: number; vx: number; vz: number; hw: number; hl: number }> = [];
+
+    const isPointInsideLot = (lot: LotParcel, wx: number, wz: number, insetM: number = 0.05): boolean => {
+      if (lot.polygon && lot.polygon.length >= 3) {
+        const pt = { x: wx, y: wz };
+        if (!PolygonMath.isPointInPolygon(pt, lot.polygon)) return false;
+        if (insetM > 0) {
+          for (let i = 0; i < lot.polygon.length; i++) {
+            const d = PolygonMath.distancePointToSegment(pt, lot.polygon[i], lot.polygon[(i + 1) % lot.polygon.length]);
+            if (d < insetM) return false;
+          }
+        }
+        return true;
+      }
+      const rot = lot.rotationY ?? 0;
+      const c = Math.cos(rot);
+      const s = Math.sin(rot);
+      const dx = wx - lot.position.x;
+      const dz = wz - lot.position.z;
+      const lx = dx * c - dz * s;
+      const lz = dx * s + dz * c;
+      return Math.abs(lx) <= Math.max(0.5, lot.width * 0.5 - insetM) &&
+        Math.abs(lz) <= Math.max(0.5, lot.length * 0.5 - insetM);
+    };
+
+    const tryAcceptVehicleSlot = (
+      wx: number,
+      wz: number,
+      yaw: number,
+      kind: VehicleArchetype,
+      enforceLotBounds?: LotParcel
+    ): boolean => {
+      const spec = VEHICLE_ARCHETYPE_SPECS[kind];
+      const hw = (spec?.width ?? 1.85) * 0.5 + 0.15;
+      const hl = (spec?.length ?? 4.4) * 0.5 + 0.20;
+      const vObb = LotManager.makeObb2D(wx, wz, yaw, hw, hl);
+
+      // 1. Strict zero-overlap check against EVERY building footprint (with 0.65m wall/overhang margin)
+      for (let i = 0; i < allBuildingObbs.length; i++) {
+        if (LotManager.obbsOverlap2D(vObb, allBuildingObbs[i])) return false;
+      }
+
+      // 2. Strict zero-overlap against already-placed parked vehicles
+      for (let i = 0; i < placedVehicleObbs.length; i++) {
+        if (LotManager.obbsOverlap2D(vObb, placedVehicleObbs[i])) return false;
+      }
+
+      // 3. Check 4 corners + center against road asphalt & (for carports) lot perimeter
+      const samplePts: ReadonlyArray<[number, number]> = [
+        [wx, wz],
+        [wx + vObb.ux * hw + vObb.vx * hl, wz + vObb.uz * hw + vObb.vz * hl],
+        [wx - vObb.ux * hw + vObb.vx * hl, wz - vObb.uz * hw + vObb.vz * hl],
+        [wx + vObb.ux * hw - vObb.vx * hl, wz + vObb.uz * hw - vObb.vz * hl],
+        [wx - vObb.ux * hw - vObb.vx * hl, wz - vObb.uz * hw - vObb.vz * hl],
+      ];
+
+      if (this.roadManager && typeof this.roadManager.isPointOnRoadAsphalt === 'function') {
+        for (let i = 0; i < samplePts.length; i++) {
+          if (this.roadManager.isPointOnRoadAsphalt(samplePts[i][0], samplePts[i][1], 0.35)) {
+            return false;
+          }
+        }
+      }
+
+      if (enforceLotBounds) {
+        for (let i = 0; i < samplePts.length; i++) {
+          if (!isPointInsideLot(enforceLotBounds, samplePts[i][0], samplePts[i][1], 0.02)) {
+            return false;
+          }
+        }
+      }
+
+      placedVehicleObbs.push(vObb);
+      return true;
+    };
+
     // Realistic Nusantara parking lot mix (~80% cars, ~20% scooters)
     const lotMix: VehicleArchetype[] = [
       'mpv',
@@ -2791,14 +3022,20 @@ export class LotManager {
       if (lot.zone === 'parking_lot') {
         const hw = Math.max(4, lot.width * 0.5);
         const hl = Math.max(4, lot.length * 0.5);
+        const cosR = Math.cos(rotY);
+        const sinR = Math.sin(rotY);
+        const toLotPolyPt = (lx: number, lz: number): Vec2D => ({
+          x: lot.position.x + lx * cosR + lz * sinR,
+          y: lot.position.z - lx * sinR + lz * cosR,
+        });
         const poly: Vec2D[] =
           lot.polygon && lot.polygon.length >= 3
             ? lot.polygon
             : [
-                { x: lot.position.x - hw, y: lot.position.z - hl },
-                { x: lot.position.x + hw, y: lot.position.z - hl },
-                { x: lot.position.x + hw, y: lot.position.z + hl },
-                { x: lot.position.x - hw, y: lot.position.z + hl },
+                toLotPolyPt(-hw, -hl),
+                toLotPolyPt(hw, -hl),
+                toLotPolyPt(hw, hl),
+                toLotPolyPt(-hw, hl),
               ];
         const layout = LotManager.computeParkingLotLayout(poly);
         const rowAngleY = Math.atan2(layout.axisV.x, layout.axisV.y);
@@ -2823,28 +3060,35 @@ export class LotManager {
             const longJitter = (h3 - 0.5) * 0.16;
             const wx = stall.center.x + latJitter * layout.axisU.x + longJitter * layout.axisV.x;
             const wz = stall.center.y + latJitter * layout.axisU.y + longJitter * layout.axisV.y;
+            const headingYaw = baseYaw + reverseFlip + yawJitter;
+            if (!tryAcceptVehicleSlot(wx, wz, headingYaw, kind)) return;
             slots.push({
               lotId: lot.id,
               slotKey: `${lot.id}:stall:${idx}`,
               kind,
               colorHex,
               position: new THREE.Vector3(wx, sampleLotAsphaltY(wx, wz), wz),
-              headingYaw: baseYaw + reverseFlip + yawJitter,
+              headingYaw,
             });
             addedForLot++;
           }
         });
         if (addedForLot === 0 && layout.stalls.length > 0) {
-          const stall = layout.stalls[layout.stalls.length - 1];
-          const kind = lotMix[lotIdx % lotMix.length];
-          slots.push({
-            lotId: lot.id,
-            slotKey: `${lot.id}:stall:${layout.stalls.length - 1}`,
-            kind,
-            colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
-            position: new THREE.Vector3(stall.center.x, sampleLotAsphaltY(stall.center.x, stall.center.y), stall.center.y),
-            headingYaw: stall.facingSign > 0 ? rowAngleY : rowAngleY + Math.PI,
-          });
+          for (let sIdx = layout.stalls.length - 1; sIdx >= 0; sIdx--) {
+            const stall = layout.stalls[sIdx];
+            const kind = lotMix[lotIdx % lotMix.length];
+            const headingYaw = stall.facingSign > 0 ? rowAngleY : rowAngleY + Math.PI;
+            if (!tryAcceptVehicleSlot(stall.center.x, stall.center.y, headingYaw, kind)) continue;
+            slots.push({
+              lotId: lot.id,
+              slotKey: `${lot.id}:stall:${sIdx}`,
+              kind,
+              colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
+              position: new THREE.Vector3(stall.center.x, sampleLotAsphaltY(stall.center.x, stall.center.y), stall.center.y),
+              headingYaw,
+            });
+            break;
+          }
         }
       } else if (lot.zone !== 'green_space') {
         const policy: string = lot.userData?.parkingPolicy ?? 'standard';
@@ -2860,39 +3104,112 @@ export class LotManager {
           const frontOff = Math.max(1.5, lot.length * 0.5 - 2.6);
           const sideOff = Math.min(lot.width * 0.30, 3.2);
 
-          const toWorld = (lx: number, lz: number) => ({
+          const toLotWorld = (lx: number, lz: number) => ({
             x: lot.position.x + lx * cosR + lz * sinR,
             z: lot.position.z - lx * sinR + lz * cosR,
           });
+
+          // Find host building seated on this lot so front-yard parking aligns with the building's true front setback!
+          let hostBld: BuildingInstance | null = null;
+          for (let bi = 0; bi < allBuildings.length; bi++) {
+            const b = allBuildings[bi];
+            if (isPointInsideLot(lot, b.position.x, b.position.z, 0.0)) {
+              hostBld = b;
+              break;
+            }
+          }
+
+          const buildCandidatesForSlot = (isPrimary: boolean): Array<{ x: number; z: number; yaw: number }> => {
+            const cands: Array<{ x: number; z: number; yaw: number }> = [];
+            if (hostBld) {
+              const bRot = hostBld.rotationY || 0;
+              const bCos = Math.cos(bRot);
+              const bSin = Math.sin(bRot);
+              const bHalfW = (hostBld.width || 10) * 0.5;
+              const bHalfL = (hostBld.length || 10) * 0.5;
+              const toBldWorld = (lx: number, lz: number) => ({
+                x: hostBld!.position.x + lx * bCos + lz * bSin,
+                z: hostBld!.position.z - lx * bSin + lz * bCos,
+              });
+              const sideSign = isPrimary ? 1 : -1;
+              const sideX = Math.max(2.2, Math.min(bHalfW * 0.75, 3.35));
+              // 1. Parallel-parked neatly inside front setback apron (left/right of entrance walkway)
+              for (const frontDist of [bHalfL + 2.45, bHalfL + 3.05, bHalfL + 2.10]) {
+                const pPar = toBldWorld(sideSign * sideX, frontDist);
+                cands.push({ x: pPar.x, z: pPar.z, yaw: bRot + Math.PI * 0.5 });
+                const pParAlt = toBldWorld(-sideSign * sideX, frontDist);
+                cands.push({ x: pParAlt.x, z: pParAlt.z, yaw: bRot + Math.PI * 0.5 });
+              }
+              // 2. Nose-out perpendicular carport spot in deeper front setbacks
+              for (const frontDist of [bHalfL + 3.4, bHalfL + 2.75]) {
+                const pPerp = toBldWorld(sideSign * Math.min(bHalfW * 0.65, 2.9), frontDist);
+                cands.push({ x: pPerp.x, z: pPerp.z, yaw: bRot });
+                const pPerpAlt = toBldWorld(-sideSign * Math.min(bHalfW * 0.65, 2.9), frontDist);
+                cands.push({ x: pPerpAlt.x, z: pPerpAlt.z, yaw: bRot });
+              }
+            }
+            // Classic lot-frame carport positions (preserved for empty lots without buildings)
+            const pLot = isPrimary ? toLotWorld(sideOff, frontOff) : toLotWorld(-sideOff * 0.72, frontOff);
+            cands.push({ x: pLot.x, z: pLot.z, yaw: rotY });
+            const pLotAlt = isPrimary ? toLotWorld(-sideOff, frontOff) : toLotWorld(sideOff * 0.72, frontOff);
+            cands.push({ x: pLotAlt.x, z: pLotAlt.z, yaw: rotY });
+            return cands;
+          };
+
+          const placeCarportSlot = (
+            slotIdx: number,
+            preferredKind: VehicleArchetype,
+            colorHex: number
+          ): void => {
+            const cands = buildCandidatesForSlot(slotIdx === 0);
+            // Enforce strict lot bounds when a building is present so parked vehicles never spill onto neighbor lots
+            const lotGuard = hostBld ? lot : undefined;
+            for (let ci = 0; ci < cands.length; ci++) {
+              const c = cands[ci];
+              if (tryAcceptVehicleSlot(c.x, c.z, c.yaw, preferredKind, lotGuard)) {
+                slots.push({
+                  lotId: lot.id,
+                  slotKey: `${lot.id}:carport:${slotIdx}`,
+                  kind: preferredKind,
+                  colorHex,
+                  position: new THREE.Vector3(c.x, sampleCarportY(c.x, c.z), c.z),
+                  headingYaw: c.yaw,
+                });
+                return;
+              }
+            }
+            // If a full-size car couldn't fit safely in a tight built-up setback, try a compact scooter before skipping
+            if (hostBld && preferredKind !== 'compact_scooter' && preferredKind !== 'maxi_scooter') {
+              const fallbackScooter: VehicleArchetype = lotIdx % 2 === 0 ? 'compact_scooter' : 'maxi_scooter';
+              for (let ci = 0; ci < cands.length; ci++) {
+                const c = cands[ci];
+                if (tryAcceptVehicleSlot(c.x, c.z, c.yaw, fallbackScooter, lotGuard)) {
+                  slots.push({
+                    lotId: lot.id,
+                    slotKey: `${lot.id}:carport:${slotIdx}`,
+                    kind: fallbackScooter,
+                    colorHex,
+                    position: new THREE.Vector3(c.x, sampleCarportY(c.x, c.z), c.z),
+                    headingYaw: c.yaw,
+                  });
+                  return;
+                }
+              }
+            }
+          };
 
           if (!commuterProfile || slotRoll1 <= zoneRate) {
             const primaryKind: VehicleArchetype =
               lotIdx % 2 === 0
                 ? carportMix[lotIdx % carportMix.length]
                 : (lotIdx % 3 === 0 ? 'compact_scooter' : 'maxi_scooter');
-            const p1 = toWorld(sideOff, frontOff);
-            slots.push({
-              lotId: lot.id,
-              slotKey: `${lot.id}:carport:0`,
-              kind: primaryKind,
-              colorHex: VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length],
-              position: new THREE.Vector3(p1.x, sampleCarportY(p1.x, p1.z), p1.z),
-              headingYaw: rotY,
-            });
+            placeCarportSlot(0, primaryKind, VEHICLE_PAINT_PALETTE[lotIdx % VEHICLE_PAINT_PALETTE.length]);
           }
 
           if (policy === 'generous' && lot.width >= 11 && (!commuterProfile || slotRoll2 <= zoneRate)) {
-            const p2 = toWorld(-sideOff * 0.72, frontOff);
             const secondaryKind: VehicleArchetype =
               lotIdx % 2 === 0 ? 'compact_scooter' : 'hatchback';
-            slots.push({
-              lotId: lot.id,
-              slotKey: `${lot.id}:carport:1`,
-              kind: secondaryKind,
-              colorHex: VEHICLE_PAINT_PALETTE[(lotIdx + 2) % VEHICLE_PAINT_PALETTE.length],
-              position: new THREE.Vector3(p2.x, sampleCarportY(p2.x, p2.z), p2.z),
-              headingYaw: rotY,
-            });
+            placeCarportSlot(1, secondaryKind, VEHICLE_PAINT_PALETTE[(lotIdx + 2) % VEHICLE_PAINT_PALETTE.length]);
           }
         }
       }

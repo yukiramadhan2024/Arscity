@@ -1926,11 +1926,12 @@ export class MaterialLibrary {
           roughness: 0.12,
           metalness: 0.05,
           transparent: options.transparent ?? true,
-          opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.45, nightOpacity, this.nightGlowFactor) : 0.45),
-          transmission: options.transparent === false ? 0 : 0.58,
+          opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.24, nightOpacity, this.nightGlowFactor) : 0.24),
+          transmission: 0,
           ior: 1.52,
           reflectivity: 0.65,
           clearcoat: 0.0,
+          side: THREE.DoubleSide,
           envMap: this.globalEnvMap,
           envMapIntensity: isNight ? THREE.MathUtils.lerp(0.62, 0.24, this.nightGlowFactor) : 0.62,
           normalMap: null,
@@ -1994,11 +1995,12 @@ export class MaterialLibrary {
           roughness: 0.12,
           metalness: 0.05,
           transparent: true,
-          opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.50, 0.88, this.nightGlowFactor) : 0.50),
-          transmission: 0.25,
+          opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.26, 0.88, this.nightGlowFactor) : 0.26),
+          transmission: 0,
           ior: 1.52,
           reflectivity: 0.65,
           clearcoat: 0.0,
+          side: THREE.DoubleSide,
           envMap: this.globalEnvMap,
           envMapIntensity: isNight ? THREE.MathUtils.lerp(0.58, 0.20, this.nightGlowFactor) : 0.58,
           normalMap: null,
@@ -2942,7 +2944,7 @@ export class MaterialLibrary {
         if ('emissive' in mat) {
           (mat as any).emissive.setHex(0x000000);
           (mat as any).emissiveIntensity = 0;
-          mat.opacity = clamped > 0 ? THREE.MathUtils.lerp(0.50, 0.88, clamped) : 0.50;
+          mat.opacity = clamped > 0 ? THREE.MathUtils.lerp(0.26, 0.88, clamped) : 0.26;
         }
       } else if (key.startsWith('glass_lit_soft')) {
         mat.envMapIntensity = glassNightEnvIntensity;
@@ -2951,12 +2953,12 @@ export class MaterialLibrary {
             (mat as any).emissive.setHex(0xffe8b8);
             (mat as any).emissiveMap = ProceduralTextureGen.getInteriorWindowDepthTexture('3000k', 256);
             (mat as any).emissiveIntensity = clamped * 0.45;
-            mat.opacity = THREE.MathUtils.lerp(0.45, 0.84, clamped);
+            mat.opacity = THREE.MathUtils.lerp(0.24, 0.84, clamped);
           } else {
             (mat as any).emissive.setHex(0x000000);
             (mat as any).emissiveMap = null;
             (mat as any).emissiveIntensity = 0;
-            mat.opacity = 0.45;
+            mat.opacity = 0.24;
           }
           mat.needsUpdate = true;
         }
@@ -2967,12 +2969,12 @@ export class MaterialLibrary {
             (mat as any).emissive.setHex(0xffd28e);
             (mat as any).emissiveMap = ProceduralTextureGen.getInteriorWindowDepthTexture('2700k', 256);
             (mat as any).emissiveIntensity = clamped * 0.65;
-            mat.opacity = THREE.MathUtils.lerp(0.45, 0.88, clamped);
+            mat.opacity = THREE.MathUtils.lerp(0.24, 0.88, clamped);
           } else {
             (mat as any).emissive.setHex(0x000000);
             (mat as any).emissiveMap = null;
             (mat as any).emissiveIntensity = 0;
-            mat.opacity = 0.45;
+            mat.opacity = 0.24;
           }
           mat.needsUpdate = true;
         }

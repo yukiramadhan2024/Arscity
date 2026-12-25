@@ -2,6 +2,10 @@ import * as THREE from 'three';
 import { MaterialLibrary } from '../../materials/MaterialLibrary';
 import { TectonicComponents } from '../TectonicComponents';
 import { RoofMeshBuilder } from './RoofMeshBuilder';
+import { SubQuadWallBuilder } from '../SubQuadWallBuilder';
+import { InteriorMeshBuilder } from '../InteriorMeshBuilder';
+import type { StairwellSpec } from '../PrefabTypes';
+import type { WallOpening } from '../CustomBuildingModel';
 
 /**
  * FacadeMeshBuilder - Modular builder for building facades, hollow perimeter shells,
@@ -51,8 +55,11 @@ export class FacadeMeshBuilder {
   }
 
   /**
-   * Constructs a real hollow architectural perimeter shell (0.25m thickness)
-   * with open walk-through portal and intermediate floor slabs with atrium voids.
+   * Constructs a real hollow architectural perimeter shell (0.25m thickness) via SubQuadWallBuilder:
+   * - Real see-through punched WindowOpening[] cutouts on ALL 4 facades across ALL floors (Floor 1, Floor 2, Floor 3+)
+   *   complete with full-depth 3D window frames (depth = wallThickness + 0.04m), sills, and transparent glass (opacity 0.24)
+   * - Real front DoorOpening cutout with 0 solid wall behind the entrance door (live DoorPivotGroup attached post-instantiation)
+   * - Floor 2+ slabs assembled from 4 precise sub-slabs around StairwellSpec (0.00m tolerance, headroom >= 2.20m)
    */
   public static buildHollowPerimeterShell(
     group: THREE.Group,
@@ -65,15 +72,19 @@ export class FacadeMeshBuilder {
     portalW: number = 3.6,
     portalH: number = 3.6,
     floors: number = 1,
-    flH: number = 4.2
+    flH: number = 4.2,
+    stairwellSpec?: StairwellSpec,
+    buildingId?: string
   ): void {
     const t = 0.25;
     const frameMat = this.getMaterial('frame');
     const slabMat = this.getMaterial('concrete_board');
-    const warmLightMat = this.getMaterial('warm_light');
+    const terrazzoMat = this.getMaterial('terrazzo', '#F2EFE8');
+    const sillMat = this.getMaterial('stone_candi', '#64748b');
+    const glassMat = SubQuadWallBuilder.getSeeThroughWindowGlassMaterial();
 
     // Enforce zero emissive on structural wall, frame, and slab materials
-    for (const m of [wallMat, frameMat, slabMat]) {
+    for (const m of [wallMat, frameMat, slabMat, sillMat]) {
       const std = m as THREE.MeshStandardMaterial;
       if (std && 'emissive' in std && std.emissive) {
         std.emissive.setHex(0x000000);
@@ -81,79 +92,303 @@ export class FacadeMeshBuilder {
       }
     }
 
-    // 1. Back wall (-Z)
-    RoofMeshBuilder.addBox(group, w, totalH, t, 0, baseY + totalH * 0.5, -l * 0.5 + t * 0.5, wallMat).userData.xrayRole = 'wall';
+    const safeFloors = Math.max(1, Math.round(floors));
+    const effectiveFlH = safeFloors > 0 ? totalH / safeFloors : Math.max(2.6, flH);
+    const halfW = w * 0.5;
+    const halfL = l * 0.5;
+    const wallCenterZFront = halfL - t * 0.5;
+    const wallCenterZBack = -halfL + t * 0.5;
+    const wallCenterXLeft = -halfW + t * 0.5;
+    const wallCenterXRight = halfW - t * 0.5;
+    const sideSpanStartZ = -halfL + t;
+    const sideSpanEndZ = halfL - t;
+    const sideSpanLen = Math.max(0.2, l - t * 2);
 
-    // 2. Left wall (-X)
-    const sideL = Math.max(0.1, l - t * 2);
-    RoofMeshBuilder.addBox(group, t, totalH, sideL, -w * 0.5 + t * 0.5, baseY + totalH * 0.5, 0, wallMat).userData.xrayRole = 'wall';
+    const upperFloorWindowCutouts: Array<{ floor: number; face: string; width: number; height: number; yCenter: number }> = [];
+    let totalRealWindowCutouts = 0;
 
-    // 3. Right wall (+X)
-    RoofMeshBuilder.addBox(group, t, totalH, sideL, w * 0.5 - t * 0.5, baseY + totalH * 0.5, 0, wallMat).userData.xrayRole = 'wall';
+    // Build all 4 perimeter walls floor-by-floor through SubQuadWallBuilder so Floor 1, 2, 3+ all have real punched openings
+    for (let f = 0; f < safeFloors; f++) {
+      const fy = baseY + f * effectiveFlH;
+      const fh = effectiveFlH;
+      const winH = Math.min(2.05, Math.max(0.95, fh * 0.52));
+      const sillH = Math.max(0.78, Math.min(1.05, fh * 0.26));
+
+      const buildWindowList = (spanLen: number, isFrontGroundDoor: boolean, doorW: number): WallOpening[] => {
+        const list: WallOpening[] = [];
+        if (isFrontGroundDoor) {
+          const pw = Math.min(Math.max(1.1, spanLen - 1.2), Math.max(1.2, Math.min(portalW, spanLen * 0.52)));
+          const ph = Math.min(fh - 0.28, Math.max(2.25, Math.min(portalH, fh * 0.86)));
+          list.push({
+            id: `door_f${f}`,
+            type: 'door_double',
+            positionRatio: 0.5,
+            width: pw,
+            height: ph,
+            sillHeight: 0,
+          });
+          // Flanking front windows on ground floor strictly clear of stone entrance accent pillars (>= 0.85m from portal jamb)
+          const flankAvail = (spanLen - pw) * 0.5;
+          if (flankAvail >= 1.95) {
+            const fw = Math.min(1.65, flankAvail - 1.05);
+            const leftCenterX = (flankAvail - 0.85) * 0.5 + 0.12;
+            const leftCenterRatio = Math.max(0.08, leftCenterX / spanLen);
+            const rightCenterRatio = 1.0 - leftCenterRatio;
+            if (fw >= 0.65) {
+              list.push(
+                { id: `win_fl_l_${f}`, type: 'window_double', positionRatio: leftCenterRatio, width: fw, height: winH, sillHeight: sillH },
+                { id: `win_fl_r_${f}`, type: 'window_double', positionRatio: rightCenterRatio, width: fw, height: winH, sillHeight: sillH }
+              );
+            }
+          }
+          return list;
+        }
+
+        // High-rise upper shaft floors (f >= 4 on > 5-floor towers) use a single clean wide ribbon window opening
+        if (safeFloors > 5 && f >= 4 && spanLen >= 2.6) {
+          const ribbonW = Math.min(spanLen * 0.68, Math.max(1.4, spanLen - 1.4));
+          list.push({
+            id: `win_rib_${f}`,
+            type: 'window_double',
+            positionRatio: 0.5,
+            width: ribbonW,
+            height: winH,
+            sillHeight: sillH,
+          });
+          return list;
+        }
+
+        if (spanLen >= 5.2) {
+          const winW = Math.min(1.95, Math.max(0.95, spanLen * 0.28));
+          list.push(
+            { id: `win_a_${f}`, type: 'window_double', positionRatio: 0.27, width: winW, height: winH, sillHeight: sillH },
+            { id: `win_b_${f}`, type: 'window_double', positionRatio: 0.73, width: winW, height: winH, sillHeight: sillH }
+          );
+        } else if (spanLen >= 2.2) {
+          const winW = Math.min(1.8, Math.max(0.9, spanLen * 0.45));
+          list.push({
+            id: `win_c_${f}`,
+            type: 'window_single',
+            positionRatio: 0.5,
+            width: winW,
+            height: winH,
+            sillHeight: sillH,
+          });
+        }
+        return list;
+      };
+
+      const isFrontDoorFloor = openPortalFront && f === 0;
+      const frontOpenings = buildWindowList(w, isFrontDoorFloor, portalW);
+      const backOpenings = buildWindowList(w, false, 0);
+      const sideOpenings = buildWindowList(sideSpanLen, false, 0);
+
+      // Record entrance door geometry metadata so PrefabMeshBuilder mounts a live interactive DoorPivotGroup inside this exact cutout
+      if (isFrontDoorFloor) {
+        const doorOp = frontOpenings.find((o) => o.type.startsWith('door'));
+        if (doorOp) {
+          group.userData.entranceDoorSpec = {
+            x: 0,
+            y: fy,
+            z: wallCenterZFront,
+            width: doorOp.width,
+            height: doorOp.height,
+            wallThickness: t,
+          };
+        }
+      }
+
+      const recordOpenings = (face: string, ops: WallOpening[]) => {
+        for (const op of ops) {
+          if (op.type.startsWith('window')) {
+            totalRealWindowCutouts++;
+            const isUpperLevel = f >= 1 || baseY >= 2.2;
+            if (isUpperLevel) {
+              upperFloorWindowCutouts.push({
+                floor: f >= 1 ? f + 1 : Math.max(2, Math.round(baseY / Math.max(2.6, effectiveFlH)) + 1),
+                face,
+                width: op.width,
+                height: op.height,
+                yCenter: fy + op.sillHeight + op.height * 0.5,
+              });
+            }
+          }
+        }
+      };
+      recordOpenings('front', frontOpenings);
+      recordOpenings('back', backOpenings);
+      recordOpenings('left', sideOpenings);
+      recordOpenings('right', sideOpenings);
+
+      const isHighRiseUpper = safeFloors > 5 && f >= 4;
+
+      // 1. Front wall (+Z): start (-halfW, wallCenterZFront) -> end (+halfW, wallCenterZFront), outward = +Z (+1)
+      const frontWall = SubQuadWallBuilder.buildWallSegment(
+        new THREE.Vector2(-halfW, wallCenterZFront),
+        new THREE.Vector2(halfW, wallCenterZFront),
+        fy,
+        fh,
+        t,
+        frontOpenings,
+        wallMat,
+        frameMat,
+        glassMat,
+        {
+          buildingId,
+          wallSurfaceId: `ext_wall_front_f${f}`,
+          skipStaticDoorLeaves: true,
+          useSeeThroughGlass: true,
+          sillMaterial: sillMat,
+          outwardSign: 1,
+          simplified: isHighRiseUpper,
+        }
+      );
+      group.add(frontWall);
+
+      // 2. Back wall (-Z): start (+halfW, wallCenterZBack) -> end (-halfW, wallCenterZBack), outward = -Z (+1 in local)
+      const backWall = SubQuadWallBuilder.buildWallSegment(
+        new THREE.Vector2(halfW, wallCenterZBack),
+        new THREE.Vector2(-halfW, wallCenterZBack),
+        fy,
+        fh,
+        t,
+        backOpenings,
+        wallMat,
+        frameMat,
+        glassMat,
+        {
+          buildingId,
+          wallSurfaceId: `ext_wall_back_f${f}`,
+          skipStaticDoorLeaves: true,
+          useSeeThroughGlass: true,
+          sillMaterial: sillMat,
+          outwardSign: 1,
+          simplified: isHighRiseUpper,
+        }
+      );
+      group.add(backWall);
+
+      // 3. Left wall (-X): start (wallCenterXLeft, sideSpanStartZ) -> end (wallCenterXLeft, sideSpanEndZ)
+      const leftWall = SubQuadWallBuilder.buildWallSegment(
+        new THREE.Vector2(wallCenterXLeft, sideSpanStartZ),
+        new THREE.Vector2(wallCenterXLeft, sideSpanEndZ),
+        fy,
+        fh,
+        t,
+        sideOpenings,
+        wallMat,
+        frameMat,
+        glassMat,
+        {
+          buildingId,
+          wallSurfaceId: `ext_wall_left_f${f}`,
+          skipStaticDoorLeaves: true,
+          useSeeThroughGlass: true,
+          sillMaterial: sillMat,
+          outwardSign: -1,
+          simplified: isHighRiseUpper,
+        }
+      );
+      group.add(leftWall);
+
+      // 4. Right wall (+X): start (wallCenterXRight, sideSpanEndZ) -> end (wallCenterXRight, sideSpanStartZ)
+      const rightWall = SubQuadWallBuilder.buildWallSegment(
+        new THREE.Vector2(wallCenterXRight, sideSpanEndZ),
+        new THREE.Vector2(wallCenterXRight, sideSpanStartZ),
+        fy,
+        fh,
+        t,
+        sideOpenings,
+        wallMat,
+        frameMat,
+        glassMat,
+        {
+          buildingId,
+          wallSurfaceId: `ext_wall_right_f${f}`,
+          skipStaticDoorLeaves: true,
+          useSeeThroughGlass: true,
+          sillMaterial: sillMat,
+          outwardSign: -1,
+          simplified: isHighRiseUpper,
+        }
+      );
+      group.add(rightWall);
+    }
+
+    group.userData.realWindowCutoutsCount = totalRealWindowCutouts;
+    group.userData.upperFloorWindowCutouts = upperFloorWindowCutouts;
 
     // Clean projected floor belt bands (>= 0.12m outward + polygonOffset) so they never z-fight with side walls
     const beltMat = this.getMaterial('floor_belt');
-    for (let f = 1; f < floors; f++) {
-      const grooveY = baseY + f * flH;
-      RoofMeshBuilder.addBox(group, 0.06, 0.08, sideL * 0.96, -w * 0.5 - 0.12, grooveY, 0, beltMat, 0, 0, 0, false).userData.xrayRole = 'wall';
-      RoofMeshBuilder.addBox(group, 0.06, 0.08, sideL * 0.96, w * 0.5 + 0.12, grooveY, 0, beltMat, 0, 0, 0, false).userData.xrayRole = 'wall';
+    for (let f = 1; f < safeFloors; f++) {
+      const grooveY = baseY + f * effectiveFlH;
+      RoofMeshBuilder.addBox(group, 0.06, 0.08, sideSpanLen * 0.96, -w * 0.5 - 0.12, grooveY, 0, beltMat, 0, 0, 0, false).userData.xrayRole = 'wall';
+      RoofMeshBuilder.addBox(group, 0.06, 0.08, sideSpanLen * 0.96, w * 0.5 + 0.12, grooveY, 0, beltMat, 0, 0, 0, false).userData.xrayRole = 'wall';
     }
 
-    // 4. Front wall (+Z)
-    if (openPortalFront) {
-      const pw = Math.min(w - 1.6, Math.max(2.8, portalW));
-      const ph = Math.min(totalH - 0.4, Math.max(3.0, portalH));
-      const sideWallW = (w - pw) * 0.5;
+    // Intermediate Floor 2+ Slabs: STRICTLY assembled from 4 precise sub-slabs around StairwellSpec (0.00m tolerance!)
+    if (safeFloors > 1) {
+      const slabThick = 0.24;
+      const minInsetTotal = Math.max(t * 2, 0.44);
+      const innerHalfW = Math.max(0.5, (w - minInsetTotal) * 0.5);
+      const innerHalfL = Math.max(0.5, (l - minInsetTotal) * 0.5);
 
-      if (sideWallW > 0.1) {
-        RoofMeshBuilder.addBox(group, sideWallW, totalH, t, -w * 0.5 + sideWallW * 0.5, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
-      }
-      if (sideWallW > 0.1) {
-        RoofMeshBuilder.addBox(group, sideWallW, totalH, t, w * 0.5 - sideWallW * 0.5, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
-      }
-      if (totalH > ph + 0.1) {
-        const lintelH = totalH - ph;
-        RoofMeshBuilder.addBox(group, pw, lintelH, t, 0, baseY + ph + lintelH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
+      const resolvedSpec =
+        stairwellSpec ??
+        InteriorMeshBuilder.computeStairwellSpec(
+          {
+            width: w,
+            length: l,
+            floorCount: safeFloors,
+            floorHeight: effectiveFlH,
+            position: new THREE.Vector3(0, 0, 0),
+            rotationY: 0,
+          },
+          baseY
+        );
+
+      const hMinX = THREE.MathUtils.clamp(resolvedSpec.holeMinX, -innerHalfW, innerHalfW);
+      const hMaxX = THREE.MathUtils.clamp(resolvedSpec.holeMaxX, hMinX, innerHalfW);
+      const hMinZ = THREE.MathUtils.clamp(resolvedSpec.holeMinZ, -innerHalfL, innerHalfL);
+      const hMaxZ = THREE.MathUtils.clamp(resolvedSpec.holeMaxZ, hMinZ, innerHalfL);
+
+      const ceilingPlasterMat = this.getMaterial('plaster', '#F4F2EC');
+
+      const addSubSlab = (minX: number, maxX: number, minZ: number, maxZ: number, slabTopY: number, label: string) => {
+        const sw = maxX - minX;
+        const sd = maxZ - minZ;
+        if (sw <= 0.05 || sd <= 0.05) return;
+        const cx = (minX + maxX) * 0.5;
+        const cz = (minZ + maxZ) * 0.5;
+        const slabCenterY = slabTopY - slabThick * 0.5 - 0.002;
+        const structural = RoofMeshBuilder.addBox(group, sw, slabThick, sd, cx, slabCenterY, cz, terrazzoMat);
+        structural.name = `FloorSubSlab_${label}`;
+        structural.userData = { ...structural.userData, xrayRole: 'floor', surfaceType: 'floor', isFloorSlab: true };
+
+        // Clean matte white architectural plaster ceiling soffit facing downward (-Y) for the lower story (4 verts!)
+        const ceilGeo = new THREE.PlaneGeometry(sw, sd);
+        ceilGeo.rotateX(Math.PI * 0.5);
+        const ceilMesh = new THREE.Mesh(ceilGeo, ceilingPlasterMat);
+        ceilMesh.position.set(cx, slabTopY - slabThick - 0.005, cz);
+        ceilMesh.receiveShadow = true;
+        ceilMesh.name = `FloorCeilingSoffit_${label}`;
+        ceilMesh.userData = { xrayRole: 'floor', surfaceType: 'ceiling', isFloorSlab: true };
+        group.add(ceilMesh);
+      };
+
+      for (let f = 1; f < safeFloors; f++) {
+        const slabTopY = baseY + f * effectiveFlH;
+        // 1. Left sub-slab: [-innerHalfW .. hMinX] x [-innerHalfL .. +innerHalfL]
+        addSubSlab(-innerHalfW, hMinX, -innerHalfL, innerHalfL, slabTopY, `L${f + 1}_Left`);
+        // 2. Right sub-slab: [hMaxX .. +innerHalfW] x [-innerHalfL .. +innerHalfL]
+        addSubSlab(hMaxX, innerHalfW, -innerHalfL, innerHalfL, slabTopY, `L${f + 1}_Right`);
+        // 3. Back sub-slab: [hMinX .. hMaxX] x [-innerHalfL .. hMinZ]
+        addSubSlab(hMinX, hMaxX, -innerHalfL, hMinZ, slabTopY, `L${f + 1}_Back`);
+        // 4. Front sub-slab: [hMinX .. hMaxX] x [hMaxZ .. +innerHalfL]
+        addSubSlab(hMinX, hMaxX, hMaxZ, innerHalfL, slabTopY, `L${f + 1}_Front`);
       }
 
-      // Swung open glass door leaves
-      const leafW = pw * 0.35;
-      const leafH = ph * 0.95;
-      const leafThick = 0.04;
-      RoofMeshBuilder.addBox(group, leafThick, leafH, leafW, -pw * 0.5 + leafThick * 0.5, baseY + leafH * 0.5, l * 0.5 - leafW * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
-      RoofMeshBuilder.addBox(group, leafThick, leafH, leafW, pw * 0.5 - leafThick * 0.5, baseY + leafH * 0.5, l * 0.5 - leafW * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
-      RoofMeshBuilder.addBox(group, pw + 0.1, 0.08, t + 0.08, 0, baseY + ph - 0.04, l * 0.5 - t * 0.5, frameMat, 0, 0, 0, false).userData.xrayRole = 'door';
-    } else {
-      RoofMeshBuilder.addBox(group, w, totalH, t, 0, baseY + totalH * 0.5, l * 0.5 - t * 0.5, wallMat).userData.xrayRole = 'wall';
-    }
-
-    // Intermediate floor slabs (inset >= 0.18m per side / >= 0.36m total from exterior outer planes)
-    const slabThick = 0.28;
-    const minInsetTotal = Math.max(t * 2, 0.36);
-    const innerW = Math.max(0.1, w - minInsetTotal);
-    const innerL = Math.max(0.1, l - minInsetTotal);
-    const atriumW = Math.min(innerW * 0.5, 4.32);
-    const atriumL = Math.min(innerL * 0.45, 4.0);
-
-    for (let f = 1; f < floors; f++) {
-      const slabBaseY = baseY + f * flH;
-      const slabCenterY = slabBaseY - slabThick * 0.5 - 0.002;
-      const leftSlabW = (innerW - atriumW) * 0.5;
-      if (leftSlabW > 0.2) {
-        RoofMeshBuilder.addBox(group, leftSlabW, slabThick, innerL, -innerW * 0.5 + leftSlabW * 0.5, slabCenterY, 0, slabMat).userData.xrayRole = 'floor';
-        RoofMeshBuilder.addBox(group, leftSlabW, slabThick, innerL, innerW * 0.5 - leftSlabW * 0.5, slabCenterY, 0, slabMat).userData.xrayRole = 'floor';
-      }
-      const backSlabL = innerL - atriumL;
-      if (backSlabL > 0.2) {
-        RoofMeshBuilder.addBox(group, atriumW, slabThick, backSlabL, 0, slabCenterY, -innerL * 0.5 + backSlabL * 0.5, slabMat).userData.xrayRole = 'floor';
-      }
-
-      // Atrium perimeter glass balustrades & warm ceiling uplight
-      const railH = 1.0;
-      RoofMeshBuilder.addBox(group, atriumW, 0.04, 0.04, 0, slabBaseY + railH, innerL * 0.5 - atriumL, frameMat, 0, 0, 0, false);
-      RoofMeshBuilder.addBox(group, 0.04, 0.04, atriumL, -atriumW * 0.5, slabBaseY + railH, innerL * 0.5 - atriumL * 0.5, frameMat, 0, 0, 0, false);
-      RoofMeshBuilder.addBox(group, 0.04, 0.04, atriumL, atriumW * 0.5, slabBaseY + railH, innerL * 0.5 - atriumL * 0.5, frameMat, 0, 0, 0, false);
-      RoofMeshBuilder.addBox(group, atriumW * 0.8, 0.06, 0.12, 0, slabBaseY - slabThick - 0.03, innerL * 0.5 - atriumL * 0.5, warmLightMat, 0, 0, 0, false);
+      group.userData.stairwellSpec = resolvedSpec;
     }
   }
 

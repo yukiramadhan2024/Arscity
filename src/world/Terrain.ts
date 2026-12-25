@@ -58,6 +58,74 @@ export interface LakeBasinInstance {
   mesh: THREE.Mesh;
 }
 
+export type GroundSupportSurfaceKind = 'asphalt' | 'sidewalk' | 'terrain';
+
+/**
+ * Single Source of Truth for ground support elevation at world (x, z).
+ * Strictly resolves the exact asphalt carriageway, raised sidewalk, or raw terrain height
+ * WITHOUT ever raycasting streetlights, traffic poles, bollards, tree canopies, or roofs.
+ */
+export function getExactGroundSupportY(
+  terrain: Terrain | null | undefined,
+  roadManager: any | null | undefined,
+  x: number,
+  z: number,
+  surfaceKind: GroundSupportSurfaceKind = 'terrain',
+  fallbackCurbStep: number = 0.10
+): number {
+  const rawTerrainY = terrain ? terrain.getHeightAt(x, z) : 0;
+  if (surfaceKind === 'terrain') {
+    return rawTerrainY;
+  }
+
+  const resolvedRoadMgr =
+    roadManager ??
+    terrain?.roadManager ??
+    (terrain as any)?.scene?.userData?._activeRoadManager ??
+    null;
+
+  if (resolvedRoadMgr && typeof resolvedRoadMgr.getRoadSurfaceInfoAt === 'function') {
+    const info = resolvedRoadMgr.getRoadSurfaceInfoAt(x, z);
+    if (info) {
+      const withinRoadCorridor =
+        info.inJunction ||
+        info.inCulDeSacAsphalt ||
+        info.sample.distance <= info.sample.corridorHalfWidth + 1.5;
+      if (withinRoadCorridor) {
+        if (surfaceKind === 'asphalt') {
+          return info.asphaltY;
+        }
+        // If point is specifically on the raised sidewalk or edge margin of a vehicular/pedestrian road
+        if (info.sample.edge?.type === 'pedestrian') {
+          return info.asphaltY;
+        }
+        return info.sidewalkY;
+      }
+    }
+  }
+
+  // Fallback outside road corridors (e.g. parking lots, plazas, or standalone tests without RoadManager)
+  const designY = terrain
+    ? (typeof terrain.getDesignSurfaceHeightAt === 'function'
+        ? terrain.getDesignSurfaceHeightAt(x, z)
+        : rawTerrainY)
+    : 0;
+  const base = Math.max(designY, rawTerrainY);
+
+  // Only treat genuine sub-water riverbeds (designY < -0.20m) as bridge decks,
+  // never sub-asphalt -0.38m roadbed trenches whose pre-recess designY is >= 0!
+  const isWaterBed = designY < -0.20;
+  if (surfaceKind === 'asphalt') {
+    return isWaterBed ? 0.38 : base + 0.10;
+  }
+  // Sidewalk / plaza fallback
+  if (resolvedRoadMgr) {
+    // Outside any road corridor: plaza/lot apron sits flush at +0.06m over design ground
+    return Math.max(0, base) + 0.06;
+  }
+  return (isWaterBed ? 0.38 : base + 0.10) + Math.max(0.10, fallbackCurbStep);
+}
+
 export class Terrain {
   public static readonly CHUNK_SIZE_M = TERRAIN_CHUNK_SIZE_METERS;
   public static readonly MAX_MAP_SIZE_M = MAX_MAP_SIZE_METERS;
@@ -1195,6 +1263,20 @@ export class Terrain {
         ex.terrain_set_road_design_entry(idx, y, 1);
       }
     }
+  }
+
+  /**
+   * Single Source of Truth ground support elevation query (Arscity v7.5).
+   * Returns exact surface height for 'asphalt', 'sidewalk', or 'terrain' at world (x, z),
+   * never snapping onto poles, bollards, trees, or building roofs.
+   */
+  public getExactGroundSupportY(
+    x: number,
+    z: number,
+    surfaceKind: GroundSupportSurfaceKind = 'terrain',
+    fallbackCurbStep: number = 0.10
+  ): number {
+    return getExactGroundSupportY(this, this.roadManager, x, z, surfaceKind, fallbackCurbStep);
   }
 
   public getDesignVertexHeight(idx: number): number {

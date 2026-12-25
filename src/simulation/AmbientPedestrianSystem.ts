@@ -558,6 +558,40 @@ export class AmbientPedestrianSystem {
       this.rightArmMesh,
     ];
 
+    // Snap every WASM pedestrian vertically onto exact sidewalk / plaza ground support Y (0 floating NPCs!)
+    const canSnapExactGround = Boolean(
+      this.terrain && typeof (this.terrain as Terrain).getExactGroundSupportY === 'function'
+    );
+    const deltaYByIdx = canSnapExactGround ? new Float32Array(count) : null;
+    if (canSnapExactGround && deltaYByIdx) {
+      const terr = this.terrain as Terrain;
+      let defaultCurbStep = 0.10;
+      if (this.graph) {
+        for (const e of this.graph.edges.values()) {
+          const prof = { ...ROAD_PROFILES[e.type], ...e.customProfile };
+          const step = Math.max(0.10, (prof.curbHeight || 0.16) - 0.06);
+          if (step > defaultCurbStep) defaultCurbStep = step;
+        }
+      }
+      for (let i = 0; i < count; i++) {
+        const a = this.agents[i];
+        const wasmY = posY[i];
+        const exactY =
+          a.zoneKind === 'plaza'
+            ? Math.max(0, terr.getDesignSurfaceHeightAt(a.position.x, a.position.z)) + 0.06
+            : terr.getExactGroundSupportY(a.position.x, a.position.z, 'sidewalk', defaultCurbStep);
+        const dy = exactY - wasmY;
+        deltaYByIdx[i] = dy;
+        a.position.y = exactY;
+        if (Math.abs(dy) > 0.002 && !this.activeRiggedAgentIds.has(a.id)) {
+          const ySlot = i * 16 + 13;
+          for (let p = 0; p < partMeshes.length; p++) {
+            (partMeshes[p].instanceMatrix.array as Float32Array)[ySlot] += dy;
+          }
+        }
+      }
+    }
+
     if (updateColors) {
       const shirtIdx = core.i32View(ex.pedestrian_shirt_colors_ptr(), count);
       const pantsIdx = core.i32View(ex.pedestrian_pants_colors_ptr(), count);
@@ -588,9 +622,21 @@ export class AmbientPedestrianSystem {
     this.umbrellaMesh.count = umbCount;
     this.umbrellaMesh.visible = umbCount > 0;
     if (umbCount > 0) {
-      (this.umbrellaMesh.instanceMatrix.array as Float32Array).set(
-        core.f32View(ex.pedestrian_umbrella_matrices_ptr(), umbCount * 16)
-      );
+      const umbArr = this.umbrellaMesh.instanceMatrix.array as Float32Array;
+      umbArr.set(core.f32View(ex.pedestrian_umbrella_matrices_ptr(), umbCount * 16));
+      if (canSnapExactGround && this.terrain) {
+        const terr = this.terrain as Terrain;
+        for (let u = 0; u < umbCount; u++) {
+          const base = u * 16;
+          const ux = umbArr[base + 12];
+          const uz = umbArr[base + 14];
+          const exactGround = terr.getExactGroundSupportY(ux, uz, 'sidewalk');
+          // Umbrella canopy sits ~1.88m above shoe sole
+          if (Math.abs(umbArr[base + 13] - (exactGround + 1.88)) > 0.25) {
+            umbArr[base + 13] = exactGround + 1.88;
+          }
+        }
+      }
       this.umbrellaMesh.instanceMatrix.needsUpdate = true;
       if (updateColors) {
         const umbColIdx = core.i32View(ex.pedestrian_umbrella_colors_ptr(), umbCount);
@@ -1198,6 +1244,14 @@ export class AmbientPedestrianSystem {
   }
 
   private sampleSidewalkY(x: number, z: number, fallbackY: number, curbOffset: number): number {
+    if (this.terrain && typeof this.terrain.getExactGroundSupportY === 'function') {
+      if (curbOffset <= 0.08) {
+        const designY = this.terrain.getDesignSurfaceHeightAt(x, z);
+        return Math.max(0, Math.max(designY, this.terrain.getHeightAt(x, z))) + curbOffset;
+      }
+      const curbStep = Math.max(0.10, curbOffset - 0.06);
+      return this.terrain.getExactGroundSupportY(x, z, 'sidewalk', curbStep);
+    }
     if (!this.terrain) {
       if (curbOffset <= 0.08) return Math.max(0, fallbackY) + curbOffset;
       const curbStep = Math.max(0.10, curbOffset - 0.06);
@@ -1213,7 +1267,7 @@ export class AmbientPedestrianSystem {
       return Math.max(0, base) + curbOffset;
     }
     const curbStep = Math.max(0.10, curbOffset - 0.06);
-    if (designY < -0.20 || rawY < -0.35) {
+    if (designY < -0.20) {
       return Math.max(0.28, fallbackY) + 0.10 + curbStep;
     }
     return base + 0.10 + curbStep;

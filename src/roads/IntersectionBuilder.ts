@@ -7,6 +7,7 @@ import type { Terrain } from '../world/Terrain';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 import {
+  computeApillCornerMetrics,
   createApillPoleAssembly,
   isEligibleApillIntersection,
   type ApillBulbMaterialSet,
@@ -1268,7 +1269,7 @@ export class IntersectionBuilder {
       this.addZebraCrosswalks(mesh, node, edgeData, radius, terrain, intersectionAsphaltY);
       // Automatic 3-color APILL traffic-light poles at arterial/collector 3-way & 4-way intersections
       if (isEligibleApillIntersection(node, graph)) {
-        this.addApillTrafficLightPoles(mesh, node, edgeData, radius, terrain, intersectionAsphaltY);
+        this.addApillTrafficLightPoles(mesh, node, graph, edgeData, radius, terrain, intersectionAsphaltY);
       }
     }
 
@@ -1366,62 +1367,115 @@ export class IntersectionBuilder {
   }
 
   /**
-   * Places automatic 3-color Nusantara APILL traffic-light poles on sidewalk corners of
-   * arterial/collector 3-way and 4-way intersections (with frozen static matrices and shared
-   * live bulb materials bound automatically by TrafficSignalSystem).
+   * Places automatic single-head 3-color Nusantara APILL traffic-light poles STRICTLY on the
+   * outer sidewalk corners of arterial/collector 3-way and 4-way intersections (behind the stop
+   * line and completely clear of zebra crosswalks and carriageway asphalt), with frozen static
+   * matrices and shared live bulb materials bound automatically by TrafficSignalSystem.
    */
   private static addApillTrafficLightPoles(
     parentMesh: THREE.Mesh,
     node: RoadNode,
+    graph: RoadGraph,
     edgeData: { edgeId: string; dir: THREE.Vector3; width: number; type: RoadType }[],
-    radius: number,
+    _radius: number,
     terrain?: Terrain,
     intersectionAsphaltY?: number
   ): void {
     const rigGroup = new THREE.Group();
     rigGroup.name = `ApillSignalRig_${node.id}`;
 
-    const cornerDist = Math.max(radius * 0.78, 5.8);
-    const sampleY = (wx: number, wz: number): number => {
+    const metrics = computeApillCornerMetrics(node, graph);
+    const {
+      cornerX,
+      cornerZ,
+      sidewalkStep,
+      armLengthEW,
+      armLengthNS,
+      hasEast,
+      hasWest,
+      hasNorth,
+      hasSouth,
+    } = metrics;
+    const baseAsphaltY = intersectionAsphaltY ?? node.position.y + 0.10;
+
+    const sampleSidewalkCornerY = (wx: number, wz: number): number => {
+      if (terrain && typeof terrain.getExactGroundSupportY === 'function') {
+        return Math.max(baseAsphaltY + sidewalkStep, terrain.getExactGroundSupportY(wx, wz, 'sidewalk'));
+      }
       if (terrain) {
         const y = terrain.getHeightAt(wx, wz);
-        if (Number.isFinite(y)) return Math.max(intersectionAsphaltY ?? 0.06, y);
+        if (Number.isFinite(y)) return Math.max(baseAsphaltY, y) + sidewalkStep;
       }
-      return intersectionAsphaltY ?? node.position.y;
+      return baseAsphaltY + sidewalkStep;
     };
 
-    const ewPos = new THREE.Vector3(
-      node.position.x + cornerDist,
-      sampleY(node.position.x + cornerDist, node.position.z + cornerDist),
-      node.position.z + cornerDist
-    );
-    const nsPos = new THREE.Vector3(
-      node.position.x - cornerDist,
-      sampleY(node.position.x - cornerDist, node.position.z - cornerDist),
-      node.position.z - cornerDist
-    );
+    // Place each corner pole strictly on the outer sidewalk of an ACTUAL approaching road branch
+    // so every cantilever arm overhangs a real lane and faces oncoming LHT vehicles!
+    const useWestAsPrimaryEW = hasWest && !hasEast;
+    const ewPrimaryPos = useWestAsPrimaryEW
+      ? new THREE.Vector3(
+          node.position.x - cornerX,
+          sampleSidewalkCornerY(node.position.x - cornerX, node.position.z - cornerZ),
+          node.position.z - cornerZ
+        )
+      : new THREE.Vector3(
+          node.position.x + cornerX,
+          sampleSidewalkCornerY(node.position.x + cornerX, node.position.z + cornerZ),
+          node.position.z + cornerZ
+        );
+    const ewPrimaryYaw = useWestAsPrimaryEW ? -Math.PI * 0.5 : Math.PI * 0.5;
 
-    const ewPole = createApillPoleAssembly(`ApillPole_EW_${node.id}`, ewPos, -Math.PI * 0.5, 'ew', true);
-    const nsPole = createApillPoleAssembly(`ApillPole_NS_${node.id}`, nsPos, 0, 'ns', true);
+    const useNorthAsPrimaryNS = hasNorth && !hasSouth;
+    const nsPrimaryPos = useNorthAsPrimaryNS
+      ? new THREE.Vector3(
+          node.position.x + cornerX,
+          sampleSidewalkCornerY(node.position.x + cornerX, node.position.z - cornerZ),
+          node.position.z - cornerZ
+        )
+      : new THREE.Vector3(
+          node.position.x - cornerX,
+          sampleSidewalkCornerY(node.position.x - cornerX, node.position.z + cornerZ),
+          node.position.z + cornerZ
+        );
+    const nsPrimaryYaw = useNorthAsPrimaryNS ? Math.PI : 0;
+
+    const ewPole = createApillPoleAssembly(
+      `ApillPole_EW_${node.id}`,
+      ewPrimaryPos,
+      ewPrimaryYaw,
+      'ew',
+      true,
+      undefined,
+      { armLength: armLengthEW }
+    );
+    const nsPole = createApillPoleAssembly(
+      `ApillPole_NS_${node.id}`,
+      nsPrimaryPos,
+      nsPrimaryYaw,
+      'ns',
+      true,
+      undefined,
+      { armLength: armLengthNS }
+    );
     rigGroup.add(ewPole.group, nsPole.group);
 
-    // Optional 3rd/4th corner pole on wide 4-way arterial intersections for full visual realism
-    const hasWideArterial = edgeData.some((e) => e.type === 'arterial');
-    if (edgeData.length >= 4 && hasWideArterial) {
-      const ewPos2 = new THREE.Vector3(
-        node.position.x - cornerDist,
-        sampleY(node.position.x - cornerDist, node.position.z + cornerDist),
-        node.position.z + cornerDist
-      );
-      const nsPos2 = new THREE.Vector3(
-        node.position.x + cornerDist,
-        sampleY(node.position.x + cornerDist, node.position.z - cornerDist),
-        node.position.z - cornerDist
-      );
+    // Opposite EW approach (present on 4-way or E+W T-junctions)
+    if ((hasEast && hasWest) || edgeData.length >= 4) {
+      const ewPos2 = useWestAsPrimaryEW
+        ? new THREE.Vector3(
+            node.position.x + cornerX,
+            sampleSidewalkCornerY(node.position.x + cornerX, node.position.z + cornerZ),
+            node.position.z + cornerZ
+          )
+        : new THREE.Vector3(
+            node.position.x - cornerX,
+            sampleSidewalkCornerY(node.position.x - cornerX, node.position.z - cornerZ),
+            node.position.z - cornerZ
+          );
       const ewPole2 = createApillPoleAssembly(
         `ApillPole_EW2_${node.id}`,
         ewPos2,
-        Math.PI * 0.5,
+        useWestAsPrimaryEW ? Math.PI * 0.5 : -Math.PI * 0.5,
         'ew',
         true,
         {
@@ -1429,12 +1483,29 @@ export class IntersectionBuilder {
           yellowMat: ewPole.yellowMat,
           greenMat: ewPole.greenMat,
           pedWalkMat: ewPole.pedWalkMat,
-        }
+        },
+        { armLength: armLengthEW, useOverheadBulbNames: true }
       );
+      rigGroup.add(ewPole2.group);
+    }
+
+    // Opposite NS approach (present on 4-way or N+S T-junctions like Malioboro)
+    if ((hasNorth && hasSouth) || edgeData.length >= 4) {
+      const nsPos2 = useNorthAsPrimaryNS
+        ? new THREE.Vector3(
+            node.position.x - cornerX,
+            sampleSidewalkCornerY(node.position.x - cornerX, node.position.z + cornerZ),
+            node.position.z + cornerZ
+          )
+        : new THREE.Vector3(
+            node.position.x + cornerX,
+            sampleSidewalkCornerY(node.position.x + cornerX, node.position.z - cornerZ),
+            node.position.z - cornerZ
+          );
       const nsPole2 = createApillPoleAssembly(
         `ApillPole_NS2_${node.id}`,
         nsPos2,
-        Math.PI,
+        useNorthAsPrimaryNS ? 0 : Math.PI,
         'ns',
         true,
         {
@@ -1442,9 +1513,10 @@ export class IntersectionBuilder {
           yellowMat: nsPole.yellowMat,
           greenMat: nsPole.greenMat,
           pedWalkMat: nsPole.pedWalkMat,
-        }
+        },
+        { armLength: armLengthNS, useOverheadBulbNames: true }
       );
-      rigGroup.add(ewPole2.group, nsPole2.group);
+      rigGroup.add(nsPole2.group);
     }
 
     const bulbSet: ApillBulbMaterialSet = {
@@ -1462,6 +1534,8 @@ export class IntersectionBuilder {
       nodeId: node.id,
       type: 'apill_signal_rig',
       degree: edgeData.length,
+      cornerX,
+      cornerZ,
       bulbSet,
     };
     rigGroup.matrixAutoUpdate = false;

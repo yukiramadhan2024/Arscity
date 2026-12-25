@@ -147,12 +147,13 @@ export interface VehicleVisualHandle {
   lightsMat: THREE.MeshStandardMaterial;
   brakeMat: THREE.MeshStandardMaterial;
   beamMesh: THREE.Mesh;
+  updateDynamicParts?: (wheelSpinRad: number, frontSteerRad: number) => void;
   setLightingState(headlightsOn: boolean, braking: boolean): void;
   dispose(): void;
 }
 
 interface SharedVehicleAssets {
-  glassMat: THREE.MeshStandardMaterial;
+  glassMat: THREE.MeshPhysicalMaterial;
   trimWheelMat: THREE.MeshStandardMaterial;
   rimMat: THREE.MeshStandardMaterial;
   riderMat: THREE.MeshStandardMaterial;
@@ -169,31 +170,35 @@ function getSharedVehicleAssets(): SharedVehicleAssets {
   const envMap = MaterialLibrary.getGlobalEnvMap();
 
   const matLib = MaterialLibrary.getInstance();
-  const glassMat = new THREE.MeshStandardMaterial({
-    color: 0x1e2c3a,
-    roughness: 0.1,
-    metalness: 0.35,
+  // Reflective tinted automotive windshield & cabin glass (Gate 2 Hard-Surface PBR)
+  const glassMat = new THREE.MeshPhysicalMaterial({
+    color: 0x0e1824,
+    roughness: 0.06,
+    metalness: 0.10,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.08,
     envMap,
-    envMapIntensity: 0.55,
+    envMapIntensity: 1.2,
   });
   matLib.registerExternalEnvMapMaterial(glassMat);
 
   const trimWheelMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.92,
-    metalness: 0.0,
+    roughness: 0.90,
+    metalness: 0.02,
     envMap: null,
     envMapIntensity: 0.0,
   });
 
+  // Metallic 5-spoke alloy rims, brake rotors & chrome lamp bezels (Gate 2 Hard-Surface PBR)
   const rimMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.38,
-    metalness: 0.55,
+    roughness: 0.25,
+    metalness: 0.78,
     envMap,
-    envMapIntensity: 0.45,
+    envMapIntensity: 1.15,
   });
   matLib.registerExternalEnvMapMaterial(rimMat);
 
@@ -265,20 +270,20 @@ export function createStandaloneVehicleVisual(
     color: colorHex,
     roughness: 0.28,
     metalness: 0.18,
-    clearcoat: 0.65,
-    clearcoatRoughness: 0.14,
+    clearcoat: 0.85,
+    clearcoatRoughness: 0.12,
     envMap,
-    envMapIntensity: 0.58,
+    envMapIntensity: 0.92,
   });
   MaterialLibrary.getInstance().registerExternalEnvMapMaterial(bodyMat);
 
   const lightsMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     vertexColors: true,
-    roughness: 0.22,
-    metalness: 0.0,
-    emissive: new THREE.Color(0x000000),
-    emissiveIntensity: 0.0,
+    roughness: 0.18,
+    metalness: 0.05,
+    emissive: new THREE.Color(0xfff4d6),
+    emissiveIntensity: 0.32,
   });
 
   const brakeMat = new THREE.MeshStandardMaterial({
@@ -329,17 +334,69 @@ export function createStandaloneVehicleVisual(
   glassMesh.userData.isNoCollision = true;
   glassMesh.userData.isPlayerVehicle = true;
 
-  const trimWheelMesh = new THREE.Mesh(bundle.trimWheelGeo, shared.trimWheelMat);
+  const isScooter = isScooterArchetype(kind);
+  const customClone = blenderAssetManager.buildCalibratedSceneClone('vehicles', kind);
+  const useDynamicWheels = Boolean(!customClone && bundle.trimStaticOnlyGeo && bundle.rimStaticOnlyGeo && bundle.wheelMounts?.length);
+  const trimWheelMesh = new THREE.Mesh(
+    useDynamicWheels ? bundle.trimStaticOnlyGeo! : bundle.trimWheelGeo,
+    shared.trimWheelMat
+  );
   trimWheelMesh.castShadow = false;
   trimWheelMesh.receiveShadow = true;
   trimWheelMesh.userData.isNoCollision = true;
   trimWheelMesh.userData.isPlayerVehicle = true;
 
-  const rimMesh = new THREE.Mesh(bundle.rimGeo, shared.rimMat);
+  const rimMesh = new THREE.Mesh(
+    useDynamicWheels ? bundle.rimStaticOnlyGeo! : bundle.rimGeo,
+    shared.rimMat
+  );
   rimMesh.castShadow = false;
   rimMesh.receiveShadow = true;
   rimMesh.userData.isNoCollision = true;
   rimMesh.userData.isPlayerVehicle = true;
+
+  const dynamicWheelDisposables: THREE.BufferGeometry[] = [];
+  const dynamicWheelPivots: Array<{ steerPivot: THREE.Group; spinPivot: THREE.Group; isFront: boolean }> = [];
+  if (useDynamicWheels && bundle.wheelMounts) {
+    for (let wi = 0; wi < bundle.wheelMounts.length; wi++) {
+      const wm = bundle.wheelMounts[wi];
+      const wheelParts = ProceduralVehicleBuilder.buildDynamicWheelBundle(
+        wm.radius,
+        wm.width,
+        wm.isRightSide,
+        isScooter
+      );
+      dynamicWheelDisposables.push(wheelParts.tireGeo, wheelParts.rimGeo);
+
+      const steerPivot = new THREE.Group();
+      steerPivot.name = `WheelSteerPivot_${wi}`;
+      steerPivot.position.set(wm.x, wm.y, wm.z);
+      steerPivot.userData.isNoCollision = true;
+      steerPivot.userData.isPlayerVehicle = true;
+
+      const spinPivot = new THREE.Group();
+      spinPivot.name = `WheelSpinPivot_${wi}`;
+      spinPivot.userData.isNoCollision = true;
+      spinPivot.userData.isPlayerVehicle = true;
+
+      const tireM = new THREE.Mesh(wheelParts.tireGeo, shared.trimWheelMat);
+      tireM.castShadow = true;
+      tireM.receiveShadow = true;
+      tireM.userData.isNoCollision = true;
+      tireM.userData.isPlayerVehicle = true;
+
+      const rimM = new THREE.Mesh(wheelParts.rimGeo, shared.rimMat);
+      rimM.castShadow = false;
+      rimM.receiveShadow = true;
+      rimM.userData.isNoCollision = true;
+      rimM.userData.isPlayerVehicle = true;
+
+      spinPivot.add(tireM, rimM);
+      steerPivot.add(spinPivot);
+      chassisPivot.add(steerPivot);
+      dynamicWheelPivots.push({ steerPivot, spinPivot, isFront: wm.isFront });
+    }
+  }
 
   const lightsMesh = new THREE.Mesh(bundle.lightsGeo, lightsMat);
   lightsMesh.castShadow = false;
@@ -347,8 +404,6 @@ export function createStandaloneVehicleVisual(
   lightsMesh.userData.isNoCollision = true;
   lightsMesh.userData.isPlayerVehicle = true;
 
-  const isScooter = isScooterArchetype(kind);
-  const customClone = blenderAssetManager.buildCalibratedSceneClone('vehicles', kind);
   const customLightMats: THREE.MeshStandardMaterial[] = [];
   const customClonedMats: THREE.Material[] = [];
 
@@ -471,13 +526,23 @@ export function createStandaloneVehicleVisual(
     }
     if (headlightsOn) {
       lightsMat.emissive.setHex(0xfff0c8);
-      lightsMat.emissiveIntensity = 1.95;
+      lightsMat.emissiveIntensity = 2.05;
     } else {
-      lightsMat.emissive.setHex(0x000000);
-      lightsMat.emissiveIntensity = 0.0;
+      lightsMat.emissive.setHex(0xfff4d6);
+      lightsMat.emissiveIntensity = 0.28;
     }
-    brakeMat.emissiveIntensity = braking ? 2.6 : headlightsOn ? 0.55 : 0.0;
+    brakeMat.emissiveIntensity = braking ? 2.8 : headlightsOn ? 0.65 : 0.22;
     beamMesh.visible = headlightsOn;
+  };
+
+  const updateDynamicParts = (wheelSpinRad: number, steerRad: number): void => {
+    for (let i = 0; i < dynamicWheelPivots.length; i++) {
+      const wp = dynamicWheelPivots[i];
+      wp.spinPivot.rotation.x = wheelSpinRad;
+      if (wp.isFront) {
+        wp.steerPivot.rotation.y = steerRad;
+      }
+    }
   };
 
   const dispose = (): void => {
@@ -485,6 +550,9 @@ export function createStandaloneVehicleVisual(
     bodyMat.dispose();
     lightsMat.dispose();
     brakeMat.dispose();
+    for (const g of dynamicWheelDisposables) {
+      g.dispose();
+    }
     for (const cm of customClonedMats) {
       cm.dispose();
     }
@@ -499,6 +567,7 @@ export function createStandaloneVehicleVisual(
     brakeMat,
     beamMesh,
     setLightingState,
+    updateDynamicParts,
     dispose,
   };
 }
@@ -597,6 +666,11 @@ export class DrivableVehiclePhysics {
   public smoothedCameraPitch: number = 0;
   public suspensionPitch: number = 0;
   public suspensionRoll: number = 0;
+  public driftSlipAngle: number = 0;
+  public driftIntensity: number = 0;
+  public isDrifting: boolean = false;
+  public visualSteerAngle: number = 0;
+  public wheelSpinAngle: number = 0;
   public currentFloodDepthM: number = 0;
   public forwardSpeed: number = 0;
   public lateralSpeed: number = 0;
@@ -619,6 +693,11 @@ export class DrivableVehiclePhysics {
     this.smoothedCameraPitch = spec.pitch ?? 0;
     this.suspensionPitch = 0;
     this.suspensionRoll = 0;
+    this.driftSlipAngle = 0;
+    this.driftIntensity = 0;
+    this.isDrifting = false;
+    this.visualSteerAngle = 0;
+    this.wheelSpinAngle = 0;
     this.currentFloodDepthM = 0;
     this.forwardSpeed = 0;
     this.lateralSpeed = 0;
@@ -673,29 +752,43 @@ export class DrivableVehiclePhysics {
       safeDt
     );
 
-    // 2. Longitudinal acceleration, braking, reverse & handbrake
+    // 2. Longitudinal acceleration, braking, reverse & progressive handbrake drift (> 18 km/h = 5.0 m/s)
+    const isScooter = isScooterArchetype(this.archetype);
+    const maxDriftSlipRad = THREE.MathUtils.degToRad(isScooter ? 18 : 28);
+    const speedKmhBefore = Math.abs(this.forwardSpeed) * 3.6;
+    const isActiveDriftInput =
+      controls.handbrake &&
+      this.forwardSpeed > 5.0 && // > 18 km/h forward
+      Math.abs(this.steerInputSmoothed) > 0.12;
+
     this.isHandbraking = controls.handbrake;
     this.isBraking = false;
 
     if (controls.handbrake) {
       this.isBraking = true;
-      const hbDecel = 17.5 * safeDt;
-      if (this.forwardSpeed > 0) {
-        this.forwardSpeed = Math.max(0, this.forwardSpeed - hbDecel);
-      } else if (this.forwardSpeed < 0) {
-        this.forwardSpeed = Math.min(0, this.forwardSpeed + hbDecel);
-      }
-      if (Math.abs(this.forwardSpeed) > 5.0 && Math.abs(this.steerInputSmoothed) > 0.15) {
-        this.lateralSpeed = THREE.MathUtils.damp(
-          this.lateralSpeed,
-          -this.steerInputSmoothed * Math.min(3.5, Math.abs(this.forwardSpeed) * 0.2),
-          7.0,
-          safeDt
-        );
+      if (isActiveDriftInput) {
+        // Progressive rear-grip reduction drift: maintain controllable drift momentum when holding throttle
+        const driftDrag = controls.throttle > 0.01 ? 2.4 : 6.8;
+        this.forwardSpeed = Math.max(0, this.forwardSpeed - driftDrag * safeDt);
+        const speedDriftScale = THREE.MathUtils.clamp((speedKmhBefore - 14.0) / 26.0, 0.45, 1.0);
+        const targetSlip = this.steerInputSmoothed * maxDriftSlipRad * speedDriftScale;
+        this.driftSlipAngle = THREE.MathUtils.damp(this.driftSlipAngle, targetSlip, 5.8, safeDt);
+        // Outward rear tail slide along local left axis (-X is right when turning left +steer)
+        const targetLateral =
+          -Math.sin(this.driftSlipAngle) * Math.min(isScooter ? 5.2 : 8.4, Math.abs(this.forwardSpeed) * 0.44);
+        this.lateralSpeed = THREE.MathUtils.damp(this.lateralSpeed, targetLateral, 5.2, safeDt);
       } else {
+        const hbDecel = 17.5 * safeDt;
+        if (this.forwardSpeed > 0) {
+          this.forwardSpeed = Math.max(0, this.forwardSpeed - hbDecel);
+        } else if (this.forwardSpeed < 0) {
+          this.forwardSpeed = Math.min(0, this.forwardSpeed + hbDecel);
+        }
+        this.driftSlipAngle = THREE.MathUtils.damp(this.driftSlipAngle, 0, 7.5, safeDt);
         this.lateralSpeed = THREE.MathUtils.damp(this.lateralSpeed, 0, 8.0, safeDt);
       }
     } else {
+      this.driftSlipAngle = THREE.MathUtils.damp(this.driftSlipAngle, 0, 7.5, safeDt);
       this.lateralSpeed = THREE.MathUtils.damp(this.lateralSpeed, 0, 8.5, safeDt);
       if (controls.throttle > 0.01) {
         if (this.forwardSpeed < -0.5) {
@@ -724,12 +817,15 @@ export class DrivableVehiclePhysics {
       }
     }
 
+    this.driftIntensity = THREE.MathUtils.clamp(Math.abs(this.driftSlipAngle) / Math.max(0.05, maxDriftSlipRad), 0, 1);
+    this.isDrifting = this.driftIntensity > 0.14 && this.forwardSpeed > 3.5;
+
     // 3. Speed-sensitive Ackerman steering (reverses sign naturally when driving in reverse)
     const absSpeed = Math.abs(this.forwardSpeed);
     const speedRatio = THREE.MathUtils.clamp(absSpeed / 3.8, 0, 1);
     const highSpeedDamp = 1.0 - THREE.MathUtils.clamp((absSpeed - 14.0) / 36.0, 0, 0.42);
     const dirSign = this.forwardSpeed >= -0.05 ? 1 : -1;
-    const hbTurnMult = controls.handbrake && absSpeed > 2.0 ? 1.45 : 1.0;
+    const hbTurnMult = isActiveDriftInput ? 1.55 : controls.handbrake && absSpeed > 2.0 ? 1.4 : 1.0;
     const yawDelta =
       this.steerInputSmoothed *
       spec.turnRate *
@@ -739,6 +835,18 @@ export class DrivableVehiclePhysics {
       dirSign *
       safeDt;
     this.headingYaw += yawDelta;
+
+    // Front wheel / handlebar steering angle with visual counter-steer during oversteer drift
+    const maxSteerVisual = isScooter ? 0.44 : 0.40;
+    const targetVisualSteer = this.isDrifting
+      ? THREE.MathUtils.clamp(
+          this.steerInputSmoothed * maxSteerVisual * 0.45 - this.driftSlipAngle * 1.15,
+          -maxSteerVisual,
+          maxSteerVisual
+        )
+      : this.steerInputSmoothed * maxSteerVisual;
+    this.visualSteerAngle = THREE.MathUtils.damp(this.visualSteerAngle, targetVisualSteer, 12.0, safeDt);
+    this.wheelSpinAngle = (this.wheelSpinAngle + (this.forwardSpeed * safeDt) / Math.max(0.18, bodySpec.tireRadius)) % (Math.PI * 200);
 
     // 4. World horizontal displacement with wall/water collision & slide recovery
     const fwdX = Math.sin(this.headingYaw);
@@ -817,7 +925,8 @@ export class DrivableVehiclePhysics {
     const halfWb = bodySpec.wheelbase * 0.5;
     const yFront = env.sampleGroundY(this.position.x + fwdX * halfWb, this.position.z + fwdZ * halfWb);
     const yRear = env.sampleGroundY(this.position.x - fwdX * halfWb, this.position.z - fwdZ * halfWb);
-    this.position.y = (yFront + yRear) * 0.5 + 0.04;
+    // Vehicle tire meshes are ground-calibrated to min.y === 0.000m -> zero float offset
+    this.position.y = (yFront + yRear) * 0.5;
     const rawHillPitch = THREE.MathUtils.clamp(
       Math.atan2(yFront - yRear, Math.max(0.5, bodySpec.wheelbase)),
       -0.42,
@@ -826,14 +935,17 @@ export class DrivableVehiclePhysics {
     this.hillPitch = THREE.MathUtils.damp(this.hillPitch, rawHillPitch, 8.5, safeDt);
     this.smoothedCameraPitch = THREE.MathUtils.damp(this.smoothedCameraPitch, this.hillPitch, 5.5, safeDt);
 
-    // 7. Dynamic chassis squat/dive & cornering body roll (cars roll outward up to +/-0.065 rad; scooters lean inward up to +/-14 deg = 0.244 rad)
+    // 7. Dynamic chassis squat/dive & cornering body roll
+    // Semantic convention: positive suspensionRoll = lean LEFT (+X), negative = lean RIGHT (-X).
+    // Centripetal acceleration points along steer direction in BOTH forward & reverse (v * omega ~ steer * |v|).
     const longAccel = (this.forwardSpeed - prevSpeed) / safeDt;
     const brakeBoost = controls.handbrake || this.isBraking ? 0.022 : 0;
     const targetSuspPitch = THREE.MathUtils.clamp(-longAccel * 0.0028 + brakeBoost, -0.032, 0.055);
-    const speedFactor = THREE.MathUtils.clamp(this.forwardSpeed / 16.0, -1, 1);
-    const targetSuspRoll = isScooterArchetype(this.archetype)
-      ? this.steerInputSmoothed * speedFactor * 0.244
-      : -this.steerInputSmoothed * speedFactor * 0.065;
+    const speedMagFactor = THREE.MathUtils.clamp(Math.abs(this.forwardSpeed) / 16.0, 0, 1);
+    const driftRollBoost = this.isDrifting ? (isScooter ? 1.08 : 1.35) : 1.0;
+    const targetSuspRoll = isScooter
+      ? this.steerInputSmoothed * speedMagFactor * 0.244 * driftRollBoost
+      : -this.steerInputSmoothed * speedMagFactor * 0.065 * driftRollBoost;
     this.suspensionPitch = THREE.MathUtils.damp(this.suspensionPitch, targetSuspPitch, 10.0, safeDt);
     this.suspensionRoll = THREE.MathUtils.damp(this.suspensionRoll, targetSuspRoll, 10.0, safeDt);
 
@@ -860,9 +972,289 @@ export class DrivableVehiclePhysics {
     if (!visual) return;
     visual.root.position.copy(this.position);
     visual.root.rotation.order = 'YXZ';
-    // Positive hillPitch (nose higher than tail) tilts local +Z upward via negative X rotation
+    // Right-handed Three.js (+Z forward, +Y up, +X left):
+    // - Positive hillPitch (nose up) tilts +Z upward via negative X rotation.
+    // - Positive suspensionRoll (lean LEFT toward +X) tilts top (+Y) toward +X via NEGATIVE Z rotation!
+    // - Positive driftSlipAngle (left oversteer) yaws nose extra LEFT (+Y) while tail swings RIGHT (-X).
     visual.root.rotation.set(-this.hillPitch, this.headingYaw, 0);
-    visual.chassisPivot.rotation.set(this.suspensionPitch, 0, this.suspensionRoll);
+    visual.chassisPivot.rotation.order = 'YXZ';
+    visual.chassisPivot.rotation.set(this.suspensionPitch, this.driftSlipAngle, -this.suspensionRoll);
+    visual.updateDynamicParts?.(this.wheelSpinAngle, this.visualSteerAngle);
     visual.setLightingState(headlightsOn, this.isBraking);
+  }
+}
+
+/**
+ * Pooled GPU-Instanced dark rubber asphalt skidmarks emitted during handbrake drift.
+ */
+export class SkidmarkPool {
+  public readonly mesh: THREE.InstancedMesh;
+  private readonly geometry: THREE.PlaneGeometry;
+  private readonly material: THREE.MeshBasicMaterial;
+  private readonly capacity: number;
+  private cursor: number = 0;
+  private activeCount: number = 0;
+  private emitAccum: number = 0;
+  private readonly _mat = new THREE.Matrix4();
+  private readonly _pos = new THREE.Vector3();
+  private readonly _quat = new THREE.Quaternion();
+  private readonly _euler = new THREE.Euler(0, 0, 0, 'YXZ');
+  private readonly _scale = new THREE.Vector3(1, 1, 1);
+
+  constructor(scene: THREE.Scene, capacity: number = 320) {
+    this.capacity = capacity;
+    this.geometry = new THREE.PlaneGeometry(0.24, 0.72);
+    this.geometry.rotateX(-Math.PI / 2);
+    this.material = new THREE.MeshBasicMaterial({
+      color: 0x111419,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    this.mesh = new THREE.InstancedMesh(this.geometry, this.material, capacity);
+    this.mesh.name = 'SkidmarkPool';
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 2;
+    this.mesh.count = 0;
+    this.mesh.userData.isNoCollision = true;
+    scene.add(this.mesh);
+  }
+
+  public emitForVehicle(
+    physics: DrivableVehiclePhysics,
+    sampleGroundY: (x: number, z: number) => number,
+    dt: number
+  ): void {
+    if (!physics.isDrifting) {
+      this.emitAccum = 0;
+      return;
+    }
+    this.emitAccum += dt;
+    const step = 0.032;
+    if (this.emitAccum < step) return;
+    this.emitAccum = 0;
+
+    const spec = ProceduralVehicleBuilder.getArchetype(physics.archetype).spec;
+    const isScooter = isScooterArchetype(physics.archetype);
+    const totalYaw = physics.headingYaw + physics.driftSlipAngle;
+    const fwdX = Math.sin(totalYaw);
+    const fwdZ = Math.cos(totalYaw);
+    const leftX = Math.cos(totalYaw);
+    const leftZ = -Math.sin(totalYaw);
+    const rearOffset = spec.wheelbase * 0.5;
+    const trackOffsets = isScooter ? [0] : [-spec.width * 0.40, spec.width * 0.40];
+    const widthScale = isScooter ? 0.55 : 1.0;
+
+    for (const latOff of trackOffsets) {
+      const wx = physics.position.x - fwdX * rearOffset + leftX * latOff;
+      const wz = physics.position.z - fwdZ * rearOffset + leftZ * latOff;
+      const wy = sampleGroundY(wx, wz) + 0.026;
+      this._pos.set(wx, wy, wz);
+      this._euler.set(-physics.hillPitch, physics.headingYaw, 0, 'YXZ');
+      this._quat.setFromEuler(this._euler);
+      this._scale.set(widthScale, 1, 0.85 + physics.driftIntensity * 0.55);
+      this._mat.compose(this._pos, this._quat, this._scale);
+      this.mesh.setMatrixAt(this.cursor, this._mat);
+      this.cursor = (this.cursor + 1) % this.capacity;
+      if (this.activeCount < this.capacity) this.activeCount++;
+    }
+    this.mesh.count = this.activeCount;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public getActiveCount(): number {
+    return this.activeCount;
+  }
+
+  public clear(): void {
+    this.cursor = 0;
+    this.activeCount = 0;
+    this.emitAccum = 0;
+    this.mesh.count = 0;
+    this.mesh.instanceMatrix.needsUpdate = true;
+  }
+
+  public dispose(): void {
+    this.mesh.removeFromParent();
+    this.geometry.dispose();
+    this.material.dispose();
+  }
+}
+
+/**
+ * Pooled GPU-Instanced soft translucent tire smoke plumes emitted behind drifting rear tires.
+ */
+export class TireSmokePool {
+  public readonly mesh: THREE.Points;
+  private readonly geometry: THREE.BufferGeometry;
+  private readonly material: THREE.PointsMaterial;
+  private readonly smokeTexture: THREE.CanvasTexture | null;
+  private readonly posArray: Float32Array;
+  private readonly colorArray: Float32Array;
+  private readonly particles: Array<{
+    active: boolean;
+    age: number;
+    life: number;
+    pos: THREE.Vector3;
+    vel: THREE.Vector3;
+    rot: number;
+  }>;
+  private cursor: number = 0;
+  private emitAccum: number = 0;
+  private visibleCount: number = 0;
+
+  private static createSoftPuffTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const size = 128;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+    ctx.clearRect(0, 0, size, size);
+    const drawLobe = (cx: number, cy: number, r: number, alpha: number) => {
+      const grad = ctx.createRadialGradient(cx, cy, r * 0.05, cx, cy, r);
+      grad.addColorStop(0.0, `rgba(250, 252, 255, ${alpha})`);
+      grad.addColorStop(0.42, `rgba(232, 238, 245, ${alpha * 0.56})`);
+      grad.addColorStop(0.76, `rgba(210, 218, 228, ${alpha * 0.16})`);
+      grad.addColorStop(1.0, 'rgba(210, 218, 228, 0)');
+      ctx.fillStyle = grad;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+    };
+    drawLobe(64, 64, 54, 0.78);
+    drawLobe(48, 56, 36, 0.45);
+    drawLobe(80, 68, 34, 0.42);
+    drawLobe(60, 44, 30, 0.36);
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  constructor(scene: THREE.Scene, capacity: number = 140) {
+    this.posArray = new Float32Array(capacity * 3);
+    this.colorArray = new Float32Array(capacity * 3);
+    this.geometry = new THREE.BufferGeometry();
+    this.geometry.setAttribute('position', new THREE.BufferAttribute(this.posArray, 3));
+    this.geometry.setAttribute('color', new THREE.BufferAttribute(this.colorArray, 3));
+    this.geometry.setDrawRange(0, 0);
+    this.smokeTexture = TireSmokePool.createSoftPuffTexture();
+    // Points bypass GTAOPass's MeshNormalMaterial override so transparent smoke never casts dark AO boxes
+    this.material = new THREE.PointsMaterial({
+      size: 1.55,
+      sizeAttenuation: true,
+      ...(this.smokeTexture ? { map: this.smokeTexture } : {}),
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.48,
+      depthWrite: false,
+    });
+    this.mesh = new THREE.Points(this.geometry, this.material);
+    this.mesh.name = 'TireSmokePool';
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = 3;
+    this.mesh.userData.isNoCollision = true;
+    scene.add(this.mesh);
+    this.particles = Array.from({ length: capacity }, () => ({
+      active: false,
+      age: 0,
+      life: 0.65,
+      pos: new THREE.Vector3(),
+      vel: new THREE.Vector3(),
+      rot: 0,
+    }));
+  }
+
+  public update(physics: DrivableVehiclePhysics, dt: number): void {
+    const safeDt = Math.min(Math.max(dt, 0), 0.08);
+    if (physics.isDrifting) {
+      this.emitAccum += safeDt;
+      const step = 0.025;
+      while (this.emitAccum >= step) {
+        this.emitAccum -= step;
+        const spec = ProceduralVehicleBuilder.getArchetype(physics.archetype).spec;
+        const isScooter = isScooterArchetype(physics.archetype);
+        const totalYaw = physics.headingYaw + physics.driftSlipAngle;
+        const fwdX = Math.sin(totalYaw);
+        const fwdZ = Math.cos(totalYaw);
+        const leftX = Math.cos(totalYaw);
+        const leftZ = -Math.sin(totalYaw);
+        const rearOffset = spec.wheelbase * 0.5;
+        const tracks = isScooter ? [0] : [-spec.width * 0.40, spec.width * 0.40];
+        for (const latOff of tracks) {
+          const p = this.particles[this.cursor];
+          this.cursor = (this.cursor + 1) % this.particles.length;
+          p.active = true;
+          p.age = 0;
+          p.life = 0.55 + (this.cursor % 5) * 0.07;
+          p.rot = (this.cursor * 1.17) % (Math.PI * 2);
+          p.pos.set(
+            physics.position.x - fwdX * rearOffset + leftX * latOff,
+            physics.position.y + 0.22,
+            physics.position.z - fwdZ * rearOffset + leftZ * latOff
+          );
+          const jitter = ((this.cursor % 7) - 3) * 0.28;
+          p.vel.set(
+            -fwdX * 1.6 + leftX * jitter,
+            0.85 + physics.driftIntensity * 0.65,
+            -fwdZ * 1.6 + leftZ * jitter
+          );
+        }
+      }
+    }
+
+    let count = 0;
+    for (let i = 0; i < this.particles.length; i++) {
+      const p = this.particles[i];
+      if (!p.active) continue;
+      p.age += safeDt;
+      if (p.age >= p.life) {
+        p.active = false;
+        continue;
+      }
+      p.pos.addScaledVector(p.vel, safeDt);
+      p.vel.multiplyScalar(Math.max(0.5, 1.0 - safeDt * 2.2));
+      const t = p.age / p.life;
+      const shade = THREE.MathUtils.lerp(0.96, 0.72, t);
+      const base = count * 3;
+      this.posArray[base] = p.pos.x;
+      this.posArray[base + 1] = p.pos.y;
+      this.posArray[base + 2] = p.pos.z;
+      this.colorArray[base] = shade;
+      this.colorArray[base + 1] = shade;
+      this.colorArray[base + 2] = Math.min(1.0, shade + 0.03);
+      count++;
+    }
+    this.visibleCount = count;
+    this.geometry.setDrawRange(0, count);
+    if (count > 0) {
+      (this.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      (this.geometry.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+  }
+
+  public getActiveCount(): number {
+    return this.visibleCount;
+  }
+
+  public clear(): void {
+    for (let i = 0; i < this.particles.length; i++) {
+      this.particles[i].active = false;
+    }
+    this.visibleCount = 0;
+    this.emitAccum = 0;
+    this.geometry.setDrawRange(0, 0);
+  }
+
+  public dispose(): void {
+    this.mesh.removeFromParent();
+    this.geometry.dispose();
+    this.material.dispose();
+    this.smokeTexture?.dispose();
   }
 }

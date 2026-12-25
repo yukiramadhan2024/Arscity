@@ -39,13 +39,13 @@ interface SnackbarCapsuleProps {
   onDismiss: () => void;
 }
 
-const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
+const SnackbarCapsule = React.forwardRef<HTMLDivElement, SnackbarCapsuleProps>(({
   item,
   isPaused,
   onHoverStart,
   onHoverEnd,
   onDismiss,
-}) => {
+}, ref) => {
   const duration = item.durationMs ?? 2400;
   const [remainingMs, setRemainingMs] = useState<number>(duration);
   const lastTickRef = useRef<number>(Date.now());
@@ -114,6 +114,7 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
 
   return (
     <motion.div
+      ref={ref}
       layout
       initial={{ opacity: 0, y: -12, scale: 0.95 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -329,7 +330,8 @@ const SnackbarCapsule: React.FC<SnackbarCapsuleProps> = ({
       </div>
     </motion.div>
   );
-};
+});
+SnackbarCapsule.displayName = 'SnackbarCapsule';
 
 export const SnackbarHost: React.FC = () => {
   const items = useSnackbarStore((s) => s.items);

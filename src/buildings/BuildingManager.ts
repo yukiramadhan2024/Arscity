@@ -2932,6 +2932,7 @@ export class BuildingManager {
     if (
       role === 'floor' ||
       role === 'stair' ||
+      role === 'stair_guardrail' ||
       role === 'column' ||
       role === 'furniture' ||
       role === 'door' ||

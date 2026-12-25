@@ -22,7 +22,7 @@ import {
 } from './DrivableVehicleController';
 import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
 import type { TrafficSignalSystem } from './TrafficSignalSystem';
-import { computeApillPhaseState, APILL_PHASE } from './TrafficSignalSystem';
+import { computeApillCornerMetrics, computeApillPhaseState, APILL_PHASE } from './TrafficSignalSystem';
 import { blenderAssetManager } from '../assets/BlenderAssetManager';
 import {
   applySelectiveVehiclePaintTint,
@@ -295,7 +295,7 @@ export class AmbientTrafficSystem {
   public readonly lightsMesh: THREE.InstancedMesh;
 
   private readonly bodyMat: THREE.MeshPhysicalMaterial;
-  private readonly glassMat: THREE.MeshStandardMaterial;
+  private readonly glassMat: THREE.MeshPhysicalMaterial;
   private readonly trimWheelMat: THREE.MeshStandardMaterial;
   private readonly rimMat: THREE.MeshStandardMaterial;
   private readonly riderMat: THREE.MeshStandardMaterial;
@@ -424,58 +424,60 @@ export class AmbientTrafficSystem {
 
     const envMap = MaterialLibrary.getGlobalEnvMap();
 
-    // 1. Refined Studio Automotive Paint Material (clearcoat 0.65 + HDRI sheen, per-instance color via setColorAt)
+    // 1. Multi-Material Hard-Surface Archviz PBR Automotive Paint (clearcoat 0.85, clearcoatRoughness 0.12)
     const matLib = MaterialLibrary.getInstance();
     this.bodyMat = new THREE.MeshPhysicalMaterial({
       color: 0xffffff,
       roughness: 0.28,
       metalness: 0.18,
-      clearcoat: 0.65,
-      clearcoatRoughness: 0.14,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.12,
       envMap,
-      envMapIntensity: 0.58,
+      envMapIntensity: 0.92,
     });
     matLib.registerExternalEnvMapMaterial(this.bodyMat);
 
-    // 2. Deep Architectural Tinted Greenhouse Glass Material
-    this.glassMat = new THREE.MeshStandardMaterial({
-      color: 0x1e2c3a,
-      roughness: 0.10,
-      metalness: 0.35,
+    // 2. Reflective Dark Tinted Greenhouse & Windshield Glass (roughness 0.06, metalness 0.10, envMapIntensity 1.2)
+    this.glassMat = new THREE.MeshPhysicalMaterial({
+      color: 0x0e1824,
+      roughness: 0.06,
+      metalness: 0.10,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.08,
       envMap,
-      envMapIntensity: 0.55,
+      envMapIntensity: 1.2,
     });
     matLib.registerExternalEnvMapMaterial(this.glassMat);
 
-    // 3. Matte Rubber Tires, Dark Grilles, Fender Cavities & Pillars (roughness 0.92, zero specular glitter)
+    // 3. Matte Rubber Tires, Dark Grilles, Fender Cavities & Pillars
     this.trimWheelMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.92,
-      metalness: 0.0,
+      roughness: 0.90,
+      metalness: 0.02,
       envMap: null,
       envMapIntensity: 0.0,
     });
 
-    // 4. Satin Metallic Alloy Rim & Dark Hubcap Material (#7D8A99 / #2A323D, roughness 0.38, metalness 0.55)
+    // 4. Crisp 3D Metallic 5-Spoke Alloy Rims, Brake Rotors & Chrome Bezels (metalness 0.78, roughness 0.25)
     this.rimMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.38,
-      metalness: 0.55,
+      roughness: 0.25,
+      metalness: 0.78,
       envMap,
-      envMapIntensity: 0.45,
+      envMapIntensity: 1.15,
     });
     matLib.registerExternalEnvMapMaterial(this.rimMat);
 
-    // 5. Headlights & Taillights Material (emissive activates automatically at night/rain)
+    // 5. Headlights & Taillights Material (sharp subtle daytime DRL glow, bright emissive at night/rain)
     this.lightsMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
       vertexColors: true,
-      roughness: 0.22,
-      metalness: 0.0,
-      emissive: new THREE.Color(0x000000),
-      emissiveIntensity: 0.0,
+      roughness: 0.18,
+      metalness: 0.05,
+      emissive: new THREE.Color(0xfff4d6),
+      emissiveIntensity: 0.28,
     });
 
     // Parked vehicles keep headlights/taillights strictly OFF
@@ -706,6 +708,16 @@ export class AmbientTrafficSystem {
       ) {
         return true;
       }
+      // Route custom non-standard median profiles (e.g. collector/local with customProfile.hasMedian=true,
+      // arterial with hasMedian=false, or non-default medianWidth) through full TS physics while keeping ABI 560 intact!
+      if (edge.type === 'arterial' || edge.type === 'collector' || edge.type === 'local' || edge.type === 'alley') {
+        const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+        const hasMedian = !!(prof.hasMedian && prof.medianWidth > 0);
+        const width = prof.width || 8.0;
+        const wasmAssumesMedian = edge.type === 'arterial' && width >= 20.0;
+        if (hasMedian !== wasmAssumesMedian) return true;
+        if (hasMedian && Math.abs((prof.medianWidth || 2.5) - 2.5) > 0.25) return true;
+      }
     }
     return false;
   }
@@ -893,7 +905,30 @@ export class AmbientTrafficSystem {
       }
     }
 
+    const canSnapExactGround = Boolean(
+      this.terrain && typeof (this.terrain as Terrain).getExactGroundSupportY === 'function'
+    );
+    const snapAsphaltY = (mx: number, mz: number, fallbackY: number): number =>
+      canSnapExactGround
+        ? (this.terrain as Terrain).getExactGroundSupportY(mx, mz, 'asphalt')
+        : fallbackY;
+
+    if (canSnapExactGround) {
+      for (let i = 0; i < count; i++) {
+        const a = this.agents[i];
+        a.position.y = snapAsphaltY(a.position.x, a.position.z, a.position.y);
+      }
+    }
+
     const tmpCol = new THREE.Color();
+    const snapMatrixArrayY = (arr: Float32Array, instanceCount: number): void => {
+      if (!canSnapExactGround) return;
+      for (let s = 0; s < instanceCount; s++) {
+        const base = s * 16;
+        arr[base + 13] = snapAsphaltY(arr[base + 12], arr[base + 14], arr[base + 13]);
+      }
+    };
+
     for (let kIdx = 0; kIdx < ALL_TRAFFIC_ARCHETYPES.length; kIdx++) {
       const type = ALL_TRAFFIC_ARCHETYPES[kIdx];
       const set = this.archetypeMeshes[type];
@@ -911,12 +946,16 @@ export class AmbientTrafficSystem {
           const matView = core.f32View(ex.traffic_body_matrices_ptr(kIdx), c * 16);
           const colIdxView = core.i32View(ex.traffic_body_colors_ptr(kIdx), c);
           if (isScooter && set.rider) {
-            (set.rider.instanceMatrix.array as Float32Array).set(matView);
+            const riderArr = set.rider.instanceMatrix.array as Float32Array;
+            riderArr.set(matView);
+            snapMatrixArrayY(riderArr, c);
             set.rider.count = c;
             set.rider.instanceMatrix.needsUpdate = true;
           }
           for (const cm of customSet) {
-            (cm.mesh.instanceMatrix.array as Float32Array).set(matView);
+            const cmArr = cm.mesh.instanceMatrix.array as Float32Array;
+            cmArr.set(matView);
+            snapMatrixArrayY(cmArr, c);
             cm.mesh.count = c;
             cm.mesh.instanceMatrix.needsUpdate = true;
             if (cm.isPaintTintable && (updateColors || !cm.mesh.instanceColor)) {
@@ -950,13 +989,15 @@ export class AmbientTrafficSystem {
 
       if (c > 0) {
         const matView = core.f32View(ex.traffic_body_matrices_ptr(kIdx), c * 16);
-        (set.body.instanceMatrix.array as Float32Array).set(matView);
-        (set.glass.instanceMatrix.array as Float32Array).set(matView);
-        (set.trimWheel.instanceMatrix.array as Float32Array).set(matView);
-        (set.rim.instanceMatrix.array as Float32Array).set(matView);
-        (set.lights.instanceMatrix.array as Float32Array).set(matView);
+        const bodyArr = set.body.instanceMatrix.array as Float32Array;
+        bodyArr.set(matView);
+        snapMatrixArrayY(bodyArr, c);
+        (set.glass.instanceMatrix.array as Float32Array).set(bodyArr.subarray(0, c * 16));
+        (set.trimWheel.instanceMatrix.array as Float32Array).set(bodyArr.subarray(0, c * 16));
+        (set.rim.instanceMatrix.array as Float32Array).set(bodyArr.subarray(0, c * 16));
+        (set.lights.instanceMatrix.array as Float32Array).set(bodyArr.subarray(0, c * 16));
         if (set.rider) {
-          (set.rider.instanceMatrix.array as Float32Array).set(matView);
+          (set.rider.instanceMatrix.array as Float32Array).set(bodyArr.subarray(0, c * 16));
         }
 
         if (updateColors) {
@@ -978,7 +1019,9 @@ export class AmbientTrafficSystem {
     }
 
     const shadowView = core.f32View(ex.traffic_shadow_matrices_ptr(), count * 16);
-    (this.shadowMesh.instanceMatrix.array as Float32Array).set(shadowView);
+    const shadowArr = this.shadowMesh.instanceMatrix.array as Float32Array;
+    shadowArr.set(shadowView);
+    snapMatrixArrayY(shadowArr, count);
     this.shadowMesh.count = count;
     this.shadowMesh.visible = count > 0;
     this.shadowMesh.instanceMatrix.needsUpdate = true;
@@ -986,7 +1029,9 @@ export class AmbientTrafficSystem {
     const beamActive = this.isNightLightsActive && count > 0;
     if (beamActive) {
       const beamView = core.f32View(ex.traffic_beam_matrices_ptr(), count * 16);
-      (this.headlightBeamMesh.instanceMatrix.array as Float32Array).set(beamView);
+      const beamArr = this.headlightBeamMesh.instanceMatrix.array as Float32Array;
+      beamArr.set(beamView);
+      snapMatrixArrayY(beamArr, count);
       this.headlightBeamMesh.count = count;
       this.headlightBeamMesh.visible = true;
       this.headlightBeamMesh.instanceMatrix.needsUpdate = true;
@@ -1140,13 +1185,17 @@ export class AmbientTrafficSystem {
     let created = 0;
     for (let idx = 0; idx < nodes.length && created < 24; idx++) {
       const node = nodes[idx];
-      if (node.connectedEdgeIds.length < 3) continue;
-      const gx = node.position.x + 5.8;
-      const gz = node.position.z + 5.8;
-      const gy = this.sampleSurfaceY(gx, gz, node.position.y);
+      if (node.connectedEdgeIds.length < 3 || node.isRoundabout) continue;
+      const metrics = computeApillCornerMetrics(node, this.graph);
+      const gx = node.position.x + metrics.cornerX;
+      const gz = node.position.z + metrics.cornerZ;
+      const gy =
+        this.terrain && typeof this.terrain.getExactGroundSupportY === 'function'
+          ? this.terrain.getExactGroundSupportY(gx, gz, 'sidewalk')
+          : this.sampleSurfaceY(gx, gz, node.position.y);
 
       const poleGroup = new THREE.Group();
-      poleGroup.position.set(gx, gy - 0.06, gz);
+      poleGroup.position.set(gx, gy, gz);
 
       const pole = new THREE.Mesh(this.signalPoleGeo, this.signalPoleMat);
       pole.position.y = 2.2;
@@ -1380,10 +1429,16 @@ export class AmbientTrafficSystem {
   public computeLaneOffsetForEdge(edge: RoadEdge, kind: VehicleArchetype = 'mpv'): number {
     const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
     const width = profile.width || 8.0;
-    const base = Math.max(1.35, Math.min(width * 0.25, 2.45));
+    const halfWidth = width * 0.5;
+    const hasMedian = !!(profile.hasMedian && profile.medianWidth > 0);
+    const medianHalf = hasMedian ? Math.min(profile.medianWidth, halfWidth * 0.45) * 0.5 : 0;
+    // Keep cars & buses strictly on asphalt lanes well clear of any raised green central median
+    const base = hasMedian
+      ? Math.min(halfWidth - 2.6, Math.max(medianHalf + 2.4, width * 0.16))
+      : Math.max(1.35, Math.min(width * 0.25, 2.45));
     if (isScooterArchetype(kind) && width >= 10.0) {
       // Separated left-curb scooter lane outside car doors on wide collector/arterial roads
-      return Math.min(width * 0.5 - 0.85, base + AmbientTrafficSystem.SCOOTER_LANE_BIAS_M);
+      return Math.min(halfWidth - 0.85, base + AmbientTrafficSystem.SCOOTER_LANE_BIAS_M);
     }
     // Cars and scooters on narrow roads (< 10m) share the primary lane inline (0.0m bias)
     return base;
@@ -1611,17 +1666,22 @@ export class AmbientTrafficSystem {
   }
 
   /**
-   * Samples exact asphalt surface height conforming to RoadGeometryBuilder (+0.06m deck conformance).
+   * Samples exact asphalt surface height via Terrain.getExactGroundSupportY so all
+   * car and scooter wheels kiss the built road asphalt within <= 0.02m (zero float!).
    */
   private sampleSurfaceY(x: number, z: number, fallbackY: number): number {
     if (!this.terrain) return Math.max(0.06, fallbackY + 0.06);
+    if (typeof this.terrain.getExactGroundSupportY === 'function') {
+      return this.terrain.getExactGroundSupportY(x, z, 'asphalt');
+    }
     const designY =
       typeof this.terrain.getDesignSurfaceHeightAt === 'function'
         ? this.terrain.getDesignSurfaceHeightAt(x, z)
         : this.terrain.getHeightAt(x, z);
     const rawY = this.terrain.getHeightAt(x, z);
     const base = Math.max(designY, rawY);
-    if (base < 0.25) {
+    // Only lift genuine submerged riverbeds (< -0.20m) to bridge deck height; never float flat ground!
+    if (base < -0.20) {
       return Math.max(0.32, fallbackY + 0.06);
     }
     return base + 0.06;

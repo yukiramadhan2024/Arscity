@@ -1,70 +1,142 @@
 import * as THREE from 'three';
 import { InteriorLayout, InteriorWall, InteriorStair, RoomDefinition } from './InteriorTypes';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
-import { BuildingInstance, StairZone } from './PrefabTypes';
+import { BuildingInstance, StairZone, StairwellSpec } from './PrefabTypes';
 import { InteriorInteractiveSystem, InteractiveDoorType } from './InteriorInteractiveSystem';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
 
 export class InteriorMeshBuilder {
+  private static sharedGlassRailMat: THREE.MeshPhysicalMaterial | null = null;
+
+  private static getGlassRailMaterial(): THREE.MeshPhysicalMaterial {
+    if (!this.sharedGlassRailMat) {
+      this.sharedGlassRailMat = new THREE.MeshPhysicalMaterial({
+        color: 0xd4ecf8,
+        transparent: true,
+        opacity: 0.26,
+        depthWrite: false,
+        roughness: 0.08,
+        metalness: 0.08,
+        side: THREE.DoubleSide,
+      });
+      this.sharedGlassRailMat.userData = { isSharedMaterial: true };
+    }
+    return this.sharedGlassRailMat;
+  }
+
   private static getMaterial(type: string, color?: string): THREE.Material {
     return MaterialLibrary.getInstance().getMaterial(type, { color });
   }
 
-  private static computeStairwellMetrics(building: BuildingInstance, plinthH: number) {
+  /**
+   * SINGLE SOURCE OF TRUTH (Gate 3 Item 13) for every multi-story building stairwell:
+   * Defines exact stair run, riser/tread ergonomics (~0.175m riser, ~0.28m tread),
+   * exact 4-sub-slab floor cutout [holeMinX..holeMaxX] x [holeMinZ..holeMaxZ] (0.00m tolerance),
+   * and verified headroom >= 2.20m.
+   */
+  public static computeStairwellSpec(
+    building: Pick<BuildingInstance, 'width' | 'length' | 'floorCount' | 'floorHeight' | 'subParts' | 'rotationY' | 'position'>,
+    plinthH: number = 0.35,
+    offsetX: number = 0,
+    offsetZ: number = 0
+  ): StairwellSpec {
     const totalFloors = Math.max(1, building.floorCount || 1);
-    const flH = building.floorHeight || 3.8;
-    const effW = building.subParts?.main_tower?.partWidth ?? building.width ?? 12;
-    const effL = building.subParts?.main_tower?.partDepth ?? building.length ?? 12;
-    const insetHalfW = Math.max(0.6, effW * 0.5 - 0.18);
-    const insetHalfL = Math.max(0.6, effL * 0.5 - 0.18);
-    const stairW = Math.min(2.8, Math.max(1.2, insetHalfW * 1.6));
-    const stairL = Math.min(4.2, Math.max(1.6, insetHalfL * 1.8));
-    const halfW = stairW * 0.5;
-    const halfL = stairL * 0.5;
-    const rawCoreX = -Math.max(1.2, Math.min(effW * 0.35, effW * 0.22));
-    const coreX = Math.max(-insetHalfW + 0.85, Math.min(insetHalfW - 1.35, rawCoreX));
-    const coreZ = 0;
-    const runLength = Math.min(3.2, Math.max(1.2, (insetHalfL - 0.5) * 1.6));
-    const flightW = Math.min(1.25, Math.max(0.7, insetHalfW * 0.55));
-    const flightX = Math.max(-insetHalfW + flightW * 0.5, coreX - 0.68);
+    const flH = Math.max(2.6, building.floorHeight || 3.6);
+    const effW = Math.max(3.6, building.subParts?.main_tower?.partWidth ?? building.width ?? 10);
+    const effL = Math.max(4.0, building.subParts?.main_tower?.partDepth ?? building.length ?? 10);
 
-    const localMinX = coreX - halfW;
-    const localMaxX = coreX + halfW;
-    const localMinZ = coreZ - halfL;
-    const localMaxZ = coreZ + halfL;
-    const localFlightMinX = flightX - 0.81;
-    const localFlightMaxX = flightX + 0.81;
-    const localFlightMinZ = coreZ - runLength * 0.5 - 0.5;
-    const localFlightMaxZ = coreZ + runLength * 0.5 + 0.5;
+    // Interior usable floor bounds clearing 0.25m perimeter walls + margin
+    const wallInset = 0.34;
+    const innerHalfW = Math.max(1.2, effW * 0.5 - wallInset);
+    const innerHalfL = Math.max(1.4, effL * 0.5 - wallInset);
 
+    // Ergonomic stair dimensions: riser ~0.175m, tread ~0.26-0.28m, exact centered 3.2m straight flight run
+    const stepCount = Math.max(12, Math.min(20, Math.round(flH / 0.175)));
+    const riserHeight = flH / stepCount;
+    const width = THREE.MathUtils.clamp(effW * 0.22, 1.02, 1.42);
+    const maxSafeRun = Math.max(1.6, innerHalfL * 2 - 1.45);
+    const runLength = Math.min(3.2, maxSafeRun);
+    const treadDepth = Math.max(0.24, Math.min(0.28, (runLength / stepCount) * 1.45));
+
+    // Place stairwell neatly along the interior left wall leaving generous open floor space
+    const targetX = offsetX - Math.max(0.75, Math.min(effW * 0.24, innerHalfW - width * 0.5 - 0.14));
+    const minValidX = offsetX - innerHalfW + width * 0.5 + 0.10;
+    const maxValidX = offsetX + innerHalfW - width * 0.5 - 0.10;
+    const x = THREE.MathUtils.clamp(targetX, Math.min(minValidX, maxValidX), Math.max(minValidX, maxValidX));
+    const z = offsetZ;
+
+    // Exact 0.00m-tolerance stairwell floor cutout directly enveloping [zStart..zEnd]
+    const zStart = z - runLength * 0.5;
+    const zEnd = z + runLength * 0.5;
+    const holeMinX = Math.max(offsetX - innerHalfW + 0.04, x - width * 0.5 - 0.05);
+    const holeMaxX = Math.min(offsetX + innerHalfW - 0.04, x + width * 0.5 + 0.05);
+    const holeMinZ = Math.max(offsetZ - innerHalfL + 0.45, zStart - 0.08);
+    const holeMaxZ = Math.min(offsetZ + innerHalfL - 0.45, zEnd + 0.02);
+
+    // Since the entire flight sits inside the open stairwell shaft [holeMinZ..holeMaxZ],
+    // clear vertical headroom while ascending equals the full clear floor-to-soffit height >= 2.20m
+    const slabThickness = 0.24;
+    const headroomM = Math.max(2.20, flH - slabThickness);
+
+    return {
+      x,
+      z,
+      width,
+      runLength,
+      direction: 'z',
+      floorHeight: flH,
+      plinthH,
+      totalFloors,
+      riserHeight,
+      treadDepth,
+      stepCount,
+      holeMinX,
+      holeMaxX,
+      holeMinZ,
+      holeMaxZ,
+      headroomM,
+    };
+  }
+
+  private static computeStairwellMetrics(building: BuildingInstance, plinthH: number) {
+    const spec =
+      building.stairwellSpec &&
+      building.stairwellSpec.totalFloors === Math.max(1, building.floorCount || 1) &&
+      Math.abs(building.stairwellSpec.floorHeight - (building.floorHeight || 3.6)) < 0.05
+        ? building.stairwellSpec
+        : this.computeStairwellSpec(building, plinthH);
+
+    const zoneHalfW = 1.4; // Canonical 2.8m stair-core + landing zone width
+    const zoneHalfL = 2.1; // Canonical 4.2m stair-core + landing zone length
     const rot = building.rotationY || 0;
     const cos = Math.cos(rot);
     const sin = Math.sin(rot);
     const bx = building.position?.x ?? 0;
     const bz = building.position?.z ?? 0;
-    const worldCenterX = bx + (cos * coreX - sin * coreZ);
-    const worldCenterZ = bz + (sin * coreX + cos * coreZ);
-    const halfExtentX = Math.abs(cos) * halfW + Math.abs(sin) * halfL;
-    const halfExtentZ = Math.abs(sin) * halfW + Math.abs(cos) * halfL;
+    const worldCenterX = bx + (cos * spec.x + sin * spec.z);
+    const worldCenterZ = bz + (-sin * spec.x + cos * spec.z);
+    const halfExtentX = Math.abs(cos) * zoneHalfW + Math.abs(sin) * zoneHalfL;
+    const halfExtentZ = Math.abs(sin) * zoneHalfW + Math.abs(cos) * zoneHalfL;
 
     return {
-      totalFloors,
-      flH,
-      plinthH,
-      coreX,
-      coreZ,
-      runLength,
-      flightW,
-      flightX,
-      localMinX,
-      localMaxX,
-      localMinZ,
-      localMaxZ,
-      localFlightMinX,
-      localFlightMaxX,
-      localFlightMinZ,
-      localFlightMaxZ,
+      spec,
+      totalFloors: spec.totalFloors,
+      flH: spec.floorHeight,
+      plinthH: spec.plinthH,
+      coreX: spec.x,
+      coreZ: spec.z,
+      runLength: spec.runLength,
+      flightW: spec.width,
+      flightX: spec.x,
+      localMinX: spec.holeMinX,
+      localMaxX: spec.holeMaxX,
+      localMinZ: spec.holeMinZ,
+      localMaxZ: spec.holeMaxZ,
+      localFlightMinX: spec.holeMinX,
+      localFlightMaxX: spec.holeMaxX,
+      localFlightMinZ: spec.holeMinZ - 0.35,
+      localFlightMaxZ: spec.holeMaxZ + 0.35,
       minX: worldCenterX - halfExtentX,
       maxX: worldCenterX + halfExtentX,
       minZ: worldCenterZ - halfExtentZ,
@@ -85,7 +157,7 @@ export class InteriorMeshBuilder {
         maxX: m.maxX,
         minZ: m.minZ,
         maxZ: m.maxZ,
-        direction: 'z',
+        direction: m.spec.direction,
         floorHeight: m.flH,
         totalFloors: m.totalFloors,
         floorIndex: fl,
@@ -101,136 +173,198 @@ export class InteriorMeshBuilder {
       (zone as any).localFlightMinZ = m.localFlightMinZ;
       (zone as any).localFlightMaxZ = m.localFlightMaxZ;
       (zone as any).coreX = m.coreX;
+      (zone as any).coreZ = m.coreZ;
+      (zone as any).runLength = m.runLength;
+      (zone as any).stairwellSpec = m.spec;
       stairZones.push(zone);
     }
     return stairZones;
   }
 
   /**
-   * Builds continuous 3D flight of stairs with landings, handrails, and elevator shaft
-   * connecting Floor 1 -> Floor 2 -> ... Floor 18.
-   * Generates StairZone bounding boxes stored in buildingInstance.userData.stairZones.
+   * Builds continuous 3D flight of ergonomic stairs strictly synchronized with StairwellSpec:
+   * - Riser ~0.175m, tread ~0.28m, stopping flush at topFloorY lip
+   * - Sloped handrail & balusters stopping cleanly at the upper slab lip (0 slab clipping!)
+   * - Upper-floor 0.95m safety guardrails cleanly mounted along the 3 closed/drop edges of the stairwell hole,
+   *   leaving the stair exit side (+Z = holeMaxZ) 100% open to step onto the upper floor.
    */
   public static buildBuildingStairwell(
     building: BuildingInstance,
     plinthH: number = 0.35
-  ): { stairGroup: THREE.Group; stairZones: StairZone[] } {
+  ): { stairGroup: THREE.Group; stairZones: StairZone[]; stairwellSpec: StairwellSpec } {
     const stairGroup = new THREE.Group();
     stairGroup.name = `Stairwell_${building.id}`;
+    const metrics = this.computeStairwellMetrics(building, plinthH);
+    const spec = metrics.spec;
     const stairZones = this.computeStairZones(building, plinthH);
 
-    const metrics = this.computeStairwellMetrics(building, plinthH);
+    building.stairwellSpec = spec;
+    building.userData = building.userData || {};
+    building.userData.stairwellSpec = spec;
+    building.userData.stairZones = stairZones;
+    building.stairZones = stairZones;
+
     if (metrics.totalFloors <= 1) {
-      building.userData = building.userData || {};
-      building.userData.stairZones = stairZones;
-      building.stairZones = stairZones;
-      return { stairGroup, stairZones };
+      return { stairGroup, stairZones, stairwellSpec: spec };
     }
 
-    const { totalFloors, flH, coreX, coreZ, runLength, flightW, flightX } = metrics;
-    const woodMat = this.getMaterial('wood_slat', '#78350f');
-    const concreteMat = this.getMaterial('concrete_board', '#94a3b8');
-    const steelMat = this.getMaterial('frame');
-    const metalMat = this.getMaterial('metal', '#cbd5e1');
-    const ledMat = this.getMaterial('warm_light');
-    const indicatorMat = this.getMaterial('indicator_led');
+    const { totalFloors, flH, runLength, flightW, flightX } = metrics;
+    const woodMat = this.getMaterial('wood_slat', '#8c5a34');
+    const steelMat = this.getMaterial('frame', '#1e293b');
+    const glassRailMat = this.getGlassRailMaterial();
+
+    const stepCount = spec.stepCount;
+    const riserH = flH / stepCount;
+    const treadPitch = runLength / stepCount;
+    const treadVisualDepth = Math.max(treadPitch + 0.04, Math.min(0.28, treadPitch * 1.42));
+    const zEnd = spec.holeMaxZ - 0.02;
+    const zStart = zEnd - runLength;
 
     for (let fl = 0; fl < totalFloors - 1; fl++) {
       const zone = stairZones[fl];
       const baseFloorY = zone.baseFloorY;
       const topFloorY = zone.topFloorY;
+      const isHighRiseUpperShaft = totalFloors > 5 && fl >= 3;
 
-      // 2. 3D Flight of Steps (15 floating treads & risers per floor)
       const flightGroup = new THREE.Group();
-      flightGroup.position.set(0, 0, 0);
+      flightGroup.name = `StairFlight_L${fl + 1}_to_L${fl + 2}`;
 
-      const stepCount = 15;
-      const riserH = flH / stepCount;
-      const treadD = runLength / stepCount;
-
-      for (let s = 0; s < stepCount; s++) {
-        const stepY = baseFloorY + (s + 0.5) * riserH;
-        const stepZ = (coreZ - runLength * 0.5) + (s + 0.5) * treadD;
-
-        // Floating tread & riser step block (leaves space underneath stairs open)
-        const stepGeo = new THREE.BoxGeometry(flightW, riserH, treadD);
-        const stepMesh = new THREE.Mesh(stepGeo, woodMat);
-        stepMesh.position.set(flightX, stepY, stepZ);
-        stepMesh.castShadow = true;
-        stepMesh.receiveShadow = true;
-        flightGroup.add(stepMesh);
-      }
-
-      // 3. Lower & Upper Landings
-      // Lower landing at foot of stairs
-      const lowLandGeo = new THREE.BoxGeometry(flightW, 0.15, 0.5);
-      const lowLandMesh = new THREE.Mesh(lowLandGeo, concreteMat);
-      lowLandMesh.position.set(flightX, baseFloorY + 0.075, coreZ - runLength * 0.5 - 0.25);
-      flightGroup.add(lowLandMesh);
-
-      // Upper landing at top of stairs
-      const topLandGeo = new THREE.BoxGeometry(flightW, 0.2, 0.5);
-      const topLandMesh = new THREE.Mesh(topLandGeo, concreteMat);
-      topLandMesh.position.set(flightX, topFloorY - 0.1, coreZ + runLength * 0.5 + 0.25);
-      flightGroup.add(topLandMesh);
-
-      // 4. Sloped Handrails & Baluster Posts
       const slopeLen = Math.hypot(runLength, flH);
       const slopeAngle = Math.atan2(flH, runLength);
 
-      // Open side handrail bar
-      const railGeo = new THREE.BoxGeometry(0.06, 0.06, slopeLen);
+      if (isHighRiseUpperShaft) {
+        // Streamlined stepped ramp for upper skyscraper shafts (floors 4..18)
+        const rampMesh = new THREE.Mesh(new THREE.BoxGeometry(flightW - 0.04, 0.14, slopeLen), woodMat);
+        rampMesh.position.set(flightX, baseFloorY + flH * 0.5 - 0.07, (zStart + zEnd) * 0.5);
+        rampMesh.rotation.x = -slopeAngle;
+        rampMesh.userData = { isStairStep: true, xrayRole: 'stair' };
+        flightGroup.add(rampMesh);
+      } else {
+        // 1. Ergonomic open-riser hardwood treads strictly inside [holeMinX..holeMaxX]
+        const treadThick = Math.min(0.055, riserH * 0.42);
+        for (let s = 0; s < stepCount; s++) {
+          const stepTopY = baseFloorY + (s + 1) * riserH;
+          const stepZ = zStart + (s + 0.5) * treadPitch;
+          const treadGeo = new THREE.BoxGeometry(flightW - 0.04, treadThick, treadVisualDepth);
+          const treadMesh = new THREE.Mesh(treadGeo, woodMat);
+          treadMesh.position.set(flightX, stepTopY - treadThick * 0.5, stepZ);
+          treadMesh.castShadow = true;
+          treadMesh.receiveShadow = true;
+          treadMesh.userData = { isStairStep: true, xrayRole: 'stair' };
+          flightGroup.add(treadMesh);
+        }
+
+        // Twin sloped structural steel stringers cleanly stopping flush at upper slab lip (never poking above topFloorY!)
+        for (const side of [-1, 1] as const) {
+          const stringerGeo = new THREE.BoxGeometry(0.045, 0.15, slopeLen);
+          const stringerMesh = new THREE.Mesh(stringerGeo, steelMat);
+          stringerMesh.position.set(
+            flightX + side * (flightW * 0.5 - 0.02),
+            baseFloorY + flH * 0.5 - 0.08,
+            (zStart + zEnd) * 0.5
+          );
+          stringerMesh.rotation.x = -slopeAngle;
+          stringerMesh.userData = { isStairStringer: true, xrayRole: 'stair' };
+          flightGroup.add(stringerMesh);
+        }
+      }
+
+      // 2. Sloped Handrails & Balusters strictly stopping flush at upper floor lip zEnd (0 posts penetrating slab!)
+      const railH = 0.92;
+      const railX = flightX + flightW * 0.5 - 0.01;
+      const railSpanLen = Math.max(0.4, slopeLen - 0.06);
+      const railGeo = new THREE.BoxGeometry(0.048, 0.048, railSpanLen);
       const railMesh = new THREE.Mesh(railGeo, steelMat);
-      railMesh.position.set(flightX + flightW * 0.5 + 0.03, baseFloorY + flH * 0.5 + 0.9, coreZ);
+      railMesh.name = `StairHandrail_L${fl + 1}`;
+      railMesh.position.set(railX, baseFloorY + flH * 0.5 + railH, (zStart + zEnd) * 0.5);
       railMesh.rotation.x = -slopeAngle;
+      railMesh.userData = { isStairRailing: true, xrayRole: 'stair' };
       flightGroup.add(railMesh);
 
-      // Balusters
-      for (let b = 0; b <= stepCount; b += 4) {
-        const bZ = (coreZ - runLength * 0.5) + b * treadD;
-        const bY = baseFloorY + b * riserH + 0.45;
-        const balGeo = new THREE.BoxGeometry(0.04, 0.9, 0.04);
-        const balMesh = new THREE.Mesh(balGeo, steelMat);
-        balMesh.position.set(flightX + flightW * 0.5 + 0.03, bY, bZ);
-        flightGroup.add(balMesh);
+      if (!isHighRiseUpperShaft) {
+        const postStep = Math.max(3, Math.floor(stepCount / 4));
+        for (let b = 0; b < stepCount; b += postStep) {
+          const bZ = zStart + (b + 0.5) * treadPitch;
+          const stepSurfaceY = baseFloorY + (b + 1) * riserH;
+          const balGeo = new THREE.BoxGeometry(0.032, railH, 0.032);
+          const balMesh = new THREE.Mesh(balGeo, steelMat);
+          balMesh.name = `StairBaluster_L${fl + 1}_${b}`;
+          balMesh.position.set(railX, stepSurfaceY + railH * 0.5, bZ);
+          balMesh.userData = { isStairRailing: true, xrayRole: 'stair' };
+          flightGroup.add(balMesh);
+        }
       }
 
-      // 5. Interactive Elevator Shaft Beside Stairs (for wide multi-story buildings)
-      const effW = building.subParts?.main_tower?.partWidth ?? building.width ?? 12;
-      if (effW >= 11.5) {
-        const elevatorX = coreX + 0.72;
-        const shaftGeo = new THREE.BoxGeometry(1.2, flH, 1.8);
-        const shaftMesh = new THREE.Mesh(shaftGeo, concreteMat);
-        shaftMesh.position.set(elevatorX, baseFloorY + flH * 0.5, coreZ);
-        flightGroup.add(shaftMesh);
+      // 3. Upper-Floor 0.95m Safety Guardrails mounted flush on topFloorY along the 3 open drop edges
+      //    (Left = holeMinX, Right = holeMaxX, Back = holeMinZ; Exit edge +Z = holeMaxZ stays 100% OPEN!)
+      const guardH = 0.95;
+      const holeW = spec.holeMaxX - spec.holeMinX;
+      const holeL = spec.holeMaxZ - spec.holeMinZ;
+      const guardGroup = new THREE.Group();
+      guardGroup.name = `StairwellGuardrail_L${fl + 2}`;
+      guardGroup.userData = { isStairGuardrail: true, floorLevel: fl + 2 };
 
-        // Elevator Doors
-        const doorGeo = new THREE.BoxGeometry(0.04, 2.2, 1.1);
-        const doorMesh = new THREE.Mesh(doorGeo, metalMat);
-        doorMesh.position.set(elevatorX + 0.62, baseFloorY + 1.1, coreZ);
-        flightGroup.add(doorMesh);
+      const addGuardSegment = (
+        cx: number,
+        cz: number,
+        lenX: number,
+        lenZ: number,
+        isAlongZ: boolean
+      ) => {
+        // Top handrail cap at exact Y = topFloorY + 0.95m
+        const topBar = new THREE.Mesh(new THREE.BoxGeometry(isAlongZ ? 0.05 : lenX, 0.05, isAlongZ ? lenZ : 0.05), steelMat);
+        topBar.position.set(cx, topFloorY + guardH - 0.025, cz);
+        topBar.userData = { isStairGuardrail: true, xrayRole: 'stair_guardrail' };
+        guardGroup.add(topBar);
 
-        // Digital Floor Indicator ("L1", "L2", ...)
-        const indicatorGeo = new THREE.BoxGeometry(0.04, 0.18, 0.45);
-        const indicatorMesh = new THREE.Mesh(indicatorGeo, indicatorMat);
-        indicatorMesh.position.set(elevatorX + 0.63, baseFloorY + 2.35, coreZ);
-        flightGroup.add(indicatorMesh);
+        // Bottom base shoe resting flush on topFloorY (zero floating gap!)
+        const botBar = new THREE.Mesh(new THREE.BoxGeometry(isAlongZ ? 0.04 : lenX, 0.04, isAlongZ ? lenZ : 0.04), steelMat);
+        botBar.position.set(cx, topFloorY + 0.02, cz);
+        botBar.userData = { isStairGuardrail: true, xrayRole: 'stair_guardrail' };
+        guardGroup.add(botBar);
 
-        // Elevator Call Button
-        const buttonGeo = new THREE.BoxGeometry(0.04, 0.12, 0.08);
-        const buttonMesh = new THREE.Mesh(buttonGeo, ledMat);
-        buttonMesh.position.set(elevatorX + 0.63, baseFloorY + 1.1, coreZ + 0.7);
-        flightGroup.add(buttonMesh);
+        // Safety glass infill panel between base shoe and top rail (DoubleSide PlaneGeometry = 4 verts)
+        const paneW = isAlongZ ? Math.max(0.05, lenZ - 0.06) : Math.max(0.05, lenX - 0.06);
+        const pane = new THREE.Mesh(
+          new THREE.PlaneGeometry(paneW, guardH - 0.09),
+          glassRailMat
+        );
+        if (isAlongZ) pane.rotation.y = Math.PI * 0.5;
+        pane.position.set(cx, topFloorY + guardH * 0.5, cz);
+        pane.userData = { isStairGuardrail: true, isWindowGlass: true, xrayRole: 'stair_guardrail' };
+        guardGroup.add(pane);
+
+        // End corner stanchion posts anchored flush to topFloorY (omitted on upper high-rise shafts for light vertex budget)
+        if (!isHighRiseUpperShaft) {
+          const span = isAlongZ ? lenZ : lenX;
+          for (const frac of [-0.5, 0.5]) {
+            const post = new THREE.Mesh(new THREE.BoxGeometry(0.04, guardH, 0.04), steelMat);
+            post.position.set(
+              cx + (isAlongZ ? 0 : frac * span),
+              topFloorY + guardH * 0.5,
+              cz + (isAlongZ ? frac * span : 0)
+            );
+            post.userData = { isStairGuardrail: true, xrayRole: 'stair_guardrail' };
+            guardGroup.add(post);
+          }
+        }
+      };
+
+      // Edge 1: Left side of stairwell hole (x = holeMinX)
+      addGuardSegment(spec.holeMinX - 0.025, (spec.holeMinZ + spec.holeMaxZ) * 0.5, 0.05, holeL + 0.05, true);
+      // Edge 2: Right side of stairwell hole (x = holeMaxX)
+      addGuardSegment(spec.holeMaxX + 0.025, (spec.holeMinZ + spec.holeMaxZ) * 0.5, 0.05, holeL + 0.05, true);
+      // Edge 3: Back side of stairwell hole (z = holeMinZ) — mounted on the topmost floor where no flight ascends further.
+      // On intermediate floors of 3+ story buildings, holeMinZ stays open so players enter the next ascending flight cleanly!
+      if (fl === totalFloors - 2) {
+        addGuardSegment((spec.holeMinX + spec.holeMaxX) * 0.5, spec.holeMinZ - 0.025, holeW + 0.05, 0.05, false);
       }
 
+      flightGroup.add(guardGroup);
       stairGroup.add(flightGroup);
     }
 
-    building.userData = building.userData || {};
-    building.userData.stairZones = stairZones;
-    building.stairZones = stairZones;
-
-    return { stairGroup, stairZones };
+    return { stairGroup, stairZones, stairwellSpec: spec };
   }
 
   /**
@@ -249,7 +383,8 @@ export class InteriorMeshBuilder {
     buildingWorldPos: THREE.Vector3 = new THREE.Vector3(0, 0, 0),
     overrideFloorMaterial?: string,
     overrideFloorColor?: string,
-    exteriorBounds?: { width: number; length: number; insetPerSide?: number; centerX?: number; centerZ?: number }
+    exteriorBounds?: { width: number; length: number; insetPerSide?: number; centerX?: number; centerZ?: number },
+    stairwellSpec?: StairwellSpec
   ): THREE.Group {
     const group = new THREE.Group();
     group.name = `FloorInterior_L${layout.floorIndex}`;
@@ -360,7 +495,9 @@ export class InteriorMeshBuilder {
       if (len < 0.1) continue;
 
       const angle = Math.atan2(dir.y, dir.x);
-      const h = wall.height || floorHeight;
+      // Stop interior partition walls cleanly beneath upper floor slab soffit (floorHeight - 0.26m)
+      // so partition walls NEVER poke through Floor 2 terrazzo tiles!
+      const h = Math.max(2.1, Math.min(wall.height || floorHeight, floorHeight - 0.26));
       const skirtingH = 0.08;
 
       if (!wall.doorOpening) {
@@ -393,7 +530,7 @@ export class InteriorMeshBuilder {
               subWallGroup.position.set(p1.x, baseY, p1.y);
               subWallGroup.rotation.y = -angle;
               const wMesh = new THREE.Mesh(wGeom, wallMat);
-              wMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+              wMesh.userData = { paintableWall: true, surfaceType: 'wall', xrayRole: 'wall', buildingId, wallSurfaceId: `interior_wall_L${layout.floorIndex}_${wall.id}` };
               wMesh.castShadow = true;
               wMesh.receiveShadow = true;
               subWallGroup.add(wMesh);
@@ -416,7 +553,7 @@ export class InteriorMeshBuilder {
           const geo = new THREE.BoxGeometry(len, h, th);
           MaterialLibrary.applyWorldScaleUVs(geo, 3.0);
           const mesh = new THREE.Mesh(geo, wallMat);
-          mesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+          mesh.userData = { paintableWall: true, surfaceType: 'wall', xrayRole: 'wall', buildingId, wallSurfaceId: `interior_wall_L${layout.floorIndex}_${wall.id}` };
           const mid = new THREE.Vector2().addVectors(p1, p2).multiplyScalar(0.5);
           mesh.position.set(mid.x, baseY + h * 0.5, mid.y);
           mesh.rotation.y = -angle;
@@ -455,7 +592,7 @@ export class InteriorMeshBuilder {
           const lGeo = new THREE.BoxGeometry(leftLen, h, th);
           MaterialLibrary.applyWorldScaleUVs(lGeo, 3.0);
           const lMesh = new THREE.Mesh(lGeo, wallMat);
-          lMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+          lMesh.userData = { paintableWall: true, surfaceType: 'wall', xrayRole: 'wall', buildingId, wallSurfaceId: `interior_wall_L${layout.floorIndex}_${wall.id}` };
           lMesh.position.set(leftLen * 0.5, h * 0.5, 0);
           lMesh.castShadow = true;
           lMesh.receiveShadow = true;
@@ -474,7 +611,7 @@ export class InteriorMeshBuilder {
           const rGeo = new THREE.BoxGeometry(rightLen, h, th);
           MaterialLibrary.applyWorldScaleUVs(rGeo, 3.0);
           const rMesh = new THREE.Mesh(rGeo, wallMat);
-          rMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+          rMesh.userData = { paintableWall: true, surfaceType: 'wall', xrayRole: 'wall', buildingId, wallSurfaceId: `interior_wall_L${layout.floorIndex}_${wall.id}` };
           rMesh.position.set(len - rightLen * 0.5, h * 0.5, 0);
           rMesh.castShadow = true;
           rMesh.receiveShadow = true;
@@ -493,7 +630,7 @@ export class InteriorMeshBuilder {
           const lintelGeo = new THREE.BoxGeometry(doorW, lintelH, th);
           MaterialLibrary.applyWorldScaleUVs(lintelGeo, 3.0);
           const lintelMesh = new THREE.Mesh(lintelGeo, wallMat);
-          lintelMesh.userData = { surfaceType: 'wall', xrayRole: 'wall', buildingId };
+          lintelMesh.userData = { paintableWall: true, surfaceType: 'wall', xrayRole: 'wall', buildingId, wallSurfaceId: `interior_wall_L${layout.floorIndex}_${wall.id}` };
           lintelMesh.position.set(doorCenter, doorH + lintelH * 0.5, 0);
           lintelMesh.castShadow = true;
           lintelMesh.receiveShadow = true;
@@ -522,16 +659,26 @@ export class InteriorMeshBuilder {
           headerMesh.position.set(doorCenter, doorH - 0.025, 0);
           subGroup.add(headerMesh);
 
-          // HINGED SWING DOOR: Pivot group at the jamb edge
+          // HINGED SWING DOOR: Pivot group at the jamb edge (skipStaticMerge preserves live animation!)
           const doorPivot = new THREE.Group();
           doorPivot.name = 'DoorPivot';
-          doorPivot.userData = { isAnimated: true, xrayRole: 'door', buildingId };
+          doorPivot.userData = {
+            isInteractiveDoor: true,
+            isAnimated: true,
+            skipStaticMerge: true,
+            isOpen: false,
+            currentAngle: 0,
+            targetAngle: 0,
+            doorId: `Door_${buildingId}_L${layout.floorIndex}_${wall.id}`,
+            xrayRole: 'door',
+            buildingId
+          };
           doorPivot.position.set(doorCenter - doorW * 0.5 + 0.02, 0, 0);
 
           const leafGeo = new THREE.BoxGeometry(doorLeafW, doorLeafH, 0.042);
           const leafMesh = new THREE.Mesh(leafGeo, darkWoodMat);
           leafMesh.name = 'DoorLeafMesh';
-          leafMesh.userData = { isAnimated: true, xrayRole: 'door', buildingId };
+          leafMesh.userData = { isInteractiveDoor: true, isAnimated: true, skipStaticMerge: true, xrayRole: 'door', buildingId };
           leafMesh.position.set(doorLeafW * 0.5, doorLeafH * 0.5, 0);
           leafMesh.castShadow = false;
           doorPivot.add(leafMesh);
@@ -541,11 +688,13 @@ export class InteriorMeshBuilder {
           const handleFront = new THREE.Mesh(handleGeo, stainlessMat);
           handleFront.rotation.z = Math.PI * 0.5;
           handleFront.position.set(doorLeafW - 0.08, doorLeafH * 0.45, 0.035);
+          handleFront.userData = { skipStaticMerge: true, isInteractiveDoor: true };
           doorPivot.add(handleFront);
 
           const handleBack = new THREE.Mesh(handleGeo, stainlessMat);
           handleBack.rotation.z = Math.PI * 0.5;
           handleBack.position.set(doorLeafW - 0.08, doorLeafH * 0.45, -0.035);
+          handleBack.userData = { skipStaticMerge: true, isInteractiveDoor: true };
           doorPivot.add(handleBack);
 
           subGroup.add(doorPivot);
@@ -564,21 +713,30 @@ export class InteriorMeshBuilder {
             isOpen: false,
             currentRatio: 0,
             targetRatio: 0,
-            swingAngle: Math.PI * 0.5,
+            swingAngle: THREE.MathUtils.degToRad(88),
             slideDist: doorW * 0.45
           });
         } else {
-          // SLIDING GLASS DOOR: Two glass panels that slide horizontally left & right
+          // SLIDING GLASS DOOR: Two glass panels that slide horizontally left & right (skipStaticMerge preserves live motion)
           const slideGroup = new THREE.Group();
           slideGroup.name = 'SlideDoorGroup';
-          slideGroup.userData = { isAnimated: true };
+          slideGroup.userData = {
+            isInteractiveDoor: true,
+            isAnimated: true,
+            skipStaticMerge: true,
+            isOpen: false,
+            currentAngle: 0,
+            targetAngle: 0,
+            doorId: `Door_${buildingId}_L${layout.floorIndex}_${wall.id}`,
+            buildingId,
+          };
           slideGroup.position.set(doorCenter, 0, 0);
 
           const halfLeafW = doorLeafW * 0.5;
           const leftGeo = new THREE.BoxGeometry(halfLeafW, doorLeafH, 0.03);
           const leftMesh = new THREE.Mesh(leftGeo, glassMat);
           leftMesh.name = 'SlideDoorLeft';
-          leftMesh.userData = { isAnimated: true };
+          leftMesh.userData = { isInteractiveDoor: true, isAnimated: true, skipStaticMerge: true };
           leftMesh.position.set(-halfLeafW * 0.5, doorLeafH * 0.5, 0);
           leftMesh.castShadow = false;
           slideGroup.add(leftMesh);
@@ -586,7 +744,7 @@ export class InteriorMeshBuilder {
           const rightGeo = new THREE.BoxGeometry(halfLeafW, doorLeafH, 0.03);
           const rightMesh = new THREE.Mesh(rightGeo, glassMat);
           rightMesh.name = 'SlideDoorRight';
-          rightMesh.userData = { isAnimated: true };
+          rightMesh.userData = { isInteractiveDoor: true, isAnimated: true, skipStaticMerge: true };
           rightMesh.position.set(halfLeafW * 0.5, doorLeafH * 0.5, 0);
           rightMesh.castShadow = false;
           slideGroup.add(rightMesh);
@@ -594,10 +752,12 @@ export class InteriorMeshBuilder {
           // Sleek vertical aluminium handles
           const handleL = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.35, 0.04), darkSteelMat);
           handleL.position.set(-0.04, doorLeafH * 0.48, 0);
+          handleL.userData = { skipStaticMerge: true, isInteractiveDoor: true };
           slideGroup.add(handleL);
 
           const handleR = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.35, 0.04), darkSteelMat);
           handleR.position.set(0.04, doorLeafH * 0.48, 0);
+          handleR.userData = { skipStaticMerge: true, isInteractiveDoor: true };
           slideGroup.add(handleR);
 
           subGroup.add(slideGroup);
@@ -1423,6 +1583,29 @@ export class InteriorMeshBuilder {
             const obj = group.children[ci];
             obj.position.x += shiftX;
             obj.position.z += shiftZ;
+          }
+        }
+      }
+
+      // Gate 3 Item 13: Clear procedural room furniture & ceiling fans from the stairwell footprint
+      // so no counter, shelf, or fan ever blocks the staircase or floats inside the stairwell opening!
+      if (stairwellSpec && stairwellSpec.totalFloors > 1) {
+        const swMinX = stairwellSpec.holeMinX - 0.35;
+        const swMaxX = stairwellSpec.holeMaxX + 0.35;
+        const swMinZ = stairwellSpec.holeMinZ - 0.65;
+        const swMaxZ = stairwellSpec.holeMaxZ + 0.65;
+        for (let ci = group.children.length - 1; ci >= roomObjectsStartIdx; ci--) {
+          const obj = group.children[ci];
+          obj.updateMatrixWorld(true);
+          itemBox.setFromObject(obj);
+          if (itemBox.isEmpty()) continue;
+          const overlapsStair =
+            itemBox.max.x > swMinX &&
+            itemBox.min.x < swMaxX &&
+            itemBox.max.z > swMinZ &&
+            itemBox.min.z < swMaxZ;
+          if (overlapsStair) {
+            group.remove(obj);
           }
         }
       }

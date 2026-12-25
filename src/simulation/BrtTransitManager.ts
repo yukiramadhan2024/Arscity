@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { Terrain } from '../world/Terrain';
 import type { RoadManager } from '../roads/RoadManager';
+import { ROAD_PROFILES } from '../roads/RoadTypes';
 import type {
   TransitWalkabilitySystem,
   TransitStopInfo,
@@ -176,9 +177,12 @@ export class BrtTransitManager {
   public stopStates: BrtStopRuntimeState[] = [];
   private routeCurve: THREE.CatmullRomCurve3 | null = null;
   private routeLengthM: number = 0;
+  private corridorCruiseLaneOffset: number = 2.35;
+  private corridorDwellLaneOffset: number = 3.2;
   private autoStopCount: number = 0;
   private manualStopCount: number = 0;
   private terrain: Terrain | null = null;
+  private roadManager: RoadManager | null = null;
   private trafficSystem: AmbientTrafficSystem | null = null;
   private pedestrianSystem: AmbientPedestrianSystem | null = null;
   private signalRedQuery: ((x: number, z: number, dirX: number, dirZ: number) => boolean) | null = null;
@@ -359,6 +363,7 @@ export class BrtTransitManager {
   ): BrtTransitSnapshot {
     this.clearBuses();
     this.terrain = terrain ?? this.terrain;
+    if (roadManager !== undefined) this.roadManager = roadManager;
     if (trafficSystem !== undefined) this.trafficSystem = trafficSystem;
     if (pedestrianSystem !== undefined) this.pedestrianSystem = pedestrianSystem;
 
@@ -387,6 +392,28 @@ export class BrtTransitManager {
     this.routeCurve = new THREE.CatmullRomCurve3(routePoints);
     if (this.routeLengthM <= 0) {
       this.routeLengthM = Math.round(this.routeCurve.getLength());
+    }
+
+    // Compute median-cleared asphalt lane offset for the BRT corridor (never overlapping central boulevard medians!)
+    this.corridorCruiseLaneOffset = 2.35;
+    this.corridorDwellLaneOffset = 3.2;
+    if (roadManager?.graph?.edges) {
+      let maxMedianCruise = 2.35;
+      let maxMedianDwell = 3.2;
+      for (const edge of roadManager.graph.edges.values()) {
+        if (edge.type !== 'arterial' && edge.type !== 'collector') continue;
+        const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+        if (prof.hasMedian && prof.medianWidth > 0) {
+          const halfW = (prof.width || 26) * 0.5;
+          const medianHalf = Math.min(prof.medianWidth, halfW * 0.45) * 0.5;
+          const cruise = Math.min(halfW - 2.6, Math.max(medianHalf + 2.4, (prof.width || 26) * 0.16));
+          const dwell = Math.min(halfW - 1.65, cruise + 1.65);
+          if (cruise > maxMedianCruise) maxMedianCruise = cruise;
+          if (dwell > maxMedianDwell) maxMedianDwell = dwell;
+        }
+      }
+      this.corridorCruiseLaneOffset = maxMedianCruise;
+      this.corridorDwellLaneOffset = maxMedianDwell;
     }
 
     this.stopStates = stops
@@ -514,21 +541,35 @@ export class BrtTransitManager {
     const dirX = dx / hLen;
     const dirZ = dz / hLen;
 
-    // Indonesian Left-Hand Traffic lane offset (pulled closer to Halte curb while dwelling)
-    const laneOffset = bus.phase === 'dwelling' ? 3.2 : 2.35;
+    // Indonesian Left-Hand Traffic lane offset (strictly clear of boulevard center median & strictly inside local asphalt width)
+    let laneOffset = bus.phase === 'dwelling' ? this.corridorDwellLaneOffset : this.corridorCruiseLaneOffset;
+    if (this.roadManager && typeof this.roadManager.getNearestRoadSample === 'function') {
+      const localSample = this.roadManager.getNearestRoadSample(new THREE.Vector2(this._tmpPos.x, this._tmpPos.z));
+      if (localSample?.edge) {
+        const prof = { ...ROAD_PROFILES[localSample.edge.type], ...localSample.edge.customProfile };
+        const halfW = (prof.width || 16) * 0.5;
+        const hasMedian = !!(prof.hasMedian && prof.medianWidth > 0);
+        const medianHalf = hasMedian ? Math.min(prof.medianWidth, halfW * 0.45) * 0.5 : 0;
+        const localCruise = hasMedian
+          ? Math.min(halfW - 2.6, Math.max(medianHalf + 2.4, (prof.width || 26) * 0.16))
+          : Math.max(1.35, Math.min(halfW - 1.5, (prof.width || 16) * 0.25));
+        const localDwell = Math.min(halfW - 1.45, localCruise + 1.65);
+        laneOffset = bus.phase === 'dwelling' ? Math.max(localCruise, localDwell) : localCruise;
+      }
+    }
     const left = AmbientTrafficSystem.computeLeftHandNormal(dirX, dirZ, this._tmpLeft);
     const wx = this._tmpPos.x + left.x * laneOffset;
     const wz = this._tmpPos.z + left.z * laneOffset;
-    const wy = this.terrain
-      ? Math.max(0.06, this.terrain.getHeightAt(wx, wz) + 0.06)
-      : Math.max(0.06, this._tmpPos.y);
-
-    const yBack = this.terrain
-      ? Math.max(0.06, this.terrain.getHeightAt(this._tmpBack.x + left.x * laneOffset, this._tmpBack.z + left.z * laneOffset) + 0.06)
-      : this._tmpBack.y;
-    const yAhead = this.terrain
-      ? Math.max(0.06, this.terrain.getHeightAt(this._tmpAhead.x + left.x * laneOffset, this._tmpAhead.z + left.z * laneOffset) + 0.06)
-      : this._tmpAhead.y;
+    const sampleBusAsphaltY = (x: number, z: number, fallback: number): number => {
+      if (!this.terrain) return Math.max(0.06, fallback);
+      if (typeof this.terrain.getExactGroundSupportY === 'function') {
+        return this.terrain.getExactGroundSupportY(x, z, 'asphalt');
+      }
+      return Math.max(0.06, this.terrain.getHeightAt(x, z) + 0.10);
+    };
+    const wy = sampleBusAsphaltY(wx, wz, this._tmpPos.y);
+    const yBack = sampleBusAsphaltY(this._tmpBack.x + left.x * laneOffset, this._tmpBack.z + left.z * laneOffset, this._tmpBack.y);
+    const yAhead = sampleBusAsphaltY(this._tmpAhead.x + left.x * laneOffset, this._tmpAhead.z + left.z * laneOffset, this._tmpAhead.y);
     const pitch = THREE.MathUtils.clamp(Math.atan2(yAhead - yBack, Math.max(0.5, hLen)), -0.32, 0.32);
 
     bus.position.set(wx, wy, wz);

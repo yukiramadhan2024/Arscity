@@ -4,7 +4,23 @@ import { WallOpening } from './CustomBuildingModel';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
+export interface SubQuadWallBuildOptions {
+  buildingId?: string;
+  wallSurfaceId?: string;
+  skipStaticDoorLeaves?: boolean;
+  useSeeThroughGlass?: boolean;
+  sillMaterial?: THREE.Material;
+  outwardSign?: 1 | -1;
+  simplified?: boolean;
+}
+
 export class SubQuadWallBuilder {
+  private static seeThroughGlassMat: THREE.MeshPhysicalMaterial | null = null;
+
+  public static getSeeThroughWindowGlassMaterial(): THREE.Material {
+    return MaterialLibrary.getInstance().getMaterial('glass');
+  }
+
   public static applyWorldScaleUVs(geometry: THREE.BufferGeometry, metersPerRepeat: number = 3.0): void {
     MaterialLibrary.applyWorldScaleUVs(geometry, metersPerRepeat);
   }
@@ -18,15 +34,38 @@ export class SubQuadWallBuilder {
     openings: WallOpening[],
     wallMaterial: THREE.Material,
     frameMaterial: THREE.Material,
-    glassMaterial: THREE.Material
+    glassMaterial: THREE.Material,
+    options: SubQuadWallBuildOptions = {}
   ): THREE.Group {
     const group = new THREE.Group();
+    const {
+      buildingId,
+      wallSurfaceId,
+      skipStaticDoorLeaves = false,
+      useSeeThroughGlass = true,
+      sillMaterial,
+      outwardSign = 1,
+      simplified = false,
+    } = options;
+
+    const tagWallMesh = (mesh: THREE.Mesh): void => {
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      mesh.userData = {
+        ...mesh.userData,
+        paintableWall: true,
+        surfaceType: 'wall',
+        xrayRole: 'wall',
+        ...(buildingId ? { buildingId } : {}),
+        ...(wallSurfaceId ? { wallSurfaceId } : {}),
+      };
+    };
 
     const dir = new THREE.Vector2().subVectors(end, start);
     const length = dir.length();
     if (length < 0.1) return group;
 
-    // If no openings, generate single solid wall box
+    // If no openings, generate single solid paintable wall box
     if (!openings || openings.length === 0) {
       const mid = new THREE.Vector2().addVectors(start, end).multiplyScalar(0.5);
       const angle = Math.atan2(dir.y, dir.x);
@@ -38,8 +77,7 @@ export class SubQuadWallBuilder {
       const mesh = new THREE.Mesh(geom, wallMaterial);
       mesh.position.set(mid.x, 0, mid.y);
       mesh.rotation.y = -angle;
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      tagWallMesh(mesh);
       group.add(mesh);
       return group;
     }
@@ -49,9 +87,9 @@ export class SubQuadWallBuilder {
     wallSubGroup.position.set(start.x, 0, start.y);
     wallSubGroup.rotation.y = -angle;
 
-    // Accelerated C++20/WASM BuildingGeometryKernel fast path (emits 3 batched meshes vs ~25 boxes)
+    // Accelerated C++20/WASM BuildingGeometryKernel fast path (emits 3 batched meshes when no custom sill/door-skip requested)
     const core = WasmCoreBridge.getShared();
-    if (core && typeof core.exports.bld_build_subquad_wall === 'function') {
+    if (!skipStaticDoorLeaves && !sillMaterial && core && typeof core.exports.bld_build_subquad_wall === 'function') {
       const ex = core.exports;
       ex.bld_reset_openings();
       for (const op of openings) {
@@ -62,8 +100,7 @@ export class SubQuadWallBuilder {
       const wallGeom = WasmGeometryBridge.extractFromBuildingArena(core, 0, { includeUv: true });
       if (wallGeom) {
         const wallMesh = new THREE.Mesh(wallGeom, wallMaterial);
-        wallMesh.castShadow = true;
-        wallMesh.receiveShadow = true;
+        tagWallMesh(wallMesh);
         wallSubGroup.add(wallMesh);
       }
 
@@ -71,14 +108,15 @@ export class SubQuadWallBuilder {
       if (frameGeom) {
         const frameMesh = new THREE.Mesh(frameGeom, frameMaterial);
         frameMesh.castShadow = false;
+        frameMesh.userData = { xrayRole: 'frame' };
         wallSubGroup.add(frameMesh);
       }
 
       const glassGeom = WasmGeometryBridge.extractFromBuildingArena(core, 2, { includeUv: true });
       if (glassGeom) {
-        const glassMesh = new THREE.Mesh(glassGeom, glassMaterial);
+        const glassMesh = new THREE.Mesh(glassGeom, useSeeThroughGlass ? SubQuadWallBuilder.getSeeThroughWindowGlassMaterial() : glassMaterial);
         glassMesh.name = 'WindowGlass';
-        glassMesh.userData.isWindowGlass = true;
+        glassMesh.userData = { isWindowGlass: true, isSeeThroughWindow: true, isNoCollision: true, xrayRole: 'glass' };
         wallSubGroup.add(glassMesh);
       }
 
@@ -86,175 +124,219 @@ export class SubQuadWallBuilder {
       return group;
     }
 
-    // Pure TS fallback (pre-WASM init)
-    // Sort openings from left to right (0 to length)
-    const sorted = [...openings].map((op) => {
-      const cx = op.positionRatio * length;
-      const x0 = Math.max(0, cx - op.width * 0.5);
-      const x1 = Math.min(length, cx + op.width * 0.5);
-      return {
-        ...op,
-        x0,
-        x1,
-        y0: op.sillHeight,
-        y1: Math.min(height, op.sillHeight + op.height)
-      };
-    }).sort((a, b) => a.x0 - b.x0);
+    const effectiveGlassMat = useSeeThroughGlass
+      ? SubQuadWallBuilder.getSeeThroughWindowGlassMaterial()
+      : glassMaterial;
+    const effectiveSillMat = sillMaterial || frameMaterial;
+
+    // Sort & clamp openings from left to right (0 to length) without overlapping
+    const sortedRaw = [...openings]
+      .map((op) => {
+        const cx = op.positionRatio * length;
+        const clampedW = Math.min(op.width, Math.max(0.3, length - 0.24));
+        const x0 = Math.max(0.08, cx - clampedW * 0.5);
+        const x1 = Math.min(length - 0.08, cx + clampedW * 0.5);
+        return {
+          ...op,
+          x0,
+          x1,
+          y0: Math.max(0, op.sillHeight),
+          y1: Math.min(height - 0.06, op.sillHeight + op.height),
+        };
+      })
+      .filter((op) => op.x1 - op.x0 > 0.25 && op.y1 - op.y0 > 0.25)
+      .sort((a, b) => a.x0 - b.x0);
+
+    // Prevent overlapping adjacent openings
+    const sorted: typeof sortedRaw = [];
+    for (const op of sortedRaw) {
+      if (sorted.length > 0 && op.x0 < sorted[sorted.length - 1].x1 + 0.08) {
+        continue;
+      }
+      sorted.push(op);
+    }
 
     let prevX = 0;
 
     for (const op of sorted) {
       // 1. Solid quad before opening
-      if (op.x0 > prevX + 0.05) {
+      if (op.x0 > prevX + 0.03) {
         const spanW = op.x0 - prevX;
         const geom = new THREE.BoxGeometry(spanW, height, thickness);
         geom.translate(prevX + spanW * 0.5, baseY + height * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
         const mesh = new THREE.Mesh(geom, wallMaterial);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
+        tagWallMesh(mesh);
         wallSubGroup.add(mesh);
       }
 
       const opW = op.x1 - op.x0;
 
-      // 2. Sill quad below opening
-      if (op.y0 > 0.05) {
+      // 2. Sill quad below opening (real through-wall masonry spandrel)
+      if (op.y0 > 0.03) {
         const sillH = op.y0;
         const geom = new THREE.BoxGeometry(opW, sillH, thickness);
         geom.translate(op.x0 + opW * 0.5, baseY + sillH * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
         const mesh = new THREE.Mesh(geom, wallMaterial);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
+        tagWallMesh(mesh);
         wallSubGroup.add(mesh);
       }
 
       // 3. Lintel quad above opening
-      if (op.y1 < height - 0.05) {
+      if (op.y1 < height - 0.03) {
         const lintelH = height - op.y1;
         const geom = new THREE.BoxGeometry(opW, lintelH, thickness);
         geom.translate(op.x0 + opW * 0.5, baseY + op.y1 + lintelH * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
         const mesh = new THREE.Mesh(geom, wallMaterial);
-        mesh.castShadow = true;
-        mesh.receiveShadow = true;
+        tagWallMesh(mesh);
         wallSubGroup.add(mesh);
       }
 
-      // 4. Opening Insert (>= 0.12m outward facade offset + polygonOffset materials for zero z-fighting)
+      // 4. Full-Depth 3D Opening Frame (depth = wallThickness + 0.08m -> +0.04m proud on BOTH interior & exterior!)
       const opH = op.y1 - op.y0;
-      const frameCasingThickness = 0.05;
-      const facadeOffsetZ = thickness * 0.5 + 0.12;
-      const frameDepth = 0.12;
-      const sillProjection = 0.08;
+      const frameCasingThickness = 0.055;
+      const frameDepth = thickness + 0.08;
+      const sillProjection = 0.07;
 
       if (op.type.startsWith('window')) {
-        // Window Head Frame (>= 0.06m proud of wall outer plane)
-        const headGeom = new THREE.BoxGeometry(opW, frameCasingThickness, frameDepth);
-        headGeom.translate(op.x0 + opW * 0.5, baseY + op.y1 - frameCasingThickness * 0.5, facadeOffsetZ);
-        MaterialLibrary.applyWorldScaleUVs(headGeom, 3.0);
-        const headMesh = new THREE.Mesh(headGeom, frameMaterial);
-        headMesh.castShadow = false;
-        wallSubGroup.add(headMesh);
+        if (!simplified) {
+          // Head frame
+          const headGeom = new THREE.BoxGeometry(opW, frameCasingThickness, frameDepth);
+          headGeom.translate(op.x0 + opW * 0.5, baseY + op.y1 - frameCasingThickness * 0.5, 0);
+          MaterialLibrary.applyWorldScaleUVs(headGeom, 3.0);
+          const headMesh = new THREE.Mesh(headGeom, frameMaterial);
+          headMesh.castShadow = false;
+          headMesh.userData = { xrayRole: 'frame' };
+          wallSubGroup.add(headMesh);
 
-        // Window Left Jamb Frame
-        const jambLeftGeom = new THREE.BoxGeometry(frameCasingThickness, opH - frameCasingThickness, frameDepth);
-        jambLeftGeom.translate(op.x0 + frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, facadeOffsetZ);
-        MaterialLibrary.applyWorldScaleUVs(jambLeftGeom, 3.0);
-        const jambLeftMesh = new THREE.Mesh(jambLeftGeom, frameMaterial);
-        jambLeftMesh.castShadow = false;
-        wallSubGroup.add(jambLeftMesh);
+          // Left jamb frame
+          const jambLeftGeom = new THREE.BoxGeometry(frameCasingThickness, opH, frameDepth);
+          jambLeftGeom.translate(op.x0 + frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, 0);
+          MaterialLibrary.applyWorldScaleUVs(jambLeftGeom, 3.0);
+          const jambLeftMesh = new THREE.Mesh(jambLeftGeom, frameMaterial);
+          jambLeftMesh.castShadow = false;
+          jambLeftMesh.userData = { xrayRole: 'frame' };
+          wallSubGroup.add(jambLeftMesh);
 
-        // Window Right Jamb Frame
-        const jambRightGeom = new THREE.BoxGeometry(frameCasingThickness, opH - frameCasingThickness, frameDepth);
-        jambRightGeom.translate(op.x1 - frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, facadeOffsetZ);
-        MaterialLibrary.applyWorldScaleUVs(jambRightGeom, 3.0);
-        const jambRightMesh = new THREE.Mesh(jambRightGeom, frameMaterial);
-        jambRightMesh.castShadow = false;
-        wallSubGroup.add(jambRightMesh);
+          // Right jamb frame
+          const jambRightGeom = new THREE.BoxGeometry(frameCasingThickness, opH, frameDepth);
+          jambRightGeom.translate(op.x1 - frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, 0);
+          MaterialLibrary.applyWorldScaleUVs(jambRightGeom, 3.0);
+          const jambRightMesh = new THREE.Mesh(jambRightGeom, frameMaterial);
+          jambRightMesh.castShadow = false;
+          jambRightMesh.userData = { xrayRole: 'frame' };
+          wallSubGroup.add(jambRightMesh);
 
-        // 3D Projecting Stone/Concrete Sill (0.08m protrusion)
-        const sillDepth = frameDepth + sillProjection;
-        const sillGeom = new THREE.BoxGeometry(opW + 0.12, frameCasingThickness + 0.02, sillDepth);
-        sillGeom.translate(op.x0 + opW * 0.5, baseY + op.y0 + (frameCasingThickness + 0.02) * 0.5, facadeOffsetZ + sillProjection * 0.5);
-        MaterialLibrary.applyWorldScaleUVs(sillGeom, 3.0);
-        const sillMesh = new THREE.Mesh(sillGeom, frameMaterial);
-        sillMesh.castShadow = false;
-        wallSubGroup.add(sillMesh);
+          // Center vertical mullion on wide windows (> 1.75m)
+          if (opW > 1.75) {
+            const mulGeom = new THREE.BoxGeometry(0.042, Math.max(0.1, opH - frameCasingThickness * 2), frameDepth * 0.72);
+            mulGeom.translate(op.x0 + opW * 0.5, baseY + op.y0 + opH * 0.5, 0);
+            const mulMesh = new THREE.Mesh(mulGeom, frameMaterial);
+            mulMesh.castShadow = false;
+            mulMesh.userData = { xrayRole: 'frame' };
+            wallSubGroup.add(mulMesh);
+          }
 
-        // 3D Glass Pane (>= 0.06m offset from outer wall face)
-        const glassGeom = new THREE.BoxGeometry(Math.max(0.1, opW - frameCasingThickness * 2), Math.max(0.1, opH - frameCasingThickness * 2), 0.02);
-        glassGeom.translate(op.x0 + opW * 0.5, baseY + op.y0 + opH * 0.5, facadeOffsetZ);
-        const glassMesh = new THREE.Mesh(glassGeom, glassMaterial);
+          // Integrated 3D Bottom Frame & Window Sill projecting outward from outer wall face
+          const sillDepth = frameDepth + sillProjection;
+          const sillGeom = new THREE.BoxGeometry(opW + 0.08, 0.065, sillDepth);
+          sillGeom.translate(
+            op.x0 + opW * 0.5,
+            baseY + op.y0 + 0.025,
+            outwardSign * (sillProjection * 0.5)
+          );
+          MaterialLibrary.applyWorldScaleUVs(sillGeom, 3.0);
+          const sillMesh = new THREE.Mesh(sillGeom, effectiveSillMat);
+          sillMesh.castShadow = false;
+          sillMesh.userData = { xrayRole: 'frame' };
+          wallSubGroup.add(sillMesh);
+        }
+
+        // Crystal-clear transparent see-through glass pane recessed inside the frame (DoubleSide PlaneGeometry = 4 verts!)
+        const glassGeom = new THREE.PlaneGeometry(
+          Math.max(0.1, opW - (simplified ? 0.02 : frameCasingThickness * 2)),
+          Math.max(0.1, opH - (simplified ? 0.02 : frameCasingThickness * 2))
+        );
+        glassGeom.translate(op.x0 + opW * 0.5, baseY + op.y0 + opH * 0.5, 0);
+        const hSeed = Math.abs(Math.sin((op.x0 + baseY * 3.1) * 12.9898 + (start.x + start.y) * 78.233) * 43758.5453) % 1;
+        const nightGlassVariant: 'glass_lit' | 'glass_lit_soft' | 'glass_dark' =
+          hSeed < 0.50 ? 'glass_lit' : hSeed < 0.75 ? 'glass_lit_soft' : 'glass_dark';
+        const glassMesh = new THREE.Mesh(glassGeom, effectiveGlassMat);
         glassMesh.name = 'WindowGlass';
-        glassMesh.userData.isWindowGlass = true;
+        glassMesh.userData = {
+          isWindowGlass: true,
+          isSeeThroughWindow: true,
+          isNoCollision: true,
+          nightGlassVariant,
+          xrayRole: 'glass',
+        };
+        glassMesh.castShadow = false;
+        glassMesh.receiveShadow = false;
         wallSubGroup.add(glassMesh);
       } else {
-        // Door Head Casing (protrudes >= +0.04m on both exterior & interior wall faces)
+        // Real Door Opening Casing (full wall depth + 0.08m -> +0.04m proud on both interior & exterior sides)
         const doorCasingDepth = thickness + 0.08;
         const headGeom = new THREE.BoxGeometry(opW + frameCasingThickness * 2, frameCasingThickness, doorCasingDepth);
         headGeom.translate(op.x0 + opW * 0.5, baseY + op.y1 - frameCasingThickness * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(headGeom, 3.0);
         const headMesh = new THREE.Mesh(headGeom, frameMaterial);
         headMesh.castShadow = false;
+        headMesh.userData = { xrayRole: 'door' };
         wallSubGroup.add(headMesh);
 
-        // Left Jamb Casing
         const jambLeftGeom = new THREE.BoxGeometry(frameCasingThickness, opH, doorCasingDepth);
         jambLeftGeom.translate(op.x0 + frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(jambLeftGeom, 3.0);
         const jambLeftMesh = new THREE.Mesh(jambLeftGeom, frameMaterial);
         jambLeftMesh.castShadow = false;
+        jambLeftMesh.userData = { xrayRole: 'door' };
         wallSubGroup.add(jambLeftMesh);
 
-        // Right Jamb Casing
         const jambRightGeom = new THREE.BoxGeometry(frameCasingThickness, opH, doorCasingDepth);
         jambRightGeom.translate(op.x1 - frameCasingThickness * 0.5, baseY + op.y0 + opH * 0.5, 0);
         MaterialLibrary.applyWorldScaleUVs(jambRightGeom, 3.0);
         const jambRightMesh = new THREE.Mesh(jambRightGeom, frameMaterial);
         jambRightMesh.castShadow = false;
+        jambRightMesh.userData = { xrayRole: 'door' };
         wallSubGroup.add(jambRightMesh);
-      }
 
-      if (!op.type.startsWith('window')) {
-        // Open walk-through portal: Door leaves are positioned open to the sides (swung 90 degrees)
-        // leaving the central portal passage 100% open for camera (Walk Mode & Drone View) access!
-        const leafW = (opW - frameCasingThickness * 2) * 0.45;
-        const leafH = Math.max(0.1, opH - frameCasingThickness);
-        const leafThick = 0.05;
+        // When not using external live interactive DoorPivotGroup, provide swung walk-through leaves
+        if (!skipStaticDoorLeaves) {
+          const leafW = (opW - frameCasingThickness * 2) * 0.45;
+          const leafH = Math.max(0.1, opH - frameCasingThickness);
+          const leafThick = 0.05;
 
-        // Left open glass/frame leaf (resting perpendicular along door jamb)
-        const leftDoorGeom = new THREE.BoxGeometry(leafThick, leafH, leafW);
-        leftDoorGeom.translate(op.x0 + frameCasingThickness + leafThick * 0.5, baseY + op.y0 + leafH * 0.5, leafW * 0.5);
-        MaterialLibrary.applyWorldScaleUVs(leftDoorGeom, 3.0);
-        const leftDoorMesh = new THREE.Mesh(leftDoorGeom, frameMaterial);
-        leftDoorMesh.castShadow = false;
-        leftDoorMesh.userData = { isDoor: true, isWalkThroughPortal: true };
-        wallSubGroup.add(leftDoorMesh);
+          const leftDoorGeom = new THREE.BoxGeometry(leafThick, leafH, leafW);
+          leftDoorGeom.translate(op.x0 + frameCasingThickness + leafThick * 0.5, baseY + op.y0 + leafH * 0.5, leafW * 0.5);
+          MaterialLibrary.applyWorldScaleUVs(leftDoorGeom, 3.0);
+          const leftDoorMesh = new THREE.Mesh(leftDoorGeom, frameMaterial);
+          leftDoorMesh.castShadow = false;
+          leftDoorMesh.userData = { isDoor: true, isWalkThroughPortal: true };
+          wallSubGroup.add(leftDoorMesh);
 
-        // Right open glass/frame leaf (resting perpendicular along door jamb)
-        const rightDoorGeom = new THREE.BoxGeometry(leafThick, leafH, leafW);
-        rightDoorGeom.translate(op.x1 - frameCasingThickness - leafThick * 0.5, baseY + op.y0 + leafH * 0.5, leafW * 0.5);
-        MaterialLibrary.applyWorldScaleUVs(rightDoorGeom, 3.0);
-        const rightDoorMesh = new THREE.Mesh(rightDoorGeom, frameMaterial);
-        rightDoorMesh.castShadow = false;
-        rightDoorMesh.userData = { isDoor: true, isWalkThroughPortal: true };
-        wallSubGroup.add(rightDoorMesh);
+          const rightDoorGeom = new THREE.BoxGeometry(leafThick, leafH, leafW);
+          rightDoorGeom.translate(op.x1 - frameCasingThickness - leafThick * 0.5, baseY + op.y0 + leafH * 0.5, leafW * 0.5);
+          MaterialLibrary.applyWorldScaleUVs(rightDoorGeom, 3.0);
+          const rightDoorMesh = new THREE.Mesh(rightDoorGeom, frameMaterial);
+          rightDoorMesh.castShadow = false;
+          rightDoorMesh.userData = { isDoor: true, isWalkThroughPortal: true };
+          wallSubGroup.add(rightDoorMesh);
+        }
       }
 
       prevX = op.x1;
     }
 
     // Final solid quad after last opening
-    if (prevX < length - 0.05) {
+    if (prevX < length - 0.03) {
       const spanW = length - prevX;
       const geom = new THREE.BoxGeometry(spanW, height, thickness);
       geom.translate(prevX + spanW * 0.5, baseY + height * 0.5, 0);
       MaterialLibrary.applyWorldScaleUVs(geom, 3.0);
       const mesh = new THREE.Mesh(geom, wallMaterial);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
+      tagWallMesh(mesh);
       wallSubGroup.add(mesh);
     }
 

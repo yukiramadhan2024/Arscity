@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { RoadGraph } from '../roads/RoadGraph';
-import type { RoadNode } from '../roads/RoadTypes';
+import { ROAD_PROFILES, type RoadNode } from '../roads/RoadTypes';
 import type { Terrain } from '../world/Terrain';
 import type { WasmCoreInstance } from '../wasm/WasmCoreBridge';
 
@@ -173,9 +173,112 @@ export function isEligibleApillIntersection(node: RoadNode, graph: RoadGraph): b
   return vehicularCount >= 3 && hasArterialOrCollector;
 }
 
+export const APILL_UNLIT_LENS_HEX = 0x141921;
+export const APILL_RED_HEX = 0xef4444;
+export const APILL_YELLOW_HEX = 0xf59e0b;
+export const APILL_GREEN_HEX = 0x22c55e;
+
+export interface ApillCornerPlacementMetrics {
+  cornerX: number;
+  cornerZ: number;
+  halfEW: number;
+  halfNS: number;
+  maxHalfWidth: number;
+  zebraOuterDist: number;
+  sidewalkStep: number;
+  armLengthEW: number;
+  armLengthNS: number;
+  hasWideArterial: boolean;
+  hasEast: boolean;
+  hasWest: boolean;
+  hasNorth: boolean;
+  hasSouth: boolean;
+}
+
 /**
- * Builds a realistic 3-color Nusantara APILL traffic-light pole (Red / Yellow / Green vertical stack
- * + cantilever mast + pedestrian crossing indicator) at a sidewalk corner of an intersection.
+ * Computes exact outer-sidewalk corner offsets for APILL traffic light poles
+ * strictly OUTSIDE all connected road carriageways and strictly BEHIND zebra crosswalks,
+ * along with which directional approaches (E/W/N/S) actually exist at the junction.
+ */
+export function computeApillCornerMetrics(
+  node: RoadNode,
+  graph: RoadGraph
+): ApillCornerPlacementMetrics {
+  let halfEW = 4.5;
+  let halfNS = 4.5;
+  let maxW = 9.0;
+  let maxSidewalkStep = 0.14;
+  let hasWideArterial = false;
+  let sawEW = false;
+  let sawNS = false;
+  let hasEast = false;
+  let hasWest = false;
+  let hasNorth = false;
+  let hasSouth = false;
+
+  for (const edgeId of node.connectedEdgeIds) {
+    const edge = graph.edges.get(edgeId);
+    if (!edge || edge.type === 'pedestrian' || edge.type === 'cycle') continue;
+    const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    const w = prof.width || 9.0;
+    const halfW = w * 0.5;
+    if (w > maxW) maxW = w;
+    if (edge.type === 'arterial') hasWideArterial = true;
+    const swStep = Math.max(0.10, (prof.curbHeight || 0.16) - 0.06);
+    if (swStep > maxSidewalkStep) maxSidewalkStep = swStep;
+
+    const dir = graph.getEdgeIncidentTangent(edge, node.id);
+    if (Math.abs(dir.x) >= Math.abs(dir.z)) {
+      halfEW = sawEW ? Math.max(halfEW, halfW) : halfW;
+      sawEW = true;
+      if (dir.x > 0.25) hasEast = true;
+      else if (dir.x < -0.25) hasWest = true;
+    } else {
+      halfNS = sawNS ? Math.max(halfNS, halfW) : halfW;
+      sawNS = true;
+      if (dir.z > 0.25) hasSouth = true;
+      else if (dir.z < -0.25) hasNorth = true;
+    }
+  }
+
+  if (!sawEW) halfEW = maxW * 0.5;
+  if (!sawNS) halfNS = maxW * 0.5;
+
+  const radius = maxW * 0.52;
+  const zebraOuterDist = radius * 0.80 + 1.05; // Zebra center = radius*0.80, half-length = 1.0m
+  const curbSetback = hasWideArterial ? 1.15 : 0.95;
+
+  // Place pole base strictly on the outer sidewalk corner, outside BOTH carriageways and behind BOTH zebra crosswalks
+  const cornerX = Math.max(halfNS, zebraOuterDist) + curbSetback;
+  const cornerZ = Math.max(halfEW, zebraOuterDist) + curbSetback;
+
+  // Single sleek cantilever arm overhanging the approaching LHT travel lane
+  const armLengthEW = THREE.MathUtils.clamp(halfEW * 0.34 + 1.4, 2.4, 4.2);
+  const armLengthNS = THREE.MathUtils.clamp(halfNS * 0.34 + 1.4, 2.4, 4.2);
+
+  return {
+    cornerX,
+    cornerZ,
+    halfEW,
+    halfNS,
+    maxHalfWidth: maxW * 0.5,
+    zebraOuterDist,
+    sidewalkStep: maxSidewalkStep,
+    armLengthEW,
+    armLengthNS,
+    hasWideArterial,
+    hasEast,
+    hasWest,
+    hasNorth,
+    hasSouth,
+  };
+}
+
+/**
+ * Builds a realistic single-head 3-color Nusantara APILL traffic-light pole
+ * (clean steel mast on sidewalk corner + single sleek cantilever arm overhanging the lane
+ * with ONE 3-lens vertical signal box + curved visors + pedestrian indicator).
+ * Unlit bulbs stay genuinely dark (#141921, emissive 0.0) so ONLY 1 color ever lights per axis.
  */
 export function createApillPoleAssembly(
   poleName: string,
@@ -188,6 +291,10 @@ export function createApillPoleAssembly(
     yellowMat: THREE.MeshStandardMaterial;
     greenMat: THREE.MeshStandardMaterial;
     pedWalkMat: THREE.MeshStandardMaterial;
+  },
+  options?: {
+    armLength?: number;
+    useOverheadBulbNames?: boolean;
   }
 ): {
   group: THREE.Group;
@@ -201,110 +308,117 @@ export function createApillPoleAssembly(
   group.position.copy(basePos);
   group.rotation.y = facingYawRad;
 
+  const armLen = THREE.MathUtils.clamp(options?.armLength ?? 3.1, 2.2, 4.5);
+  const headX = armLen * 0.84;
+
   const steelMat = new THREE.MeshStandardMaterial({
     color: 0x0a2e5b, // Nusantara Navy structural steel pole
-    roughness: 0.62,
-    metalness: 0.25,
+    roughness: 0.56,
+    metalness: 0.32,
   });
   const housingMat = new THREE.MeshStandardMaterial({
-    color: 0x1e293b,
+    color: 0x161d28,
     roughness: 0.72,
-    metalness: 0.15,
+    metalness: 0.18,
   });
 
+  // Initial state: EW green / NS red — unlit bulbs genuinely OFF (dark lens + 0 emissive)
+  const ewStartsLit = axisRole === 'ew';
   const redMat = sharedBulbMats?.redMat ?? new THREE.MeshStandardMaterial({
-    color: 0xef4444,
-    emissive: new THREE.Color(0xef4444),
-    emissiveIntensity: axisRole === 'ns' ? 1.5 : 0.08,
-    roughness: 0.3,
+    color: ewStartsLit ? APILL_UNLIT_LENS_HEX : APILL_RED_HEX,
+    emissive: new THREE.Color(ewStartsLit ? 0x000000 : APILL_RED_HEX),
+    emissiveIntensity: ewStartsLit ? 0.0 : 2.35,
+    roughness: 0.25,
   });
   const yellowMat = sharedBulbMats?.yellowMat ?? new THREE.MeshStandardMaterial({
-    color: 0xf59e0b,
-    emissive: new THREE.Color(0xf59e0b),
-    emissiveIntensity: 0.08,
-    roughness: 0.3,
+    color: APILL_UNLIT_LENS_HEX,
+    emissive: new THREE.Color(0x000000),
+    emissiveIntensity: 0.0,
+    roughness: 0.25,
   });
   const greenMat = sharedBulbMats?.greenMat ?? new THREE.MeshStandardMaterial({
-    color: 0x22c55e,
-    emissive: new THREE.Color(0x22c55e),
-    emissiveIntensity: axisRole === 'ew' ? 1.5 : 0.08,
-    roughness: 0.3,
+    color: ewStartsLit ? APILL_GREEN_HEX : APILL_UNLIT_LENS_HEX,
+    emissive: new THREE.Color(ewStartsLit ? APILL_GREEN_HEX : 0x000000),
+    emissiveIntensity: ewStartsLit ? 2.35 : 0.0,
+    roughness: 0.25,
   });
   const pedWalkMat = sharedBulbMats?.pedWalkMat ?? new THREE.MeshStandardMaterial({
-    color: axisRole === 'ew' ? 0x22c55e : 0xef4444,
-    emissive: new THREE.Color(axisRole === 'ew' ? 0x22c55e : 0xef4444),
-    emissiveIntensity: 1.1,
-    roughness: 0.35,
+    color: ewStartsLit ? APILL_GREEN_HEX : APILL_RED_HEX,
+    emissive: new THREE.Color(ewStartsLit ? APILL_GREEN_HEX : APILL_RED_HEX),
+    emissiveIntensity: 1.4,
+    roughness: 0.32,
   });
 
-  // Base flange + vertical steel mast (5.1m tall)
-  const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.28, 0.18, 10), steelMat);
-  flange.position.set(0, 0.09, 0);
+  // Base flange + vertical steel mast (5.35m tall, anchored flush on sidewalk)
+  const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.26, 0.16, 10), steelMat);
+  flange.position.set(0, 0.08, 0);
   group.add(flange);
 
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 5.1, 10), steelMat);
-  mast.position.set(0, 2.55, 0);
+  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.115, 5.35, 10), steelMat);
+  mast.position.set(0, 2.675, 0);
   group.add(mast);
 
-  // Cantilever overhead arm extending 2.4m over carriageway
-  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.08, 2.4, 8), steelMat);
+  // Diagonal knee brace supporting the cantilever arm
+  const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.95, 6), steelMat);
+  brace.rotation.z = -Math.PI * 0.25;
+  brace.position.set(0.36, 4.92, 0);
+  group.add(brace);
+
+  // Single sleek cantilever arm extending cleanly over the approaching travel lane
+  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.075, armLen, 8), steelMat);
   arm.rotation.z = Math.PI * 0.5;
-  arm.position.set(1.15, 4.95, 0);
+  arm.position.set(armLen * 0.5, 5.26, 0);
   group.add(arm);
 
-  // Primary vertical 3-color APILL signal housing on mast + overhead head
-  const mainBox = new THREE.Mesh(new THREE.BoxGeometry(0.38, 1.12, 0.32), housingMat);
-  mainBox.position.set(0, 4.25, 0.22);
-  mainBox.name = `ApillHousing_${axisRole.toUpperCase()}`;
-  group.add(mainBox);
+  // Vertical hanger bracket connecting cantilever arm to ONE single signal housing
+  const hanger = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.28, 6), steelMat);
+  hanger.position.set(headX, 5.12, 0.04);
+  group.add(hanger);
 
-  const overheadBox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.04, 0.30), housingMat);
-  overheadBox.position.set(1.85, 4.72, 0.18);
-  group.add(overheadBox);
+  // ONE single 3-lens vertical APILL signal housing (ZERO duplicate stacked heads!)
+  const signalBox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.06, 0.28), housingMat);
+  signalBox.position.set(headX, 4.62, 0.08);
+  signalBox.name = `ApillHousing_${axisRole.toUpperCase()}`;
+  group.add(signalBox);
 
-  const bulbGeo = new THREE.SphereGeometry(0.115, 10, 8);
+  const bulbGeo = new THREE.SphereGeometry(0.105, 10, 8);
+  const visorGeo = new THREE.CylinderGeometry(0.125, 0.125, 0.16, 8, 1, true, -Math.PI * 0.5, Math.PI);
+  visorGeo.rotateX(Math.PI * 0.5);
   const tag = axisRole.toUpperCase();
+  const bulbPrefix = options?.useOverheadBulbNames ? `ApillBulb_${tag}_Overhead` : `ApillBulb_${tag}`;
 
-  const redBulb = new THREE.Mesh(bulbGeo, redMat);
-  redBulb.name = `ApillBulb_${tag}_Red`;
-  redBulb.position.set(0, 4.58, 0.38);
-  group.add(redBulb);
+  const lensSpecs: Array<{ suffix: 'Red' | 'Yellow' | 'Green'; y: number; mat: THREE.MeshStandardMaterial }> = [
+    { suffix: 'Red', y: 4.93, mat: redMat },
+    { suffix: 'Yellow', y: 4.62, mat: yellowMat },
+    { suffix: 'Green', y: 4.31, mat: greenMat },
+  ];
 
-  const yellowBulb = new THREE.Mesh(bulbGeo, yellowMat);
-  yellowBulb.name = `ApillBulb_${tag}_Yellow`;
-  yellowBulb.position.set(0, 4.25, 0.38);
-  group.add(yellowBulb);
+  for (const spec of lensSpecs) {
+    const bulb = new THREE.Mesh(bulbGeo, spec.mat);
+    bulb.name = `${bulbPrefix}_${spec.suffix}`;
+    bulb.position.set(headX, spec.y, 0.21);
+    group.add(bulb);
 
-  const greenBulb = new THREE.Mesh(bulbGeo, greenMat);
-  greenBulb.name = `ApillBulb_${tag}_Green`;
-  greenBulb.position.set(0, 3.92, 0.38);
-  group.add(greenBulb);
+    const visor = new THREE.Mesh(visorGeo, housingMat);
+    visor.position.set(headX, spec.y + 0.015, 0.25);
+    group.add(visor);
+  }
 
-  // Duplicate overhead bulbs sharing exact same materials for overhead visibility
-  const ovRed = new THREE.Mesh(bulbGeo, redMat);
-  ovRed.name = `ApillBulb_${tag}_Overhead_Red`;
-  ovRed.position.set(1.85, 5.02, 0.33);
-  const ovYellow = new THREE.Mesh(bulbGeo, yellowMat);
-  ovYellow.name = `ApillBulb_${tag}_Overhead_Yellow`;
-  ovYellow.position.set(1.85, 4.72, 0.33);
-  const ovGreen = new THREE.Mesh(bulbGeo, greenMat);
-  ovGreen.name = `ApillBulb_${tag}_Overhead_Green`;
-  ovGreen.position.set(1.85, 4.42, 0.33);
-  group.add(ovRed, ovYellow, ovGreen);
-
-  // Pedestrian Zebra Cross signal box at eye-level height (2.4m)
-  const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.42, 0.24), housingMat);
-  pedBox.position.set(0, 2.45, 0.18);
+  // Compact pedestrian crossing indicator on vertical mast at 2.45m height
+  const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.36, 0.20), housingMat);
+  pedBox.position.set(0, 2.45, 0.16);
   group.add(pedBox);
 
-  const pedLamp = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.22, 0.04), pedWalkMat);
+  const pedLamp = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.18, 0.04), pedWalkMat);
   pedLamp.name = `ApillPedLamp_${tag}`;
-  pedLamp.position.set(0, 2.45, 0.31);
+  pedLamp.position.set(0, 2.45, 0.27);
   group.add(pedLamp);
 
   group.userData = {
     isApillPole: true,
+    isNoCollision: true,
     axisRole,
+    headCount: 1,
     redMat,
     yellowMat,
     greenMat,
@@ -313,6 +427,8 @@ export function createApillPoleAssembly(
 
   if (freezeStatic) {
     group.traverse((obj) => {
+      obj.userData.isApillPole = true;
+      obj.userData.isNoCollision = true;
       obj.matrixAutoUpdate = false;
       obj.updateMatrix();
       obj.updateMatrixWorld(true);
@@ -433,31 +549,90 @@ export class TrafficSignalSystem {
         if (existingRig && existingRig.userData?.bulbSet) {
           bulbSets.push(existingRig.userData.bulbSet as ApillBulbMaterialSet);
         } else {
-          // Build pair of 3-color APILL poles directly inside TrafficSignalSystem rootGroup
-          const cornerDist = hasArterial ? 8.2 : 6.8;
-          const y1 = terrain
-            ? Math.max(0.06, terrain.getHeightAt(node.position.x + cornerDist, node.position.z + cornerDist))
-            : node.position.y;
-          const y2 = terrain
-            ? Math.max(0.06, terrain.getHeightAt(node.position.x - cornerDist, node.position.z - cornerDist))
-            : node.position.y;
+          // Build clean 4-corner outer-sidewalk 3-color APILL poles directly inside TrafficSignalSystem rootGroup
+          const cornerMetrics = computeApillCornerMetrics(node, graph);
+          const { cornerX, cornerZ, sidewalkStep, armLengthEW, armLengthNS } = cornerMetrics;
+          const sampleCornerY = (wx: number, wz: number): number => {
+            if (terrain && typeof terrain.getExactGroundSupportY === 'function') {
+              return terrain.getExactGroundSupportY(wx, wz, 'sidewalk');
+            }
+            return terrain
+              ? Math.max(0.06, terrain.getHeightAt(wx, wz)) + 0.10 + sidewalkStep
+              : node.position.y + 0.10 + sidewalkStep;
+          };
 
+          // Corner SE (+X, +Z) -> faces +X (westbound LHT), cantilever reaches -Z over lane
           const ewPole = createApillPoleAssembly(
             `ApillPole_EW_${node.id}`,
-            new THREE.Vector3(node.position.x + cornerDist, y1, node.position.z + cornerDist),
-            -Math.PI * 0.5,
+            new THREE.Vector3(
+              node.position.x + cornerX,
+              sampleCornerY(node.position.x + cornerX, node.position.z + cornerZ),
+              node.position.z + cornerZ
+            ),
+            Math.PI * 0.5,
             'ew',
-            true
+            true,
+            undefined,
+            { armLength: armLengthEW }
           );
+          // Corner SW (-X, +Z) -> faces +Z (northbound LHT), cantilever reaches +X over lane
           const nsPole = createApillPoleAssembly(
             `ApillPole_NS_${node.id}`,
-            new THREE.Vector3(node.position.x - cornerDist, y2, node.position.z - cornerDist),
+            new THREE.Vector3(
+              node.position.x - cornerX,
+              sampleCornerY(node.position.x - cornerX, node.position.z + cornerZ),
+              node.position.z + cornerZ
+            ),
             0,
             'ns',
-            true
+            true,
+            undefined,
+            { armLength: armLengthNS }
           );
-
           this.rootGroup.add(ewPole.group, nsPole.group);
+
+          if (node.connectedEdgeIds.length >= 4) {
+            // Corner NW (-X, -Z) -> faces -X (eastbound LHT), cantilever reaches +Z over lane
+            const ewPole2 = createApillPoleAssembly(
+              `ApillPole_EW2_${node.id}`,
+              new THREE.Vector3(
+                node.position.x - cornerX,
+                sampleCornerY(node.position.x - cornerX, node.position.z - cornerZ),
+                node.position.z - cornerZ
+              ),
+              -Math.PI * 0.5,
+              'ew',
+              true,
+              {
+                redMat: ewPole.redMat,
+                yellowMat: ewPole.yellowMat,
+                greenMat: ewPole.greenMat,
+                pedWalkMat: ewPole.pedWalkMat,
+              },
+              { armLength: armLengthEW, useOverheadBulbNames: true }
+            );
+            // Corner NE (+X, -Z) -> faces -Z (southbound LHT), cantilever reaches -X over lane
+            const nsPole2 = createApillPoleAssembly(
+              `ApillPole_NS2_${node.id}`,
+              new THREE.Vector3(
+                node.position.x + cornerX,
+                sampleCornerY(node.position.x + cornerX, node.position.z - cornerZ),
+                node.position.z - cornerZ
+              ),
+              Math.PI,
+              'ns',
+              true,
+              {
+                redMat: nsPole.redMat,
+                yellowMat: nsPole.yellowMat,
+                greenMat: nsPole.greenMat,
+                pedWalkMat: nsPole.pedWalkMat,
+              },
+              { armLength: armLengthNS, useOverheadBulbNames: true }
+            );
+            this.rootGroup.add(ewPole2.group, nsPole2.group);
+          }
+
           bulbSets.push({
             ewRed: ewPole.redMat,
             ewYellow: ewPole.yellowMat,
@@ -525,27 +700,41 @@ export class TrafficSignalSystem {
   }
 
   private applyJunctionBulbVisuals(j: ApillJunctionRuntime): void {
-    const dim = 0.08;
-    const bright = 1.65;
+    const bright = 2.35;
+    const setLens = (mat: THREE.MeshStandardMaterial, active: boolean, litHex: number) => {
+      if (active) {
+        mat.color.setHex(litHex);
+        mat.emissive.setHex(litHex);
+        mat.emissiveIntensity = bright;
+      } else {
+        mat.color.setHex(APILL_UNLIT_LENS_HEX);
+        mat.emissive.setHex(0x000000);
+        mat.emissiveIntensity = 0.0;
+      }
+    };
+
     for (let i = 0; i < j.bulbSets.length; i++) {
       const b = j.bulbSets[i];
-      b.ewRed.emissiveIntensity = j.ewColor === 'red' ? bright : dim;
-      b.ewYellow.emissiveIntensity = j.ewColor === 'yellow' ? bright : dim;
-      b.ewGreen.emissiveIntensity = j.ewColor === 'green' ? bright : dim;
+      // Strictly 1 lit color per axis (never 2 or 3 colors simultaneously)
+      setLens(b.ewRed, j.ewColor === 'red', APILL_RED_HEX);
+      setLens(b.ewYellow, j.ewColor === 'yellow', APILL_YELLOW_HEX);
+      setLens(b.ewGreen, j.ewColor === 'green', APILL_GREEN_HEX);
 
-      b.nsRed.emissiveIntensity = j.nsColor === 'red' ? bright : dim;
-      b.nsYellow.emissiveIntensity = j.nsColor === 'yellow' ? bright : dim;
-      b.nsGreen.emissiveIntensity = j.nsColor === 'green' ? bright : dim;
+      setLens(b.nsRed, j.nsColor === 'red', APILL_RED_HEX);
+      setLens(b.nsYellow, j.nsColor === 'yellow', APILL_YELLOW_HEX);
+      setLens(b.nsGreen, j.nsColor === 'green', APILL_GREEN_HEX);
 
       if (b.pedEwWalk) {
-        const hex = j.ewPedWalk ? 0x22c55e : 0xef4444;
+        const hex = j.ewPedWalk ? APILL_GREEN_HEX : APILL_RED_HEX;
         b.pedEwWalk.color.setHex(hex);
         b.pedEwWalk.emissive.setHex(hex);
+        b.pedEwWalk.emissiveIntensity = 1.4;
       }
       if (b.pedNsWalk) {
-        const hex = j.nsPedWalk ? 0x22c55e : 0xef4444;
+        const hex = j.nsPedWalk ? APILL_GREEN_HEX : APILL_RED_HEX;
         b.pedNsWalk.color.setHex(hex);
         b.pedNsWalk.emissive.setHex(hex);
+        b.pedNsWalk.emissiveIntensity = 1.4;
       }
     }
   }

@@ -32,6 +32,7 @@ export interface BlenderSlotMetadata {
 
 export interface BlenderAssetManifestEntry {
   path: string | null;
+  defaultDisabled?: boolean;
   label?: string;
   targetLengthM?: number;
   targetHeightM?: number;
@@ -649,6 +650,10 @@ export class BlenderAssetManager {
     }
 
     const entry = this.getManifestEntry(category, key);
+    if (entry?.defaultDisabled) {
+      this.missedKeys.add(cacheKey);
+      return null;
+    }
     const assetPath = entry?.path;
     if (!assetPath || typeof assetPath !== 'string' || assetPath.trim().length === 0) {
       this.missedKeys.add(cacheKey);

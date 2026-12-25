@@ -1,7 +1,5 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
-import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
 
 export type VehicleArchetype =
   | 'hatchback'
@@ -26,6 +24,16 @@ export interface VehicleArchetypeSpec {
   groundClearance: number;
 }
 
+export interface VehicleWheelMountPoint {
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  width: number;
+  isFront: boolean;
+  isRightSide: boolean;
+}
+
 export interface VehicleGeometryBundle {
   spec: VehicleArchetypeSpec;
   bodyGeo: THREE.BufferGeometry;
@@ -35,6 +43,12 @@ export interface VehicleGeometryBundle {
   lightsGeo: THREE.BufferGeometry;
   shadowGeo: THREE.BufferGeometry;
   riderGeo?: THREE.BufferGeometry;
+  /** Trim/chassis parts excluding tires so driven vehicles can mount spinning 3D wheels cleanly. */
+  trimStaticOnlyGeo?: THREE.BufferGeometry;
+  /** Chrome bezels & metallic trim excluding wheel rims so driven wheels spin independently. */
+  rimStaticOnlyGeo?: THREE.BufferGeometry;
+  /** Axle mount positions for dynamic spinning & steering 3D wheel assemblies. */
+  wheelMounts?: VehicleWheelMountPoint[];
 }
 
 /**
@@ -192,9 +206,9 @@ function sculptAutomotiveExtrude(
   } = {}
 ): THREE.BufferGeometry {
   const {
-    bevelThickness = 0.055,
-    bevelSize = 0.045,
-    bevelSegments = 2,
+    bevelThickness = 0.058,
+    bevelSize = 0.048,
+    bevelSegments = 3,
     taperTopWidthRatio = 1.0,
     taperBottomWidthRatio = 1.0,
     noseTaperRatio = 0.94,
@@ -216,7 +230,7 @@ function sculptAutomotiveExtrude(
     bevelThickness,
     bevelSize,
     bevelSegments,
-    curveSegments: 4,
+    curveSegments: 8,
   });
 
   geo.translate(0, 0, -innerDepth * 0.5);
@@ -320,8 +334,9 @@ function makeTaperedPillarPair(
 }
 
 /**
- * Builds a realistic matte charcoal tire + recessed metallic alloy rim (60% radius, #7D8A99)
- * + dark center hubcap (#2A323D) with ZERO bright white rings.
+ * Builds a true 3D multi-part wheel: smooth 24-seg matte charcoal tire + rounded shoulder sidewall,
+ * ventilated metallic brake disc rotor + brake caliper, sculpted 5-spoke metallic alloy rim (#9EAAB8),
+ * outer rim lip ring, and dark lug center hubcap (#2A323D).
  */
 function buildWheelParts(
   x: number,
@@ -331,48 +346,82 @@ function buildWheelParts(
   tireWidth: number,
   isRightSide: boolean,
   trimWheelParts: THREE.BufferGeometry[],
-  rimParts: THREE.BufferGeometry[]
+  rimParts: THREE.BufferGeometry[],
+  isTwoWheeler: boolean = false
 ): void {
   const sign = isRightSide ? -1 : 1; // +X = left side, -X = right side facing +Z
+  const outerFaces = isTwoWheeler ? [-1, 1] : [sign];
 
-  // 1. Thick matte charcoal rubber tire (#1B2028)
-  const tire = new THREE.CylinderGeometry(tireRadius, tireRadius, tireWidth, 16);
+  // 1. Smooth 24-segment matte charcoal rubber tire (#1B2028)
+  const tire = new THREE.CylinderGeometry(tireRadius, tireRadius, tireWidth * 0.92, 24);
   tire.rotateZ(Math.PI / 2);
   tire.translate(x, y, z);
   trimWheelParts.push(normalizeGeo(tire, VEHICLE_TIRE_RUBBER_HEX));
   tire.dispose();
 
-  // 2. Dark recessed brake cavity behind rim spokes
-  const brakeBack = new THREE.CylinderGeometry(tireRadius * 0.62, tireRadius * 0.62, tireWidth + 0.008, 12);
-  brakeBack.rotateZ(Math.PI / 2);
-  brakeBack.translate(x + sign * 0.002, y, z);
-  trimWheelParts.push(normalizeGeo(brakeBack, 0x222831));
-  brakeBack.dispose();
-
-  // 3. Soft metallic alloy rim dish (60% tire radius, #7D8A99 — strictly NOT white!)
-  const rimR = tireRadius * 0.60;
-  const rimOuter = new THREE.CylinderGeometry(rimR, rimR * 0.96, tireWidth + 0.015, 14);
-  rimOuter.rotateZ(Math.PI / 2);
-  rimOuter.translate(x + sign * 0.005, y, z);
-  rimParts.push(normalizeGeo(rimOuter, VEHICLE_RIM_ALLOY_HEX));
-  rimOuter.dispose();
-
-  // 4. Subtle 5-spoke machined alloy ribs (adds architectural depth up close in 1:1 FP view)
-  for (let s = 0; s < 5; s++) {
-    const ang = (s / 5) * Math.PI * 2;
-    const spoke = new THREE.BoxGeometry(0.018, rimR * 1.62, 0.036);
-    spoke.rotateX(ang);
-    spoke.translate(x + sign * (tireWidth * 0.5 + 0.007), y, z);
-    rimParts.push(normalizeGeo(spoke, 0x6c7988));
-    spoke.dispose();
+  // Rounded tire shoulder torus so wheels read as genuine pneumatic tires from every angle
+  const shoulderR = tireRadius * 0.87;
+  const shoulderTube = Math.min(tireRadius * 0.145, tireWidth * 0.34);
+  for (const sideDir of [-1, 1]) {
+    const sidewall = new THREE.TorusGeometry(shoulderR, shoulderTube, 8, 22);
+    sidewall.rotateY(Math.PI / 2);
+    sidewall.translate(x + sideDir * (tireWidth * 0.5 - shoulderTube * 0.88), y, z);
+    trimWheelParts.push(normalizeGeo(sidewall, 0x202630));
+    sidewall.dispose();
   }
 
-  // 5. Dark center hubcap boss (#2A323D)
-  const hub = new THREE.CylinderGeometry(tireRadius * 0.21, tireRadius * 0.21, tireWidth + 0.026, 10);
-  hub.rotateZ(Math.PI / 2);
-  hub.translate(x + sign * 0.008, y, z);
-  rimParts.push(normalizeGeo(hub, VEHICLE_HUB_CAP_HEX));
-  hub.dispose();
+  // 2. Dark recessed wheel barrel behind rim spokes
+  const brakeBack = new THREE.CylinderGeometry(tireRadius * 0.63, tireRadius * 0.63, tireWidth * 0.72, 18);
+  brakeBack.rotateZ(Math.PI / 2);
+  brakeBack.translate(x, y, z);
+  trimWheelParts.push(normalizeGeo(brakeBack, 0x161b22));
+  brakeBack.dispose();
+
+  // 3. Ventilated metallic brake disc rotor + dark brake caliper visible cleanly behind the 5 spokes
+  const rotorR = tireRadius * 0.46;
+  const rotor = new THREE.CylinderGeometry(rotorR, rotorR, 0.022, 18);
+  rotor.rotateZ(Math.PI / 2);
+  rotor.translate(x + (isTwoWheeler ? 0 : sign * (tireWidth * 0.16)), y, z);
+  rimParts.push(normalizeGeo(rotor, 0x9aa6b4));
+  rotor.dispose();
+
+  const caliper = makeBox(
+    0.045,
+    rotorR * 0.62,
+    rotorR * 0.44,
+    x + (isTwoWheeler ? 0.025 : sign * (tireWidth * 0.22)),
+    y + rotorR * 0.36,
+    z - rotorR * 0.55,
+    0x475569
+  );
+  trimWheelParts.push(caliper);
+
+  // 4. Sculpted metallic alloy rim barrel lip + 5 crisp 3D spokes + center lug hubcap
+  const rimR = tireRadius * 0.62;
+  for (const faceSign of outerFaces) {
+    const rimLip = new THREE.TorusGeometry(rimR, Math.max(0.014, tireRadius * 0.055), 8, 22);
+    rimLip.rotateY(Math.PI / 2);
+    rimLip.translate(x + faceSign * (tireWidth * 0.46), y, z);
+    rimParts.push(normalizeGeo(rimLip, 0xa8b5c4));
+    rimLip.dispose();
+
+    const spokeWidth = Math.max(0.022, rimR * 0.21);
+    const spokeThick = Math.max(0.018, tireWidth * 0.14);
+    for (let s = 0; s < 5; s++) {
+      const ang = (s / 5) * Math.PI * 2;
+      const spoke = new THREE.BoxGeometry(spokeThick, rimR * 1.84, spokeWidth);
+      spoke.rotateX(ang);
+      spoke.translate(x + faceSign * (tireWidth * 0.42), y, z);
+      rimParts.push(normalizeGeo(spoke, VEHICLE_RIM_ALLOY_HEX));
+      spoke.dispose();
+    }
+
+    const hub = new THREE.CylinderGeometry(tireRadius * 0.20, tireRadius * 0.20, Math.max(0.03, tireWidth * 0.22), 14);
+    hub.rotateZ(Math.PI / 2);
+    hub.translate(x + faceSign * (tireWidth * 0.44), y, z);
+    rimParts.push(normalizeGeo(hub, VEHICLE_HUB_CAP_HEX));
+    hub.dispose();
+  }
 }
 
 /**
@@ -497,68 +546,26 @@ export class ProceduralVehicleBuilder {
     return tex;
   }
 
+  public static buildDynamicWheelBundle(
+    tireRadius: number,
+    tireWidth: number,
+    isRightSide: boolean,
+    isTwoWheeler: boolean = false
+  ): { tireGeo: THREE.BufferGeometry; rimGeo: THREE.BufferGeometry } {
+    const tireParts: THREE.BufferGeometry[] = [];
+    const rimParts: THREE.BufferGeometry[] = [];
+    buildWheelParts(0, 0, 0, tireRadius, tireWidth, isRightSide, tireParts, rimParts, isTwoWheeler);
+    return {
+      tireGeo: safeMerge(tireParts, true),
+      rimGeo: safeMerge(rimParts, true),
+    };
+  }
+
   public static buildArchetype(type: VehicleArchetype): VehicleGeometryBundle {
     const spec = VEHICLE_ARCHETYPE_SPECS[type];
 
-    // Bypass WASM for scooter archetypes because arscity_core.wasm (ABI 540) only packs car IDs 0..3
-    const core = isScooterArchetype(type) ? null : WasmCoreBridge.getShared();
-    if (core && typeof core.exports.agent_mesh_build_vehicle_part === 'function') {
-      const ex = core.exports;
-      const archMap: Partial<Record<VehicleArchetype, number>> = {
-        hatchback: 0,
-        mpv: 1,
-        sedan: 2,
-        shuttle: 3,
-      };
-      const archId = archMap[type] ?? 0;
-      const extractPart = (partId: number, includeColor: boolean): THREE.BufferGeometry | null => {
-        const idxCount = ex.agent_mesh_build_vehicle_part(archId, partId);
-        const vertCount = ex.agent_mesh_vert_count();
-        if (idxCount <= 0 || vertCount <= 0) return null;
-        return WasmGeometryBridge.extractIndexedGeometry(core, {
-          posPtr: ex.agent_mesh_positions_ptr(),
-          normPtr: ex.agent_mesh_normals_ptr(),
-          uvPtr: ex.agent_mesh_uvs_ptr(),
-          colPtr: includeColor ? ex.agent_mesh_colors_ptr() : null,
-          idxPtr: ex.agent_mesh_indices_ptr(),
-          vertCount,
-          indexCount: idxCount,
-        }, { includeColor, includeUv: true });
-      };
-
-      const bodyGeo = extractPart(0, false);
-      const glassGeo = extractPart(1, false);
-      const trimWheelGeo = extractPart(2, true);
-      const rimGeo = extractPart(3, true);
-      const lightsGeo = extractPart(4, true);
-      const shadowGeo = extractPart(5, false);
-
-      if (bodyGeo && glassGeo && trimWheelGeo && rimGeo && lightsGeo && shadowGeo) {
-        trimWheelGeo.computeBoundingBox();
-        const minY = trimWheelGeo.boundingBox ? trimWheelGeo.boundingBox.min.y : 0;
-        if (Math.abs(minY) > 1e-5) {
-          const liftY = -minY;
-          bodyGeo.translate(0, liftY, 0);
-          glassGeo.translate(0, liftY, 0);
-          trimWheelGeo.translate(0, liftY, 0);
-          rimGeo.translate(0, liftY, 0);
-          lightsGeo.translate(0, liftY, 0);
-          bodyGeo.computeBoundingBox();
-          glassGeo.computeBoundingBox();
-          trimWheelGeo.computeBoundingBox();
-          rimGeo.computeBoundingBox();
-          lightsGeo.computeBoundingBox();
-        }
-        return { spec, bodyGeo, glassGeo, trimWheelGeo, rimGeo, lightsGeo, shadowGeo };
-      }
-      bodyGeo?.dispose();
-      glassGeo?.dispose();
-      trimWheelGeo?.dispose();
-      rimGeo?.dispose();
-      lightsGeo?.dispose();
-      shadowGeo?.dispose();
-    }
-
+    // Always build the crisp multi-material hard-surface Archviz PBR geometry in TypeScript
+    // (replaces legacy coarse single-atlas GLB / low-poly fallback silhouettes)
     if (isScooterArchetype(type)) {
       return this.buildScooterArchetype(type, spec);
     }
@@ -579,26 +586,61 @@ export class ProceduralVehicleBuilder {
 
     const addSideMirrors = (zPos: number, yPos: number, spanX: number) => {
       for (const side of [-1, 1]) {
-        trimWheelParts.push(makeBox(0.08, 0.036, 0.055, side * (spanX + 0.03), yPos, zPos, 0x1e242b));
-        bodyParts.push(makeBox(0.11, 0.075, 0.11, side * (spanX + 0.085), yPos + 0.015, zPos - 0.012));
+        trimWheelParts.push(makeBox(0.085, 0.036, 0.055, side * (spanX + 0.03), yPos, zPos, 0x1e242b));
+        bodyParts.push(makeBox(0.115, 0.078, 0.115, side * (spanX + 0.09), yPos + 0.015, zPos - 0.012));
+        rimParts.push(makeBox(0.095, 0.058, 0.015, side * (spanX + 0.09), yPos + 0.015, zPos - 0.072, 0xcbd5e1));
       }
+    };
+
+    const addDoorHandlesAndTrim = (beltY: number, spanX: number, handleZs: number[]) => {
+      for (const side of [-1, 1]) {
+        for (const hz of handleZs) {
+          rimParts.push(makeBox(0.024, 0.032, 0.145, side * (spanX - 0.008), beltY - 0.10, hz, 0x94a3b8));
+        }
+        // Subtle chrome beltline accent trim along side glass bottom
+        rimParts.push(makeBox(0.018, 0.020, spec.wheelbase * 0.88, side * (spanX - 0.042), beltY - 0.01, -0.10, 0xb8c4d0));
+      }
+    };
+
+    const addLicensePlates = (frontY: number, frontZ: number, rearY: number, rearZ: number) => {
+      // Indonesian crisp white/black embossed license plates proud of nose/tail bevel
+      trimWheelParts.push(makeBox(0.46, 0.145, 0.026, 0, frontY, frontZ + 0.045, 0x111827));
+      rimParts.push(makeBox(0.42, 0.112, 0.030, 0, frontY, frontZ + 0.052, 0xf1f5f9));
+      trimWheelParts.push(makeBox(0.46, 0.145, 0.026, 0, rearY, rearZ - 0.045, 0x111827));
+      rimParts.push(makeBox(0.42, 0.112, 0.030, 0, rearY, rearZ - 0.052, 0xf1f5f9));
+    };
+
+    const addLampClusterBezel = (
+      xPos: number,
+      yPos: number,
+      zPos: number,
+      w: number,
+      h: number,
+      isFront: boolean
+    ) => {
+      const zSign = isFront ? 1 : -1;
+      // Dark interior projector housing cleanly proud of curved nose/tail fascia
+      trimWheelParts.push(makeBox(w + 0.038, h + 0.032, 0.065, xPos, yPos, zPos + zSign * 0.014, 0x14181f));
+      // Crisp chrome frame bezel surrounding lens
+      rimParts.push(makeBox(w + 0.048, 0.016, 0.055, xPos, yPos + h * 0.5 + 0.012, zPos + zSign * 0.024, 0xd1dce8));
+      rimParts.push(makeBox(w + 0.048, 0.014, 0.055, xPos, yPos - h * 0.5 - 0.010, zPos + zSign * 0.024, 0xb8c4d0));
     };
 
     const addWheelWellCavities = (archZList: number[], archRadius: number, bodyHalfW: number) => {
       for (const az of archZList) {
         for (const side of [-1, 1]) {
           // Deep dark fender cavity wrapping the upper half of each wheel
-          const cavity = new THREE.CylinderGeometry(archRadius, archRadius, 0.28, 14, 1, false, 0, Math.PI);
+          const cavity = new THREE.CylinderGeometry(archRadius, archRadius, 0.30, 18, 1, false, 0, Math.PI);
           cavity.rotateZ(Math.PI / 2);
           cavity.rotateX(-Math.PI / 2);
-          cavity.translate(side * (bodyHalfW - 0.15), wheelR, az);
+          cavity.translate(side * (bodyHalfW - 0.16), wheelR, az);
           trimWheelParts.push(normalizeGeo(cavity, 0x12161c));
           cavity.dispose();
 
           // Dark matte wheel-arch trim lip arching over the tire
-          const archRim = new THREE.TorusGeometry(archRadius + 0.01, 0.022, 6, 12, Math.PI);
+          const archRim = new THREE.TorusGeometry(archRadius + 0.012, 0.024, 8, 18, Math.PI);
           archRim.rotateY(Math.PI / 2);
-          archRim.translate(side * (bodyHalfW - 0.01), wheelR + 0.01, az);
+          archRim.translate(side * (bodyHalfW - 0.012), wheelR + 0.01, az);
           trimWheelParts.push(normalizeGeo(archRim, 0x1e242b));
           archRim.dispose();
         }
@@ -606,11 +648,18 @@ export class ProceduralVehicleBuilder {
     };
 
     const addHorizontalGrilleSlats = (w: number, h: number, yCenter: number, zFront: number) => {
-      trimWheelParts.push(makeBox(w, h, 0.07, 0, yCenter, zFront - 0.02, 0x161b22));
+      const zFace = zFront + 0.038;
+      trimWheelParts.push(makeBox(w, h, 0.075, 0, yCenter, zFace - 0.015, 0x14181f));
+      // Chrome grille perimeter frame + central badge emblem cleanly proud of beveled front nose
+      rimParts.push(makeBox(w + 0.044, 0.022, 0.045, 0, yCenter + h * 0.5, zFace + 0.014, 0xd8e2ec));
+      rimParts.push(makeBox(w + 0.044, 0.020, 0.045, 0, yCenter - h * 0.5, zFace + 0.014, 0xb8c4d0));
+      rimParts.push(makeBox(0.022, h + 0.02, 0.042, w * 0.5 + 0.01, yCenter, zFace + 0.012, 0xc5d0dc));
+      rimParts.push(makeBox(0.022, h + 0.02, 0.042, -(w * 0.5 + 0.01), yCenter, zFace + 0.012, 0xc5d0dc));
+      rimParts.push(makeBox(0.092, 0.066, 0.034, 0, yCenter + h * 0.14, zFace + 0.030, 0xe2eaf2));
       const slatCount = 3;
       for (let s = 0; s < slatCount; s++) {
-        const sy = yCenter - h * 0.3 + (s / (slatCount - 1)) * (h * 0.6);
-        trimWheelParts.push(makeBox(w * 0.94, 0.018, 0.035, 0, sy, zFront + 0.012, 0x2c3540));
+        const sy = yCenter - h * 0.28 + (s / (slatCount - 1)) * (h * 0.56);
+        rimParts.push(makeBox(w * 0.94, 0.016, 0.034, 0, sy, zFace + 0.020, 0x8594a6));
       }
     };
 
@@ -697,9 +746,15 @@ export class ProceduralVehicleBuilder {
       trimWheelParts.push(makeBox(spec.width * 0.86, 0.13, 0.14, 0, gc + 0.09, -halfL + 0.03, 0x1e242b));
 
       for (const side of [-1, 1]) {
-        lightsParts.push(makeBox(0.28, 0.11, 0.06, side * (halfW - 0.27), 0.62, halfL - 0.02, 0xfff3d1));
-        lightsParts.push(makeBox(0.26, 0.13, 0.06, side * (halfW - 0.25), 0.77, -halfL + 0.01, 0xdc3545));
+        const hlX = side * (halfW * 0.64);
+        const tlX = side * (halfW * 0.65);
+        addLampClusterBezel(hlX, 0.60, halfL + 0.01, 0.27, 0.105, true);
+        addLampClusterBezel(tlX, 0.77, -halfL - 0.01, 0.26, 0.125, false);
+        lightsParts.push(makeBox(0.26, 0.095, 0.06, hlX, 0.60, halfL + 0.035, 0xfff3d1));
+        lightsParts.push(makeBox(0.25, 0.115, 0.06, tlX, 0.77, -halfL - 0.035, 0xdc3545));
       }
+      addDoorHandlesAndTrim(beltY, halfW, [0.16, -0.58]);
+      addLicensePlates(gc + 0.16, halfL + 0.01, 0.48, -halfL - 0.01);
       lightsParts.push(makeBox(0.32, 0.035, 0.05, 0, roofY - 0.04, rearTopZ - 0.11, 0xdc3545));
     } else if (type === 'mpv') {
       // Modern Family MPV: 4.48m x 1.76m x 1.72m
@@ -787,9 +842,15 @@ export class ProceduralVehicleBuilder {
       trimWheelParts.push(makeBox(spec.width * 0.90, 0.14, 0.15, 0, gc + 0.10, -halfL + 0.01, 0x242c36));
 
       for (const side of [-1, 1]) {
-        lightsParts.push(makeBox(0.32, 0.12, 0.07, side * (halfW - 0.28), 0.72, halfL, 0xfff3d1));
-        lightsParts.push(makeBox(0.28, 0.15, 0.06, side * (halfW - 0.25), 0.86, -halfL, 0xdc3545));
+        const hlX = side * (halfW * 0.65);
+        const tlX = side * (halfW * 0.66);
+        addLampClusterBezel(hlX, 0.71, halfL + 0.015, 0.30, 0.115, true);
+        addLampClusterBezel(tlX, 0.86, -halfL - 0.015, 0.28, 0.145, false);
+        lightsParts.push(makeBox(0.29, 0.105, 0.065, hlX, 0.71, halfL + 0.042, 0xfff3d1));
+        lightsParts.push(makeBox(0.27, 0.135, 0.06, tlX, 0.86, -halfL - 0.042, 0xdc3545));
       }
+      addDoorHandlesAndTrim(beltY, halfW, [0.42, -0.55]);
+      addLicensePlates(gc + 0.20, halfL + 0.02, 0.56, -halfL - 0.01);
       lightsParts.push(makeBox(0.38, 0.038, 0.05, 0, roofY - 0.04, rearTopZ - 0.08, 0xdc3545));
     } else if (type === 'sedan') {
       // Sleek Modern 3-Box Sedan: 4.66m x 1.80m x 1.44m
@@ -871,9 +932,15 @@ export class ProceduralVehicleBuilder {
       trimWheelParts.push(makeBox(spec.width * 0.86, 0.12, 0.13, 0, gc + 0.08, -halfL + 0.02, 0x1e242b));
 
       for (const side of [-1, 1]) {
-        lightsParts.push(makeBox(0.36, 0.085, 0.07, side * (halfW - 0.29), 0.60, halfL, 0xfff3d1));
-        lightsParts.push(makeBox(0.38, 0.095, 0.06, side * (halfW - 0.29), 0.74, -halfL + 0.01, 0xdc3545));
+        const hlX = side * (halfW * 0.65);
+        const tlX = side * (halfW * 0.65);
+        addLampClusterBezel(hlX, 0.59, halfL + 0.015, 0.33, 0.085, true);
+        addLampClusterBezel(tlX, 0.74, -halfL - 0.015, 0.35, 0.095, false);
+        lightsParts.push(makeBox(0.32, 0.078, 0.065, hlX, 0.59, halfL + 0.042, 0xfff3d1));
+        lightsParts.push(makeBox(0.34, 0.088, 0.06, tlX, 0.74, -halfL - 0.042, 0xdc3545));
       }
+      addDoorHandlesAndTrim(beltY, halfW, [0.18, -0.68]);
+      addLicensePlates(gc + 0.16, halfL + 0.02, 0.52, -halfL - 0.01);
       lightsParts.push(makeBox(0.36, 0.032, 0.05, 0, beltY + 0.04, rearBaseZ + 0.04, 0xdc3545));
     } else {
       // Modern Urban Shuttle / Microbus: 6.35m x 2.12m x 2.62m
@@ -964,22 +1031,29 @@ export class ProceduralVehicleBuilder {
       trimWheelParts.push(makeBox(1.34, 0.21, 0.08, 0, roofY - 0.22, wsTopZ + 0.05, 0x151a22));
 
       for (const side of [-1, 1]) {
+        addLampClusterBezel(side * (halfW - 0.30), gc + 0.39, halfL, 0.30, 0.15, true);
+        addLampClusterBezel(side * (halfW - 0.24), gc + 0.54, -halfL, 0.22, 0.28, false);
         lightsParts.push(makeBox(0.30, 0.15, 0.07, side * (halfW - 0.30), gc + 0.39, halfL, 0xfff3d1));
         lightsParts.push(makeBox(0.22, 0.28, 0.06, side * (halfW - 0.24), gc + 0.54, -halfL, 0xdc3545));
       }
+      addLicensePlates(gc + 0.20, halfL + 0.02, gc + 0.24, -halfL - 0.02);
       lightsParts.push(makeBox(1.14, 0.11, 0.05, 0, roofY - 0.22, wsTopZ + 0.08, 0xfde68a));
     }
 
-    // 4 Realistic Wheels (Matte rubber tires #1B2028 + soft metallic alloy rims #7D8A99 + dark hubcap #2A323D)
+    // Clone static trim & chrome bezel parts BEFORE adding static wheels so driven vehicles can spin real 3D wheels
+    const trimStaticOnlyParts = trimWheelParts.map((g) => g.clone());
+    const rimStaticOnlyParts = rimParts.map((g) => g.clone());
+
+    // 4 Realistic Multi-Part 3D Wheels (matte rubber tire + brake rotor/caliper + 5-spoke metallic alloy rim)
     const trackHalfX = halfW - wheelW * 0.46;
-    const wheelCoords: Array<[number, number, boolean]> = [
-      [trackHalfX, frontAxleZ, false],
-      [-trackHalfX, frontAxleZ, true],
-      [trackHalfX, rearAxleZ, false],
-      [-trackHalfX, rearAxleZ, true],
+    const wheelMounts: VehicleWheelMountPoint[] = [
+      { x: trackHalfX, y: wheelR, z: frontAxleZ, radius: wheelR, width: wheelW, isFront: true, isRightSide: false },
+      { x: -trackHalfX, y: wheelR, z: frontAxleZ, radius: wheelR, width: wheelW, isFront: true, isRightSide: true },
+      { x: trackHalfX, y: wheelR, z: rearAxleZ, radius: wheelR, width: wheelW, isFront: false, isRightSide: false },
+      { x: -trackHalfX, y: wheelR, z: rearAxleZ, radius: wheelR, width: wheelW, isFront: false, isRightSide: true },
     ];
-    for (const [wx, wz, isRight] of wheelCoords) {
-      buildWheelParts(wx, wheelR, wz, wheelR, wheelW, isRight, trimWheelParts, rimParts);
+    for (const wm of wheelMounts) {
+      buildWheelParts(wm.x, wm.y, wm.z, wm.radius, wm.width, wm.isRightSide, trimWheelParts, rimParts, false);
     }
 
     const bodyGeo = safeMerge(bodyParts, false);
@@ -987,6 +1061,8 @@ export class ProceduralVehicleBuilder {
     const trimWheelGeo = safeMerge(trimWheelParts, true);
     const rimGeo = safeMerge(rimParts, true);
     const lightsGeo = safeMerge(lightsParts, true);
+    const trimStaticOnlyGeo = safeMerge(trimStaticOnlyParts, true);
+    const rimStaticOnlyGeo = safeMerge(rimStaticOnlyParts, true);
 
     // Exact ground calibration: shift all vehicle geometries so lowest tire contact sits at Y = 0.000m
     trimWheelGeo.computeBoundingBox();
@@ -998,11 +1074,16 @@ export class ProceduralVehicleBuilder {
       trimWheelGeo.translate(0, liftY, 0);
       rimGeo.translate(0, liftY, 0);
       lightsGeo.translate(0, liftY, 0);
+      trimStaticOnlyGeo.translate(0, liftY, 0);
+      rimStaticOnlyGeo.translate(0, liftY, 0);
+      for (const wm of wheelMounts) wm.y += liftY;
       bodyGeo.computeBoundingBox();
       glassGeo.computeBoundingBox();
       trimWheelGeo.computeBoundingBox();
       rimGeo.computeBoundingBox();
       lightsGeo.computeBoundingBox();
+      trimStaticOnlyGeo.computeBoundingBox();
+      rimStaticOnlyGeo.computeBoundingBox();
     }
 
     // Soft underbody contact drop-shadow oval sitting cleanly at Y = +0.025m above road asphalt
@@ -1020,6 +1101,9 @@ export class ProceduralVehicleBuilder {
       rimGeo,
       lightsGeo,
       shadowGeo,
+      trimStaticOnlyGeo,
+      rimStaticOnlyGeo,
+      wheelMounts,
     };
   }
 
@@ -1103,39 +1187,22 @@ export class ProceduralVehicleBuilder {
     const bodyW = isMaxi ? 0.52 : 0.44;
     const deckY = isMaxi ? 0.34 : 0.31;
 
-    // 1. Two centered matte charcoal tires + muted alloy wheel rims (never pure #FFFFFF)
-    for (const wz of [frontAxleZ, rearAxleZ]) {
-      const tire = new THREE.CylinderGeometry(wheelR, wheelR, wheelW, 16);
-      tire.rotateZ(Math.PI / 2);
-      tire.translate(0, wheelR, wz);
-      trimWheelParts.push(normalizeGeo(tire, VEHICLE_TIRE_RUBBER_HEX));
-      tire.dispose();
-
-      const rimR = wheelR * 0.62;
-      const rim = new THREE.CylinderGeometry(rimR, rimR, wheelW + 0.014, 14);
-      rim.rotateZ(Math.PI / 2);
-      rim.translate(0, wheelR, wz);
-      rimParts.push(normalizeGeo(rim, VEHICLE_RIM_ALLOY_HEX));
-      rim.dispose();
-
-      const hub = new THREE.CylinderGeometry(wheelR * 0.24, wheelR * 0.24, wheelW + 0.026, 10);
-      hub.rotateZ(Math.PI / 2);
-      hub.translate(0, wheelR, wz);
-      rimParts.push(normalizeGeo(hub, VEHICLE_HUB_CAP_HEX));
-      hub.dispose();
-
-      // Fork / swingarm braces
-      for (const side of [-1, 1]) {
-        if (wz === frontAxleZ) {
-          trimWheelParts.push(
-            makeBox(0.036, wheelR * 1.9, 0.045, side * (wheelW * 0.68), wheelR + 0.19, wz - 0.05, 0x2a313b, 0.22)
-          );
-        } else {
-          trimWheelParts.push(
-            makeBox(0.042, 0.065, 0.46, side * (wheelW * 0.72), wheelR + 0.02, wz + 0.22, 0x2a313b)
-          );
-        }
-      }
+    // 1. Fork, twin rear shock springs, & swingarm braces (wheels added after cloning static trim)
+    for (const side of [-1, 1]) {
+      // Front telescopic fork tubes (metallic chrome upper + dark lower stanchion)
+      trimWheelParts.push(
+        makeBox(0.036, wheelR * 1.9, 0.045, side * (wheelW * 0.68), wheelR + 0.19, frontAxleZ - 0.05, 0x2a313b, 0.22)
+      );
+      rimParts.push(
+        makeBox(0.024, wheelR * 0.9, 0.026, side * (wheelW * 0.68), wheelR + 0.36, frontAxleZ - 0.09, 0xcbd5e1, 0.22)
+      );
+      // Rear swingarm + metallic twin rear coil shocks
+      trimWheelParts.push(
+        makeBox(0.042, 0.065, 0.46, side * (wheelW * 0.72), wheelR + 0.02, rearAxleZ + 0.22, 0x2a313b)
+      );
+      rimParts.push(
+        makeBox(0.032, 0.26, 0.032, side * (wheelW * 0.85), wheelR + 0.18, rearAxleZ + 0.04, 0xb8c4d0, -0.20)
+      );
     }
 
     // 2. Front fender, swept front apron/fairing, side panels, rear tail cowl (painted bodyGeo)
@@ -1199,28 +1266,50 @@ export class ProceduralVehicleBuilder {
       trimWheelParts.push(makeBox(0.095, 0.06, 0.028, side * (hbSpan * 0.41), hbY + 0.19, hbZ + 0.01, 0x1e242b));
     }
 
-    // Exhaust muffler on the right side (-X when facing +Z)
-    const muffler = new THREE.CylinderGeometry(0.052, 0.044, 0.56, 10);
+    // Exhaust muffler + metallic heat shield on the right side (-X when facing +Z)
+    const muffler = new THREE.CylinderGeometry(0.052, 0.044, 0.56, 14);
     muffler.rotateX(Math.PI / 2 - 0.16);
     muffler.translate(-(wheelW * 0.62 + 0.09), wheelR + 0.12, rearAxleZ + 0.12);
-    trimWheelParts.push(normalizeGeo(muffler, 0x374151));
+    trimWheelParts.push(normalizeGeo(muffler, 0x2b323c));
     muffler.dispose();
+    rimParts.push(makeBox(0.022, 0.072, 0.34, -(wheelW * 0.62 + 0.135), wheelR + 0.13, rearAxleZ + 0.12, 0xb8c4d0, -0.16));
 
-    // License plate & rear mudguard
-    trimWheelParts.push(makeBox(0.17, 0.24, 0.03, 0, wheelR + 0.22, rearAxleZ - 0.22, 0x1b2028, -0.35));
+    // Rear chrome passenger grab rail + embossed license plate & rear mudguard
+    rimParts.push(makeBox(bodyW * 0.78, 0.032, 0.042, 0, isMaxi ? 0.87 : 0.78, rearAxleZ - 0.08, 0xb8c4d0));
+    trimWheelParts.push(makeBox(0.17, 0.24, 0.03, 0, wheelR + 0.22, rearAxleZ - 0.25, 0x1b2028, -0.35));
+    rimParts.push(makeBox(0.18, 0.10, 0.022, 0, wheelR + 0.20, rearAxleZ - 0.275, 0xf1f5f9, -0.35));
+
+    // Front shield dark air-intake V-trim, chrome emblem & embossed front license plate cleanly proud of front bevel
+    trimWheelParts.push(makeBox(isMaxi ? 0.28 : 0.22, 0.22, 0.045, 0, isMaxi ? 0.66 : 0.63, frontAxleZ + 0.225, 0x161b22, 0.18));
+    rimParts.push(makeBox(0.16, 0.082, 0.024, 0, isMaxi ? 0.56 : 0.54, frontAxleZ + 0.255, 0xf1f5f9, 0.18));
+    rimParts.push(makeBox(0.065, 0.045, 0.026, 0, isMaxi ? 0.72 : 0.69, frontAxleZ + 0.252, 0xdce5f0, 0.18));
 
     // 3. Windshield / visor (dark sleek glass)
     if (isMaxi) {
-      const wind = makeBox(0.36, 0.40, 0.026, 0, 1.18, frontAxleZ - 0.04, undefined, -0.44);
+      const wind = makeBox(0.36, 0.40, 0.026, 0, 1.18, frontAxleZ + 0.02, undefined, -0.44);
       glassParts.push(wind);
     } else {
-      const visor = makeBox(0.26, 0.16, 0.024, 0, 1.07, frontAxleZ - 0.10, undefined, -0.40);
+      const visor = makeBox(0.26, 0.16, 0.024, 0, 1.07, frontAxleZ - 0.04, undefined, -0.40);
       glassParts.push(visor);
     }
 
-    // 4. Headlight (warm LED) & Taillight (crimson)
-    lightsParts.push(makeBox(isMaxi ? 0.30 : 0.20, isMaxi ? 0.09 : 0.10, 0.05, 0, isMaxi ? 0.80 : 0.77, frontAxleZ + 0.14, 0xfff3d1));
-    lightsParts.push(makeBox(isMaxi ? 0.24 : 0.16, 0.065, 0.05, 0, isMaxi ? 0.74 : 0.68, rearAxleZ - 0.18, 0xdc3545));
+    // 4. Chrome-bezeled LED Headlight (warm white), twin turn accents & Taillight (crimson) clearly visible on fascia
+    const hlW = isMaxi ? 0.34 : 0.24;
+    const hlH = isMaxi ? 0.105 : 0.115;
+    const hlY = isMaxi ? 0.84 : 0.80;
+    const hlZ = frontAxleZ + 0.22;
+    trimWheelParts.push(makeBox(hlW + 0.055, hlH + 0.045, 0.055, 0, hlY, hlZ - 0.01, 0x14181f));
+    rimParts.push(makeBox(hlW + 0.048, hlH + 0.036, 0.048, 0, hlY, hlZ + 0.008, 0xd1dce8));
+    lightsParts.push(makeBox(hlW, hlH, 0.052, 0, hlY, hlZ + 0.025, 0xfff3d1));
+    for (const side of [-1, 1]) {
+      lightsParts.push(makeBox(0.055, 0.048, 0.045, side * (hlW * 0.56), hlY - 0.09, hlZ + 0.015, 0xfbbf24));
+    }
+    const tlW = isMaxi ? 0.26 : 0.18;
+    const tlY = isMaxi ? 0.74 : 0.68;
+    const tlZ = rearAxleZ - 0.24;
+    trimWheelParts.push(makeBox(tlW + 0.048, 0.105, 0.048, 0, tlY, tlZ + 0.01, 0x14181f));
+    rimParts.push(makeBox(tlW + 0.038, 0.092, 0.042, 0, tlY, tlZ - 0.006, 0xd1dce8));
+    lightsParts.push(makeBox(tlW, 0.068, 0.050, 0, tlY, tlZ - 0.020, 0xdc3545));
 
     // 5. Seated organic helmeted rider (`riderGeo`, vertex-colored so shirt/jacket/helmet look natural)
     const jacketColor = isMaxi ? 0x334155 : 0x3b5b7c;
@@ -1291,12 +1380,25 @@ export class ProceduralVehicleBuilder {
       riderParts.push(makeBox(0.09, 0.065, 0.21, side * 0.155, deckY + 0.075, seatHipZ + 0.37, shoeColor));
     }
 
+    // Clone static chassis trim before adding 2 true 3D multi-part scooter wheels (brake disc + 5-spoke rims)
+    const trimStaticOnlyParts = trimWheelParts.map((g) => g.clone());
+    const rimStaticOnlyParts = rimParts.map((g) => g.clone());
+    const wheelMounts: VehicleWheelMountPoint[] = [
+      { x: 0, y: wheelR, z: frontAxleZ, radius: wheelR, width: wheelW, isFront: true, isRightSide: false },
+      { x: 0, y: wheelR, z: rearAxleZ, radius: wheelR, width: wheelW, isFront: false, isRightSide: false },
+    ];
+    for (const wm of wheelMounts) {
+      buildWheelParts(wm.x, wm.y, wm.z, wm.radius, wm.width, false, trimWheelParts, rimParts, true);
+    }
+
     const bodyGeo = safeMerge(bodyParts, false);
     const glassGeo = safeMerge(glassParts, false);
     const trimWheelGeo = safeMerge(trimWheelParts, true);
     const rimGeo = safeMerge(rimParts, true);
     const lightsGeo = safeMerge(lightsParts, true);
     const riderGeo = safeMerge(riderParts, true);
+    const trimStaticOnlyGeo = safeMerge(trimStaticOnlyParts, true);
+    const rimStaticOnlyGeo = safeMerge(rimStaticOnlyParts, true);
 
     // Ground calibration so lowest tire contact sits exactly at Y = 0.000m
     trimWheelGeo.computeBoundingBox();
@@ -1309,6 +1411,9 @@ export class ProceduralVehicleBuilder {
       rimGeo.translate(0, liftY, 0);
       lightsGeo.translate(0, liftY, 0);
       riderGeo.translate(0, liftY, 0);
+      trimStaticOnlyGeo.translate(0, liftY, 0);
+      rimStaticOnlyGeo.translate(0, liftY, 0);
+      for (const wm of wheelMounts) wm.y += liftY;
     }
     bodyGeo.computeBoundingBox();
     glassGeo.computeBoundingBox();
@@ -1316,6 +1421,8 @@ export class ProceduralVehicleBuilder {
     rimGeo.computeBoundingBox();
     lightsGeo.computeBoundingBox();
     riderGeo.computeBoundingBox();
+    trimStaticOnlyGeo.computeBoundingBox();
+    rimStaticOnlyGeo.computeBoundingBox();
 
     const shadowGeo = new THREE.PlaneGeometry(spec.width * 1.25, spec.length * 1.08);
     shadowGeo.rotateX(-Math.PI / 2);
@@ -1323,7 +1430,19 @@ export class ProceduralVehicleBuilder {
     shadowGeo.computeBoundingBox();
     shadowGeo.computeBoundingSphere();
 
-    return { spec, bodyGeo, glassGeo, trimWheelGeo, rimGeo, lightsGeo, shadowGeo, riderGeo };
+    return {
+      spec,
+      bodyGeo,
+      glassGeo,
+      trimWheelGeo,
+      rimGeo,
+      lightsGeo,
+      shadowGeo,
+      riderGeo,
+      trimStaticOnlyGeo,
+      rimStaticOnlyGeo,
+      wheelMounts,
+    };
   }
 
   public static disposeCache(): void {
@@ -1335,6 +1454,8 @@ export class ProceduralVehicleBuilder {
       bundle.lightsGeo.dispose();
       bundle.shadowGeo.dispose();
       bundle.riderGeo?.dispose();
+      bundle.trimStaticOnlyGeo?.dispose();
+      bundle.rimStaticOnlyGeo?.dispose();
     }
     this.cache.clear();
     if (this.shadowTextureCache) {

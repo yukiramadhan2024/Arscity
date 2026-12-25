@@ -23,6 +23,7 @@ export interface InteractiveDoor {
   slideDist: number;
   swingDirection?: number; // T3.3: -1 or +1 (swings away from player approach)
   closeDistance?: number; // Close threshold distance (default 3.2m for T3.3, or 2.8m for standard 90 deg)
+  manualHoldOpen?: boolean; // Set when player explicitly opens via [E] / click so proximity does not slam it shut
 }
 
 export interface InteractiveSeat {
@@ -187,17 +188,28 @@ export class InteriorInteractiveSystem {
   public triggerDoorForNpc(doorId: string, npcPos: THREE.Vector3, holdSeconds: number = 1.6): boolean {
     const door = this.doors.get(doorId);
     if (!door) return false;
-    if (door.targetRatio < 0.5 && door.group) {
-      const doorNormal = new THREE.Vector3(0, 0, 1);
-      const q = new THREE.Quaternion();
-      door.group.getWorldQuaternion(q);
-      doorNormal.applyQuaternion(q).normalize();
-      const dot = (npcPos.x - door.worldPosition.x) * doorNormal.x + (npcPos.z - door.worldPosition.z) * doorNormal.z;
-      door.swingDirection = dot >= 0 ? -1 : 1;
+    const triggerLeaf = (d: InteractiveDoor, opposite: boolean) => {
+      if (d.targetRatio < 0.5 && d.group) {
+        const doorNormal = new THREE.Vector3(0, 0, 1);
+        const q = new THREE.Quaternion();
+        d.group.getWorldQuaternion(q);
+        doorNormal.applyQuaternion(q).normalize();
+        const dot = (npcPos.x - d.worldPosition.x) * doorNormal.x + (npcPos.z - d.worldPosition.z) * doorNormal.z;
+        const baseDir = dot >= 0 ? -1 : 1;
+        d.swingDirection = opposite ? -baseDir : baseDir;
+      }
+      d.targetRatio = 1.0;
+      const prevHold = this.npcDoorHoldTimers.get(d.id) ?? 0;
+      this.npcDoorHoldTimers.set(d.id, Math.max(prevHold, holdSeconds));
+    };
+    triggerLeaf(door, false);
+    if (doorId.endsWith('_Entrance_Left')) {
+      const twin = this.doors.get(doorId.replace('_Entrance_Left', '_Entrance_Right'));
+      if (twin) triggerLeaf(twin, true);
+    } else if (doorId.endsWith('_Entrance_Right')) {
+      const twin = this.doors.get(doorId.replace('_Entrance_Right', '_Entrance_Left'));
+      if (twin) triggerLeaf(twin, true);
     }
-    door.targetRatio = 1.0;
-    const prevHold = this.npcDoorHoldTimers.get(doorId) ?? 0;
-    this.npcDoorHoldTimers.set(doorId, Math.max(prevHold, holdSeconds));
     return true;
   }
 
@@ -351,7 +363,7 @@ export class InteriorInteractiveSystem {
         const nextHold = npcHoldRemaining - dt;
         if (nextHold <= 0) {
           this.npcDoorHoldTimers.delete(door.id);
-          if (manualDoorMode || !isFirstPerson) {
+          if ((manualDoorMode || !isFirstPerson) && !door.manualHoldOpen) {
             door.targetRatio = 0.0;
           }
         } else {
@@ -365,8 +377,8 @@ export class InteriorInteractiveSystem {
           const dHorizontal = Math.hypot(playerPos.x - door.worldPosition.x, playerPos.z - door.worldPosition.z);
 
           if (dY < 2.2) {
-            if (dHorizontal < 2.2) {
-              // T3.3: Two-way swing door: dot product of (player pos - door pos) against door normal
+            if (dHorizontal <= 2.2) {
+              // Auto-open proximity (<= 2.2m, covering all < 1.8m approaches): swing door away from player
               if (door.targetRatio === 0) {
                 const doorNormal = new THREE.Vector3(0, 0, 1);
                 if (door.group) {
@@ -377,16 +389,25 @@ export class InteriorInteractiveSystem {
                 const toPlayerX = playerPos.x - door.worldPosition.x;
                 const toPlayerZ = playerPos.z - door.worldPosition.z;
                 const dot = toPlayerX * doorNormal.x + toPlayerZ * doorNormal.z;
-                door.swingDirection = dot >= 0 ? -1 : 1;
+                const baseDir = dot >= 0 ? -1 : 1;
+                door.swingDirection = door.id.endsWith('_Entrance_Right') ? -baseDir : baseDir;
               }
               door.targetRatio = 1.0;
+            } else if (door.manualHoldOpen) {
+              // Player manually opened this door via [E]/click — hold open until they walk far away (> 8.5m) or close it
+              if (dHorizontal > 8.5) {
+                door.manualHoldOpen = false;
+                door.targetRatio = 0.0;
+              } else {
+                door.targetRatio = 1.0;
+              }
             } else {
               const closeDist = door.closeDistance ?? (door.swingAngle && Math.abs(door.swingAngle) > 1.65 ? 3.2 : 2.8);
               if (dHorizontal > closeDist) {
                 door.targetRatio = 0.0;
               }
             }
-          } else {
+          } else if (!door.manualHoldOpen) {
             door.targetRatio = 0.0;
           }
         }
@@ -394,32 +415,49 @@ export class InteriorInteractiveSystem {
         door.targetRatio = 0.0;
       }
 
-      // Smooth interpolation (~0.35s with easing: lambda ~8.5)
+      // Smooth interpolation (~0.45s for 0 deg -> 88 deg swing: lambda ~7.5)
       const prevRatio = door.currentRatio;
-      door.currentRatio = THREE.MathUtils.damp(door.currentRatio, door.targetRatio, 8.5, dt);
+      door.currentRatio = THREE.MathUtils.damp(door.currentRatio, door.targetRatio, 7.5, dt);
 
-      // Trigger audio events at threshold
+      // Trigger hinge audio events at threshold
       if (prevRatio < 0.15 && door.currentRatio >= 0.15 && !door.isOpen) {
         door.isOpen = true;
-        proceduralAudio.playDoorOpen(door.type);
+        try { proceduralAudio.playDoorOpen(door.type); } catch { }
       } else if (prevRatio > 0.15 && door.currentRatio <= 0.15 && door.isOpen) {
         door.isOpen = false;
-        proceduralAudio.playDoorClose(door.type);
+        try { proceduralAudio.playDoorClose(door.type); } catch { }
       }
 
-      // Animate Geometry
+      // Animate Geometry & sync DoorPivotGroup userData + dynamic collider bypass when open
+      const passable = door.currentRatio > 0.35;
       if (door.type === 'swing') {
-        // T3.3: Swing door leaf around edge hinge axis (~100 degrees, ~1.745 rad) AWAY from player
-        const maxSwingRad = 100 * (Math.PI / 180);
+        const maxSwingRad = door.swingAngle > 0.1 ? door.swingAngle : THREE.MathUtils.degToRad(88);
         const dir = door.swingDirection !== undefined ? door.swingDirection : -1;
         const angle = door.currentRatio * maxSwingRad * dir;
+        const targetAngle = door.targetRatio * maxSwingRad * dir;
         door.leftLeafMesh.rotation.y = angle;
+        if (door.leftLeafMesh.userData) {
+          door.leftLeafMesh.userData.isOpen = door.isOpen;
+          door.leftLeafMesh.userData.currentAngle = angle;
+          door.leftLeafMesh.userData.targetAngle = targetAngle;
+          door.leftLeafMesh.userData.isNoCollision = passable;
+        }
+        door.leftLeafMesh.traverse((child) => {
+          if (child.userData) child.userData.isNoCollision = passable;
+        });
       } else if (door.type === 'sliding') {
-        // Slide left and right leaves apart horizontally
         const slide = door.currentRatio * door.slideDist;
         door.leftLeafMesh.position.x = -slide;
+        if (door.leftLeafMesh.userData) {
+          door.leftLeafMesh.userData.isOpen = door.isOpen;
+          door.leftLeafMesh.userData.isNoCollision = passable;
+        }
         if (door.rightLeafMesh) {
           door.rightLeafMesh.position.x = slide;
+          if (door.rightLeafMesh.userData) {
+            door.rightLeafMesh.userData.isOpen = door.isOpen;
+            door.rightLeafMesh.userData.isNoCollision = passable;
+          }
         }
       }
 
@@ -569,23 +607,45 @@ export class InteriorInteractiveSystem {
   }
 
   /**
-   * Manually toggles an interactive door open/closed and triggers wood/glass latch sound.
+   * Manually toggles an interactive door open/closed and triggers wood/glass hinge sound.
+   * For twin entrance double doors (_Entrance_Left / _Entrance_Right), toggles both leaves together.
    */
   public toggleDoor(doorId: string, playerPos?: THREE.Vector3): boolean {
     const door = this.doors.get(doorId);
     if (!door) return false;
 
     const willOpen = door.targetRatio < 0.5;
-    door.targetRatio = willOpen ? 1.0 : 0.0;
-    door.isOpen = willOpen;
+    const applyToggle = (d: InteractiveDoor, oppositeSwing: boolean = false) => {
+      this.npcDoorHoldTimers.delete(d.id);
+      d.targetRatio = willOpen ? 1.0 : 0.0;
+      d.isOpen = willOpen;
+      d.manualHoldOpen = willOpen;
+      if (willOpen && playerPos && d.group) {
+        const doorNormal = new THREE.Vector3(0, 0, 1);
+        const q = new THREE.Quaternion();
+        d.group.getWorldQuaternion(q);
+        doorNormal.applyQuaternion(q).normalize();
+        const dot = (playerPos.x - d.worldPosition.x) * doorNormal.x + (playerPos.z - d.worldPosition.z) * doorNormal.z;
+        const baseDir = dot >= 0 ? -1 : 1;
+        d.swingDirection = oppositeSwing ? -baseDir : baseDir;
+      }
+      if (d.leftLeafMesh?.userData) {
+        const maxRad = d.swingAngle > 0.1 ? d.swingAngle : THREE.MathUtils.degToRad(88);
+        const dir = d.swingDirection ?? -1;
+        d.leftLeafMesh.userData.isOpen = willOpen;
+        d.leftLeafMesh.userData.targetAngle = willOpen ? maxRad * dir : 0;
+      }
+    };
 
-    if (willOpen && playerPos && door.group) {
-      const doorNormal = new THREE.Vector3(0, 0, 1);
-      const q = new THREE.Quaternion();
-      door.group.getWorldQuaternion(q);
-      doorNormal.applyQuaternion(q).normalize();
-      const dot = (playerPos.x - door.worldPosition.x) * doorNormal.x + (playerPos.z - door.worldPosition.z) * doorNormal.z;
-      door.swingDirection = dot >= 0 ? -1 : 1;
+    applyToggle(door, false);
+
+    // Synchronize twin leaf of double entrance doors
+    if (doorId.endsWith('_Entrance_Left')) {
+      const twin = this.doors.get(doorId.replace('_Entrance_Left', '_Entrance_Right'));
+      if (twin) applyToggle(twin, true);
+    } else if (doorId.endsWith('_Entrance_Right')) {
+      const twin = this.doors.get(doorId.replace('_Entrance_Right', '_Entrance_Left'));
+      if (twin) applyToggle(twin, true);
     }
 
     try {

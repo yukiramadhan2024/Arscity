@@ -1243,20 +1243,12 @@ export const TopHeader: React.FC = React.memo(() => {
                       togglePasarMalam();
                     }}
                     title="Pasar Malam & Kuliner (otomatis 18:30-22:30 atau manual)"
+                    className={`arscity-hud-btn${pasarMalamActive ? ' active' : ''}`}
                     style={{
                       flex: 1,
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: '5px',
                       padding: '7px 8px',
                       borderRadius: '10px',
-                      border: pasarMalamActive ? '1.5px solid #072D59' : '1px solid var(--border)',
-                      background: pasarMalamActive ? '#D3EFFA' : 'var(--fill-control)',
-                      color: pasarMalamActive ? '#072D59' : 'var(--label)',
                       fontSize: '10.5px',
-                      fontWeight: pasarMalamActive ? 800 : 600,
-                      cursor: 'pointer',
                     }}
                   >
                     <Sparkles size={12} />

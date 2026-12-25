@@ -2207,38 +2207,116 @@ export class ProceduralTextureGen {
       ctx.restore();
     };
 
-    // Draw radial tropical leaf spray with airy gaps around the outer perimeter
-    const sprigCount = 9;
+    // Draw finely layered botanical tropical leaf sprigs strictly inside [0.08..0.92] safe margin (zero boxy borders)
+    const sprigCount = 12;
     for (let s = 0; s < sprigCount; s++) {
-      const baseAngle = (s / sprigCount) * Math.PI * 2 + (rand(s * 17 + 1) - 0.5) * 0.35;
-      const reach = safeSize * (0.16 + rand(s * 23 + 3) * 0.21);
-      const leafCount = 7;
+      const baseAngle = (s / sprigCount) * Math.PI * 2 + (rand(s * 17 + 1) - 0.5) * 0.28;
+      const reach = safeSize * (0.20 + rand(s * 23 + 3) * 0.16);
+      const leafCount = 9;
       for (let i = 0; i < leafCount; i++) {
         const f = i / (leafCount - 1);
         const side = i % 2 === 0 ? 1 : -1;
-        const dist = reach * (0.28 + f * 0.92);
-        const perp = (i === leafCount - 1 ? 0 : side * safeSize * (0.045 * (1 - f * 0.35)));
+        const dist = reach * (0.20 + f * 0.88);
+        const perp = (i === leafCount - 1 ? 0 : side * safeSize * (0.048 * (1 - f * 0.45)));
         const lx = cx + Math.cos(baseAngle) * dist - Math.sin(baseAngle) * perp;
         const ly = cy + Math.sin(baseAngle) * dist + Math.cos(baseAngle) * perp;
-        const leafAngle = baseAngle + Math.PI * 0.5 + (i === leafCount - 1 ? 0 : side * (0.55 + rand(s * 31 + i) * 0.3));
-        const len = safeSize * (0.13 + rand(s * 41 + i * 7) * 0.065);
-        const wid = len * (0.42 + rand(s * 53 + i * 3) * 0.16);
+        const leafAngle = baseAngle + Math.PI * 0.5 + (i === leafCount - 1 ? 0 : side * (0.58 + rand(s * 31 + i) * 0.26));
+        const len = safeSize * (0.095 + rand(s * 41 + i * 7) * 0.055) * (1.0 - f * 0.22);
+        const wid = len * (0.44 + rand(s * 53 + i * 3) * 0.14);
         drawLeaf(lx, ly, leafAngle, len, wid, 255);
       }
     }
 
-    // Core cluster fill so interior center feels lush without solid square borders
-    for (let i = 0; i < 16; i++) {
-      const a = (i / 16) * Math.PI * 2 + rand(i * 19) * 0.25;
-      const r = safeSize * (0.05 + rand(i * 29) * 0.10);
+    // Lush inner leaf cluster fill with delicate airy gaps (never a solid circle or square)
+    for (let i = 0; i < 22; i++) {
+      const a = (i / 22) * Math.PI * 2 + rand(i * 19) * 0.35;
+      const r = safeSize * (0.03 + rand(i * 29) * 0.13);
       drawLeaf(
         cx + Math.cos(a) * r,
         cy + Math.sin(a) * r,
-        a + Math.PI * 0.5,
-        safeSize * 0.15,
-        safeSize * 0.085,
+        a + Math.PI * 0.5 + (rand(i * 43) - 0.5) * 0.6,
+        safeSize * 0.12,
+        safeSize * 0.062,
         255
       );
+    }
+
+    // Circular safety vignette fade near borders so zero pixel ever clips straight against quad edges
+    ctx.globalCompositeOperation = 'destination-in';
+    const edgeMask = ctx.createRadialGradient(cx, cy, safeSize * 0.34, cx, cy, safeSize * 0.47);
+    edgeMask.addColorStop(0.0, 'rgba(255,255,255,1)');
+    edgeMask.addColorStop(0.82, 'rgba(255,255,255,1)');
+    edgeMask.addColorStop(1.0, 'rgba(255,255,255,0)');
+    ctx.fillStyle = edgeMask;
+    ctx.fillRect(0, 0, safeSize, safeSize);
+    ctx.globalCompositeOperation = 'source-over';
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.NoColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.anisotropy = 16;
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    tex.userData = { isLeafClusterAlphaMask: true };
+    this.leafAlphaMaskCache.set(cacheKey, tex);
+    return tex;
+  }
+
+  /**
+   * Generates a slender lanceolate drooping bamboo leaf-spray alpha mask (zero boxy corners).
+   */
+  public static getBambooLeafAlphaMask(size: number = 512): THREE.Texture {
+    const safeSize = Math.max(64, Math.min(1024, Math.round(size)));
+    const cacheKey = `bamboo_leaf_alpha_mask_${safeSize}`;
+    if (this.leafAlphaMaskCache.has(cacheKey)) {
+      return this.leafAlphaMaskCache.get(cacheKey)!;
+    }
+
+    if (typeof document === 'undefined') {
+      return this.getLeafClusterAlphaMask(safeSize);
+    }
+
+    const { canvas, ctx } = this.createCanvas(safeSize, safeSize);
+    ctx.fillStyle = '#000000';
+    ctx.fillRect(0, 0, safeSize, safeSize);
+
+    const cx = safeSize * 0.5;
+    const cy = safeSize * 0.46;
+    const drawLanceLeaf = (x: number, y: number, ang: number, len: number, wid: number) => {
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(ang);
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.moveTo(0, 0);
+      ctx.quadraticCurveTo(wid * 0.55, len * 0.32, 0, len);
+      ctx.quadraticCurveTo(-wid * 0.55, len * 0.32, 0, 0);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    };
+
+    // Fan of slender drooping lanceolate bamboo blades radiating from twig cluster
+    const blades: Array<[number, number, number, number, number]> = [
+      [0, -0.06, -1.35, 0.34, 0.055],
+      [0, -0.04, -0.95, 0.39, 0.060],
+      [0, -0.02, -0.58, 0.42, 0.062],
+      [0, 0.00, -0.24, 0.43, 0.064],
+      [0, 0.00, 0.12, 0.44, 0.064],
+      [0, -0.02, 0.48, 0.41, 0.062],
+      [0, -0.04, 0.88, 0.38, 0.058],
+      [0, -0.06, 1.28, 0.34, 0.055],
+      [-0.08, -0.10, -2.05, 0.28, 0.050],
+      [0.08, -0.10, 2.00, 0.28, 0.050],
+      [-0.04, -0.12, -2.65, 0.24, 0.048],
+      [0.04, -0.12, 2.60, 0.24, 0.048],
+      [0.0, -0.14, Math.PI, 0.24, 0.050],
+    ];
+    for (const [ox, oy, ang, len, wid] of blades) {
+      drawLanceLeaf(cx + ox * safeSize, cy + oy * safeSize, ang, len * safeSize, wid * safeSize);
     }
 
     const tex = new THREE.CanvasTexture(canvas);

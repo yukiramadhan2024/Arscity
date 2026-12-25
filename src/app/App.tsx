@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { Engine } from '../core/engine/Engine';
+import { createArscityDebugBridge } from '../core/engine/ArscityDebugBridge';
 import { useUIStore } from '../ui/state/useUIStore';
 import { HudLayout } from '../ui/components/HudLayout';
 import { LoginPage } from '../ui/components/LoginPage';
@@ -106,6 +107,7 @@ export const App: React.FC = () => {
       (window as any).__ARSCITY_UI_STORE__ = useUIStore;
       (window as any).__ARSCITY_THREE__ = THREE;
       (window as any).THREE = THREE;
+      (window as any).__arscityDebug = createArscityDebugBridge(engine);
     }
 
     // QA & Visual Benchmarking Automation (?autoload=malioboro&time=16.25&azimuth=45&elevation=35)

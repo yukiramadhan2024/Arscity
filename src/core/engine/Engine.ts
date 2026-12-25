@@ -503,6 +503,7 @@ export class Engine {
         this.onBuildingStatsChanged(count, areaM2);
       }
       evaluateLotsOrDefer(this);
+      this.syncLotParkedVehicles();
       this.thermalComfortEngine.scheduleRecalculate();
       spatialAudio.rebuildZones(this.buildingManager, this.roadManager, this.landscapeManager);
       this.ambientPedestrianSystem?.rebuildAgents();
@@ -1518,7 +1519,7 @@ export class Engine {
         true,
         undefined,
         undefined,
-        this.firstPersonController.fpHandsFreeMode
+        false
       );
       if (useUIStore.getState().currentScreen === 'game') {
         const hostId = this.firstPersonController.getInsideBuildingId();
@@ -2082,8 +2083,11 @@ export class Engine {
   public syncLotParkedVehicles(hour?: number): void {
     if (!this.ambientTrafficSystem || !this.lotManager) return;
     const effectiveHour = typeof hour === 'number' ? hour : this.lightingSystem?.currentHour;
+    const allBuildings = this.buildingManager?.buildings
+      ? Array.from(this.buildingManager.buildings.values())
+      : undefined;
     this.ambientTrafficSystem.syncLotParkedVehicles(
-      this.lotManager.collectParkedVehicleSlots(effectiveHour)
+      this.lotManager.collectParkedVehicleSlots(effectiveHour, allBuildings)
     );
   }
 

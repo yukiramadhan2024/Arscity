@@ -66,6 +66,35 @@ export class AestheticLandscapeBuilder {
     return prepared[0];
   }
 
+  /**
+   * Populates a natural bottom-to-top botanical vertex color gradient on any foliage geometry
+   * so `mat.vertexColors = true` NEVER binds (0,0,0) pitch-black leaves in WebGL.
+   */
+  private static ensureFoliageVertexGradient(
+    geom: THREE.BufferGeometry,
+    bottomHex: number = 0x9ab892,
+    topHex: number = 0xf4ffe8
+  ): void {
+    const pos = geom.attributes.position as THREE.BufferAttribute | undefined;
+    if (!pos) return;
+    geom.computeBoundingBox();
+    const minY = geom.boundingBox ? geom.boundingBox.min.y : 0;
+    const maxY = geom.boundingBox ? geom.boundingBox.max.y : 1;
+    const span = Math.max(0.05, maxY - minY);
+    const cBot = new THREE.Color(bottomHex);
+    const cTop = new THREE.Color(topHex);
+    const tmp = new THREE.Color();
+    const colors = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      const t = THREE.MathUtils.clamp((pos.getY(i) - minY) / span, 0, 1);
+      tmp.lerpColors(cBot, cTop, t);
+      colors[i * 3] = tmp.r;
+      colors[i * 3 + 1] = tmp.g;
+      colors[i * 3 + 2] = tmp.b;
+    }
+    geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  }
+
   private static applyFoliagePbrMaps(
     mat: THREE.MeshStandardMaterial,
     matLib: MaterialLibrary,
@@ -285,8 +314,8 @@ export class AestheticLandscapeBuilder {
     for (let li = 0; li < lobes.length; li++) {
       const lobe = lobes[li];
 
-      // 1. Shadowed inner crown core (maps inside opaque leaf-mask center [0.22..0.78] UV)
-      const base = new THREE.IcosahedronGeometry(1, 1);
+      // 1. Softly sculpted shadowed inner crown core (maps inside opaque leaf-mask center [0.33..0.67] UV)
+      const base = new THREE.IcosahedronGeometry(1, 2);
       const pos = base.attributes.position as THREE.BufferAttribute;
       const uv = base.attributes.uv as THREE.BufferAttribute | undefined;
       const colors = new Float32Array(pos.count * 3);
@@ -297,21 +326,21 @@ export class AestheticLandscapeBuilder {
         const phase = seedOffset + li * 1.73;
         const bump =
           1.0 +
-          0.08 * Math.sin(vx * 4.3 + vy * 3.1 + phase) * Math.cos(vz * 4.1 - vx * 2.4 + phase * 0.7);
-        const px = vx * lobe.rx * 0.62 * bump + lobe.x;
-        const py = vy * lobe.ry * 0.58 * (vy < 0 ? 0.86 : 1.02) * bump + lobe.y;
-        const pz = vz * lobe.rz * 0.62 * bump + lobe.z;
+          0.11 * Math.sin(vx * 3.8 + vy * 3.1 + phase) * Math.cos(vz * 3.9 - vx * 2.4 + phase * 0.7);
+        const px = vx * lobe.rx * 0.68 * bump + lobe.x;
+        const py = vy * lobe.ry * 0.64 * (vy < 0 ? 0.85 : 1.02) * bump + lobe.y;
+        const pz = vz * lobe.rz * 0.68 * bump + lobe.z;
         pos.setXYZ(i, px, py, pz);
         if (uv) {
           // Keep core UVs tightly within the opaque central region of the leaf alpha mask
-          uv.setXY(i, 0.5 + (uv.getX(i) - 0.5) * 0.34, 0.5 + (uv.getY(i) - 0.5) * 0.34);
+          uv.setXY(i, 0.5 + (uv.getX(i) - 0.5) * 0.30, 0.5 + (uv.getY(i) - 0.5) * 0.30);
         }
         const localShade = THREE.MathUtils.clamp(vy * 0.5 + 0.5, 0, 1);
         const globalShade = THREE.MathUtils.clamp((py - minCrownY) / crownSpan, 0, 1);
-        const aoLum = THREE.MathUtils.lerp(0.62, 0.84, localShade * 0.5 + globalShade * 0.5);
-        colors[i * 3] = aoLum * 0.96;
+        const aoLum = THREE.MathUtils.lerp(0.58, 0.88, localShade * 0.45 + globalShade * 0.55);
+        colors[i * 3] = aoLum * 0.94;
         colors[i * 3 + 1] = aoLum;
-        colors[i * 3 + 2] = aoLum * 0.92;
+        colors[i * 3 + 2] = aoLum * 0.90;
       }
       pos.needsUpdate = true;
       if (uv) uv.needsUpdate = true;
@@ -319,59 +348,71 @@ export class AestheticLandscapeBuilder {
       base.computeVertexNormals();
       geoms.push(base);
 
-      // 2. Outer layered botanical alpha-card leaf sprigs (golden-spiral Fibonacci shell distribution)
-      const sprigCount = 10;
+      // 2. Layered cupped (2x2 domed) botanical leaf-cluster tufts (zero stiff oversized flat square cards!)
+      const sprigCount = 14;
       const goldenAngle = 2.399963229728653;
       const avgR = (lobe.rx + lobe.ry + lobe.rz) / 3.0;
       for (let si = 0; si < sprigCount; si++) {
         const sSeed = li * 37 + si * 11;
-        const yNorm = 1.0 - (si / Math.max(1, sprigCount - 1)) * 1.65;
-        const yClamped = THREE.MathUtils.clamp(yNorm + (rand(sSeed + 1) - 0.5) * 0.25, -0.78, 0.98);
+        const yNorm = 1.0 - (si / Math.max(1, sprigCount - 1)) * 1.68;
+        const yClamped = THREE.MathUtils.clamp(yNorm + (rand(sSeed + 1) - 0.5) * 0.22, -0.78, 0.98);
         const radial = Math.sqrt(Math.max(0.04, 1.0 - yClamped * yClamped));
         const theta = si * goldenAngle + li * 0.9 + rand(sSeed + 2) * 0.45;
-        const distFactor = 0.72 + rand(sSeed + 3) * 0.28;
+        const distFactor = 0.68 + rand(sSeed + 3) * 0.28;
 
         const sx = lobe.x + Math.cos(theta) * radial * lobe.rx * distFactor;
         const sy = lobe.y + yClamped * lobe.ry * distFactor;
         const sz = lobe.z + Math.sin(theta) * radial * lobe.rz * distFactor;
 
-        const cardW = THREE.MathUtils.clamp(avgR * (0.98 + rand(sSeed + 4) * 0.42), 0.75, 2.55);
-        const cardH = cardW * (0.90 + rand(sSeed + 5) * 0.22);
+        // Compact organic tuft size (0.58..1.38m) curved gently outward so zero flat planes protrude
+        const cardW = THREE.MathUtils.clamp(avgR * (0.68 + rand(sSeed + 4) * 0.30), 0.56, 1.38);
+        const cardH = cardW * (0.88 + rand(sSeed + 5) * 0.22);
 
-        const card = new THREE.PlaneGeometry(cardW, cardH, 1, 1);
-        const tiltX = -yClamped * 0.55 + (rand(sSeed + 6) - 0.5) * 0.55;
-        const yawY = Math.atan2(Math.cos(theta), Math.sin(theta)) + (rand(sSeed + 7) - 0.5) * 0.85;
-        const rollZ = (rand(sSeed + 8) - 0.5) * 0.65;
+        const card = new THREE.PlaneGeometry(cardW, cardH, 2, 2);
+        const rawPos = card.attributes.position as THREE.BufferAttribute;
+        for (let vi = 0; vi < rawPos.count; vi++) {
+          const lx = rawPos.getX(vi) / (cardW * 0.5);
+          const ly = rawPos.getY(vi) / (cardH * 0.5);
+          const r2 = lx * lx + ly * ly;
+          // Cup corners gently backward so each leaf spray hugs the crown dome naturally
+          rawPos.setZ(vi, -r2 * cardW * 0.14);
+        }
+        rawPos.needsUpdate = true;
+
+        const tiltX = -yClamped * 0.62 + (rand(sSeed + 6) - 0.5) * 0.42;
+        const yawY = Math.atan2(Math.cos(theta), Math.sin(theta)) + (rand(sSeed + 7) - 0.5) * 0.72;
+        const rollZ = (rand(sSeed + 8) - 0.5) * 0.55;
 
         card.rotateX(tiltX);
         card.rotateZ(rollZ);
         card.rotateY(yawY);
         card.translate(sx, sy, sz);
+        card.computeVertexNormals();
 
         const cPos = card.attributes.position as THREE.BufferAttribute;
         const cCol = new Float32Array(cPos.count * 3);
         const cNorm = card.attributes.normal as THREE.BufferAttribute;
         const outDirX = sx - lobe.x;
-        const outDirY = sy - lobe.y + 0.35;
+        const outDirY = sy - lobe.y + 0.42;
         const outDirZ = sz - lobe.z;
         const outLen = Math.hypot(outDirX, outDirY, outDirZ) || 1.0;
 
         for (let vi = 0; vi < cPos.count; vi++) {
           const py = cPos.getY(vi);
           const globalShade = THREE.MathUtils.clamp((py - minCrownY) / crownSpan, 0, 1);
-          const jitter = (rand(sSeed + 19) - 0.5) * 0.12;
+          const jitter = (rand(sSeed + 19) - 0.5) * 0.10;
           const lum = THREE.MathUtils.clamp(
-            THREE.MathUtils.lerp(0.76, 1.12, globalShade) + jitter,
-            0.66,
-            1.16
+            THREE.MathUtils.lerp(0.72, 1.12, globalShade) + jitter,
+            0.62,
+            1.15
           );
-          cCol[vi * 3] = lum * (0.97 + rand(sSeed + 23) * 0.06);
+          cCol[vi * 3] = lum * (0.95 + rand(sSeed + 23) * 0.06);
           cCol[vi * 3 + 1] = lum;
-          cCol[vi * 3 + 2] = lum * (0.92 + rand(sSeed + 29) * 0.06);
-          // Blend card normal softly toward crown outward direction so foliage shades like soft rounded boughs
-          const nx = cNorm.getX(vi) * 0.35 + (outDirX / outLen) * 0.65;
-          const ny = cNorm.getY(vi) * 0.35 + (outDirY / outLen) * 0.65;
-          const nz = cNorm.getZ(vi) * 0.35 + (outDirZ / outLen) * 0.65;
+          cCol[vi * 3 + 2] = lum * (0.89 + rand(sSeed + 29) * 0.06);
+          // Smooth spherical crown normal blending eliminates flat-card crease artifacts
+          const nx = cNorm.getX(vi) * 0.18 + (outDirX / outLen) * 0.82;
+          const ny = cNorm.getY(vi) * 0.18 + (outDirY / outLen) * 0.82;
+          const nz = cNorm.getZ(vi) * 0.18 + (outDirZ / outLen) * 0.82;
           const nl = Math.hypot(nx, ny, nz) || 1.0;
           cNorm.setXYZ(vi, nx / nl, ny / nl, nz / nl);
         }
@@ -454,6 +495,8 @@ export class AestheticLandscapeBuilder {
         this.buildBougainvilleaArch(group, item, matLib);
         break;
       case 'flora_yellow_bamboo':
+      case 'tree_bamboo' as any:
+      case 'bamboo' as any:
         this.buildYellowBamboo(group, item, matLib);
         break;
       case 'flora_lotus_water':
@@ -905,13 +948,16 @@ export class AestheticLandscapeBuilder {
     }
 
     const foliageGeom = this.safeMerge(foliageGeoms);
+    this.ensureFoliageVertexGradient(foliageGeom, 0x769a68, 0xb8d89c);
     const foliageMat = matLib.getPooledStandardMaterial('aesthetic_bougainvillea_foliage', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x8ab07c,
-        roughness: 0.82,
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.84,
         metalness: 0.0,
       });
-      this.applyFoliagePbrMaps(mat, matLib);
+      this.applyFoliagePbrMaps(mat, matLib, 0.65, false);
+      applyFoliageSubsurfaceShader(mat);
       applyWindShader(mat);
       return mat;
     });
@@ -971,11 +1017,11 @@ export class AestheticLandscapeBuilder {
     group.add(vineMesh);
   }
 
-  private static buildYellowBamboo(group: THREE.Group, item: LandscapeItem, matLib: MaterialLibrary): void {
-    // Candi stone planter box
-    const boxW = 1.6;
-    const boxL = 0.9;
-    const boxH = 0.45;
+  private static buildYellowBamboo(group: THREE.Group, _item: LandscapeItem, matLib: MaterialLibrary): void {
+    // Architectural Candi stone planter box
+    const boxW = 1.68;
+    const boxL = 0.96;
+    const boxH = 0.44;
     const boxGeom = new THREE.BoxGeometry(boxW, boxH, boxL);
     boxGeom.translate(0, boxH / 2, 0);
 
@@ -985,7 +1031,7 @@ export class AestheticLandscapeBuilder {
     planterMesh.receiveShadow = true;
     group.add(planterMesh);
 
-    // Soil fill
+    // Rich dark soil bed
     const soilGeom = new THREE.PlaneGeometry(boxW - 0.16, boxL - 0.16);
     soilGeom.rotateX(-Math.PI / 2);
     soilGeom.translate(0, boxH + 0.01, 0);
@@ -993,68 +1039,201 @@ export class AestheticLandscapeBuilder {
     const soilMesh = new THREE.Mesh(soilGeom, soilMat);
     group.add(soilMesh);
 
-    // 14 jointed vertical yellow bamboo culms
+    // 15 organically curved, jointed golden-olive bamboo culms + drooping natural green leaf sprays
     const culmGeoms: THREE.BufferGeometry[] = [];
+    const nodeGeoms: THREE.BufferGeometry[] = [];
     const leafGeoms: THREE.BufferGeometry[] = [];
 
-    const culmPositions = [
-      [-0.55, -0.22], [-0.35, -0.20], [-0.15, -0.24], [0.10, -0.20], [0.35, -0.22], [0.55, -0.24],
-      [-0.45, 0.0], [-0.25, 0.02], [0.0, -0.02], [0.25, 0.0], [0.45, 0.02],
-      [-0.50, 0.22], [-0.20, 0.20], [0.15, 0.22], [0.48, 0.20],
+    const culmConfigs: Array<[number, number, number, number, number]> = [
+      // [x, z, height, leanDirAngleRad, bendAmountM]
+      [-0.58, -0.24, 3.65, 2.55, 0.34],
+      [-0.36, -0.22, 3.95, 2.10, 0.28],
+      [-0.12, -0.26, 4.15, 1.72, 0.22],
+      [0.14, -0.22, 3.85, 1.25, 0.26],
+      [0.38, -0.24, 3.70, 0.85, 0.32],
+      [0.58, -0.22, 3.45, 0.45, 0.38],
+      [-0.48, 0.02, 3.80, 3.05, 0.30],
+      [-0.24, 0.00, 4.25, 2.70, 0.18],
+      [0.02, -0.02, 4.35, 1.05, 0.16],
+      [0.26, 0.02, 4.05, 0.18, 0.22],
+      [0.50, 0.00, 3.60, -0.22, 0.34],
+      [-0.52, 0.24, 3.50, -2.45, 0.36],
+      [-0.22, 0.22, 3.90, -1.95, 0.26],
+      [0.16, 0.24, 3.85, -1.20, 0.28],
+      [0.48, 0.22, 3.55, -0.68, 0.35],
     ];
 
-    for (let i = 0; i < culmPositions.length; i++) {
-      const [cx, cz] = culmPositions[i];
-      const h = 3.4 + (i % 4) * 0.25;
+    const cLeafDark = new THREE.Color(0x4e7a44);
+    const cLeafFresh = new THREE.Color(0x6b9a58);
+    const cLeafTip = new THREE.Color(0x82b369);
+    const cTmp = new THREE.Color();
 
-      const culm = new THREE.CylinderGeometry(0.032, 0.038, h, 6);
-      culm.translate(cx, boxH + h / 2, cz);
-      culmGeoms.push(culm);
+    const addDroopingBambooCluster = (
+      ax: number,
+      ay: number,
+      az: number,
+      outAngle: number,
+      scale: number,
+      heightRatio: number
+    ) => {
+      // 3 angled drooping botanical lanceolate leaf-spray cards per node cluster
+      for (let k = 0; k < 3; k++) {
+        const yaw = outAngle + (k - 1) * 1.15;
+        const cardW = (0.72 + (k % 2) * 0.14) * scale;
+        const cardH = (0.68 + ((k + 1) % 2) * 0.12) * scale;
+        const card = new THREE.PlaneGeometry(cardW, cardH, 2, 2);
+        const pAttr = card.attributes.position as THREE.BufferAttribute;
+        for (let vi = 0; vi < pAttr.count; vi++) {
+          const lx = pAttr.getX(vi) / (cardW * 0.5);
+          const ly = pAttr.getY(vi) / (cardH * 0.5);
+          // Graceful downward droop at outer tips
+          const droop = -(lx * lx * 0.08 + Math.max(0, -ly) * 0.11) * scale;
+          pAttr.setZ(vi, droop);
+        }
+        pAttr.needsUpdate = true;
 
-      // Node rings
-      const nodes = 5;
-      for (let n = 1; n < nodes; n++) {
-        const ny = boxH + (n / nodes) * h;
-        const ring = new THREE.TorusGeometry(0.036, 0.008, 4, 8);
-        ring.rotateX(Math.PI / 2);
-        ring.translate(cx, ny, cz);
-        culmGeoms.push(ring);
+        card.rotateX(0.32 + (k % 3) * 0.16);
+        card.rotateY(yaw);
+        card.translate(
+          ax + Math.cos(yaw) * 0.18 * scale,
+          ay - 0.04 * k,
+          az + Math.sin(yaw) * 0.18 * scale
+        );
+        card.computeVertexNormals();
+
+        // Rich natural green vertex gradient (#4E7A44 inner -> #6B9A58 mid -> #82B369 sunlit top)
+        const cArr = new Float32Array(pAttr.count * 3);
+        const nAttr = card.attributes.normal as THREE.BufferAttribute;
+        for (let vi = 0; vi < pAttr.count; vi++) {
+          const t = THREE.MathUtils.clamp(heightRatio * 0.65 + (vi % 3) * 0.16, 0, 1);
+          if (t < 0.6) {
+            cTmp.lerpColors(cLeafDark, cLeafFresh, t / 0.6);
+          } else {
+            cTmp.lerpColors(cLeafFresh, cLeafTip, (t - 0.6) / 0.4);
+          }
+          cArr[vi * 3] = cTmp.r;
+          cArr[vi * 3 + 1] = cTmp.g;
+          cArr[vi * 3 + 2] = cTmp.b;
+          // Soft upward-blended foliage normals so leaves catch bright sunlit green from every angle
+          const nx = nAttr.getX(vi) * 0.35 + Math.cos(yaw) * 0.25;
+          const ny = Math.abs(nAttr.getY(vi)) * 0.35 + 0.85;
+          const nz = nAttr.getZ(vi) * 0.35 + Math.sin(yaw) * 0.25;
+          const nl = Math.hypot(nx, ny, nz) || 1;
+          nAttr.setXYZ(vi, nx / nl, ny / nl, nz / nl);
+        }
+        nAttr.needsUpdate = true;
+        card.setAttribute('color', new THREE.BufferAttribute(cArr, 3));
+        leafGeoms.push(card);
       }
+    };
 
-      // Upper leaf spray
-      const spray = new THREE.DodecahedronGeometry(0.28, 0);
-      spray.scale(1.2, 0.7, 1.2);
-      spray.translate(cx, boxH + h - 0.2, cz);
-      leafGeoms.push(spray);
+    for (let i = 0; i < culmConfigs.length; i++) {
+      const [cx, cz, h, leanDir, bend] = culmConfigs[i];
+      const segs = 6;
+      const dirX = Math.cos(leanDir);
+      const dirZ = Math.sin(leanDir);
+
+      let prevX = cx;
+      let prevY = boxH;
+      let prevZ = cz;
+
+      for (let s = 1; s <= segs; s++) {
+        const t0 = (s - 1) / segs;
+        const t1 = s / segs;
+        const nextX = cx + dirX * bend * Math.pow(t1, 1.85);
+        const nextY = boxH + h * t1;
+        const nextZ = cz + dirZ * bend * Math.pow(t1, 1.85);
+
+        const p0 = new THREE.Vector3(prevX, prevY, prevZ);
+        const p1 = new THREE.Vector3(nextX, nextY, nextZ);
+        const delta = new THREE.Vector3().subVectors(p1, p0);
+        const segLen = delta.length();
+        const mid = new THREE.Vector3().addVectors(p0, p1).multiplyScalar(0.5);
+
+        const rBot = THREE.MathUtils.lerp(0.036, 0.017, t0);
+        const rTop = THREE.MathUtils.lerp(0.036, 0.017, t1);
+        const seg = new THREE.CylinderGeometry(rTop, rBot, segLen + 0.012, 8);
+        const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), delta.clone().normalize());
+        seg.applyQuaternion(q);
+        seg.translate(mid.x, mid.y, mid.z);
+        culmGeoms.push(seg);
+
+        // Organic segmented culm node ring
+        if (s < segs) {
+          const ring = new THREE.TorusGeometry(rTop * 1.12, 0.0075, 5, 10);
+          ring.rotateX(Math.PI / 2);
+          ring.applyQuaternion(q);
+          ring.translate(nextX, nextY, nextZ);
+          nodeGeoms.push(ring);
+        }
+
+        // Layered drooping leaf tufts from mid-stalk (55%) up to arching crown tip (100%)
+        if (s >= 4) {
+          addDroopingBambooCluster(
+            nextX,
+            nextY,
+            nextZ,
+            leanDir + s * 1.35 + i * 0.45,
+            s === segs ? 1.12 : 0.86,
+            t1
+          );
+        }
+
+        prevX = nextX;
+        prevY = nextY;
+        prevZ = nextZ;
+      }
     }
 
     const mergedCulms = this.safeMerge(culmGeoms);
-    const bambooMat = matLib.getPooledStandardMaterial('aesthetic_yellow_bamboo_culm', () => new THREE.MeshStandardMaterial({
-      color: 0xeab308, // Architectural yellow bamboo
-      roughness: 0.55,
-      metalness: 0.08,
-    }));
-    const culmMesh = new THREE.Mesh(mergedCulms, bambooMat);
-    culmMesh.castShadow = true;
-    group.add(culmMesh);
-
+    const mergedNodes = this.safeMerge(nodeGeoms);
     const mergedLeaves = this.safeMerge(leafGeoms);
     const uplightGeom = new THREE.CylinderGeometry(0.08, 0.08, 0.05, 8);
     uplightGeom.translate(0, boxH + 0.02, 0);
-    this.alignTreeGeometriesToGroundY0(boxGeom, [soilGeom, mergedCulms, mergedLeaves, uplightGeom]);
+    this.alignTreeGeometriesToGroundY0(boxGeom, [soilGeom, mergedCulms, mergedNodes, mergedLeaves, uplightGeom]);
 
+    // Natural golden-olive bamboo cane material (matte organic sheen, not plastic yellow)
+    const bambooMat = matLib.getPooledStandardMaterial('aesthetic_yellow_bamboo_culm', () => new THREE.MeshStandardMaterial({
+      color: 0xc2b052,
+      roughness: 0.62,
+      metalness: 0.02,
+    }));
+    const culmMesh = new THREE.Mesh(mergedCulms, bambooMat);
+    culmMesh.name = 'BambooCulms';
+    culmMesh.castShadow = true;
+    culmMesh.receiveShadow = true;
+    group.add(culmMesh);
+
+    const nodeMat = matLib.getPooledStandardMaterial('aesthetic_yellow_bamboo_node', () => new THREE.MeshStandardMaterial({
+      color: 0x6f6834,
+      roughness: 0.78,
+      metalness: 0.0,
+    }));
+    const nodeMesh = new THREE.Mesh(mergedNodes, nodeMat);
+    nodeMesh.name = 'BambooNodes';
+    nodeMesh.castShadow = false;
+    group.add(nodeMesh);
+
+    // Fresh natural bamboo green foliage (#4E7A44 -> #6B9A58 via vertexColors, zero dark albedo multiply!)
     const leafMat = matLib.getPooledStandardMaterial('aesthetic_yellow_bamboo_leaf', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0xb6cf78,
-        roughness: 0.80,
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.88,
         metalness: 0.0,
       });
-      this.applyFoliagePbrMaps(mat, matLib);
+      this.applyFoliagePbrMaps(mat, matLib, 0.52, false);
+      mat.alphaMap = ProceduralTextureGen.getBambooLeafAlphaMask(512);
+      mat.alphaTest = 0.45;
+      mat.needsUpdate = true;
+      applyFoliageSubsurfaceShader(mat);
       applyWindShader(mat);
       return mat;
     });
     const leafMesh = new THREE.Mesh(mergedLeaves, leafMat);
+    leafMesh.name = 'BambooLeaves';
     leafMesh.castShadow = true;
+    leafMesh.receiveShadow = true;
     group.add(leafMesh);
 
     // Integrated bottom uplight in planter box (glows at night)
@@ -2200,6 +2379,7 @@ export class AestheticLandscapeBuilder {
     crownCore.translate(crownX, crownY, 0);
     frondGeoms.push(crownCore);
     const canopyGeom = this.safeMerge(frondGeoms);
+    this.ensureFoliageVertexGradient(canopyGeom, 0x5c854e, 0x9bc478);
 
     this.alignTreeGeometriesToGroundY0(trunkGeom, [canopyGeom]);
 
@@ -2211,11 +2391,13 @@ export class AestheticLandscapeBuilder {
 
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_palm_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x98bd7a,
-        roughness: 0.82,
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.84,
         metalness: 0.0,
       });
-      this.applyFoliagePbrMaps(mat, matLib);
+      this.applyFoliagePbrMaps(mat, matLib, 0.65, false);
+      applyFoliageSubsurfaceShader(mat);
       applyWindShader(mat);
       return mat;
     });
@@ -2379,13 +2561,17 @@ export class AestheticLandscapeBuilder {
     trunkMesh.receiveShadow = true;
     group.add(trunkMesh);
 
+    this.ensureFoliageVertexGradient(canopyGeom, 0x58824c, 0x9bc476);
+
     const canopyMat = matLib.getPooledStandardMaterial('aesthetic_coconut_palm_canopy', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x99bc7c,
+        color: 0xffffff,
+        vertexColors: true,
         roughness: 0.88,
         metalness: 0.0,
       });
-      this.applyFoliagePbrMaps(mat, matLib, 0.62);
+      this.applyFoliagePbrMaps(mat, matLib, 0.62, false);
+      applyFoliageSubsurfaceShader(mat);
       applyWindShader(mat);
       return mat;
     });
@@ -2528,15 +2714,17 @@ export class AestheticLandscapeBuilder {
     const b3 = new THREE.DodecahedronGeometry(0.55 * s, 1);
     b3.translate(-0.42 * s, 0.48 * s, -0.22 * s);
     const bushGeom = this.safeMerge([b1, b2, b3]);
+    this.ensureFoliageVertexGradient(bushGeom, 0x4f7845, 0x8eb872);
     this.alignTreeGeometriesToGroundY0(bushGeom, []);
 
     const bushMat = matLib.getPooledStandardMaterial('aesthetic_tropical_bush', () => {
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x89ad78,
-        roughness: 0.84,
+        color: 0xffffff,
+        vertexColors: true,
+        roughness: 0.86,
         metalness: 0.0,
       });
-      this.applyFoliagePbrMaps(mat, matLib);
+      this.applyFoliagePbrMaps(mat, matLib, 0.65, false);
       applyFoliageSubsurfaceShader(mat);
       return mat;
     });

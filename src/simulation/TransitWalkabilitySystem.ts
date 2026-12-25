@@ -1,9 +1,15 @@
 import * as THREE from 'three';
 import type { RoadManager } from '../roads/RoadManager';
+import { ROAD_PROFILES, type RoadEdge } from '../roads/RoadTypes';
+import { RoadPropPlacer } from '../roads/RoadPropPlacer';
 import type { BuildingManager } from '../buildings/BuildingManager';
 import type { LotManager } from '../zones/LotManager';
 import type { Terrain } from '../world/Terrain';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+
+export const HALTE_SHELTER_HALF_LENGTH_M = 2.75; // 5.44m roof/stripe width along curb
+export const HALTE_SHELTER_HALF_DEPTH_M = 1.30;  // 2.25m roof + front accent trim (+1.29m forward)
+export const HALTE_CURB_CLEARANCE_M = 0.45;      // Mandatory setback behind curb line
 
 export interface TransitStopInfo {
   id: string;
@@ -155,7 +161,9 @@ export class TransitWalkabilitySystem {
       for (const s of stops) {
         if (!Number.isFinite(s.x) || !Number.isFinite(s.z)) continue;
         const wy = terrain
-          ? Math.max(0.05, terrain.getHeightAt(s.x, s.z) + 0.12)
+          ? (typeof terrain.getExactGroundSupportY === 'function'
+              ? terrain.getExactGroundSupportY(s.x, s.z, 'sidewalk')
+              : Math.max(0.05, terrain.getHeightAt(s.x, s.z) + 0.12))
           : Number.isFinite(s.y) ? s.y : 0.12;
         this.manualStops.push({
           id: s.id || `manual_halte_${this.manualStopSeq++}`,
@@ -169,6 +177,206 @@ export class TransitWalkabilitySystem {
     return this.rebuildTransitNetwork(roadManager, buildingManager, lotManager, terrain);
   }
 
+  /**
+   * Computes exact half total carriageway width (accounting for actual ROAD_PROFILES width
+   * and median width on boulevard edges) and places a Halte strictly on the outer sidewalk:
+   *   lateralOffset = halfTotalRoadWidth + 0.45m + halfShelterDepth (1.30m)
+   * Verifies mathematically that 0% of the shelter's 4-corner bounding box touches ANY road asphalt.
+   */
+  public static resolveSidewalkHaltePlacement(
+    anchorPos: THREE.Vector3,
+    preferredNormal: THREE.Vector3 | null,
+    roadManager: RoadManager | null | undefined,
+    terrain: Terrain | null | undefined
+  ): { position: THREE.Vector3; yaw: number; overlapsAsphalt: boolean } {
+    const sampleY = (wx: number, wz: number, fallbackY: number): number => {
+      if (terrain && typeof terrain.getExactGroundSupportY === 'function') {
+        return terrain.getExactGroundSupportY(wx, wz, 'sidewalk');
+      }
+      if (terrain) {
+        return Math.max(0.05, terrain.getHeightAt(wx, wz) + 0.20);
+      }
+      return Math.max(0.05, fallbackY + 0.20);
+    };
+
+    const isShelterBoxClearOfAsphalt = (
+      cx: number,
+      cz: number,
+      yawRad: number,
+      rm: RoadManager
+    ): boolean => {
+      if (typeof rm.isPointOnRoadAsphalt !== 'function') return true;
+      // Local +Z faces road (sin(yaw), cos(yaw)), local +X runs along curb (cos(yaw), -sin(yaw))
+      const fwdX = Math.sin(yawRad);
+      const fwdZ = Math.cos(yawRad);
+      const sideX = Math.cos(yawRad);
+      const sideZ = -Math.sin(yawRad);
+      const testPoints: Array<[number, number]> = [
+        [0, 0],
+        [HALTE_SHELTER_HALF_LENGTH_M, HALTE_SHELTER_HALF_DEPTH_M],
+        [-HALTE_SHELTER_HALF_LENGTH_M, HALTE_SHELTER_HALF_DEPTH_M],
+        [HALTE_SHELTER_HALF_LENGTH_M, -HALTE_SHELTER_HALF_DEPTH_M],
+        [-HALTE_SHELTER_HALF_LENGTH_M, -HALTE_SHELTER_HALF_DEPTH_M],
+        [0, HALTE_SHELTER_HALF_DEPTH_M],
+        [HALTE_SHELTER_HALF_LENGTH_M, 0],
+        [-HALTE_SHELTER_HALF_LENGTH_M, 0],
+      ];
+      for (const [lx, lz] of testPoints) {
+        const wx = cx + sideX * lx + fwdX * lz;
+        const wz = cz + sideZ * lx + fwdZ * lz;
+        if (rm.isPointOnRoadAsphalt(wx, wz, 0.20)) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    if (!roadManager || !roadManager.graph || roadManager.graph.edges.size === 0) {
+      const y = sampleY(anchorPos.x, anchorPos.z, anchorPos.y);
+      const yaw = preferredNormal ? Math.atan2(-preferredNormal.x, -preferredNormal.z) : 0;
+      return {
+        position: new THREE.Vector3(anchorPos.x, y, anchorPos.z),
+        yaw,
+        overlapsAsphalt: false,
+      };
+    }
+
+    // Locate the nearest vehicular road edge (supports both full RoadManager and lightweight { graph } mocks)
+    let nearest: { edge: RoadEdge; t: number; distance: number } | null = null;
+    if (typeof roadManager.getNearestRoadSample === 'function') {
+      nearest = roadManager.getNearestRoadSample(new THREE.Vector2(anchorPos.x, anchorPos.z));
+    } else {
+      let bestDistSq = Infinity;
+      for (const e of roadManager.graph.edges.values()) {
+        if (e.type === 'pedestrian' || !e.controlPoints || e.controlPoints.length < 2) continue;
+        for (let i = 0; i <= 16; i++) {
+          const t = i / 16;
+          const pt = roadManager.graph.sampleBezier(e.controlPoints, t);
+          const dSq = (anchorPos.x - pt.x) ** 2 + (anchorPos.z - pt.z) ** 2;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            nearest = { edge: e, t, distance: Math.sqrt(dSq) };
+          }
+        }
+      }
+    }
+    if (!nearest || nearest.edge.type === 'pedestrian' || nearest.distance > 45.0) {
+      const y = sampleY(anchorPos.x, anchorPos.z, anchorPos.y);
+      const yaw = preferredNormal ? Math.atan2(-preferredNormal.x, -preferredNormal.z) : 0;
+      const overlaps = !isShelterBoxClearOfAsphalt(anchorPos.x, anchorPos.z, yaw, roadManager);
+      return {
+        position: new THREE.Vector3(anchorPos.x, y, anchorPos.z),
+        yaw,
+        overlapsAsphalt: overlaps,
+      };
+    }
+
+    const edge = nearest.edge;
+    const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    const roadWidth = prof.width || ROAD_PROFILES[edge.type]?.width || 9.0;
+    const medianExtra =
+      prof.hasMedian && prof.medianWidth > 0 && roadWidth < prof.laneCount * 3.5 + prof.medianWidth
+        ? prof.medianWidth
+        : 0;
+    const halfTotalRoadWidth = (roadWidth + medianExtra) * 0.5;
+    const baseLateralOffset = halfTotalRoadWidth + HALTE_CURB_CLEARANCE_M + HALTE_SHELTER_HALF_DEPTH_M;
+
+    const evalCandidateAt = (
+      tVal: number,
+      sideSign: 1 | -1,
+      extraLateral: number = 0
+    ): { pos: THREE.Vector3; yaw: number; clear: boolean; clearOfAsphalt: boolean } => {
+      const clampedT = THREE.MathUtils.clamp(tVal, 0.08, 0.92);
+      const pt = roadManager.graph.sampleBezier(edge.controlPoints, clampedT);
+      const tA = Math.max(0, clampedT - 0.03);
+      const tB = Math.min(1, clampedT + 0.03);
+      const pA = roadManager.graph.sampleBezier(edge.controlPoints, tA);
+      const pB = roadManager.graph.sampleBezier(edge.controlPoints, tB);
+      const tx = pB.x - pA.x;
+      const tz = pB.z - pA.z;
+      const tLen = Math.hypot(tx, tz) || 1;
+      const nx = (-tz / tLen) * sideSign;
+      const nz = (tx / tLen) * sideSign;
+      const offset = baseLateralOffset + extraLateral;
+      const wx = pt.x + nx * offset;
+      const wz = pt.z + nz * offset;
+      const yaw = Math.atan2(-nx, -nz);
+      const wy = sampleY(wx, wz, pt.y);
+      const clearOfAsphalt = isShelterBoxClearOfAsphalt(wx, wz, yaw, roadManager);
+      let clearOfProps = clearOfAsphalt;
+      // Avoid clipping existing sidewalk streetlight poles, road trees, benches, bollards, or landscape items
+      if (clearOfProps && RoadPropPlacer.isPointNearRoadProp(wx, wz, 2.95)) {
+        clearOfProps = false;
+      }
+      const landMgr =
+        (roadManager as any)?.landscapeManager ??
+        (terrain as any)?.landscapeManager ??
+        (terrain as any)?.scene?.userData?._activeLandscapeManager;
+      if (clearOfProps && landMgr?.items) {
+        for (const item of landMgr.items.values()) {
+          const dx = item.position.x - wx;
+          const dz = item.position.z - wz;
+          if (dx * dx + dz * dz < 4.2 * 4.2) {
+            clearOfProps = false;
+            break;
+          }
+        }
+      }
+      return { pos: new THREE.Vector3(wx, wy, wz), yaw, clear: clearOfProps, clearOfAsphalt };
+    };
+
+    // Determine preferred side sign based on anchor offset or preferredNormal
+    const pt0 = roadManager.graph.sampleBezier(edge.controlPoints, nearest.t);
+    const tA0 = Math.max(0, nearest.t - 0.03);
+    const tB0 = Math.min(1, nearest.t + 0.03);
+    const pA0 = roadManager.graph.sampleBezier(edge.controlPoints, tA0);
+    const pB0 = roadManager.graph.sampleBezier(edge.controlPoints, tB0);
+    const tx0 = pB0.x - pA0.x;
+    const tz0 = pB0.z - pA0.z;
+    const tLen0 = Math.hypot(tx0, tz0) || 1;
+    const baseNx = -tz0 / tLen0;
+    const baseNz = tx0 / tLen0;
+    const refVecX = preferredNormal ? preferredNormal.x : anchorPos.x - pt0.x;
+    const refVecZ = preferredNormal ? preferredNormal.z : anchorPos.z - pt0.z;
+    const prefSide: 1 | -1 = refVecX * baseNx + refVecZ * baseNz >= 0 ? 1 : -1;
+    const altSide: 1 | -1 = prefSide === 1 ? -1 : 1;
+
+    // Try exact spot on preferred side, opposite side, then slide away from intersections & poles along the edge
+    const tShifts = [0, 0.04, -0.04, 0.08, -0.08, 0.13, -0.13, 0.19, -0.19, 0.26, -0.26, 0.34, -0.34];
+    let fallbackCand = evalCandidateAt(nearest.t, prefSide, 0);
+    let asphaltClearCand: { pos: THREE.Vector3; yaw: number; clear: boolean; clearOfAsphalt: boolean } | null = null;
+    for (const shift of tShifts) {
+      for (const side of [prefSide, altSide] as const) {
+        const cand = evalCandidateAt(nearest.t + shift, side, 0);
+        if (cand.clear) {
+          return { position: cand.pos, yaw: cand.yaw, overlapsAsphalt: false };
+        }
+        if (cand.clearOfAsphalt && !asphaltClearCand) {
+          asphaltClearCand = cand;
+        }
+      }
+    }
+    if (asphaltClearCand) {
+      return { position: asphaltClearCand.pos, yaw: asphaltClearCand.yaw, overlapsAsphalt: false };
+    }
+    // Final outward sidewalk setback nudge if junction fillet is unusually wide
+    for (const extra of [1.0, 2.0, 3.5]) {
+      for (const side of [prefSide, altSide] as const) {
+        const cand = evalCandidateAt(0.5, side, extra);
+        if (cand.clearOfAsphalt) {
+          return { position: cand.pos, yaw: cand.yaw, overlapsAsphalt: false };
+        }
+        fallbackCand = cand;
+      }
+    }
+
+    return {
+      position: fallbackCand.pos,
+      yaw: fallbackCand.yaw,
+      overlapsAsphalt: !fallbackCand.clear,
+    };
+  }
+
   public addManualStop(
     worldPos: THREE.Vector3,
     roadManager?: RoadManager | null,
@@ -177,59 +385,14 @@ export class TransitWalkabilitySystem {
     terrain?: Terrain | null,
     customName?: string
   ): TransitStopInfo {
-    let finalPos = worldPos.clone();
-    let yaw = 0;
-
-    // Snap cleanly onto the sidewalk edge of the nearest vehicular road when available
-    if (roadManager && roadManager.graph && roadManager.graph.edges.size > 0) {
-      let bestDistSq = Infinity;
-      let bestPt = finalPos;
-      let bestNormal = new THREE.Vector3(0, 0, 1);
-      let bestHalfWidth = 4.5;
-
-      for (const edge of roadManager.graph.edges.values()) {
-        if (edge.type === 'pedestrian' || !edge.controlPoints || edge.controlPoints.length < 2) continue;
-        const width = edge.customProfile?.width ?? (edge.type === 'arterial' ? 14 : edge.type === 'collector' ? 11 : 8);
-        const samples = 16;
-        for (let i = 0; i <= samples; i++) {
-          const t = i / samples;
-          const pt = roadManager.graph.sampleBezier(edge.controlPoints, t);
-          const dx = worldPos.x - pt.x;
-          const dz = worldPos.z - pt.z;
-          const dSq = dx * dx + dz * dz;
-          if (dSq < bestDistSq) {
-            bestDistSq = dSq;
-            bestPt = pt;
-            bestHalfWidth = width * 0.5;
-            const tA = Math.max(0, t - 0.04);
-            const tB = Math.min(1, t + 0.04);
-            const pA = roadManager.graph.sampleBezier(edge.controlPoints, tA);
-            const pB = roadManager.graph.sampleBezier(edge.controlPoints, tB);
-            const tx = pB.x - pA.x;
-            const tz = pB.z - pA.z;
-            const tLen = Math.hypot(tx, tz) || 1;
-            const nx = -tz / tLen;
-            const nz = tx / tLen;
-            const sideSign = dx * nx + dz * nz >= 0 ? 1 : -1;
-            bestNormal.set(nx * sideSign, 0, nz * sideSign);
-          }
-        }
-      }
-
-      if (bestDistSq <= 45 * 45) {
-        const offsetM = bestHalfWidth + 2.35;
-        finalPos = new THREE.Vector3(
-          bestPt.x + bestNormal.x * offsetM,
-          bestPt.y,
-          bestPt.z + bestNormal.z * offsetM
-        );
-        // Face inward toward the carriageway
-        yaw = Math.atan2(-bestNormal.x, -bestNormal.z);
-      }
-    }
-
-    const wy = terrain ? Math.max(0.05, terrain.getHeightAt(finalPos.x, finalPos.z) + 0.12) : Math.max(0.05, finalPos.y + 0.12);
-    finalPos.y = wy;
+    const placed = TransitWalkabilitySystem.resolveSidewalkHaltePlacement(
+      worldPos,
+      null,
+      roadManager,
+      terrain
+    );
+    const finalPos = placed.position;
+    const yaw = placed.yaw;
 
     const seq = this.manualStopSeq++;
     const stop: TransitStopInfo = {
@@ -507,7 +670,9 @@ export class TransitWalkabilitySystem {
 
     for (const m of this.manualStops) {
       const wy = terrain
-        ? Math.max(0.05, terrain.getHeightAt(m.position.x, m.position.z) + 0.12)
+        ? (typeof terrain.getExactGroundSupportY === 'function'
+            ? terrain.getExactGroundSupportY(m.position.x, m.position.z, 'sidewalk')
+            : Math.max(0.05, terrain.getHeightAt(m.position.x, m.position.z) + 0.12))
         : m.position.y;
       const mPos = new THREE.Vector3(m.position.x, wy, m.position.z);
       const stopCopy: TransitStopInfo = {
@@ -632,15 +797,19 @@ export class TransitWalkabilitySystem {
       const sx = core.f32View(ex.transit_stop_x_ptr(), Math.max(0, stopCountW));
       const sy = core.f32View(ex.transit_stop_y_ptr(), Math.max(0, stopCountW));
       const sz = core.f32View(ex.transit_stop_z_ptr(), Math.max(0, stopCountW));
-      const syaw = core.f32View(ex.transit_stop_yaw_ptr(), Math.max(0, stopCountW));
       const autoStops: TransitStopInfo[] = [];
       for (let s = 0; s < stopCountW; s++) {
-        const wy = terrain ? Math.max(0.05, terrain.getHeightAt(sx[s], sz[s]) + 0.12) : sy[s];
+        const placed = TransitWalkabilitySystem.resolveSidewalkHaltePlacement(
+          new THREE.Vector3(sx[s], sy[s], sz[s]),
+          null,
+          roadManager,
+          terrain
+        );
         autoStops.push({
           id: `halte_${s + 1}`,
           name: `Halte BRT ${s + 1}`,
-          position: new THREE.Vector3(sx[s], wy, sz[s]),
-          yaw: syaw[s],
+          position: placed.position,
+          yaw: placed.yaw,
           isManual: false,
         });
       }
@@ -806,14 +975,17 @@ export class TransitWalkabilitySystem {
         const pos = sampleCurve.getPoint(t);
         const tan = sampleCurve.getTangent(t);
         const normal = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
-        const wx = pos.x + normal.x * 7.8;
-        const wz = pos.z + normal.z * 7.8;
-        const wy = terrain ? Math.max(0.05, terrain.getHeightAt(wx, wz) + 0.12) : 0.12;
+        const placed = TransitWalkabilitySystem.resolveSidewalkHaltePlacement(
+          pos,
+          normal,
+          roadManager,
+          terrain
+        );
         autoStops.push({
           id: `halte_${s + 1}`,
           name: `Halte Trans-Nusantara ${s + 1}`,
-          position: new THREE.Vector3(wx, wy, wz),
-          yaw: Math.atan2(-normal.x, -normal.z),
+          position: placed.position,
+          yaw: placed.yaw,
           isManual: false,
           corridorT: t,
         });

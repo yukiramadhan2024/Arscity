@@ -47,6 +47,8 @@ import {
   computeSafeVehicleExitPoint,
   createStandaloneVehicleVisual,
   DrivableVehiclePhysics,
+  SkidmarkPool,
+  TireSmokePool,
   type EnterableVehicleCandidate,
   type VehicleCameraMode,
   type VehicleGear,
@@ -152,6 +154,8 @@ export class FirstPersonController {
   public nearbyVehicle: EnterableVehicleCandidate | null = null;
   public activeVehiclePhysics: DrivableVehiclePhysics = new DrivableVehiclePhysics();
   public activeVehicleVisual: VehicleVisualHandle | null = null;
+  public skidmarkPool: SkidmarkPool | null = null;
+  public tireSmokePool: TireSmokePool | null = null;
   public vehicleCameraMode: VehicleCameraMode = 'chase';
   private manualHeadlightOverride: boolean | null = null;
   private hasActiveRealWorldVehicle: boolean = false;
@@ -204,6 +208,8 @@ export class FirstPersonController {
   private velocityY: number = 0;
   public isGrounded: boolean = true;
   private isOnStairs: boolean = false;
+  private activeStairFlightIndex: number | null = null;
+  private activeStairBuildingId: string | null = null;
   private smoothedCameraY: number = 1.65;
 
   // Throttled roof check (every 150ms)
@@ -292,7 +298,7 @@ export class FirstPersonController {
   public currentPlacementTarget: THREE.Vector3 = new THREE.Vector3();
   public hoveredFurniture: { id: string; type: string; name: string; buildingId: string } | null = null;
   public grabbedFurniture: { buildingId: string; data: PlacedFurnitureData } | null = null;
-  public hoveredSurface: { type: 'wall' | 'floor'; buildingId: string; point: THREE.Vector3 } | null = null;
+  public hoveredSurface: { type: 'wall' | 'floor'; buildingId: string; point: THREE.Vector3; wallSurfaceId?: string } | null = null;
   public laserPoints: THREE.Vector3[] = [];
   public laserDistanceM: number | null = null;
   public lastLaserLabelText: string = '';
@@ -443,6 +449,7 @@ export class FirstPersonController {
     if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
       window.addEventListener('keydown', this.onKeyDown);
       window.addEventListener('keyup', this.onKeyUp);
+      window.addEventListener('blur', this.onWindowBlur);
     }
     if (this.domElement) {
       this.domElement.addEventListener('click', this.onCanvasClick);
@@ -739,7 +746,7 @@ export class FirstPersonController {
     } else if (e.code === 'KeyE') {
       if (this.isDrivingMode) {
         e.preventDefault();
-        this.honkVehicleHorn();
+        if (!e.repeat) this.startVehicleHorn();
       } else if (this.hoveredDoor) {
         e.preventDefault();
         InteriorInteractiveSystem.getInstance().toggleDoor(this.hoveredDoor.id, this.position);
@@ -748,15 +755,25 @@ export class FirstPersonController {
       } else if (this.insideBuildingId && this.fpGhostWalkXRay && this.totalFloors > 1) {
         e.preventDefault();
         this.traverseFloor('up');
+      } else if (!this.fpHandsFreeMode) {
+        e.preventDefault();
+        this.rotatePlacement(e.shiftKey ? Math.PI / 4 : Math.PI / 12);
+        this.emitState();
       }
     } else if (e.code === 'KeyQ') {
       if (this.insideBuildingId && this.fpGhostWalkXRay && this.totalFloors > 1) {
         e.preventDefault();
         this.traverseFloor('down');
+      } else if (!this.fpHandsFreeMode && !this.isDrivingMode) {
+        e.preventDefault();
+        this.rotatePlacement(e.shiftKey ? -Math.PI / 4 : -Math.PI / 12);
+        this.emitState();
       }
     } else if (e.code === 'KeyR') {
       if (!this.fpHandsFreeMode && !this.isDrivingMode) {
-        this.rotatePlacement(Math.PI / 12);
+        e.preventDefault();
+        this.rotatePlacement(e.shiftKey ? -Math.PI / 12 : Math.PI / 12);
+        this.emitState();
       }
     } else if (e.code === 'KeyX') {
       if (!this.fpHandsFreeMode && !this.isDrivingMode) {
@@ -765,7 +782,7 @@ export class FirstPersonController {
     } else if (e.code === 'KeyG') {
       if (this.isDrivingMode) {
         e.preventDefault();
-        this.honkVehicleHorn();
+        if (!e.repeat) this.startVehicleHorn();
       } else if (!this.fpHandsFreeMode) {
         this.grabHoveredFurniture();
       }
@@ -883,6 +900,17 @@ export class FirstPersonController {
 
   private onKeyUp = (e: KeyboardEvent): void => {
     this.keysDown.delete(e.code);
+    if (e.code === 'KeyG' || e.code === 'KeyE') {
+      this.stopVehicleHorn();
+    }
+  };
+
+  private onWindowBlur = (): void => {
+    this.keysDown.clear();
+    this.stopVehicleHorn();
+    try {
+      proceduralAudio.stopTireScreech();
+    } catch { }
   };
 
   public rotatePlacement(delta: number): void {
@@ -1063,6 +1091,8 @@ export class FirstPersonController {
     this.keysDown.clear();
     this.currentFloor = 1;
     this.targetFloor = 1;
+    this.activeStairFlightIndex = null;
+    this.activeStairBuildingId = null;
     this.isSeated = false;
     this.seatedSeat = null;
     InteriorInteractiveSystem.getInstance().playerOccupiedSeatId = null;
@@ -1198,7 +1228,12 @@ export class FirstPersonController {
 
     const plinth = bld.plinthHeight ?? 0.35;
     const flH = bld.floorHeight || 3.2;
-    const floorIdx = Math.max(1, this.currentFloor);
+    const totalFloors = Math.max(1, bld.floorCount || (bld.floors ? bld.floors.length : 1));
+    // While climbing an active stairwell flight through its open 4-slab floor cutout, headroom clears up to the upper landing's ceiling
+    const floorIdx =
+      this.isOnStairs && this.activeStairFlightIndex !== null && this.activeStairBuildingId === bld.id
+        ? Math.min(totalFloors, this.activeStairFlightIndex + 2)
+        : Math.max(1, this.currentFloor);
     return bld.position.y + plinth + floorIdx * flH;
   }
 
@@ -2004,11 +2039,16 @@ export class FirstPersonController {
       );
 
       for (const hit of hits) {
-        // Skip door leaves, portal casings, interactive doors, and non-collidable overlays
+        // Skip door leaves, portal casings, interactive doors, walkable stair treads/stringers, and non-collidable overlays
+        // (upper-floor drop-off guardrails use xrayRole === 'stair_guardrail' and remain solid barriers!)
         if (
           hit.object.userData?.isDoor ||
           hit.object.userData?.isWalkThroughPortal ||
           hit.object.userData?.isNoCollision ||
+          hit.object.userData?.isStairStep ||
+          hit.object.userData?.isStairStringer ||
+          hit.object.userData?.isStairRailing ||
+          hit.object.userData?.xrayRole === 'stair' ||
           this.isPlacedFurnitureObject(hit.object) ||
           hit.object.name?.toLowerCase().includes('door') ||
           hit.object.name?.toLowerCase().includes('portal') ||
@@ -2061,7 +2101,18 @@ export class FirstPersonController {
   }
 
   private calculateGroundHeight(x: number, z: number, isSpawning: boolean = false): number {
-    this.isOnStairs = false;
+    return this.sampleGroundHeight(x, z, isSpawning, false).y;
+  }
+
+  private sampleGroundHeight(
+    x: number,
+    z: number,
+    isSpawning: boolean = false,
+    probeOnly: boolean = false
+  ): { y: number; onStairs: boolean } {
+    if (!probeOnly) {
+      this.isOnStairs = false;
+    }
 
     const bld = this.buildingManager?.getBuildingAtPosition?.(x, z);
     const isStrictlyInside = bld ? this.isPositionInsideInnerWalls(bld, x, z) : false;
@@ -2086,14 +2137,28 @@ export class FirstPersonController {
     }
 
     if (bld && isStrictlyInside) {
-      this.insideBuildingId = bld.id;
-      this.insideBuildingName = bld.name;
-      this.totalFloors = Math.max(1, bld.floorCount || (bld.floors ? bld.floors.length : 1));
-
+      const totalFloors = Math.max(1, bld.floorCount || (bld.floors ? bld.floors.length : 1));
       const flH = bld.floorHeight || 3.2;
       const plinth = bld.plinthHeight ?? 0.35;
 
-      // 1. Continuous Physical StairZone Check
+      let effActiveFlight =
+        this.activeStairBuildingId === bld.id ? this.activeStairFlightIndex : null;
+      let effTargetFloor = Math.max(1, Math.min(totalFloors, this.targetFloor));
+
+      if (!probeOnly) {
+        this.insideBuildingId = bld.id;
+        this.insideBuildingName = bld.name;
+        this.totalFloors = totalFloors;
+        if (this.activeStairBuildingId !== bld.id) {
+          this.activeStairFlightIndex = null;
+          this.activeStairBuildingId = bld.id;
+          effActiveFlight = null;
+        }
+      }
+
+      // 1. Continuous Physical StairZone Check (synced 1:1 with single-source-of-truth StairwellSpec!)
+      // Locks onto a single stair flight until the player exits the stairwell footprint so 3+ floor buildings
+      // increment/decrement cleanly by exactly 1 floor per flight (never chaining premature multi-floor jumps).
       const stairZones: any[] = bld.userData?.stairZones || (bld as any).stairZones || [];
       if (stairZones.length > 0) {
         const dx = x - bld.position.x;
@@ -2105,17 +2170,17 @@ export class FirstPersonController {
         const localZ = dx * sin + dz * cos;
 
         const refZone = stairZones[0] as any;
+        const spec = bld.stairwellSpec || bld.userData?.stairwellSpec || refZone?.stairwellSpec;
         const effW = bld.subParts?.main_tower?.partWidth ?? bld.width ?? 12;
-        const coreX = refZone?.coreX ?? -Math.max(1.2, Math.min(effW * 0.35, effW * 0.22));
-        const runLength = 3.2;
-        const flightX = coreX - 0.68;
-        const flightW = 1.35;
-        const fMinX = refZone?.localFlightMinX ?? (flightX - flightW * 0.6);
-        const fMaxX = refZone?.localFlightMaxX ?? (flightX + flightW * 0.6);
-        const fMinZ = refZone?.localFlightMinZ ?? (-runLength * 0.5 - 0.5);
-        const fMaxZ = refZone?.localFlightMaxZ ?? (runLength * 0.5 + 0.5);
-        const zStart = -runLength * 0.5;
-        const zEnd = runLength * 0.5;
+        const coreX = spec?.x ?? refZone?.coreX ?? -Math.max(1.2, Math.min(effW * 0.35, effW * 0.22));
+        const runLength = spec?.runLength ?? refZone?.runLength ?? 3.2;
+        const flightW = spec?.width ?? 1.35;
+        const fMinX = spec?.holeMinX ?? refZone?.localFlightMinX ?? (coreX - flightW * 0.55);
+        const fMaxX = spec?.holeMaxX ?? refZone?.localFlightMaxX ?? (coreX + flightW * 0.55);
+        const zEnd = spec ? spec.holeMaxZ - 0.02 : (refZone?.coreZ ?? 0) + runLength * 0.5;
+        const zStart = spec ? zEnd - runLength : (refZone?.coreZ ?? 0) - runLength * 0.5;
+        const fMinZ = (spec?.holeMinZ ?? zStart) - 0.35;
+        const fMaxZ = (spec?.holeMaxZ ?? zEnd) + 0.35;
 
         const inStairFootprint =
           localX >= fMinX &&
@@ -2124,48 +2189,83 @@ export class FirstPersonController {
           localZ <= fMaxZ;
 
         if (inStairFootprint) {
-          let currentZone = stairZones.find((sz: any) => sz.floorIndex === this.targetFloor - 1);
-          if (!currentZone) {
-            let minDiff = 999999;
-            currentZone = stairZones[0];
-            for (const sz of stairZones) {
-              const diff = Math.abs(this.position.y - (bld.position.y + sz.baseFloorY));
-              if (diff < minDiff) {
-                minDiff = diff;
-                currentZone = sz;
-              }
+          const spanZ = Math.max(0.25, zEnd - zStart);
+          const t = Math.max(0.0, Math.min(1.0, (localZ - zStart) / spanZ));
+
+          let currentZone: any = null;
+          if (effActiveFlight !== null) {
+            currentZone = stairZones.find((sz: any) => sz.floorIndex === effActiveFlight) ?? null;
+          } else {
+            // Entering the stairwell from a flat floor landing:
+            // - On Floor 2+ entering at the top (t >= 0.65), mount the descending flight (targetFloor - 2)
+            //   so players smoothly descend instead of jumping up onto the next flight.
+            // - Otherwise mount the ascending flight (targetFloor - 1) if present.
+            const upZone = stairZones.find((sz: any) => sz.floorIndex === effTargetFloor - 1);
+            const downZone = stairZones.find((sz: any) => sz.floorIndex === effTargetFloor - 2);
+
+            if (downZone && t >= 0.65) {
+              currentZone = downZone;
+            } else if (upZone) {
+              currentZone = upZone;
+            } else if (downZone && isSpawning) {
+              currentZone = downZone;
+            }
+            if (currentZone && !probeOnly) {
+              this.activeStairFlightIndex = currentZone.floorIndex;
             }
           }
 
           if (currentZone) {
-            this.isOnStairs = true;
-            const t = Math.max(0.0, Math.min(1.0, (localZ - zStart) / (zEnd - zStart)));
             const stairElevation = bld.position.y + currentZone.baseFloorY + t * currentZone.floorHeight;
 
-            if (t >= 0.98) {
-              this.targetFloor = Math.min(this.totalFloors, currentZone.floorIndex + 2);
-              this.currentFloor = this.targetFloor;
-            } else if (t <= 0.02) {
-              this.targetFloor = Math.max(1, currentZone.floorIndex + 1);
-              this.currentFloor = this.targetFloor;
+            if (!probeOnly) {
+              this.isOnStairs = true;
+              // Update floor label cleanly once per flight without unlocking activeStairFlightIndex
+              // until the player steps completely out of the stairwell footprint.
+              if (t >= 0.96) {
+                this.targetFloor = Math.min(totalFloors, currentZone.floorIndex + 2);
+                this.currentFloor = this.targetFloor;
+              } else if (t <= 0.04) {
+                this.targetFloor = Math.max(1, currentZone.floorIndex + 1);
+                this.currentFloor = this.targetFloor;
+              }
             }
 
-            return stairElevation;
+            return { y: stairElevation, onStairs: true };
+          }
+        } else if (effActiveFlight !== null) {
+          // Exited stairwell footprint: resolve landing floor based on exit side (handles mid-flight turnarounds cleanly)
+          const exitedFloor =
+            localZ >= (zStart + zEnd) * 0.5
+              ? Math.min(totalFloors, effActiveFlight + 2)
+              : Math.max(1, effActiveFlight + 1);
+          effTargetFloor = exitedFloor;
+          if (!probeOnly) {
+            this.targetFloor = exitedFloor;
+            this.activeStairFlightIndex = null;
           }
         }
+      } else if (!probeOnly) {
+        this.activeStairFlightIndex = null;
       }
 
-      const targetY = bld.position.y + plinth + (this.targetFloor - 1) * flH;
-      this.currentFloor = this.targetFloor;
-      return targetY;
+      const targetY = bld.position.y + plinth + (effTargetFloor - 1) * flH;
+      if (!probeOnly) {
+        this.currentFloor = effTargetFloor;
+      }
+      return { y: targetY, onStairs: false };
     }
 
     // Outside the building
-    this.insideBuildingId = null;
-    this.insideBuildingName = null;
-    this.currentFloor = 1;
-    this.targetFloor = 1;
-    this.totalFloors = 1;
+    if (!probeOnly) {
+      this.insideBuildingId = null;
+      this.insideBuildingName = null;
+      this.currentFloor = 1;
+      this.targetFloor = 1;
+      this.totalFloors = 1;
+      this.activeStairFlightIndex = null;
+      this.activeStairBuildingId = null;
+    }
 
     let highestFloorY = -Infinity;
     const terrainY = this.terrain ? this.terrain.getHeightAt(x, z) : 0;
@@ -2243,11 +2343,21 @@ export class FirstPersonController {
         for (const hit of roadHits) {
           const obj = hit.object;
           if ((obj as THREE.InstancedMesh).isInstancedMesh) continue;
+          if (obj.userData?.isApillPole || obj.userData?.isNoCollision) continue;
           const objName = obj.name || '';
           if (
             objName.startsWith('RoadProps') ||
+            objName.startsWith('Apill') ||
             objName.startsWith('BridgeParapet') ||
             objName.startsWith('BridgePier') ||
+            objName.startsWith('BridgeArch') ||
+            objName.startsWith('BridgePylon') ||
+            objName.startsWith('BridgeCable') ||
+            objName.startsWith('BridgeRailing') ||
+            objName.startsWith('FlyoverRail') ||
+            objName.includes('Tree') ||
+            objName.includes('Canopy') ||
+            objName.includes('Island') ||
             objName.includes('Skirt') ||
             objName === 'SubsurfaceDrainage' ||
             objName === 'BoulevardMedianCurb'
@@ -2279,7 +2389,7 @@ export class FirstPersonController {
       }
     }
 
-    return Math.max(terrainY, highestFloorY);
+    return { y: Math.max(terrainY, highestFloorY), onStairs: false };
   }
 
   /**
@@ -2396,7 +2506,12 @@ export class FirstPersonController {
     if (bld) {
       const flH = bld.floorHeight || 3.2;
       const plinth = bld.plinthHeight ?? 0.35;
-      const ceilingY = bld.position.y + plinth + this.currentFloor * flH;
+      const totalFloors = Math.max(1, bld.floorCount || (bld.floors ? bld.floors.length : 1));
+      const effFloor =
+        this.isOnStairs && this.activeStairFlightIndex !== null && this.activeStairBuildingId === bld.id
+          ? Math.min(totalFloors, this.activeStairFlightIndex + 2)
+          : Math.max(1, this.currentFloor);
+      const ceilingY = bld.position.y + plinth + effFloor * flH;
       if (ceilingY - groundY < minHeadroom) {
         return false;
       }
@@ -2418,7 +2533,21 @@ export class FirstPersonController {
       if (nearby.length > 0) {
         const hits = this.upRaycaster.intersectObjects(nearby, true);
         for (const hit of hits) {
-          if (!this.isPlacedFurnitureObject(hit.object) && hit.distance < minHeadroom - 0.05) {
+          const ud = hit.object.userData || {};
+          if (
+            this.isPlacedFurnitureObject(hit.object) ||
+            ud.isNoCollision ||
+            ud.isWindowGlass ||
+            ud.isDoor ||
+            ud.isInteractiveDoor ||
+            ud.isStairStep ||
+            ud.isStairStringer ||
+            ud.isStairRailing ||
+            ud.xrayRole === 'stair'
+          ) {
+            continue;
+          }
+          if (hit.distance < minHeadroom - 0.05) {
             return false;
           }
         }
@@ -2476,12 +2605,29 @@ export class FirstPersonController {
     const probeX = this.position.x + dirX * probeDist;
     const probeZ = this.position.z + dirZ * probeDist;
 
-    const currentGroundY = this.calculateGroundHeight(this.position.x, this.position.z);
-    const aheadGroundY = this.calculateGroundHeight(probeX, probeZ);
+    // Read-only ground sampling: lookahead probes MUST NEVER mutate insideBuildingId, targetFloor, or activeStairFlightIndex!
+    const currentSample = this.sampleGroundHeight(this.position.x, this.position.z, false, true);
+    const aheadSample = this.sampleGroundHeight(probeX, probeZ, false, true);
+    const currentGroundY = currentSample.y;
+    const aheadGroundY = aheadSample.y;
     const deltaY = aheadGroundY - currentGroundY;
 
     if (this.fpGhostWalkXRay) {
       return { canStep: deltaY >= 0.05 && deltaY <= 0.42, aheadGroundY, deltaY, blocked: false, reason: 'ok' };
+    }
+
+    // Continuous stair ramp traversal: sloped interior stairs (rise 3.2–4.5m over 2.0–3.2m run) are walkable ramps, never vertical walls!
+    if (currentSample.onStairs || aheadSample.onStairs) {
+      if (deltaY > 1.25) {
+        return { canStep: false, aheadGroundY, deltaY, blocked: true, reason: 'wall' };
+      }
+      return {
+        canStep: deltaY >= 0.05,
+        aheadGroundY,
+        deltaY,
+        blocked: false,
+        reason: deltaY >= 0.05 ? 'ok' : 'flat',
+      };
     }
 
     // Vertical wall > 0.42m blocks forward motion
@@ -2825,26 +2971,62 @@ export class FirstPersonController {
       return;
     }
 
-    // 3. Active Tool: Material Painter
+    // 3. Active Tool: Material Painter (pierces glass/doors/triggers cleanly to hit paintableWall or floor directly!)
     if (this.activeTool === 'material_painter') {
       if (this.buildingManager) {
+        this.centerRaycaster.near = 0.15;
+        this.centerRaycaster.far = 16.0;
         const nearbyBlds = this.filterNearbyRayTargets(
           this.buildingManager.masterGroup.children,
           this.camera.position,
-          this.centerRaycaster.far + 1.0,
+          this.centerRaycaster.far + 2.0,
           this._nearbyTargetsScratch,
           this.centerRaycaster.ray
         );
-        const hits = nearbyBlds.length > 0
+        const rawHits = nearbyBlds.length > 0
           ? this.centerRaycaster.intersectObjects(nearbyBlds, true)
-              .filter((h) => isObjectHierarchyVisible(h.object))
+              .filter((h) => {
+                if (!isObjectHierarchyVisible(h.object)) return false;
+                const ud = h.object.userData || {};
+                // Pierce glass, interactive doors, triggers, detail props, and placed furniture
+                if (
+                  ud.isWindowGlass ||
+                  ud.isSeeThroughWindow ||
+                  ud.isInteractiveDoor ||
+                  ud.isDoor ||
+                  ud.isDetailProp ||
+                  ud.isNoCollision ||
+                  h.object.name === 'WindowGlass' ||
+                  this.isPlacedFurnitureObject(h.object)
+                ) {
+                  return false;
+                }
+                return true;
+              })
           : [];
-        if (hits.length > 0) {
-          const hit = hits[0];
-          const isFloor = hit.face ? Math.abs(hit.face.normal.y) > 0.6 : false;
+        if (rawHits.length > 0) {
+          // Prefer a tagged paintableWall hit if available
+          const hit =
+            rawHits.find((h) => Boolean(h.object.userData?.paintableWall || h.object.userData?.xrayRole === 'wall' || h.object.userData?.surfaceType === 'floor')) ||
+            rawHits[0];
+          const isFloor =
+            hit.object.userData?.surfaceType === 'floor' ||
+            hit.object.userData?.xrayRole === 'floor' ||
+            (hit.face ? Math.abs(hit.face.normal.y) > 0.65 && !hit.object.userData?.paintableWall : false);
           const surfaceType: 'wall' | 'floor' = isFloor ? 'floor' : 'wall';
-          const bldId = this.insideBuildingId || hit.object.userData?.buildingId || '';
-          this.hoveredSurface = { type: surfaceType, buildingId: bldId, point: hit.point };
+          let bldId = this.insideBuildingId || hit.object.userData?.buildingId || '';
+          if (!bldId) {
+            let cur: THREE.Object3D | null = hit.object;
+            while (cur) {
+              if (cur.userData?.buildingId) {
+                bldId = cur.userData.buildingId;
+                break;
+              }
+              cur = cur.parent;
+            }
+          }
+          const wallSurfaceId: string | undefined = hit.object.userData?.wallSurfaceId;
+          this.hoveredSurface = { type: surfaceType, buildingId: bldId, point: hit.point, wallSurfaceId };
           this.isPlacementValid = Boolean(bldId);
           const matItem = FIRST_PERSON_MATERIAL_PALETTE.find((m) => m.id === this.selectedMaterialId);
           this.reticleActionLabel = `[Klik Kiri] Cat ${surfaceType === 'wall' ? 'Dinding' : 'Lantai'} (${matItem?.name || ''})`;
@@ -3377,7 +3559,8 @@ export class FirstPersonController {
             this.engine,
             this.hoveredSurface.buildingId,
             this.hoveredSurface.type,
-            this.selectedMaterialId
+            this.selectedMaterialId,
+            this.hoveredSurface.wallSurfaceId
           )
         );
       }
@@ -3672,6 +3855,8 @@ export class FirstPersonController {
 
     this.targetFloor = floorNum;
     this.currentFloor = floorNum;
+    this.activeStairFlightIndex = null;
+    this.isOnStairs = false;
 
     if (bld) {
       const safePos = this.findSafeFloorClearancePoint(bld, floorNum);
@@ -4024,12 +4209,17 @@ export class FirstPersonController {
     this.currentVelocityZ = 0;
     this.velocityY = 0;
     this.isVehicleHeadlightOn = false;
+    this.stopVehicleHorn();
+    try {
+      proceduralAudio.stopTireScreech();
+    } catch { }
     if (this.hasCapturedDrivingFov && this.camera && !this.isPhotoModeOpen) {
       this.camera.fov = this.baselineDrivingFov;
       this.camera.updateProjectionMatrix();
       this.hasCapturedDrivingFov = false;
     }
     this.clearTireSpray();
+    this.tireSmokePool?.clear();
     if (this.vehicleHeadlight) {
       this.vehicleHeadlight.intensity = 0.0;
       this.vehicleHeadlight.visible = false;
@@ -4157,61 +4347,52 @@ export class FirstPersonController {
     }
   }
 
+  public startVehicleHorn(): void {
+    if (!this.isDrivingMode) return;
+    const isScooter = isScooterArchetype(this.activeVehiclePhysics.archetype);
+    try {
+      proceduralAudio.startVehicleHorn(isScooter);
+      // Preserves spy compatibility while remaining a strict no-op when hornActive is already true
+      proceduralAudio.playVehicleHorn(isScooter);
+    } catch { }
+  }
+
+  public stopVehicleHorn(): void {
+    try {
+      proceduralAudio.stopVehicleHorn();
+    } catch { }
+  }
+
   public honkVehicleHorn(): void {
     if (!this.isDrivingMode) return;
-    const kind = String(this.activeVehiclePhysics.archetype);
-    const isScooter = kind === 'compact_scooter' || kind === 'maxi_scooter';
+    const isScooter = isScooterArchetype(this.activeVehiclePhysics.archetype);
     try {
       proceduralAudio.playVehicleHorn(isScooter);
     } catch { }
   }
 
   private sampleDriveGroundY(x: number, z: number): number {
-    let bestY = this.terrain ? this.terrain.getHeightAt(x, z) : 0;
-    const roadMaster =
-      (this.engine as any)?.roadManager?.masterGroup ??
-      (this.buildingManager as any)?.roadManager?.masterGroup;
-    if (roadMaster && roadMaster.children && roadMaster.children.length > 0) {
-      const roadRayStartY = Math.max(bestY + 6.0, 20.0);
-      this._scratchRayOrigin.set(x, roadRayStartY, z);
-      this.downRaycaster.set(this._scratchRayOrigin, this._scratchDownDir);
-      this.downRaycaster.far = Math.max(25.0, roadRayStartY - bestY + 5.0);
-      const nearbyRoads = this.filterNearbyRayTargets(
-        roadMaster.children,
-        this._scratchRayOrigin,
-        1.2,
-        this._nearbyTargetsScratch,
-        this.downRaycaster.ray,
-        true
-      );
-      if (nearbyRoads.length > 0) {
-        const roadHits = this.downRaycaster.intersectObjects(nearbyRoads, true);
-        for (const hit of roadHits) {
-          const obj = hit.object;
-          if ((obj as THREE.InstancedMesh).isInstancedMesh) continue;
-          const objName = obj.name || '';
-          if (
-            objName.startsWith('RoadProps') ||
-            objName.startsWith('BridgeParapet') ||
-            objName.startsWith('BridgePier') ||
-            objName.includes('Skirt') ||
-            objName === 'SubsurfaceDrainage' ||
-            objName === 'BoulevardMedianCurb'
-          ) {
-            continue;
-          }
-          if (hit.face) {
-            this._scratchWorldNormal
-              .copy(hit.face.normal)
-              .applyQuaternion(obj.getWorldQuaternion(this._scratchWorldQuat));
-            if (this._scratchWorldNormal.y > 0.6 && hit.point.y > bestY) {
-              bestY = hit.point.y;
-            }
-          }
-        }
+    // Primary: Single Source of Truth analytical surface elevation (NEVER snaps onto poles/trees/arches!)
+    const roadMgr =
+      (this.engine as any)?.roadManager ??
+      (this.buildingManager as any)?.roadManager ??
+      null;
+    if (roadMgr && typeof roadMgr.getRoadSurfaceInfoAt === 'function') {
+      const info = roadMgr.getRoadSurfaceInfoAt(x, z);
+      if (info && (info.inJunction || info.inCulDeSacAsphalt || info.sample.distance <= info.sample.asphaltHalfWidth + 1.25)) {
+        return info.asphaltY;
+      }
+      if (info && info.sample.distance <= info.sample.corridorHalfWidth + 0.85) {
+        return info.sidewalkY;
       }
     }
-    return bestY;
+    if (this.terrain && typeof this.terrain.getExactGroundSupportY === 'function') {
+      const rawTerr = this.terrain.getHeightAt(x, z);
+      const designTerr = this.terrain.getDesignSurfaceHeightAt(x, z);
+      // Outside paved roads, follow exact natural terrain / lot pad surface
+      return Math.max(rawTerr, designTerr);
+    }
+    return this.terrain ? this.terrain.getHeightAt(x, z) : 0;
   }
 
   private isPointClearOfBuildingWalls(x: number, z: number, margin: number): boolean {
@@ -4320,8 +4501,9 @@ export class FirstPersonController {
       }
     }
 
-    // Wet-road / flood-water tire spray droplets
+    // Wet-road / flood-water tire spray droplets + handbrake drift skidmarks, smoke & tire screech audio
     this.updateTireSpray(dt);
+    this.updateDriftEffects(dt);
 
     const carPos = this.activeVehiclePhysics.position;
     this.yaw = this.activeVehiclePhysics.headingYaw;
@@ -4454,6 +4636,37 @@ export class FirstPersonController {
 
     this.reticleActionLabel = null;
     this.emitState();
+  }
+
+  private ensureDriftPools(): void {
+    const activeScene = this.resolveAttachedScene();
+    if (!activeScene) return;
+    if (!this.skidmarkPool) {
+      this.skidmarkPool = new SkidmarkPool(activeScene, 320);
+    }
+    if (!this.tireSmokePool) {
+      this.tireSmokePool = new TireSmokePool(activeScene, 96);
+    }
+  }
+
+  private updateDriftEffects(dt: number): void {
+    const isScooter = isScooterArchetype(this.activeVehiclePhysics.archetype);
+    const intensity = this.activeVehiclePhysics.isDrifting ? this.activeVehiclePhysics.driftIntensity : 0;
+    try {
+      proceduralAudio.updateTireScreech(intensity, isScooter);
+    } catch { }
+
+    if (this.activeVehiclePhysics.isDrifting) {
+      this.ensureDriftPools();
+      this.skidmarkPool?.emitForVehicle(
+        this.activeVehiclePhysics,
+        (x, z) => this.sampleDriveGroundY(x, z),
+        dt
+      );
+    }
+    if (this.tireSmokePool) {
+      this.tireSmokePool.update(this.activeVehiclePhysics, dt);
+    }
   }
 
   private ensureTireSprayPool(): void {
@@ -4757,6 +4970,18 @@ export class FirstPersonController {
 
   public dispose(): void {
     this.exit();
+    this.stopVehicleHorn();
+    try {
+      proceduralAudio.stopTireScreech();
+    } catch { }
+    if (this.skidmarkPool) {
+      this.skidmarkPool.dispose();
+      this.skidmarkPool = null;
+    }
+    if (this.tireSmokePool) {
+      this.tireSmokePool.dispose();
+      this.tireSmokePool = null;
+    }
     if (this.tireSprayMesh) {
       this.tireSprayMesh.parent?.remove(this.tireSprayMesh);
       this.tireSprayGeo?.dispose();
@@ -4785,6 +5010,7 @@ export class FirstPersonController {
     if (typeof window !== 'undefined') {
       window.removeEventListener('keydown', this.onKeyDown);
       window.removeEventListener('keyup', this.onKeyUp);
+      window.removeEventListener('blur', this.onWindowBlur);
     }
     if (this.domElement) {
       this.domElement.removeEventListener('click', this.onCanvasClick);

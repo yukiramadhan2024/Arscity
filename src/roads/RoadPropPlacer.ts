@@ -77,6 +77,31 @@ export class RoadPropPlacer {
   private static potFoliageMat: THREE.MeshStandardMaterial | null = null;
   private static streetBinGeom: THREE.BufferGeometry | null = null;
   private static streetBinMat: THREE.MeshStandardMaterial | null = null;
+  private static placedPropsByEdge = new Map<string, Array<{ x: number; z: number; r: number }>>();
+
+  /**
+   * Returns true if (x, z) is within `clearanceM` of any placed roadside pole, tree, bench, or bollard.
+   */
+  public static isPointNearRoadProp(x: number, z: number, clearanceM: number = 3.0): boolean {
+    for (const props of RoadPropPlacer.placedPropsByEdge.values()) {
+      for (let i = 0; i < props.length; i++) {
+        const p = props[i];
+        const minR = clearanceM + p.r;
+        const dx = x - p.x;
+        const dz = z - p.z;
+        if (dx * dx + dz * dz < minR * minR) return true;
+      }
+    }
+    return false;
+  }
+
+  public static clearEdgeProps(edgeId?: string): void {
+    if (edgeId) {
+      RoadPropPlacer.placedPropsByEdge.delete(edgeId);
+    } else {
+      RoadPropPlacer.placedPropsByEdge.clear();
+    }
+  }
 
   /**
    * Calculates lateral offset for corridor props (trees, lamps, bollards, benches)
@@ -357,6 +382,22 @@ export class RoadPropPlacer {
         d += profile.treeSpacing;
       }
     }
+
+    // Record placed roadside prop coordinates so Halte BRT shelters cleanly avoid streetlight poles & trees
+    const recorded: Array<{ x: number; z: number; r: number }> = [];
+    const pushList = (list: THREE.Matrix4[], radius: number): void => {
+      for (let i = 0; i < list.length; i++) {
+        const e = list[i].elements;
+        recorded.push({ x: e[12], z: e[14], r: radius });
+      }
+    };
+    pushList(lightTransforms, 0.55);
+    pushList(treeTransforms, 0.95);
+    pushList(benchTransforms, 0.85);
+    pushList(bollardTransforms, 0.45);
+    pushList(potTransforms, 0.45);
+    pushList(binTransforms, 0.45);
+    RoadPropPlacer.placedPropsByEdge.set(edge.id, recorded);
 
     const batcher = roadManager?.propBatcher;
     if (batcher) {

@@ -18,6 +18,7 @@ pnpm-debug.log*
 # Coverage & temp
 coverage/
 .tmp/
+.audit-screenshots/
 
 # OS metadata
 .DS_Store

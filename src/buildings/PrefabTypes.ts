@@ -50,6 +50,25 @@ export interface PrefabPreset {
   hasPillars?: boolean;
 }
 
+export interface StairwellSpec {
+  x: number;
+  z: number;
+  width: number;
+  runLength: number;
+  direction: 'z' | '-z' | 'x' | '-x';
+  floorHeight: number;
+  plinthH: number;
+  totalFloors: number;
+  riserHeight: number;
+  treadDepth: number;
+  stepCount: number;
+  holeMinX: number;
+  holeMaxX: number;
+  holeMinZ: number;
+  holeMaxZ: number;
+  headroomM: number;
+}
+
 export interface StairZone {
   minX: number;
   maxX: number;
@@ -152,6 +171,7 @@ export interface BuildingInstance {
   minFloors?: number;
   maxFloors?: number;
   stairZones?: StairZone[];
+  stairwellSpec?: StairwellSpec;
   userData?: Record<string, any>;
 
   // Custom Building CAD Architecture Overhaul (v3.3.0)
