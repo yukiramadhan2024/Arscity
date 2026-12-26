@@ -156,6 +156,7 @@ export interface BuildingInstance {
   // Interior Architecture & Room Layouts (T5.1)
   interiorLayouts?: InteriorLayout[];
   interiorVariant?: 'variant_a' | 'variant_b' | 'variant_c';
+  architecturalStyle?: 'tropis_jawa' | 'modern_brutalis' | 'kolonial_heritage' | 'minimalis_japandi';
 
   // Tropical Building Physics & Solar PV Extensions (Sector 3)
   hasRooftopSolar?: boolean;

@@ -103,6 +103,7 @@ export class RoadPropPlacer {
   private static stringLightBulbMat: THREE.MeshStandardMaterial | null = null;
 
   private static placedPropsByEdge = new Map<string, Array<{ x: number; z: number; r: number }>>();
+  private static streetLightsByEdge = new Map<string, Array<{ x: number; y: number; z: number }>>();
   private static registeredBenchSeatIdsByEdge = new Map<string, string[]>();
 
   /**
@@ -121,10 +122,57 @@ export class RoadPropPlacer {
     return false;
   }
 
+  /**
+   * Fills `out` with up to `maxCount` nearest real streetlight luminaire world positions
+   * around `(x, z)` so nighttime flood reflections track real streetlamps along the camera's corridor.
+   */
+  public static getNearestStreetLights(
+    x: number,
+    z: number,
+    maxCount: number,
+    out: THREE.Vector3[]
+  ): number {
+    const cap = Math.min(maxCount, out.length);
+    if (cap <= 0 || RoadPropPlacer.streetLightsByEdge.size === 0) return 0;
+
+    const topDistSq: number[] = [];
+    const topItems: Array<{ x: number; y: number; z: number }> = [];
+
+    for (const lamps of RoadPropPlacer.streetLightsByEdge.values()) {
+      for (let i = 0; i < lamps.length; i++) {
+        const lp = lamps[i];
+        const dx = lp.x - x;
+        const dz = lp.z - z;
+        const dSq = dx * dx + dz * dz;
+        if (dSq > 140 * 140) continue;
+
+        if (topItems.length < cap) {
+          topItems.push(lp);
+          topDistSq.push(dSq);
+        } else {
+          let worstIdx = 0;
+          for (let j = 1; j < cap; j++) {
+            if (topDistSq[j] > topDistSq[worstIdx]) worstIdx = j;
+          }
+          if (dSq < topDistSq[worstIdx]) {
+            topItems[worstIdx] = lp;
+            topDistSq[worstIdx] = dSq;
+          }
+        }
+      }
+    }
+
+    for (let i = 0; i < topItems.length; i++) {
+      out[i].set(topItems[i].x, topItems[i].y, topItems[i].z);
+    }
+    return topItems.length;
+  }
+
   public static clearEdgeProps(edgeId?: string): void {
     const iis = InteriorInteractiveSystem.getInstance();
     if (edgeId) {
       RoadPropPlacer.placedPropsByEdge.delete(edgeId);
+      RoadPropPlacer.streetLightsByEdge.delete(edgeId);
       const seatIds = RoadPropPlacer.registeredBenchSeatIdsByEdge.get(edgeId);
       if (seatIds) {
         for (const sid of seatIds) iis.seats.delete(sid);
@@ -132,6 +180,7 @@ export class RoadPropPlacer {
       }
     } else {
       RoadPropPlacer.placedPropsByEdge.clear();
+      RoadPropPlacer.streetLightsByEdge.clear();
       for (const seatIds of RoadPropPlacer.registeredBenchSeatIdsByEdge.values()) {
         for (const sid of seatIds) iis.seats.delete(sid);
       }
@@ -607,6 +656,13 @@ export class RoadPropPlacer {
     pushList(streetSignTransforms, 0.45);
     pushList(cafeSetTransforms, 0.95);
     RoadPropPlacer.placedPropsByEdge.set(edge.id, recorded);
+
+    const lampList: Array<{ x: number; y: number; z: number }> = [];
+    for (let i = 0; i < lightTransforms.length; i++) {
+      const e = lightTransforms[i].elements;
+      lampList.push({ x: e[12], y: e[13] + RoadPropPlacer.STREETLIGHT_POLE_TOP_Y, z: e[14] });
+    }
+    RoadPropPlacer.streetLightsByEdge.set(edge.id, lampList);
 
     const batcher = roadManager?.propBatcher;
     if (batcher) {

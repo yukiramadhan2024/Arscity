@@ -347,14 +347,14 @@ export class AddBuildingCommand implements ICommand {
   public description: string;
   private engine: Engine;
   private building: BuildingInstance;
-  private options?: { delay?: number; skipAnimation?: boolean; staged?: boolean; duration?: number };
+  private options?: { delay?: number; skipAnimation?: boolean; staged?: boolean; realistic?: boolean; duration?: number };
   private hasExecuted: boolean = false;
   private terrainUndoData: { indices: number[]; previousHeights: number[] } | null = null;
 
   constructor(
     engine: Engine,
     building: BuildingInstance,
-    options?: { delay?: number; skipAnimation?: boolean; staged?: boolean; duration?: number }
+    options?: { delay?: number; skipAnimation?: boolean; staged?: boolean; realistic?: boolean; duration?: number }
   ) {
     this.engine = engine;
     this.building = { ...building, position: building.position.clone() };
@@ -501,8 +501,20 @@ export class UpdateBuildingParamCommand implements ICommand {
     const bld = this.engine.buildingManager.buildings.get(this.buildingId);
     if (!bld) return;
 
+    const prevFloors = bld.floorCount || 1;
     Object.assign(bld, this.nextParams);
+    const isFloorUpgrade =
+      typeof this.nextParams.floorCount === 'number' && this.nextParams.floorCount > prevFloors;
     this.engine.buildingManager.updateBuilding(bld);
+    if (isFloorUpgrade) {
+      const grp = this.engine.buildingManager.getBuildingGroup(this.buildingId);
+      if (grp) {
+        constructionAnimator.animateRealisticBuildingConstruction(grp, {
+          floorCount: bld.floorCount || 1,
+          scene: this.engine.scene,
+        });
+      }
+    }
     evaluateLotsOrDefer(this.engine);
     this.engine.onSelectionChanged?.();
 
@@ -661,6 +673,21 @@ export class AddLandscapeCommand implements ICommand {
   public execute(): void {
     this.engine.landscapeManager.addItem(this.item, this.options);
     evaluateLotsOrDefer(this.engine);
+    if (
+      this.item.type === 'bioswale_channel' ||
+      this.item.type === 'well' ||
+      this.item.type === 'biopore' ||
+      this.item.type === 'retention_pond'
+    ) {
+      this.engine.floodSimulationSystem?.syncEnvironment(
+        this.engine.terrain,
+        this.engine.lotManager,
+        this.engine.landscapeManager,
+        this.engine.riverManager,
+        this.engine.subsurfaceUtilityManager,
+        this.engine.buildingManager
+      );
+    }
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -691,6 +718,21 @@ export class AddLandscapeCommand implements ICommand {
   public undo(): void {
     this.engine.landscapeManager.removeItem(this.item.id);
     evaluateLotsOrDefer(this.engine);
+    if (
+      this.item.type === 'bioswale_channel' ||
+      this.item.type === 'well' ||
+      this.item.type === 'biopore' ||
+      this.item.type === 'retention_pond'
+    ) {
+      this.engine.floodSimulationSystem?.syncEnvironment(
+        this.engine.terrain,
+        this.engine.lotManager,
+        this.engine.landscapeManager,
+        this.engine.riverManager,
+        this.engine.subsurfaceUtilityManager,
+        this.engine.buildingManager
+      );
+    }
   }
 
   public redo(): void {
@@ -713,6 +755,21 @@ export class RemoveLandscapeCommand implements ICommand {
   public execute(): void {
     this.engine.landscapeManager.removeItem(this.item.id);
     evaluateLotsOrDefer(this.engine);
+    if (
+      this.item.type === 'bioswale_channel' ||
+      this.item.type === 'well' ||
+      this.item.type === 'biopore' ||
+      this.item.type === 'retention_pond'
+    ) {
+      this.engine.floodSimulationSystem?.syncEnvironment(
+        this.engine.terrain,
+        this.engine.lotManager,
+        this.engine.landscapeManager,
+        this.engine.riverManager,
+        this.engine.subsurfaceUtilityManager,
+        this.engine.buildingManager
+      );
+    }
 
     if (!this.hasExecuted) {
       this.hasExecuted = true;
@@ -730,6 +787,21 @@ export class RemoveLandscapeCommand implements ICommand {
   public undo(): void {
     this.engine.landscapeManager.addItem(this.item);
     evaluateLotsOrDefer(this.engine);
+    if (
+      this.item.type === 'bioswale_channel' ||
+      this.item.type === 'well' ||
+      this.item.type === 'biopore' ||
+      this.item.type === 'retention_pond'
+    ) {
+      this.engine.floodSimulationSystem?.syncEnvironment(
+        this.engine.terrain,
+        this.engine.lotManager,
+        this.engine.landscapeManager,
+        this.engine.riverManager,
+        this.engine.subsurfaceUtilityManager,
+        this.engine.buildingManager
+      );
+    }
   }
 
   public redo(): void {

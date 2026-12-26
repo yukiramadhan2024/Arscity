@@ -35,6 +35,14 @@ interface CachedBuildingMeta {
   entranceDoorSpec?: { x: number; y: number; z: number; width: number; height: number; wallThickness: number };
   realWindowCutoutsCount: number;
   upperFloorWindowCutouts: Array<{ floor: number; face: string; width: number; height: number; yCenter: number }>;
+  windowApertureSpecs?: Array<{
+    floor: number;
+    face: 'front' | 'back' | 'left' | 'right';
+    localPos: [number, number, number];
+    outwardNormal: [number, number, number];
+    width: number;
+    height: number;
+  }>;
 }
 
 /**
@@ -955,10 +963,12 @@ export class PrefabMeshBuilder {
       group.userData.stairwellSpec = sharedStairwellSpec;
       group.userData.upperFloorWindowCutouts = cachedMeta?.upperFloorWindowCutouts ?? [];
       group.userData.realWindowCutoutsCount = cachedMeta?.realWindowCutoutsCount ?? 0;
+      group.userData.windowApertureSpecs = cachedMeta?.windowApertureSpecs ?? [];
       building.userData = building.userData || {};
       building.userData.stairZones = cachedStairZones;
       building.userData.stairwellSpec = sharedStairwellSpec;
       building.userData.upperFloorWindowCutouts = cachedMeta?.upperFloorWindowCutouts ?? [];
+      building.userData.windowApertureSpecs = cachedMeta?.windowApertureSpecs ?? [];
       building.stairZones = cachedStairZones;
       this.attachInteractiveDoors(group, effectiveBuilding, cachedMeta, interiorEnv);
       this.attachPlacedFurniture(group, building);
@@ -1207,33 +1217,60 @@ export class PrefabMeshBuilder {
     const aggUpperFloorWindows: Array<{ floor: number; face: string; width: number; height: number; yCenter: number }> = [
       ...(rawExterior.userData.upperFloorWindowCutouts ?? []),
     ];
+    const aggWindowApertures: NonNullable<CachedBuildingMeta['windowApertureSpecs']> = [
+      ...(rawExterior.userData.windowApertureSpecs ?? []),
+    ];
     rawExterior.updateMatrixWorld(true);
-    for (const child of rawExterior.children) {
-      if (child.userData?.realWindowCutoutsCount) {
-        aggRealWindowCutouts += child.userData.realWindowCutoutsCount;
+    const _apPos = new THREE.Vector3();
+    const _apNorm = new THREE.Vector3();
+    const _apQuat = new THREE.Quaternion();
+    rawExterior.traverse((node) => {
+      if (node === rawExterior) return;
+      if (node.parent === rawExterior) {
+        if (node.userData?.realWindowCutoutsCount) {
+          aggRealWindowCutouts += node.userData.realWindowCutoutsCount;
+        }
+        if (Array.isArray(node.userData?.upperFloorWindowCutouts)) {
+          aggUpperFloorWindows.push(...node.userData.upperFloorWindowCutouts);
+        }
+        if (!aggEntranceDoorSpec && node.userData?.entranceDoorSpec) {
+          const s = node.userData.entranceDoorSpec;
+          aggEntranceDoorSpec = {
+            ...s,
+            x: s.x + node.position.x,
+            y: s.y + node.position.y,
+            z: s.z + node.position.z,
+          };
+        }
       }
-      if (Array.isArray(child.userData?.upperFloorWindowCutouts)) {
-        aggUpperFloorWindows.push(...child.userData.upperFloorWindowCutouts);
+      if (Array.isArray(node.userData?.windowApertureSpecs)) {
+        node.getWorldQuaternion(_apQuat);
+        for (const ap of node.userData.windowApertureSpecs) {
+          _apPos.set(ap.localPos[0], ap.localPos[1], ap.localPos[2]).applyMatrix4(node.matrixWorld);
+          _apNorm.set(ap.outwardNormal[0], ap.outwardNormal[1], ap.outwardNormal[2]).applyQuaternion(_apQuat).normalize();
+          aggWindowApertures.push({
+            floor: ap.floor,
+            face: ap.face,
+            localPos: [_apPos.x, _apPos.y, _apPos.z],
+            outwardNormal: [_apNorm.x, _apNorm.y, _apNorm.z],
+            width: ap.width,
+            height: ap.height,
+          });
+        }
       }
-      if (!aggEntranceDoorSpec && child.userData?.entranceDoorSpec) {
-        const s = child.userData.entranceDoorSpec;
-        aggEntranceDoorSpec = {
-          ...s,
-          x: s.x + child.position.x,
-          y: s.y + child.position.y,
-          z: s.z + child.position.z,
-        };
-      }
-    }
+    });
 
     const builtMeta: CachedBuildingMeta = {
       entranceDoorSpec: aggEntranceDoorSpec,
       realWindowCutoutsCount: aggRealWindowCutouts,
       upperFloorWindowCutouts: aggUpperFloorWindows,
+      windowApertureSpecs: aggWindowApertures,
     };
     group.userData.realWindowCutoutsCount = builtMeta.realWindowCutoutsCount;
     group.userData.upperFloorWindowCutouts = builtMeta.upperFloorWindowCutouts;
+    group.userData.windowApertureSpecs = builtMeta.windowApertureSpecs;
     building.userData.upperFloorWindowCutouts = builtMeta.upperFloorWindowCutouts;
+    building.userData.windowApertureSpecs = builtMeta.windowApertureSpecs;
 
     // 3. Subsurface foundation group: 0 polygons underground, 0 GPU draw calls
     const rawSubsurface = new THREE.Group();

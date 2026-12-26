@@ -83,6 +83,36 @@ export class PostProcessingManager {
           this.gtaoPass.gtaoMaterial.uniforms.thickness.value = 1.0;
           this.gtaoPass.gtaoMaterial.uniforms.scale.value = 1.0;
         }
+        // Exclude transparent non-depth-writing volumetric/water/splash/streamline meshes from GTAO
+        // so volumetric sunbeams, flood puddles, rain splashes, and wind ribbons NEVER cast dark AO shadows!
+        const gtaoRef = this.gtaoPass as unknown as {
+          scene: THREE.Scene;
+          _visibilityCache: Map<THREE.Object3D, boolean>;
+          overrideVisibility: () => void;
+        };
+        gtaoRef.overrideVisibility = function () {
+          const sc = this.scene;
+          const cache = this._visibilityCache;
+          sc.traverse((object: THREE.Object3D) => {
+            cache.set(object, object.visible);
+            if (!object.visible) return;
+            if ((object as THREE.Points).isPoints || (object as THREE.Line).isLine) {
+              object.visible = false;
+              return;
+            }
+            if (object.userData?.excludeFromGTAO) {
+              object.visible = false;
+              return;
+            }
+            const mesh = object as THREE.Mesh;
+            if (mesh.isMesh && mesh.material) {
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              if (mats.length > 0 && mats.every((m) => m && m.transparent && m.depthWrite === false)) {
+                object.visible = false;
+              }
+            }
+          });
+        };
         this.composer.addPass(this.gtaoPass);
       } catch (aoErr) {
         console.warn('[PostProcessingManager] GTAOPass init fallback:', aoErr);

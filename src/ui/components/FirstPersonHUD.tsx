@@ -32,7 +32,9 @@ import {
   User,
   Bus,
   RotateCcw,
-  RotateCw
+  RotateCw,
+  Volume2,
+  Palette
 } from 'lucide-react';
 import {
   AVATAR_BOTTOM_COLORS,
@@ -50,6 +52,8 @@ import {
   getIndoorHotbarItems,
   getOutdoorHotbarItems
 } from '../../buildings/FirstPersonFurnitureCatalog';
+import { CitizenThoughtCard } from './CitizenThoughtCard';
+import { FacadeRenovationPanel } from './FacadeRenovationPanel';
 
 const FONT_SANS = "var(--font-sans, 'Plus Jakarta Sans', sans-serif)";
 const FONT_MONO = "var(--font-mono, 'JetBrains Mono', monospace)";
@@ -187,6 +191,13 @@ export const FirstPersonHUD: React.FC = () => {
   const isVehicleHeadlightOn = fp?.isVehicleHeadlightOn ?? false;
   const vehicleFloodDepth = isDrivingMode ? (fp?.activeVehiclePhysics?.currentFloodDepthM ?? 0) : 0;
   const outdoorComfort = !isDrivingMode && !isInsideBuilding && fp ? fp.getOutdoorComfortTelemetry() : null;
+  const facingRenovationBldId = !isDrivingMode && !isInsideBuilding ? (fp?.facingRenovationBuildingId ?? null) : null;
+  const facingRenovationBldName = !isDrivingMode && !isInsideBuilding ? (fp?.facingRenovationBuildingName ?? null) : null;
+  const nearbyFollowNpcKey = !isDrivingMode && !isInsideBuilding && !fp?.citizenFollowTripKey ? (fp?.nearbyFollowNpcTripKey ?? null) : null;
+  const nearbyFollowNpcName = !isDrivingMode && !isInsideBuilding && !fp?.citizenFollowTripKey ? (fp?.nearbyFollowNpcName ?? null) : null;
+  const citizenFollowTrip = useUIStore((s) => s.citizenFollowTrip);
+  const isFollowingCitizen1to1 = Boolean(citizenFollowTrip || fp?.citizenFollowTripKey);
+  const facadeRenovationBuildingId = useUIStore((s) => s.facadeRenovationBuildingId);
   const vehicleColorCss = `#${vehicleColorHex.toString(16).padStart(6, '0')}`;
 
   const hotbarItems: (FurnitureCatalogItem | ExteriorCatalogItem)[] = isInsideBuilding
@@ -260,12 +271,14 @@ export const FirstPersonHUD: React.FC = () => {
 
       {/* 1. Single Bottom Dock Policy (Gate 2): Duplicate Top Keybinds Bar removed so Tata Perabot shows ONLY 1 bottom control dock + top-left room card */}
 
-      {/* 2. Precision Interactive Aiming Reticle (Center Screen — hidden in 3rd-person Chase Driving Cam, BRT/Train rides, or Seated 3rd-Person without bus prompt) */}
+      {/* 2. Precision Interactive Aiming Reticle (Center Screen — hidden in 3rd-person Chase Driving Cam, BRT/Train rides, Citizen Follow, Facade Renovation, or Seated 3rd-Person without bus prompt) */}
       {isFirstPerson &&
         !isPhotoMode &&
         !isDrawerOpen &&
         !isRidingBrtBus &&
         !isRidingTrain &&
+        !isFollowingCitizen1to1 &&
+        !facadeRenovationBuildingId &&
         !(isDrivingMode && vehicleCameraMode === 'chase') &&
         !(isSeated && isThirdPerson && !reticleActionLabel) && (
         <div
@@ -390,15 +403,15 @@ export const FirstPersonHUD: React.FC = () => {
         </div>
       )}
 
-      {/* 4. Compact Dark Navy Archviz Room & Pedestrian Telemetry Card (Top Left) */}
-      {isFirstPerson && !isPhotoMode && (
+      {/* 4. Compact Dark Navy Archviz Room & Pedestrian Telemetry Card (Top Left — hidden during Citizen Follow where Kartu Pikiran Warga shows citizen's live sensors) */}
+      {isFirstPerson && !isPhotoMode && !isFollowingCitizen1to1 && (
         <div
           className="arscity-hud-panel interactive"
           style={{
             position: 'absolute',
             top: '20px',
             left: '20px',
-            width: isInsideBuilding ? '292px' : '248px',
+            width: isInsideBuilding ? '316px' : '248px',
             borderRadius: '18px',
             padding: '12px 14px',
             pointerEvents: 'auto',
@@ -479,8 +492,132 @@ export const FirstPersonHUD: React.FC = () => {
                 </span>
               </div>
 
-              {/* Streamlined 2-Pill Telemetry: Temperature °C & Lighting Status */}
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px' }}>
+              {/* Concise 3-Pill Room Diagnostics: Lux (Daylight), dBA (Acoustics) & Temp (°C) */}
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 0.85fr', gap: '6px' }}>
+                <button
+                  type="button"
+                  data-testid="fp-room-lux-pill"
+                  onClick={() => {
+                    fp?.releasePointerLock();
+                    setActiveMetricExplanation('lux');
+                  }}
+                  style={{
+                    background: 'var(--surface-raised)',
+                    border: roomMetrics.neighborShadowOcclusion >= 0.5 ? '1px solid rgba(252, 130, 150, 0.45)' : '1px solid rgba(211, 239, 250, 0.10)',
+                    padding: '7px 8px',
+                    borderRadius: '12px',
+                    cursor: 'pointer',
+                    textAlign: 'left',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                    fontFamily: FONT_SANS
+                  }}
+                  title={
+                    roomMetrics.blockingNeighborName
+                      ? `Terbayangi ${roomMetrics.blockingNeighborName} (${Math.round(roomMetrics.neighborShadowOcclusion * 100)}%)`
+                      : 'Cahaya alami masuk melalui jendela'
+                  }
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      fontSize: '9.5px',
+                      color: 'var(--label-secondary)'
+                    }}
+                  >
+                    <Sun size={10} strokeWidth={2.2} style={{ color: 'var(--warn, #F59E0B)' }} />
+                    <span>Daylight</span>
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: FONT_MONO,
+                      fontVariantNumeric: 'tabular-nums',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      color: 'var(--label)'
+                    }}
+                  >
+                    {roomMetrics.lux} Lux
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '9.5px',
+                      fontWeight: 600,
+                      color:
+                        roomMetrics.neighborShadowOcclusion >= 0.55
+                          ? '#FC8296'
+                          : roomMetrics.sniLuxStatus === 'Optimum (SNI)' || roomMetrics.sniLuxStatus === 'Cukup'
+                            ? 'var(--good, #10B981)'
+                            : 'var(--warn, #F59E0B)',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis'
+                    }}
+                  >
+                    {roomMetrics.neighborShadowOcclusion >= 0.55 ? 'Terhalang Gedung' : roomMetrics.sniLuxStatus}
+                  </div>
+                </button>
+
+                <div
+                  data-testid="fp-room-dba-pill"
+                  style={{
+                    background: 'var(--surface-raised)',
+                    border: roomMetrics.doorOpenRatio > 0.25 ? '1px solid rgba(252, 130, 150, 0.35)' : '1px solid rgba(211, 239, 250, 0.10)',
+                    padding: '7px 8px',
+                    borderRadius: '12px',
+                    textAlign: 'left',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: '2px',
+                    fontFamily: FONT_SANS
+                  }}
+                  title={`Akustik Ruang • Pintu ${roomMetrics.doorOpenRatio > 0.25 ? 'Terbuka' : 'Tertutup'} • Redaman Pohon -${roomMetrics.treeBufferDba} dBA`}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '4px',
+                      fontSize: '9.5px',
+                      color: 'var(--label-secondary)'
+                    }}
+                  >
+                    <Volume2 size={10} strokeWidth={2.2} style={{ color: '#D3EFFA' }} />
+                    <span>Akustik</span>
+                  </div>
+                  <div
+                    style={{
+                      fontFamily: FONT_MONO,
+                      fontVariantNumeric: 'tabular-nums',
+                      fontSize: '12.5px',
+                      fontWeight: 700,
+                      color: 'var(--label)'
+                    }}
+                  >
+                    {roomMetrics.noiseDba.toFixed(0)} dBA
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '9.5px',
+                      fontWeight: 600,
+                      color:
+                        roomMetrics.acousticStatusLabel === 'Tenang'
+                          ? 'var(--good, #10B981)'
+                          : roomMetrics.acousticStatusLabel === 'Sedang'
+                            ? 'var(--warn, #F59E0B)'
+                            : '#FC8296',
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis'
+                    }}
+                  >
+                    {roomMetrics.doorOpenRatio > 0.25 ? 'Pintu Buka' : roomMetrics.acousticStatusLabel}
+                  </div>
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -489,14 +626,14 @@ export const FirstPersonHUD: React.FC = () => {
                   }}
                   style={{
                     background: 'var(--surface-raised)',
-                    border: 'none',
-                    padding: '8px 10px',
+                    border: '1px solid rgba(211, 239, 250, 0.10)',
+                    padding: '7px 8px',
                     borderRadius: '12px',
                     cursor: 'pointer',
                     textAlign: 'left',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: '3px',
+                    gap: '2px',
                     fontFamily: FONT_SANS
                   }}
                   title="Klik untuk info standar termal SNI"
@@ -505,19 +642,19 @@ export const FirstPersonHUD: React.FC = () => {
                     style={{
                       display: 'flex',
                       alignItems: 'center',
-                      gap: '4px',
-                      fontSize: '10px',
+                      gap: '3px',
+                      fontSize: '9.5px',
                       color: 'var(--label-secondary)'
                     }}
                   >
-                    <Thermometer size={11} strokeWidth={2} style={{ color: 'var(--accent)' }} />
+                    <Thermometer size={10} strokeWidth={2.2} style={{ color: 'var(--accent)' }} />
                     <span>Suhu</span>
                   </div>
                   <div
                     style={{
                       fontFamily: FONT_MONO,
                       fontVariantNumeric: 'tabular-nums',
-                      fontSize: '13px',
+                      fontSize: '12.5px',
                       fontWeight: 700,
                       color: 'var(--label)'
                     }}
@@ -526,7 +663,7 @@ export const FirstPersonHUD: React.FC = () => {
                   </div>
                   <div
                     style={{
-                      fontSize: '10px',
+                      fontSize: '9.5px',
                       fontWeight: 600,
                       color:
                         roomMetrics.temperatureC <= 27.6
@@ -534,67 +671,7 @@ export const FirstPersonHUD: React.FC = () => {
                           : 'var(--warn, #F59E0B)'
                     }}
                   >
-                    {roomMetrics.temperatureC <= 27.6 ? 'Termal Nyaman' : 'Hangat'}
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    fp?.releasePointerLock();
-                    setActiveMetricExplanation('lux');
-                  }}
-                  style={{
-                    background: 'var(--surface-raised)',
-                    border: 'none',
-                    padding: '8px 10px',
-                    borderRadius: '12px',
-                    cursor: 'pointer',
-                    textAlign: 'left',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: '3px',
-                    fontFamily: FONT_SANS
-                  }}
-                  title="Klik untuk info standar pencahayaan SNI"
-                >
-                  <div
-                    style={{
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '4px',
-                      fontSize: '10px',
-                      color: 'var(--label-secondary)'
-                    }}
-                  >
-                    <Sun size={11} strokeWidth={2} style={{ color: 'var(--warn, #F59E0B)' }} />
-                    <span>Cahaya</span>
-                  </div>
-                  <div
-                    style={{
-                      fontFamily: FONT_MONO,
-                      fontVariantNumeric: 'tabular-nums',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      color: 'var(--label)'
-                    }}
-                  >
-                    {roomMetrics.lux} lx
-                  </div>
-                  <div
-                    style={{
-                      fontSize: '10px',
-                      fontWeight: 600,
-                      color:
-                        roomMetrics.sniLuxStatus === 'Optimum (SNI)' || roomMetrics.sniLuxStatus === 'Cukup'
-                          ? 'var(--good, #10B981)'
-                          : 'var(--warn, #F59E0B)',
-                      whiteSpace: 'nowrap',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis'
-                    }}
-                  >
-                    {roomMetrics.sniLuxStatus}
+                    {roomMetrics.temperatureC <= 27.6 ? 'Nyaman' : 'Hangat'}
                   </div>
                 </button>
               </div>
@@ -1672,7 +1749,7 @@ export const FirstPersonHUD: React.FC = () => {
         </button>
       )}
 
-      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && !isRidingBrtBus && isHandsFree && (
+      {isFirstPerson && !isPhotoMode && !isDrawerOpen && !isDrivingMode && !isRidingBrtBus && !isFollowingCitizen1to1 && isHandsFree && (
         <div
           className="arscity-hud-panel interactive"
           style={{
@@ -2807,6 +2884,103 @@ export const FirstPersonHUD: React.FC = () => {
           </div>
         </div>
       )}
+      {/* 11. Arscity v9.0 Live 1:1 Sidewalk Action Triggers (Ubah Fasad [B] & Jalani Harinya [J]) */}
+      {isFirstPerson && !isPhotoMode && !isInsideBuilding && !isDrivingMode && !isFollowingCitizen1to1 && !facadeRenovationBuildingId && (facingRenovationBldId || nearbyFollowNpcKey) && (
+        <div
+          style={{
+            position: 'fixed',
+            bottom: '92px',
+            right: facadeRenovationBuildingId ? '352px' : '24px',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'flex-end',
+            gap: '8px',
+            zIndex: 66,
+            pointerEvents: 'auto',
+          }}
+        >
+          {facingRenovationBldId && (
+            <button
+              type="button"
+              data-testid="fp-ubah-fasad-btn"
+              className="arscity-hud-panel"
+              onClick={() => fp?.openFacingFacadeRenovation(facingRenovationBldId)}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                padding: '8px 14px',
+                borderRadius: '9999px',
+                border: '1px solid rgba(252, 130, 150, 0.45)',
+                color: '#D3EFFA',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                fontFamily: FONT_SANS,
+              }}
+            >
+              <Palette size={13} color="#FC8296" />
+              <span>Ubah Fasad: {facingRenovationBldName || 'Bangunan'}</span>
+              <span
+                style={{
+                  fontFamily: FONT_MONO,
+                  fontSize: '10px',
+                  fontWeight: 800,
+                  padding: '2px 6px',
+                  borderRadius: '6px',
+                  background: '#FC8296',
+                  color: '#072D59',
+                }}
+              >
+                B
+              </span>
+            </button>
+          )}
+          {nearbyFollowNpcKey && (
+            <button
+              type="button"
+              data-testid="fp-jalani-harinya-btn"
+              className="arscity-hud-panel"
+              onClick={() => engine?.enterCitizenFollowMode(nearbyFollowNpcKey, 'third_person')}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '7px',
+                padding: '8px 14px',
+                borderRadius: '9999px',
+                border: '1px solid rgba(211, 239, 250, 0.25)',
+                color: '#D3EFFA',
+                fontSize: '11.5px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                fontFamily: FONT_SANS,
+              }}
+            >
+              <User size={13} color="#FC8296" />
+              <span>Jalani Harinya: {nearbyFollowNpcName || 'Warga'}</span>
+              <span
+                style={{
+                  fontFamily: FONT_MONO,
+                  fontSize: '10px',
+                  fontWeight: 800,
+                  padding: '2px 6px',
+                  borderRadius: '6px',
+                  background: '#D3EFFA',
+                  color: '#072D59',
+                }}
+              >
+                J
+              </span>
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* 12. Arscity v9.0 Gate 3: Kartu Pikiran Warga (1:1 Citizen Follow Mode) */}
+      <CitizenThoughtCard />
+
+      {/* 13. Arscity v9.0 Gate 4: Side-Docked Live 1:1 Facade Renovation Panel */}
+      <FacadeRenovationPanel />
     </div>
   );
 };

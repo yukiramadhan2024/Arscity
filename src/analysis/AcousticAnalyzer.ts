@@ -186,7 +186,7 @@ export class AcousticAnalyzer {
       gsbAttenuationDba = 3.0;
     }
 
-    // 4. Shade Tree / Vegetation Acoustic Buffering
+    // 4. Shade Tree / Roadside Vegetation Acoustic Buffering (exact parity with C++20/WASM MicroclimateAcousticKernel)
     let treeBufferDba = 0.0;
     let nearbyTreeCount = 0;
     let denseAcousticBufferDba = 0.0;
@@ -232,13 +232,13 @@ export class AcousticAnalyzer {
       }
     }
 
-    // Dynamic door & window state: physical open doors/windows allow noise to infiltrate inside
+    // Dynamic door & window state: physical open doors/windows allow street/KRL noise to infiltrate inside
     const interactiveSys = InteriorInteractiveSystem.getInstance();
     const doorOpenRatio = interactiveSys.getBuildingDoorOpenFactor(bld.id);
     const windowOpenRatio = interactiveSys.getBuildingWindowOpenFactor(bld.id);
     const openApertureRatio = Math.max(doorOpenRatio, windowOpenRatio * 0.85);
     if (openApertureRatio > 0.05) {
-      facadeDampingDba = Math.max(5.0, facadeDampingDba - openApertureRatio * 9.0);
+      facadeDampingDba = Math.max(4.0, facadeDampingDba - openApertureRatio * 11.5);
     }
 
     const indoorNoiseDba = Math.max(28.0, Math.round((receivedNoiseDba - facadeDampingDba) * 10) / 10);
@@ -459,6 +459,85 @@ export class AcousticAnalyzer {
       maxNoiseBuildingName,
       mitigationAdvice
     };
+  }
+
+  /**
+   * Evaluates live ambient street noise (dBA) & green tree-belt attenuation at any 3D world point
+   * (used by 1:1 acoustic feedback and "Jalani Hari Warga" Citizen Thought Cards).
+   */
+  public evaluatePointNoiseDba(
+    worldX: number,
+    worldZ: number,
+    roadManager?: RoadManager | null,
+    landscapeManager?: LandscapeManager | null,
+    buildingManager?: BuildingManager | null
+  ): { outdoorDba: number; treeBufferDba: number; primarySource: string } {
+    let maxRoadNoise = 42.0;
+    let primarySource = 'Lingkungan Tenang';
+
+    if (roadManager?.graph?.edges) {
+      for (const edge of roadManager.graph.edges.values()) {
+        const p1 = roadManager.graph.nodes.get(edge.startNodeId)?.position;
+        const p2 = roadManager.graph.nodes.get(edge.endNodeId)?.position;
+        if (!p1 || !p2) continue;
+        const dx = p2.x - p1.x;
+        const dz = p2.z - p1.z;
+        const lenSq = dx * dx + dz * dz;
+        const t = lenSq > 1e-4 ? Math.max(0, Math.min(1, ((worldX - p1.x) * dx + (worldZ - p1.z) * dz) / lenSq)) : 0;
+        const dist = Math.hypot(worldX - (p1.x + dx * t), worldZ - (p1.z + dz * t));
+        const roadWidth = edge.customProfile?.width || 8.0;
+        let baseEmission = this.roadNoiseEmission.localRoad7m;
+        let label = 'Jalan Lokal';
+        if (roadWidth <= 5.0) {
+          baseEmission = this.roadNoiseEmission.alley4m;
+          label = 'Gang 4m';
+        } else if (roadWidth >= 16.0) {
+          baseEmission = this.roadNoiseEmission.arterial20m;
+          label = 'Jalan Arteri';
+        } else if (roadWidth >= 10.0) {
+          baseEmission = this.roadNoiseEmission.collector12m;
+          label = 'Jalan Kolektor';
+        }
+        const d0 = roadWidth * 0.5 + 1.0;
+        const received = Math.max(40.0, baseEmission - 10 * Math.log10(Math.max(d0, dist) / d0));
+        if (received > maxRoadNoise) {
+          maxRoadNoise = received;
+          primarySource = label;
+        }
+      }
+    }
+
+    let maxActivity = 38.0;
+    if (buildingManager?.buildings) {
+      for (const b of buildingManager.buildings.values()) {
+        const em = b.presetKey ? this.commercialActivityNoise[b.presetKey] : undefined;
+        if (!em) continue;
+        const dist = Math.hypot(worldX - b.position.x, worldZ - b.position.z);
+        const rec = Math.max(35.0, em - 20 * Math.log10(Math.max(3.0, dist) / 3.0));
+        if (rec > maxActivity) maxActivity = rec;
+      }
+    }
+
+    let nearbyTrees = 0;
+    let denseBuffer = 0;
+    if (landscapeManager?.items) {
+      for (const item of landscapeManager.items.values()) {
+        const dist = Math.hypot(item.position.x - worldX, item.position.z - worldZ);
+        if (item.type === 'flora_yellow_bamboo' || item.type === 'tree_banyan_kurung') {
+          if (dist <= 22.0) {
+            denseBuffer = Math.max(denseBuffer, 5.0);
+            nearbyTrees += 1.5;
+          }
+        } else if (item.type === 'shade_tree' || item.type === 'tree' || item.type.startsWith('tree_')) {
+          if (dist <= 20.0) nearbyTrees += 1;
+        }
+      }
+    }
+    const treeBufferDba = Number(Math.min(8.5, Math.max(denseBuffer, nearbyTrees * 2.1)).toFixed(1));
+    const rawTotal = this.addDecibels([maxRoadNoise, maxActivity]);
+    const outdoorDba = Math.max(36.0, Math.round((rawTotal - treeBufferDba) * 10) / 10);
+
+    return { outdoorDba, treeBufferDba, primarySource };
   }
 }
 

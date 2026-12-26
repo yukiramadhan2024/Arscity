@@ -1721,6 +1721,76 @@ export class ProceduralAudio {
     } catch {}
   }
 
+  private lastWaterSplashAtMs: number = 0;
+  public waterSplashTriggerCount: number = 0;
+
+  /**
+   * Synthesizes a physical shallow-water splash burst (bandpass liquid spray + low bubble sweep)
+   * when the walking player or a vehicle crosses a flooded shallow-water puddle.
+   */
+  public playWaterSplash(intensity: number = 0.7, kind: 'footstep' | 'tire' = 'footstep'): boolean {
+    const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const minIntervalMs = kind === 'tire' ? 140 : 210;
+    if (nowMs - this.lastWaterSplashAtMs < minIntervalMs) return false;
+    this.lastWaterSplashAtMs = nowMs;
+    this.waterSplashTriggerCount++;
+
+    const ctx = this.initContext();
+    if (!ctx) return true;
+
+    try {
+      const now = ctx.currentTime;
+      const amp = Math.max(0.15, Math.min(1.0, intensity)) * this.volume;
+      const dur = kind === 'tire' ? 0.24 : 0.16;
+
+      // 1. Filtered liquid spray noise burst
+      const frameCount = Math.max(256, Math.floor(ctx.sampleRate * dur));
+      const buf = ctx.createBuffer(1, frameCount, ctx.sampleRate);
+      const data = buf.getChannelData(0);
+      let prev = 0;
+      for (let i = 0; i < frameCount; i++) {
+        const white = Math.random() * 2 - 1;
+        prev = prev * 0.45 + white * 0.55;
+        const env = Math.sin((i / frameCount) * Math.PI);
+        data[i] = prev * env;
+      }
+
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'bandpass';
+      filter.frequency.setValueAtTime(kind === 'tire' ? 1450 : 1850, now);
+      filter.frequency.exponentialRampToValueAtTime(kind === 'tire' ? 520 : 680, now + dur);
+      filter.Q.setValueAtTime(1.1, now);
+
+      const gain = ctx.createGain();
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime((kind === 'tire' ? 0.26 : 0.18) * amp, now + 0.015);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+
+      src.connect(filter);
+      filter.connect(gain);
+      gain.connect(ctx.destination);
+      src.start(now);
+      src.stop(now + dur + 0.01);
+
+      // 2. Wet bubble resonant pop
+      const osc = ctx.createOscillator();
+      const oscGain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(kind === 'tire' ? 210 : 320, now);
+      osc.frequency.exponentialRampToValueAtTime(kind === 'tire' ? 95 : 155, now + 0.09);
+      oscGain.gain.setValueAtTime(0.11 * amp, now);
+      oscGain.gain.exponentialRampToValueAtTime(0.001, now + 0.095);
+      osc.connect(oscGain);
+      oscGain.connect(ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.10);
+    } catch {}
+    return true;
+  }
+
   public static synthesizePcmBufferViaWasm(
     soundCode: number,
     frameCount: number = 2048,

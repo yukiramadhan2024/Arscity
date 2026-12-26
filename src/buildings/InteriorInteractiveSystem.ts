@@ -344,7 +344,7 @@ export class InteriorInteractiveSystem {
     const effectiveBldId = activeBuildingId !== undefined ? activeBuildingId : this.activeIndoorBuildingId;
 
     // 1. Process Doors
-    const buildingRatios: Record<string, { sum: number; count: number }> = {};
+    const buildingRatios: Record<string, { sum: number; count: number; maxOpen: number }> = {};
 
     for (const door of this.doors.values()) {
       // Re-evaluate world position using true door panel center if attached to scene graph
@@ -461,16 +461,20 @@ export class InteriorInteractiveSystem {
         }
       }
 
-      // Track building door factors
+      // Track building door factors (combine mean + dominant open aperture so opening the entrance door immediately changes room acoustics)
       if (!buildingRatios[door.buildingId]) {
-        buildingRatios[door.buildingId] = { sum: 0, count: 0 };
+        buildingRatios[door.buildingId] = { sum: 0, count: 0, maxOpen: 0 };
       }
       buildingRatios[door.buildingId].sum += door.currentRatio;
       buildingRatios[door.buildingId].count += 1;
+      if (door.currentRatio > buildingRatios[door.buildingId].maxOpen) {
+        buildingRatios[door.buildingId].maxOpen = door.currentRatio;
+      }
     }
 
     for (const [bId, data] of Object.entries(buildingRatios)) {
-      this.buildingDoorFactors.set(bId, data.count > 0 ? data.sum / data.count : 0);
+      const avg = data.count > 0 ? data.sum / data.count : 0;
+      this.buildingDoorFactors.set(bId, Math.max(avg, data.maxOpen * 0.92));
     }
 
     // 2. Process Room Fixtures (Lighting & Ceiling Fans)

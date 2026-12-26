@@ -13,6 +13,17 @@ export interface SpatialAudioZone {
   radius: number;
 }
 
+export interface LiveAcousticFilterState {
+  isUnderRoof: boolean;
+  doorOpenFactor: number;
+  windowOpenFactor: number;
+  treeBufferDba: number;
+  lowpassCutoffHz: number;
+  exteriorAttenuation: number;
+  measuredIndoorDba: number;
+  measuredOutdoorDba: number;
+}
+
 export class SpatialAudioSystem {
   private static instance: SpatialAudioSystem;
   public enabled: boolean = true;
@@ -36,6 +47,16 @@ export class SpatialAudioSystem {
   private isRunning: boolean = false;
   private lastPlayerPos: THREE.Vector3 = new THREE.Vector3();
   public isUnderRoof: boolean = false;
+  public lastAcousticState: LiveAcousticFilterState = {
+    isUnderRoof: false,
+    doorOpenFactor: 0,
+    windowOpenFactor: 0,
+    treeBufferDba: 0,
+    lowpassCutoffHz: 20000,
+    exteriorAttenuation: 1.0,
+    measuredIndoorDba: 42,
+    measuredOutdoorDba: 56,
+  };
 
   public static getInstance(): SpatialAudioSystem {
     if (!this.instance) {
@@ -195,17 +216,69 @@ export class SpatialAudioSystem {
       }
     }
 
-    // 3. Park & Green zones
+    // 3. Park & Green zones (includes all roadside shade & acoustic tree belts)
     for (const item of landscapeManager.items.values()) {
-      if (item.type === 'shade_tree' || item.type === 'grass_garden') {
+      if (
+        item.type === 'shade_tree' ||
+        item.type === 'grass_garden' ||
+        item.type === 'flora_yellow_bamboo' ||
+        item.type.startsWith('tree_')
+      ) {
         this.zones.push({
           id: `park_${item.id}`,
           type: 'park',
           position: item.position.clone(),
-          radius: 16
+          radius: 18
         });
       }
     }
+  }
+
+  /**
+   * Computes live 1:1 indoor/outdoor lowpass filter cutoff & road/KRL noise attenuation
+   * coupled to physical door open/closed state, roof material, weather, and roadside tree buffers.
+   */
+  public computeLiveAcousticProfile(params: {
+    weather: WeatherType;
+    isUnderRoof: boolean;
+    roofMaterial?: string;
+    doorOpenFactor?: number;
+    windowOpenFactor?: number;
+    treeBufferDba?: number;
+  }): { targetCutoffHz: number; exteriorGainMultiplier: number; rainCladdingGain: number } {
+    const baseRoof = this.getRainRoofAcousticProfile(
+      params.weather,
+      params.isUnderRoof,
+      params.roofMaterial
+    );
+    const treeBufferDba = Math.max(0, Math.min(10, params.treeBufferDba ?? 0));
+    // Acoustic amplitude attenuation from green roadside buffer (-dBA lowers perceived road noise)
+    const treeGainMul = Math.pow(10, -treeBufferDba / 20);
+
+    if (!params.isUnderRoof) {
+      return {
+        targetCutoffHz: baseRoof.targetCutoffHz,
+        exteriorGainMultiplier: Number(treeGainMul.toFixed(3)),
+        rainCladdingGain: baseRoof.rainCladdingGain,
+      };
+    }
+
+    const doorOpen = THREE.MathUtils.clamp(params.doorOpenFactor ?? 0, 0, 1);
+    const windowOpen = THREE.MathUtils.clamp(params.windowOpenFactor ?? 0, 0, 1);
+    const aperture = Math.max(doorOpen, windowOpen * 0.72);
+
+    // Closed door: strong muffling (~440-580 Hz lowpass, ~0.18x exterior road/horn/KRL volume)
+    // Open door: immediate clarity (~5600 Hz lowpass, ~0.86x exterior road/horn/KRL volume)
+    const closedCutoff = Math.min(baseRoof.targetCutoffHz, 540);
+    const openCutoff = params.weather === 'rain' ? 3200 : 6200;
+    const targetCutoffHz = Math.round(THREE.MathUtils.lerp(closedCutoff, openCutoff, aperture));
+    const doorGain = THREE.MathUtils.lerp(0.18, 0.86, aperture);
+
+    return {
+      targetCutoffHz,
+      exteriorGainMultiplier: Number((doorGain * treeGainMul).toFixed(3)),
+      rainCladdingGain: baseRoof.rainCladdingGain,
+    };
   }
 
   /**
@@ -233,16 +306,47 @@ export class SpatialAudioSystem {
   }
 
   /**
-   * Updates positional sound volume based on camera / player distance
+   * Updates positional sound volume based on camera / player distance,
+   * live indoor door open/closed state, and surrounding roadside tree buffer density.
    */
   public update(
     cameraPos: THREE.Vector3,
     weather: WeatherType,
     isUnderRoof: boolean = false,
-    roofMaterial?: string
+    roofMaterial?: string,
+    liveAcoustics?: {
+      doorOpenFactor?: number;
+      windowOpenFactor?: number;
+      treeBufferDba?: number;
+      indoorDba?: number;
+      outdoorDba?: number;
+    }
   ): void {
     this.lastPlayerPos.copy(cameraPos);
     this.isUnderRoof = isUnderRoof;
+
+    const doorOpenFactor = THREE.MathUtils.clamp(liveAcoustics?.doorOpenFactor ?? 0, 0, 1);
+    const windowOpenFactor = THREE.MathUtils.clamp(liveAcoustics?.windowOpenFactor ?? 0, 0, 1);
+    const treeBufferDba = Math.max(0, liveAcoustics?.treeBufferDba ?? 0);
+    const acousticProfile = this.computeLiveAcousticProfile({
+      weather,
+      isUnderRoof,
+      roofMaterial,
+      doorOpenFactor,
+      windowOpenFactor,
+      treeBufferDba,
+    });
+
+    this.lastAcousticState = {
+      isUnderRoof,
+      doorOpenFactor,
+      windowOpenFactor,
+      treeBufferDba,
+      lowpassCutoffHz: acousticProfile.targetCutoffHz,
+      exteriorAttenuation: acousticProfile.exteriorGainMultiplier,
+      measuredIndoorDba: liveAcoustics?.indoorDba ?? (isUnderRoof ? 42 : 56),
+      measuredOutdoorDba: liveAcoustics?.outdoorDba ?? 56,
+    };
 
     if (!this.enabled || proceduralAudio.isMuted() || (typeof window !== 'undefined' && useUIStore.getState().currentScreen !== 'game')) {
       if (this.masterGain && this.ctx) {
@@ -274,13 +378,14 @@ export class SpatialAudioSystem {
       }
     }
 
-    // Attenuation formula: max(0, 1 - dist/radius)
-    const roadVolume = Math.max(0.001, Math.min(0.25, (1.0 - Math.min(30, minRoadDist) / 30) * 0.25));
-    const cafeVolume = Math.max(0.001, Math.min(0.35, (1.0 - Math.min(22, minCafeDist) / 22) * 0.35));
+    // Attenuation formula: max(0, 1 - dist/radius), dynamically damped by closed doors & roadside trees
+    const baseRoadVol = Math.max(0.001, Math.min(0.28, (1.0 - Math.min(34, minRoadDist) / 34) * 0.28));
+    const roadVolume = Math.max(0.001, baseRoadVol * acousticProfile.exteriorGainMultiplier);
+    const cafeVolume = Math.max(0.001, Math.min(0.35, (1.0 - Math.min(22, minCafeDist) / 22) * 0.35) * (isUnderRoof ? Math.max(0.35, acousticProfile.exteriorGainMultiplier) : 1.0));
     const parkVolume = Math.max(0.001, Math.min(0.28, (1.0 - Math.min(20, minParkDist) / 20) * 0.28));
 
     if (this.roadGain) {
-      this.roadGain.gain.setTargetAtTime(roadVolume, this.ctx.currentTime, 0.1);
+      this.roadGain.gain.setTargetAtTime(roadVolume, this.ctx.currentTime, 0.08);
     }
     if (this.cafeGain) {
       this.cafeGain.gain.setTargetAtTime(cafeVolume, this.ctx.currentTime, 0.1);
@@ -289,10 +394,9 @@ export class SpatialAudioSystem {
       this.parkGain.gain.setTargetAtTime(parkVolume, this.ctx.currentTime, 0.1);
     }
 
-    // Rain lowpass filter when indoor/under roof (roof material timbre aware)
+    // Dynamic door + roof + rain lowpass acoustic damping filter
     if (this.lowpassFilter) {
-      const profile = this.getRainRoofAcousticProfile(weather, isUnderRoof, roofMaterial);
-      this.lowpassFilter.frequency.setTargetAtTime(profile.targetCutoffHz, this.ctx.currentTime, 0.15);
+      this.lowpassFilter.frequency.setTargetAtTime(acousticProfile.targetCutoffHz, this.ctx.currentTime, 0.10);
     }
   }
 

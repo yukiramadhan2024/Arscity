@@ -62,6 +62,9 @@ export interface PedestrianAgentState {
   isCrossingZebra?: boolean;
   isCfdParticipant?: boolean;
   isEnjoyingPasarMalam?: boolean;
+  isAvoidingPuddle?: boolean;
+  puddleAvoidanceOffset?: number;
+  currentFloodDepthM?: number;
   umbrellaColor: THREE.Color;
   shirtColor: THREE.Color;
   pantsColor: THREE.Color;
@@ -213,6 +216,8 @@ export class AmbientPedestrianSystem {
   public pasarMalamActive: boolean = false;
   private cfdAnchor: THREE.Vector3 | null = null;
   private pasarMalamAnchor: THREE.Vector3 | null = null;
+  private floodDepthSampler: ((x: number, z: number) => number) | null = null;
+  public puddleAvoidingCount: number = 0;
   private simTime: number = 0.0;
   private readonly riggedNpcGroup: THREE.Group;
   private riggedNpcPool: Array<{
@@ -1176,6 +1181,57 @@ export class AmbientPedestrianSystem {
     this.syncZebraCrossPhaseFlags();
   }
 
+  public setFloodDepthSampler(fn: ((x: number, z: number) => number) | null): void {
+    this.floodDepthSampler = fn;
+  }
+
+  /**
+   * Evaluates local flood depth for every pedestrian; when puddles exceed 4.5cm,
+   * NPCs dynamically sidestep outward onto higher sidewalk curbs and raise umbrellas.
+   */
+  private applyFloodPuddleAvoidance(): void {
+    this.puddleAvoidingCount = 0;
+    if (!this.floodDepthSampler) {
+      for (let i = 0; i < this.agents.length; i++) {
+        this.agents[i].isAvoidingPuddle = false;
+        this.agents[i].puddleAvoidanceOffset = 0;
+        this.agents[i].currentFloodDepthM = 0;
+      }
+      return;
+    }
+
+    for (let i = 0; i < this.agents.length; i++) {
+      const a = this.agents[i];
+      const depth = this.floodDepthSampler(a.position.x, a.position.z);
+      a.currentFloodDepthM = depth;
+      if (depth > 0.045) {
+        a.isAvoidingPuddle = true;
+        this.puddleAvoidingCount++;
+        const shift = THREE.MathUtils.clamp(0.45 + depth * 2.2, 0.45, 1.05);
+        a.puddleAvoidanceOffset = shift;
+        // Nudge pedestrian outward onto higher sidewalk edge away from road gutter
+        const rightX = Math.cos(a.headingYaw);
+        const rightZ = -Math.sin(a.headingYaw);
+        const stepDir = a.side >= 0 ? 1 : -1;
+        const candX = a.position.x + rightX * stepDir * shift * 0.35;
+        const candZ = a.position.z + rightZ * stepDir * shift * 0.35;
+        const candDepth = this.floodDepthSampler(candX, candZ);
+        if (candDepth <= depth + 0.01) {
+          a.position.x = candX;
+          a.position.z = candZ;
+          a.position.y = Math.max(a.position.y, (this.terrain ? this.terrain.getHeightAt(candX, candZ) : a.position.y) + 0.18);
+        }
+        // Open umbrella automatically when stepping around storm puddles
+        if (this.currentWetness > 0.15) {
+          a.hasUmbrella = true;
+        }
+      } else {
+        a.isAvoidingPuddle = false;
+        a.puddleAvoidanceOffset = 0;
+      }
+    }
+  }
+
   public getZebraCrossTelemetry(): {
     nearCrosswalkCount: number;
     waitingAtZebraCount: number;
@@ -1745,10 +1801,11 @@ export class AmbientPedestrianSystem {
     const normX = -dirZ;
     const normZ = dirX;
 
-    const wx = pCenter.x + normX * agent.side * agent.lateralOffset;
-    const wz = pCenter.z + normZ * agent.side * agent.lateralOffset;
+    const avoidExtra = agent.puddleAvoidanceOffset || 0;
+    const wx = pCenter.x + normX * agent.side * (agent.lateralOffset + avoidExtra);
+    const wz = pCenter.z + normZ * agent.side * (agent.lateralOffset + avoidExtra);
     const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
-    const curbOffset = edge.type === 'pedestrian' ? 0.06 : Math.max(0.16, prof.curbHeight || 0.16);
+    const curbOffset = (edge.type === 'pedestrian' ? 0.06 : Math.max(0.16, prof.curbHeight || 0.16)) + (agent.isAvoidingPuddle ? 0.06 : 0);
     const wy = this.sampleSidewalkY(wx, wz, pCenter.y, curbOffset);
 
     agent.position.set(wx, wy, wz);
@@ -1771,10 +1828,13 @@ export class AmbientPedestrianSystem {
       const useTerrain = this.terrain && this.terrain.wasmCore === this.wasmCore ? 1 : 0;
       this.wasmCore.exports.pedestrian_step(dt, useTerrain, this.isRainUmbrellaActive ? 1 : 0);
       this.pullWasmArticulatedState(false, dt);
+      this.applyFloodPuddleAvoidance();
       this.applyMicroclimateBehaviorFlags();
       this.syncZebraCrossPhaseFlags();
       return;
     }
+
+    this.applyFloodPuddleAvoidance();
 
     this.simTime += dt;
     const isHotAridCorridor =

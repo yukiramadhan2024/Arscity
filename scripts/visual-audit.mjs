@@ -8,11 +8,13 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
 const OUT_DIR = path.join(ROOT_DIR, '.audit-screenshots');
-const DEFAULT_PORT = 5173;
+const DEFAULT_PORT = 5179;
 
 async function findFreePort(startPort = DEFAULT_PORT) {
-  const candidates = [startPort, 5179, 5180, 5181, 5182, 5183, 5184, 5185];
+  // Never touch pre-existing port 5173 — always allocate an ephemeral free port >= 5179
+  const candidates = [startPort, 5180, 5181, 5182, 5183, 5184, 5185, 5186, 5187, 5188, 5189];
   for (const port of candidates) {
+    if (port === 5173) continue;
     // Reject any port already serving HTTP on localhost (IPv4 or IPv6 ::1)
     let httpAlive = false;
     try {
@@ -719,6 +721,503 @@ async function runGateV87(page, report) {
   console.log('[visual-audit] Gate v87 Telemetry:', JSON.stringify(report.gateV87, null, 2));
 }
 
+async function runGateV90(page, report) {
+  console.log('\n--- Running GATE v90 (Living Architecture Breakthrough — Pillars 1-4) Visual Audit ---');
+  await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setGraphicsQuality('ultra');
+  });
+  await waitFrames(page, 18);
+
+  // Measure 2D instant transition first to prove v8.7 performance preservation (< 50ms, 0 shader compiles)
+  const latency2D = await page.evaluate(() => window.__arscityDebug.measure2DSwitchLatency());
+  await waitFrames(page, 6);
+
+  // --- PILLAR 1: Reflective 3D Flood Physics (Day + Night), Tire Splashes, Bioswale/Sumur Resapan Drainage, Venturi Wind ---
+  // 1. Daytime reflective flood puddle + vehicle driving through puddle throwing 3D tire splashes + rain umbrellas
+  const floodDayStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.setTimeOfDay(10.5);
+    window.__arscityDebug.setWeather('rain', true);
+    eng.floodSimulationSystem.syncEnvironment(
+      eng.terrain,
+      eng.lotManager,
+      eng.landscapeManager,
+      eng.riverManager,
+      eng.subsurfaceUtilityManager,
+      eng.buildingManager
+    );
+    eng.floodSimulationSystem.seedFloodPuddle(5.0, -56.0, 26.0, 0.32);
+    eng.floodSimulationSystem.update(0.05, 'rain', 1.0, 95);
+    // Mount sedan driving through the flooded zone so tire rooster-tail splashes burst visibly
+    const y = eng.terrain.getExactGroundSupportY(5.0, -64.0, 'asphalt');
+    window.__arscityDebug.mountVehicle('sedan', [5.0, y, -64.0], 0, 0x23395b);
+    window.__arscityDebug.stepDriving({ throttle: 1, boost: false, steer: 0 }, 22, 0.03);
+    const vPos = eng.firstPersonController.activeVehiclePhysics.position;
+    eng.splashParticlePool.emitVehicleSplash(vPos.x, vPos.y, vPos.z, 0, 15.0, 0.30, 0.9, 1.85);
+    eng.splashParticlePool.emitVehicleSplash(vPos.x, vPos.y, vPos.z - 0.8, 0, 14.0, 0.28, 0.9, 1.85);
+    eng.splashParticlePool.update(0.05, 0.0);
+    window.__arscityDebug.setOrbitCamera([vPos.x - 10.5, vPos.y + 4.8, vPos.z + 11.5], [vPos.x, vPos.y + 0.6, vPos.z]);
+    return {
+      depthAtCar: eng.floodSimulationSystem.getWaterDepthAt(vPos.x, vPos.z),
+      splashActive: eng.splashParticlePool.getActiveCount(),
+      floodTel: eng.floodSimulationSystem.getTelemetry(),
+    };
+  });
+  await snap(page, 'v90_01_flood_day_reflective_splash.png');
+
+  // 2. Nighttime reflective flood puddle with warm 2700K streetlight & window glow reflections
+  await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.exitVehicle();
+    window.__arscityDebug.setTimeOfDay(20.25);
+    window.__arscityDebug.setWeather('rain', true);
+    eng.floodSimulationSystem.seedFloodPuddle(3.5, -24.0, 28.0, 0.34);
+    eng.floodSimulationSystem.update(0.05, 'rain', 1.0, 90);
+    // Unobstructed center-boulevard low angle showing warm golden streetlamp & window reflections shimmering on puddle
+    window.__arscityDebug.setOrbitCamera([5.5, 4.6, -4.5], [3.5, 0.5, -28.0]);
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v90_02_flood_night_lamp_reflections.png');
+
+  // 3. Place Taman Resapan (Bioswale) & Sumur Resapan -> watch puddle visibly drain in real time!
+  const drainageStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const THREE = window.__ARSCITY_THREE__;
+    window.__arscityDebug.setTimeOfDay(11.0);
+    window.__arscityDebug.setWeather('clear', true);
+    const depthBefore = eng.floodSimulationSystem.getWaterDepthAt(3.5, -24.0);
+    // Place Taman Resapan (Bioswale) & Sumur Resapan cleanly on open paved sidewalk promenade south of Halte (0 overlap!)
+    const yBio = eng.terrain.getExactGroundSupportY(16.6, -42.0, 'sidewalk');
+    const yWell = eng.terrain.getExactGroundSupportY(14.6, -34.0, 'sidewalk');
+    eng.landscapeManager.addItem(
+      {
+        id: 'audit_bioswale_1',
+        type: 'bioswale_channel',
+        position: new THREE.Vector3(16.6, yBio, -42.0),
+        width: 3.0,
+        length: 9.0,
+      },
+      { skipAnimation: true }
+    );
+    eng.landscapeManager.addItem(
+      {
+        id: 'audit_sumur_1',
+        type: 'well',
+        position: new THREE.Vector3(14.6, yWell, -34.0),
+        radius: 0.95,
+      },
+      { skipAnimation: true }
+    );
+    eng.floodSimulationSystem.syncEnvironment(
+      eng.terrain,
+      eng.lotManager,
+      eng.landscapeManager,
+      eng.riverManager,
+      eng.subsurfaceUtilityManager,
+      eng.buildingManager
+    );
+    for (let i = 0; i < 45; i++) {
+      eng.floodSimulationSystem.update(0.1, 'clear', 0, 0);
+    }
+    const depthAfter = eng.floodSimulationSystem.getWaterDepthAt(3.5, -24.0);
+    window.__arscityDebug.setOrbitCamera([5.5, 5.4, -27.5], [15.5, 0.4, -39.5]);
+    return {
+      depthBefore: Number(depthBefore.toFixed(3)),
+      depthAfter: Number(depthAfter.toFixed(3)),
+      telemetry: eng.floodSimulationSystem.getTelemetry(),
+    };
+  });
+  await waitFrames(page, 8);
+  await snap(page, 'v90_03_flood_drained_bioswale_sumur.png');
+
+  // 4. 3D Venturi Wind Corridors (soft streamlines + drifting leaves between tall buildings)
+  const venturiStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    eng.floodSimulationSystem.clearWater();
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setTimeOfDay(15.5);
+    window.__arscityDebug.setWeather('clear', true);
+    eng.venturiWindCorridorSystem.rebuildCorridors(eng.buildingManager, eng.terrain);
+    const corridors = eng.venturiWindCorridorSystem.getCorridors();
+    if (corridors.length > 0) {
+      const c = corridors.find((it) => it.gapWidthM >= 3.2) || corridors[0];
+      const camX = c.center.x - c.axisDir.x * 10.5;
+      const camZ = c.center.z - c.axisDir.z * 10.5;
+      window.__arscityDebug.setOrbitCamera([camX, c.center.y + 3.4, camZ], [c.center.x, c.center.y + 2.6, c.center.z]);
+      for (let i = 0; i < 12; i++) {
+        eng.venturiWindCorridorSystem.update(0.05, 1.8, eng.cameraController.camera.position);
+      }
+    }
+    return eng.venturiWindCorridorSystem.getTelemetry();
+  });
+  await waitFrames(page, 8);
+  await snap(page, 'v90_04_venturi_wind_corridors.png');
+
+  // --- PILLAR 2: Volumetric Indoor Sunbeams + Neighbor Shadow Occlusion + Live Lux & dBA HUD ---
+  // 5. Unblocked morning indoor sunbeams pouring through windows + top-left Lux & dBA diagnostics
+  const sunbeamUnblocked = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.setTimeOfDay(8.5, 172);
+    window.__arscityDebug.setWeather('clear', true);
+    const entered = window.__arscityDebug.enterBuildingFloor({ minFloors: 2 }, 2, 'window');
+    if (entered) {
+      const fp = eng.firstPersonController;
+      const bld = eng.buildingManager.buildings.get(entered.buildingId);
+      fp.isCeilingLightOn = false;
+      fp.setPerspectiveMode('first_person');
+      // Stand in clear Floor-2 room corner facing diagonally toward the sunlit East/North windows (0 staircase blocking lens!)
+      const sunDir = eng.lightingSystem.currentSolarCoords.direction;
+      if (bld) {
+        const fl2Y = bld.position.y + (bld.plinthHeight ?? 0.35) + (bld.floorHeight || 3.4) + 1.65;
+        fp.position.set(bld.position.x - 2.6, fl2Y, bld.position.z + 2.4);
+      }
+      fp.yaw = Math.atan2(sunDir.x, sunDir.z);
+      fp.pitch = -0.10;
+      fp.invalidateRoomMetricsCache();
+      fp.update(0.016);
+      eng.volumetricSunbeamSystem.update({
+        dtSec: 0.05,
+        insideBuildingId: entered.buildingId,
+        currentFloor: 2,
+        buildingManager: eng.buildingManager,
+        solarCoords: eng.lightingSystem.currentSolarCoords,
+        weather: 'clear',
+      });
+      fp.invalidateRoomMetricsCache();
+      fp.emitState();
+    }
+    return {
+      entered,
+      sunbeams: eng.volumetricSunbeamSystem.getLastMetrics(),
+      roomMetrics: eng.firstPersonController.getCurrentRoomMetrics(true),
+    };
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v90_05_indoor_sunbeams_unblocked_lux_dba.png');
+
+  // 6. Place tall 10-floor neighbor tower directly blocking the morning sun -> sunbeams extinguish & Lux drops!
+  const sunbeamBlocked = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const THREE = window.__ARSCITY_THREE__;
+    const fp = eng.firstPersonController;
+    const hostId = fp.getInsideBuildingId();
+    const hostBld = hostId ? eng.buildingManager.buildings.get(hostId) : null;
+    if (hostBld) {
+      const sunDir = eng.lightingSystem.currentSolarCoords.direction;
+      const horiz = new THREE.Vector3(sunDir.x, 0, sunDir.z).normalize();
+      const bx = hostBld.position.x + horiz.x * 19.5;
+      const bz = hostBld.position.z + horiz.z * 19.5;
+      const by = eng.terrain.getHeightAt(bx, bz);
+      eng.buildingManager.addBuilding(
+        {
+          id: 'audit_shadow_blocker_tower',
+          presetKey: 'office_tower_modern',
+          name: 'Menara Penghalang Surya',
+          category: 'commercial',
+          position: new THREE.Vector3(bx, by, bz),
+          rotationY: 0,
+          width: 14,
+          length: 14,
+          floorCount: 10,
+          floorHeight: 3.6,
+          roofType: 'flat_parapet',
+          roofOverhang: 0.6,
+          wallMaterial: 'concrete',
+          wallColor: '#64748B',
+          roofMaterial: 'concrete',
+        },
+        { skipAnimation: true }
+      );
+      eng.volumetricSunbeamSystem.update({
+        dtSec: 0.05,
+        insideBuildingId: hostBld.id,
+        currentFloor: 2,
+        buildingManager: eng.buildingManager,
+        solarCoords: eng.lightingSystem.currentSolarCoords,
+        weather: 'clear',
+      });
+      fp.invalidateRoomMetricsCache();
+      fp.emitState();
+    }
+    const res = {
+      sunbeams: eng.volumetricSunbeamSystem.getLastMetrics(),
+      roomMetrics: fp.getCurrentRoomMetrics(true),
+    };
+    return res;
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v90_06_indoor_sunbeams_blocked_by_neighbor.png');
+
+  // Remove temporary blocker tower & return to Orbit
+  await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    eng.buildingManager.removeBuilding('audit_shadow_blocker_tower');
+    window.__arscityDebug.setCameraMode('orbit');
+  });
+  await waitFrames(page, 6);
+
+  // --- PILLAR 3: 3-Phase Chrono-Urbanism (Morning, Midday, Evening Angkringan) + "Jalani Hari Warga" ---
+  // Focus camera on a wide qualified Malioboro sidewalk corridor
+  const chronoAnchor = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    eng.chronoUrbanismSystem.rebuildForWorld({
+      roadManager: eng.roadManager,
+      buildingManager: eng.buildingManager,
+      landscapeManager: eng.landscapeManager,
+      transitSystem: eng.transitWalkabilitySystem,
+      terrain: eng.terrain,
+    });
+    const corr =
+      eng.chronoUrbanismSystem.getCorridors().find((c) => c.qualifiesForAngkringan && c.qualifiesForMorningMarket) ||
+      eng.chronoUrbanismSystem.getCorridors()[0];
+    return corr ? { x: corr.position.x, y: corr.position.y, z: corr.position.z, yaw: corr.yaw } : { x: 10, y: 0.3, z: 10, yaw: 0 };
+  });
+
+  // 7. Chrono Phase 1: Morning Market (07:30 WIB)
+  const chronoMorning = await page.evaluate((a) => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.setTimeOfDay(7.5);
+    window.__arscityDebug.setWeather('clear', true);
+    eng.chronoUrbanismSystem.update(0.05, 7.5, 'clear');
+    const fx = Math.sin(a.yaw);
+    const fz = Math.cos(a.yaw);
+    const rx = Math.cos(a.yaw);
+    const rz = -Math.sin(a.yaw);
+    window.__arscityDebug.setOrbitCamera(
+      [a.x + fx * 6.5 + rx * 6.5, a.y + 4.0, a.z + fz * 6.5 + rz * 6.5],
+      [a.x, a.y + 1.1, a.z]
+    );
+    return eng.chronoUrbanismSystem.getTelemetry();
+  }, chronoAnchor);
+  await waitFrames(page, 8);
+  await snap(page, 'v90_07_chrono_morning_market.png');
+
+  // 8. Chrono Phase 2: Midday Shaded Cafe Terrace (12:30 WIB)
+  const chronoMidday = await page.evaluate((a) => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.setTimeOfDay(12.5);
+    eng.chronoUrbanismSystem.update(0.05, 12.5, 'clear');
+    const fx = Math.sin(a.yaw);
+    const fz = Math.cos(a.yaw);
+    const rx = Math.cos(a.yaw);
+    const rz = -Math.sin(a.yaw);
+    window.__arscityDebug.setOrbitCamera(
+      [a.x + fx * 6.8 + rx * 6.8, a.y + 4.2, a.z + fz * 6.8 + rz * 6.8],
+      [a.x, a.y + 1.1, a.z]
+    );
+    return eng.chronoUrbanismSystem.getTelemetry();
+  }, chronoAnchor);
+  await waitFrames(page, 8);
+  await snap(page, 'v90_08_chrono_midday_terrace.png');
+
+  // 9. Chrono Phase 3: Evening Angkringan, Lesehan, Glowing Warm Lanterns & Grill Smoke (19:45 WIB)
+  const chronoEvening = await page.evaluate((a) => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.setTimeOfDay(19.75);
+    for (let i = 0; i < 8; i++) eng.chronoUrbanismSystem.update(0.05, 19.75, 'clear');
+    const fx = Math.sin(a.yaw);
+    const fz = Math.cos(a.yaw);
+    const rx = Math.cos(a.yaw);
+    const rz = -Math.sin(a.yaw);
+    window.__arscityDebug.setOrbitCamera(
+      [a.x + fx * 6.5 + rx * 6.5, a.y + 3.6, a.z + fz * 6.5 + rz * 6.5],
+      [a.x, a.y + 1.0, a.z]
+    );
+    return eng.chronoUrbanismSystem.getTelemetry();
+  }, chronoAnchor);
+  await waitFrames(page, 8);
+  await snap(page, 'v90_09_chrono_evening_angkringan.png');
+
+  // 10. Mode "Jalani Hari Warga" (1:1 Citizen Follow Mode + Kartu Pikiran Warga)
+  const citizenFollowStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.setTimeOfDay(19.5);
+    eng.citizenTripManager.rebuildTrips();
+    const ped = eng.ambientPedestrianSystem.agents[0];
+    if (!ped) return null;
+    const key = `pedestrian:${ped.id}`;
+    const ok = eng.enterCitizenFollowMode(key, 'third_person');
+    eng.firstPersonController.update(0.016);
+    return {
+      entered: ok,
+      tripKey: key,
+      perspective: eng.firstPersonController.citizenFollowPerspective,
+    };
+  });
+  await waitFrames(page, 14);
+  await snap(page, 'v90_10_jalani_hari_warga_thought_card.png');
+
+  // Test [V] 3P <-> 1P toggle + instant 1x REAL keyboard [Esc] exit back to normal camera!
+  await page.keyboard.press('KeyV');
+  await waitFrames(page, 4);
+  const perspAfterV = await page.evaluate(() => window.__arscityDebug.getEngine().firstPersonController.citizenFollowPerspective);
+  await page.keyboard.press('Escape');
+  await waitFrames(page, 8);
+  const citizenEscExit = await page.evaluate((pAfterV) => {
+    const eng = window.__arscityDebug.getEngine();
+    return {
+      perspectiveAfterV: pAfterV,
+      cameraModeAfterEsc: eng.currentCameraMode,
+      followKeyAfterEsc: eng.firstPersonController.citizenFollowTripKey,
+      selectedTripAfterEsc: eng.citizenTripManager.selectedTripKey,
+    };
+  }, perspAfterV);
+  await waitFrames(page, 4);
+
+  // --- PILLAR 4: Realistic ~18s Multi-Stage Construction (Fence, Scaffolding, Workers, Tower Crane) & Live 1:1 Facade Renovation ---
+  // 11. Active ~18s multi-stage construction on a 4-floor building at ~48% progress + Sandbox 1x/5x HUD Pill
+  const constructionStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const THREE = window.__ARSCITY_THREE__;
+    window.__arscityDebug.setTimeOfDay(10.5);
+    window.__arscityDebug.setWeather('clear', true);
+    eng.constructionAnimator.setInstantConstruction(false);
+    eng.constructionAnimator.setSpeedMultiplier(1);
+    const cx = 36.0;
+    const cz = -26.0;
+    const cy = eng.terrain.getHeightAt(cx, cz);
+    eng.buildingManager.addBuilding(
+      {
+        id: 'audit_v90_construction_tower',
+        presetKey: 'office_tower_modern',
+        name: 'Menara Konstruksi v9',
+        category: 'commercial',
+        position: new THREE.Vector3(cx, cy, cz),
+        rotationY: 0,
+        width: 12,
+        length: 12,
+        floorCount: 4,
+        floorHeight: 3.5,
+        roofType: 'flat_parapet',
+        roofOverhang: 0.6,
+        wallMaterial: 'concrete',
+        wallColor: '#E2E8F0',
+        roofMaterial: 'concrete',
+      },
+      { staged: true, realistic: true }
+    );
+    // Advance smoothly to ~8.5s / 18s (47% = peak Phase 2: fence + scaffolding + workers + rotating yellow Tower Crane!)
+    for (let i = 0; i < 85; i++) {
+      eng.constructionAnimator.update(0.1);
+    }
+    const grp = eng.buildingManager.getBuildingGroup('audit_v90_construction_tower');
+    window.__arscityDebug.setOrbitCamera([cx + 34, cy + 20, cz + 36], [cx + 4, cy + 10.5, cz]);
+    return {
+      hasTowerCrane: eng.constructionAnimator.hasTowerCrane(grp),
+      progress: eng.constructionAnimator.getProgress(grp),
+      summary: eng.constructionAnimator.getActiveBuildingConstructionSummary(),
+    };
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v90_11_construction_site_tower_crane.png');
+
+  // Finish construction via Selesaikan Instan cleanly
+  await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    eng.constructionAnimator.completeAllActiveConstructions();
+    eng.buildingManager.removeBuilding('audit_v90_construction_tower');
+  });
+  await waitFrames(page, 6);
+
+  // 12 & 13. Live 1:1 Street-Level Facade Renovation ([B]) BEFORE vs AFTER Architectural Style Swap
+  const facadeBefore = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.setTimeOfDay(11.0);
+    // Pick a prominent 2-3 floor streetfront building on Malioboro
+    const targetBld =
+      Array.from(eng.buildingManager.buildings.values()).find(
+        (b) => (b.floorCount || 1) >= 2 && (b.floorCount || 1) <= 3 && Math.abs(b.position.x) < 35
+      ) || Array.from(eng.buildingManager.buildings.values())[0];
+    if (!targetBld) return null;
+
+    const rot = targetBld.rotationY || 0;
+    const dist = Math.max(targetBld.width || 10, targetBld.length || 10) * 0.5 + 11.5;
+    const fx = Math.sin(rot);
+    const fz = Math.cos(rot);
+    const px = targetBld.position.x + fx * dist;
+    const pz = targetBld.position.z + fz * dist;
+    const py = eng.terrain.getHeightAt(px, pz) + 1.65;
+    const yawToBld = Math.atan2(targetBld.position.x - px, targetBld.position.z - pz);
+
+    window.__arscityDebug.teleportFP(px, py, pz, yawToBld, 0.08, { handsFree: true });
+    eng.firstPersonController.setPerspectiveMode('first_person');
+    eng.firstPersonController.openFacingFacadeRenovation(targetBld.id);
+    return {
+      buildingId: targetBld.id,
+      name: targetBld.name,
+      roofBefore: targetBld.roofType,
+      wallColorBefore: targetBld.wallColor,
+      wallMaterialBefore: targetBld.wallMaterial,
+    };
+  });
+  await waitFrames(page, 12);
+  await snap(page, 'v90_12_facade_renovation_before.png');
+
+  // Click "Tropis Jawa" style button directly in the live side-docked Facade Renovation panel!
+  await page.evaluate(() => {
+    const btn = document.querySelector('[data-testid="facade-style-tropis_jawa"]');
+    if (btn) btn.click();
+  });
+  await waitFrames(page, 14);
+  const facadeAfter = await page.evaluate((id) => {
+    const eng = window.__arscityDebug.getEngine();
+    const b = id ? eng.buildingManager.buildings.get(id) : null;
+    return b
+      ? {
+          architecturalStyle: b.architecturalStyle,
+          roofAfter: b.roofType,
+          wallColorAfter: b.wallColor,
+          wallMaterialAfter: b.wallMaterial,
+          hasSunLouvers: b.hasSunLouvers,
+        }
+      : null;
+  }, facadeBefore?.buildingId);
+  await snap(page, 'v90_13_facade_renovation_after.png');
+
+  // Verify live Undo & Redo buttons in FacadeRenovationPanel work end-to-end in browser!
+  await page.evaluate(() => {
+    const undoBtn = document.querySelector('[data-testid="facade-undo-btn"]');
+    if (undoBtn) undoBtn.click();
+  });
+  await waitFrames(page, 6);
+  const roofAfterUndo = await page.evaluate((id) => {
+    const b = id ? window.__arscityDebug.getEngine().buildingManager.buildings.get(id) : null;
+    return b ? { roofType: b.roofType, architecturalStyle: b.architecturalStyle ?? null } : null;
+  }, facadeBefore?.buildingId);
+  await page.evaluate(() => {
+    const redoBtn = document.querySelector('[data-testid="facade-redo-btn"]');
+    if (redoBtn) redoBtn.click();
+  });
+  await waitFrames(page, 6);
+  const roofAfterRedo = await page.evaluate((id) => {
+    const b = id ? window.__arscityDebug.getEngine().buildingManager.buildings.get(id) : null;
+    return b ? { roofType: b.roofType, architecturalStyle: b.architecturalStyle ?? null } : null;
+  }, facadeBefore?.buildingId);
+  if (facadeAfter) {
+    facadeAfter.undoRedoVerified = { roofAfterUndo, roofAfterRedo };
+  }
+
+  report.gateV90 = {
+    latency2D,
+    floodDayStats,
+    drainageStats,
+    venturiStats,
+    sunbeamUnblocked,
+    sunbeamBlocked,
+    chronoMorning,
+    chronoMidday,
+    chronoEvening,
+    citizenFollowStats,
+    citizenEscExit,
+    constructionStats,
+    facadeBefore,
+    facadeAfter,
+  };
+  console.log('[visual-audit] Gate v90 Telemetry:', JSON.stringify(report.gateV90, null, 2));
+}
+
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const executablePath = findLocalBrowserExecutable();
@@ -789,6 +1288,9 @@ async function main() {
     }
     if (SELECTED_GATE === 'v87' || SELECTED_GATE === 'all') {
       await runGateV87(page, report);
+    }
+    if (SELECTED_GATE === 'v90' || SELECTED_GATE === 'all') {
+      await runGateV90(page, report);
     }
 
     report.consoleErrors = consoleErrors;

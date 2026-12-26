@@ -690,11 +690,12 @@ export class BuildingManager {
 
   public addBuilding(
     building: BuildingInstance,
-    options?: { skipAnimation?: boolean; delay?: number; duration?: number; staged?: boolean; onComplete?: () => void }
+    options?: { skipAnimation?: boolean; delay?: number; duration?: number; staged?: boolean; realistic?: boolean; onComplete?: () => void }
   ): BuildingInstance {
     this.buildings.set(building.id, building);
 
     const group = this.buildMeshForInstance(building);
+    group.userData.floorCount = building.floorCount || 1;
     freezeStaticHierarchy(group);
     this.masterGroup.add(group);
     this.masterGroup.userData._cachedBoundingSphere = undefined;
@@ -708,11 +709,13 @@ export class BuildingManager {
     if (options?.skipAnimation) {
       group.matrixAutoUpdate = false;
     } else {
-      // 3-phase staged (2.5s) or standard architectural construction choreography + musical sequence
+      // Realistic 18s multi-stage construction, 2.5s staged, or standard choreography
       constructionAnimator.animateBuildingConstruction(group, {
         delay: options?.delay,
         duration: options?.duration,
         staged: options?.staged,
+        realistic: options?.realistic,
+        floorCount: building.floorCount || 1,
         scene: this.scene,
         onComplete: options?.onComplete,
       });
@@ -840,6 +843,7 @@ export class BuildingManager {
     }
 
     const newGroup = this.buildMeshForInstance(building);
+    newGroup.userData.floorCount = building.floorCount || 1;
     freezeStaticHierarchy(newGroup);
     this.masterGroup.add(newGroup);
     this.masterGroup.userData._cachedBoundingSphere = undefined;
@@ -1498,7 +1502,14 @@ export class BuildingManager {
     if (triggerSpring) {
       const grp = this.buildingGroups.get(buildingId);
       if (grp) {
-        constructionAnimator.animateBuildingConstruction(grp);
+        if (updated.partFloors > current.partFloors) {
+          constructionAnimator.animateRealisticBuildingConstruction(grp, {
+            floorCount: bld.floorCount || updated.partFloors,
+            scene: this.scene,
+          });
+        } else {
+          constructionAnimator.animateBuildingConstruction(grp);
+        }
       }
     }
 

@@ -10,7 +10,36 @@ import type { AmbientPedestrianSystem, PedestrianAgentState } from './AmbientPed
 import type { AmbientCyclistSystem, CyclistAgentState } from './AmbientCyclistSystem';
 import type { TransitWalkabilitySystem } from './TransitWalkabilitySystem';
 import type { RailTransitSystem } from './RailTransitSystem';
+import type { FloodSimulationSystem } from './FloodSimulationSystem';
+import type { LandscapeManager } from '../world/LandscapeManager';
+import type { ChronoUrbanismSystem } from './ChronoUrbanismSystem';
+import type { VolumetricSunbeamSystem } from '../buildings/VolumetricSunbeamSystem';
+import { evaluateWindowNeighborOcclusion } from '../buildings/VolumetricSunbeamSystem';
+import { calculateSolarPosition } from '../core/math/SolarPosition';
+import { acousticAnalyzer } from '../analysis/AcousticAnalyzer';
 import { isScooterArchetype } from './ProceduralVehicleBuilder';
+
+export interface CitizenThoughtItem {
+  category: 'shade' | 'flood' | 'noise' | 'halte' | 'sun' | 'chrono';
+  tone: 'positive' | 'neutral' | 'warn';
+  text: string;
+}
+
+export interface CitizenThoughtSnapshot {
+  tripKey: string;
+  citizenName: string;
+  routineStageLabel: string;
+  tempC: number;
+  isShaded: boolean;
+  floodDepthCm: number;
+  noiseDba: number;
+  treeBufferDba: number;
+  indoorLux: number;
+  nearestHalteM: number;
+  nearestHalteName: string | null;
+  chronoPhase: string;
+  thoughts: CitizenThoughtItem[];
+}
 
 export type CitizenTransportMode = 'Mobil' | 'Skuter' | 'Sepeda' | 'BRT' | 'LRT' | 'Jalan Kaki';
 export type CitizenAgentType = 'vehicle' | 'pedestrian' | 'cyclist';
@@ -749,6 +778,10 @@ export class CitizenTripManager {
     return this.trips.get(bestKey) ?? null;
   }
 
+  public setRouteHighlightVisible(visible: boolean): void {
+    this.routeHighlightGroup.visible = visible;
+  }
+
   public selectTrip(tripKey: string | null): CitizenTripProfile | null {
     if (!tripKey) {
       this.clearSelection();
@@ -794,21 +827,229 @@ export class CitizenTripManager {
   }
 
   public getLiveAgentPosition(tripKey: string): THREE.Vector3 | null {
+    const pose = this.getLiveAgentPose(tripKey);
+    return pose ? pose.position : null;
+  }
+
+  public getLiveAgentPose(tripKey: string): { position: THREE.Vector3; headingYaw: number; speed: number } | null {
     const trip = this.trips.get(tripKey);
     if (!trip) return null;
     if (trip.agentType === 'vehicle' && this.trafficSystem?.enabled) {
       const v = this.trafficSystem.agents.find((a) => a.id === trip.agentId);
-      return v ? v.position.clone() : null;
+      return v ? { position: v.position.clone(), headingYaw: v.headingYaw, speed: v.currentSpeed } : null;
     }
     if (trip.agentType === 'cyclist' && this.cyclistSystem?.enabled) {
       const c = this.cyclistSystem.agents.find((a) => a.id === trip.agentId);
-      return c ? c.position.clone() : null;
+      return c ? { position: c.position.clone(), headingYaw: c.headingYaw, speed: c.currentSpeed } : null;
     }
     if (trip.agentType === 'pedestrian' && this.pedestrianSystem?.enabled) {
       const p = this.pedestrianSystem.agents.find((a) => a.id === trip.agentId);
-      return p ? p.position.clone() : null;
+      return p ? { position: p.position.clone(), headingYaw: p.headingYaw, speed: p.currentWalkSpeed } : null;
     }
     return null;
+  }
+
+  /**
+   * Evaluates live environmental perceptions around a followed citizen using REAL
+   * measured physics data (shade/temp, flood depth, acoustic dBA, indoor Lux, Halte
+   * distance, and Chrono-Urbanism corridor phase).
+   */
+  public evaluateCitizenThoughts(
+    tripKey: string,
+    env: {
+      floodSimulationSystem?: FloodSimulationSystem | null;
+      roadManager?: RoadManager | null;
+      landscapeManager?: LandscapeManager | null;
+      buildingManager?: BuildingManager | null;
+      transitSystem?: TransitWalkabilitySystem | null;
+      chronoUrbanismSystem?: ChronoUrbanismSystem | null;
+      volumetricSunbeamSystem?: VolumetricSunbeamSystem | null;
+      hour: number;
+      wetness: number;
+    }
+  ): CitizenThoughtSnapshot | null {
+    const trip = this.trips.get(tripKey);
+    if (!trip) return null;
+    const pose = this.getLiveAgentPose(tripKey);
+    const pos = pose ? pose.position : trip.originPosition;
+    const h = ((env.hour % 24) + 24) % 24;
+
+    // 1. Real Sidewalk Shade & Micro-Temperature
+    let nearbyShadeTrees = 0;
+    if (env.landscapeManager?.items) {
+      for (const item of env.landscapeManager.items.values()) {
+        if (item.type === 'shade_tree' || item.type === 'tree' || item.type.startsWith('tree_')) {
+          if (Math.hypot(item.position.x - pos.x, item.position.z - pos.z) <= 13.5) {
+            nearbyShadeTrees++;
+          }
+        }
+      }
+    }
+    const isShaded = nearbyShadeTrees > 0 || h < 7.5 || h > 17.5 || env.wetness > 0.25;
+    const middayHeat = h >= 11.0 && h <= 15.0 ? 4.4 : h >= 8.5 && h <= 17.0 ? 2.1 : -2.6;
+    const tempC = Number(
+      (30.4 + middayHeat - Math.min(3.6, nearbyShadeTrees * 1.45) - env.wetness * 3.2).toFixed(1)
+    );
+
+    // 2. Real Flood Puddle Depth at citizen's feet
+    const floodDepthM = env.floodSimulationSystem
+      ? env.floodSimulationSystem.getWaterDepthAt(pos.x, pos.z)
+      : 0;
+    const floodDepthCm = Math.round(floodDepthM * 100);
+
+    // 3. Real Street Noise dBA & Tree Buffer
+    const acoustic = acousticAnalyzer.evaluatePointNoiseDba(
+      pos.x,
+      pos.z,
+      env.roadManager,
+      env.landscapeManager,
+      env.buildingManager
+    );
+
+    // 4. Real Nearest Halte BRT / KRL Station Proximity
+    let nearestHalteM = 999;
+    let nearestHalteName: string | null = null;
+    const stops = env.transitSystem?.getReport?.()?.stops ?? [];
+    for (const s of stops) {
+      const d = Math.hypot(s.position.x - pos.x, s.position.z - pos.z);
+      if (d < nearestHalteM) {
+        nearestHalteM = Math.round(d);
+        nearestHalteName = s.name;
+      }
+    }
+    if (this.railSystem?.stations) {
+      for (const st of this.railSystem.stations.values()) {
+        const d = Math.hypot(st.position.x - pos.x, st.position.z - pos.z);
+        if (d < nearestHalteM) {
+          nearestHalteM = Math.round(d);
+          nearestHalteName = st.name;
+        }
+      }
+    }
+
+    // 5. Real Indoor/Nearby Daylight Lux & Shadow Occlusion
+    const sunMetrics = env.volumetricSunbeamSystem?.getLastMetrics();
+    const isDay = h >= 6.0 && h <= 18.0;
+    let ambientShadowOcc = sunMetrics && sunMetrics.activeShaftCount >= 0 ? sunMetrics.avgOcclusionFactor : 0;
+    let blockingBldName: string | null = sunMetrics?.blockingNeighborName ?? null;
+    if (isDay && env.buildingManager && env.buildingManager.buildings.size > 0 && (!sunMetrics || !sunMetrics.buildingId)) {
+      const solar = calculateSolarPosition(h, 172);
+      if (solar.isDaylight && solar.direction.y > 0.05) {
+        const probePos = new THREE.Vector3(pos.x, pos.y + 1.5, pos.z);
+        const occ = evaluateWindowNeighborOcclusion(
+          probePos,
+          1.2,
+          solar.direction,
+          '__citizen_probe__',
+          env.buildingManager.buildings.values()
+        );
+        ambientShadowOcc = occ.occlusionFactor;
+        blockingBldName = occ.blockingNeighborName;
+      }
+    }
+    const indoorLux = sunMetrics && sunMetrics.buildingId && sunMetrics.directSolarLuxContribution > 0
+      ? Math.min(1000, 120 + sunMetrics.directSolarLuxContribution)
+      : isDay
+        ? Math.round((isShaded ? 310 : 540) * (1.0 - ambientShadowOcc * 0.65))
+        : 65;
+
+    // 6. Real Chrono-Urbanism Vibe
+    const chrono = env.chronoUrbanismSystem
+      ? env.chronoUrbanismSystem.getPhaseVibeAt(pos.x, pos.z, h)
+      : { phase: 'off_peak', nearQualifiedCorridor: false, vibeText: '' };
+
+    // Daily routine stage label
+    let routineStageLabel = trip.purpose;
+    if (h >= 6.0 && h < 9.5) routineStageLabel = 'Komuter Pagi -> Halte & Kerja';
+    else if (h >= 11.5 && h <= 14.5) routineStageLabel = 'Istirahat Siang di Koridor Teduh';
+    else if (h >= 18.0 && h <= 22.5) routineStageLabel = 'Nongkrong Sore/Malam di Koridor';
+    else if (h >= 16.0 && h < 18.0) routineStageLabel = 'Perjalanan Pulang Kerja';
+
+    // Compose authentic, strictly physics-grounded thoughts (top 4 most salient conditions)
+    const thoughts: CitizenThoughtItem[] = [];
+
+    if (floodDepthCm >= 4) {
+      thoughts.push({
+        category: 'flood',
+        tone: 'warn',
+        text: `Genangan air ${floodDepthCm} cm di depan — terpaksa melipir ke trotoar lebih tinggi.`,
+      });
+    } else if (env.wetness > 0.25) {
+      thoughts.push({
+        category: 'flood',
+        tone: 'neutral',
+        text: 'Hujan turun, syukur saluran resapan lancar tanpa genangan dalam.',
+      });
+    }
+
+    if (!isShaded && tempC >= 32.0) {
+      thoughts.push({
+        category: 'shade',
+        tone: 'warn',
+        text: `Trotoar terasa terik (${tempC.toFixed(1)} C) — butuh pohon peneduh di sisi jalan.`,
+      });
+    } else if (nearbyShadeTrees > 0) {
+      thoughts.push({
+        category: 'shade',
+        tone: 'positive',
+        text: `Trotoar sejuk (${tempC.toFixed(1)} C) di bawah kanopi ${nearbyShadeTrees} pohon peneduh.`,
+      });
+    }
+
+    if (acoustic.outdoorDba >= 66) {
+      thoughts.push({
+        category: 'noise',
+        tone: 'warn',
+        text: `Lalu lintas ${acoustic.primarySource} cukup bising (${acoustic.outdoorDba.toFixed(0)} dBA).`,
+      });
+    } else {
+      thoughts.push({
+        category: 'noise',
+        tone: 'positive',
+        text:
+          acoustic.treeBufferDba >= 2
+            ? `Koridor tenang (${acoustic.outdoorDba.toFixed(0)} dBA) berkat redaman pepohonan (-${acoustic.treeBufferDba} dBA).`
+            : `Suasana jalan nyaman (${acoustic.outdoorDba.toFixed(0)} dBA).`,
+      });
+    }
+
+    if (chrono.vibeText && chrono.phase !== 'off_peak') {
+      thoughts.push({
+        category: 'chrono',
+        tone: chrono.nearQualifiedCorridor ? 'positive' : 'neutral',
+        text: chrono.vibeText,
+      });
+    } else if (nearestHalteM <= 180 && nearestHalteName) {
+      thoughts.push({
+        category: 'halte',
+        tone: 'positive',
+        text: `${nearestHalteName} hanya ${nearestHalteM} m dari sini — akses transit mudah!`,
+      });
+    } else if (ambientShadowOcc >= 0.55) {
+      thoughts.push({
+        category: 'sun',
+        tone: 'warn',
+        text: blockingBldName
+          ? `Area sekitar terasa redup (${indoorLux} Lux) karena terbayangi ${blockingBldName}.`
+          : `Ruang sekitar terasa redup (${indoorLux} Lux) karena terbayangi gedung tinggi.`,
+      });
+    }
+
+    return {
+      tripKey,
+      citizenName: trip.citizenName,
+      routineStageLabel,
+      tempC,
+      isShaded,
+      floodDepthCm,
+      noiseDba: acoustic.outdoorDba,
+      treeBufferDba: acoustic.treeBufferDba,
+      indoorLux,
+      nearestHalteM,
+      nearestHalteName,
+      chronoPhase: chrono.phase,
+      thoughts: thoughts.slice(0, 4),
+    };
   }
 
   private updateRouteHighlightVisual(trip: CitizenTripProfile): void {

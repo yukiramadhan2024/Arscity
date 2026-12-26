@@ -59,6 +59,13 @@ export const CitizenTripPill: React.FC = () => {
     engine?.citizenTripManager?.setFollowingTrip(!isFollowingCitizen);
   };
 
+  const handleJalaniHarinya = () => {
+    proceduralAudio.playTaptic('selection');
+    if (selectedCitizenTrip) {
+      engine?.enterCitizenFollowMode(selectedCitizenTrip.tripKey, 'third_person');
+    }
+  };
+
   const handleClose = () => {
     proceduralAudio.playTaptic('light');
     engine?.citizenTripManager?.clearSelection();
@@ -172,10 +179,11 @@ export const CitizenTripPill: React.FC = () => {
         </span>
       </div>
 
-      {/* Follow Camera Button */}
+      {/* Jalani Harinya (1:1 Citizen Follow Mode) Primary CTA */}
       <button
         type="button"
-        onClick={handleToggleFollow}
+        data-testid="jalani-harinya-btn"
+        onClick={handleJalaniHarinya}
         style={{
           display: 'inline-flex',
           alignItems: 'center',
@@ -183,17 +191,41 @@ export const CitizenTripPill: React.FC = () => {
           padding: '5px 11px',
           borderRadius: '9999px',
           border: '1px solid rgba(7, 26, 56, 0.25)',
-          background: isFollowingCitizen ? '#D3EFFA' : '#FC8296',
+          background: '#FC8296',
           color: '#072D59',
           fontSize: '11px',
           fontWeight: 800,
           cursor: 'pointer',
           whiteSpace: 'nowrap',
         }}
-        title={isFollowingCitizen ? 'Lepas kamera pengikut (Esc)' : 'Ikuti perjalanan warga secara real-time'}
+        title="Masuk ke sudut pandang 1:1 (3P/1P) mengikuti keseharian warga + Kartu Pikiran Warga"
       >
-        <Navigation size={12} strokeWidth={2.3} />
-        <span>{isFollowingCitizen ? 'Lepas Ikuti (Esc)' : 'Ikuti Perjalanan'}</span>
+        <User size={12} strokeWidth={2.4} />
+        <span>Jalani Harinya</span>
+      </button>
+
+      {/* Orbit Follow Camera Button */}
+      <button
+        type="button"
+        onClick={handleToggleFollow}
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: '5px',
+          padding: '5px 10px',
+          borderRadius: '9999px',
+          border: '1px solid rgba(211, 239, 250, 0.24)',
+          background: isFollowingCitizen ? '#D3EFFA' : 'rgba(211, 239, 250, 0.12)',
+          color: isFollowingCitizen ? '#072D59' : '#D3EFFA',
+          fontSize: '11px',
+          fontWeight: 700,
+          cursor: 'pointer',
+          whiteSpace: 'nowrap',
+        }}
+        title={isFollowingCitizen ? 'Lepas kamera pengikut Orbit (Esc)' : 'Ikuti dari kamera Orbit'}
+      >
+        <Navigation size={12} strokeWidth={2.2} />
+        <span>{isFollowingCitizen ? 'Lepas Orbit' : 'Orbit'}</span>
       </button>
 
       {/* Close */}

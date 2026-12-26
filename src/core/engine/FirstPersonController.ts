@@ -3,6 +3,7 @@ import { BuildingManager } from '../../buildings/BuildingManager';
 import { Terrain } from '../../world/Terrain';
 import { InteriorInteractiveSystem, InteractiveSeat } from '../../buildings/InteriorInteractiveSystem';
 import { proceduralAudio, FootstepMaterial } from '../../audio/ProceduralAudio';
+import { acousticAnalyzer } from '../../analysis/AcousticAnalyzer';
 import { PolygonMath } from '../math/PolygonMath';
 import {
   doesRayIntersectCachedSphere,
@@ -78,6 +79,12 @@ export interface MicroRoomMetrics {
   ach: number;
   temperatureC: number;
   noiseDba: number;
+  acousticStatusLabel: 'Tenang' | 'Sedang' | 'Bising';
+  doorOpenRatio: number;
+  treeBufferDba: number;
+  neighborShadowOcclusion: number;
+  blockingNeighborName: string | null;
+  activeSunbeamCount: number;
   interiorVariantName: string;
 }
 
@@ -195,6 +202,18 @@ export class FirstPersonController {
   public nearbyBrtBusLabel: string | null = null;
   public brtBusSpeedKmh: number = 0;
   public brtBusActiveStopName: string | null = null;
+
+  // Arscity v9.0 Gate 3 & 4: "Jalani Hari Warga" 1:1 Citizen Follow & Live Street-Level Facade Renovation
+  public citizenFollowTripKey: string | null = null;
+  public citizenFollowPerspective: 'third_person' | 'first_person' = 'third_person';
+  public citizenFollowReturnMode: 'orbit' | 'first_person' = 'orbit';
+  public facingRenovationBuildingId: string | null = null;
+  public facingRenovationBuildingName: string | null = null;
+  public nearbyFollowNpcTripKey: string | null = null;
+  public nearbyFollowNpcName: string | null = null;
+  private citizenFollowCamPos: THREE.Vector3 = new THREE.Vector3();
+  private citizenFollowCamInit: boolean = false;
+  private sidewalkProbeAccumS: number = 0;
 
   // Third-Person View ([V]) & Customizable Stylized Player Avatar (Arscity v8.7)
   public perspectiveMode: PlayerPerspectiveMode = 'first_person';
@@ -539,17 +558,25 @@ export class FirstPersonController {
   private onCanvasClick = (e: MouseEvent): void => {
     if (!this.isActive || this.isPhotoModeOpen) return;
 
+    // While following a citizen in 1:1 or editing a facade panel, never lock pointer or place furniture
+    if (this.citizenFollowTripKey || useUIStore.getState().facadeRenovationBuildingId) {
+      return;
+    }
+
     if (this.isDrawerOpen) {
       this.toggleDrawer(false);
       return;
     }
 
     if (this.fpHandsFreeMode) {
+      if (e.button === 0) {
+        const handled = this.handleHandsFreePrimaryAction(e);
+        if (handled && (this.citizenFollowTripKey || useUIStore.getState().facadeRenovationBuildingId)) {
+          return;
+        }
+      }
       if (!this.isPointerLocked) {
         this.lockPointer();
-      }
-      if (e.button === 0) {
-        this.handleHandsFreePrimaryAction();
       }
       return;
     }
@@ -581,6 +608,8 @@ export class FirstPersonController {
       this.isActive &&
       !this.isDrawerOpen &&
       !this.isPhotoModeOpen &&
+      !this.citizenFollowTripKey &&
+      !useUIStore.getState().facadeRenovationBuildingId &&
       this.domElement &&
       typeof this.domElement.requestPointerLock === 'function'
     ) {
@@ -651,8 +680,8 @@ export class FirstPersonController {
     return next;
   }
 
-  public handleHandsFreePrimaryAction(): boolean {
-    if (this.isDrivingMode) {
+  public handleHandsFreePrimaryAction(clickEvent?: MouseEvent): boolean {
+    if (this.isDrivingMode || this.citizenFollowTripKey) {
       return false;
     }
     if (this.hoveredDoor) {
@@ -678,6 +707,78 @@ export class FirstPersonController {
       this.emitState();
       return true;
     }
+
+    // Arscity v9.0 Gate 3 & 4: When walking outdoors on sidewalks, clicking an NPC enters "Jalani Harinya"
+    // and clicking a building facade opens Live 1:1 Street-Level Facade Renovation!
+    if (!this.insideBuildingId && this.engine) {
+      const ndc = new THREE.Vector2(0, 0);
+      if (clickEvent && !this.isPointerLocked && this.domElement) {
+        const rect = this.domElement.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          ndc.x = ((clickEvent.clientX - rect.left) / rect.width) * 2 - 1;
+          ndc.y = -((clickEvent.clientY - rect.top) / rect.height) * 2 + 1;
+        }
+      }
+      const raycaster = new THREE.Raycaster();
+      raycaster.setFromCamera(ndc, this.camera);
+
+      // 1. Check click on active NPC within 14m -> enter "Jalani Harinya"
+      const pedSys = this.engine.ambientPedestrianSystem;
+      const tripMgr = this.engine.citizenTripManager;
+      if (pedSys?.enabled && tripMgr) {
+        if (tripMgr.trips.size === 0) tripMgr.rebuildTrips();
+        let bestPedKey: string | null = null;
+        let bestScore = Infinity;
+        const center = new THREE.Vector3();
+        const toAgent = new THREE.Vector3();
+        for (let i = 0; i < pedSys.agents.length; i++) {
+          const a = pedSys.agents[i];
+          center.set(a.position.x, a.position.y + 0.95, a.position.z);
+          toAgent.copy(center).sub(raycaster.ray.origin);
+          const distAlong = toAgent.dot(raycaster.ray.direction);
+          if (distAlong <= 0.4 || distAlong > 14.0) continue;
+          const perpDist = raycaster.ray.distanceToPoint(center);
+          if (perpDist <= 0.95 && distAlong < bestScore) {
+            const key = `pedestrian:${a.id}`;
+            if (tripMgr.getTrip(key)) {
+              bestScore = distAlong;
+              bestPedKey = key;
+            }
+          }
+        }
+        if (bestPedKey && this.engine.enterCitizenFollowMode(bestPedKey, 'third_person')) {
+          return true;
+        }
+      }
+
+      // 2. Check click on a building facade from the sidewalk within 26m -> open Live 1:1 Facade Renovation
+      if (this.buildingManager?.masterGroup) {
+        raycaster.far = 26.0;
+        const hits = raycaster.intersectObjects([this.buildingManager.masterGroup], true);
+        for (let i = 0; i < hits.length; i++) {
+          const h = hits[i];
+          if (h.object.userData?.isNoCollision || h.distance < 1.2) continue;
+          let curr: THREE.Object3D | null = h.object;
+          let bldId: string | null = null;
+          while (curr && curr !== this.buildingManager.masterGroup) {
+            if (curr.userData?.buildingId) {
+              bldId = curr.userData.buildingId;
+              break;
+            }
+            curr = curr.parent;
+          }
+          if (!bldId) {
+            const resolved = this.buildingManager.resolveBuildingGroupFromHit(h);
+            if (resolved?.userData?.buildingId) bldId = resolved.userData.buildingId;
+          }
+          if (bldId && this.buildingManager.buildings.has(bldId)) {
+            this.openFacingFacadeRenovation(bldId);
+            return true;
+          }
+        }
+      }
+    }
+
     return false;
   }
 
@@ -826,7 +927,10 @@ export class FirstPersonController {
         this.grabHoveredFurniture();
       }
     } else if (e.code === 'KeyV') {
-      if (!this.fpHandsFreeMode && !this.isDrivingMode && this.hoveredFurniture) {
+      if (this.citizenFollowTripKey) {
+        e.preventDefault();
+        this.toggleCitizenFollowPerspective();
+      } else if (!this.fpHandsFreeMode && !this.isDrivingMode && this.hoveredFurniture) {
         this.cloneHoveredFurniture();
       } else if (this.isDrivingMode) {
         e.preventDefault();
@@ -834,6 +938,14 @@ export class FirstPersonController {
       } else {
         e.preventDefault();
         this.togglePerspectiveMode();
+      }
+    } else if (e.code === 'KeyJ') {
+      if (!this.citizenFollowTripKey && !this.isDrivingMode && !this.insideBuildingId) {
+        const candidate = this.nearbyFollowNpcTripKey || this.findNearbyFollowNpc()?.tripKey || null;
+        if (candidate) {
+          e.preventDefault();
+          this.engine?.enterCitizenFollowMode(candidate, 'third_person');
+        }
       }
     } else if (e.code === 'KeyC') {
       if (this.isDrivingMode) {
@@ -909,7 +1021,19 @@ export class FirstPersonController {
       }
     } else if (e.code === 'KeyB') {
       e.preventDefault();
-      this.toggleDrawer();
+      if (!this.insideBuildingId && !this.isDrivingMode && !this.citizenFollowTripKey) {
+        const curOpen = useUIStore.getState().facadeRenovationBuildingId;
+        if (curOpen) {
+          useUIStore.getState().setFacadeRenovationBuildingId(null);
+          this.emitState();
+        } else if (this.openFacingFacadeRenovation()) {
+          // Opened side-docked 1:1 street-level facade renovation panel cleanly
+        } else {
+          this.toggleDrawer();
+        }
+      } else {
+        this.toggleDrawer();
+      }
     } else if (e.code.startsWith('Digit')) {
       if (!this.fpHandsFreeMode) {
         const num = parseInt(e.code.replace('Digit', ''), 10);
@@ -918,7 +1042,14 @@ export class FirstPersonController {
         }
       }
     } else if (e.code === 'Escape') {
-      if (this.isRidingBrtBus) {
+      if (this.citizenFollowTripKey) {
+        e.preventDefault();
+        this.engine?.exitCitizenFollowMode();
+      } else if (useUIStore.getState().facadeRenovationBuildingId) {
+        e.preventDefault();
+        useUIStore.getState().setFacadeRenovationBuildingId(null);
+        this.emitState();
+      } else if (this.isRidingBrtBus) {
         e.preventDefault();
         this.exitBrtBus();
       } else if (this.isRidingTrain) {
@@ -1347,6 +1478,11 @@ export class FirstPersonController {
     const safeDt = Math.min(Math.max(deltaTime, 0), 0.05);
     const dt = safeDt;
 
+    if (this.citizenFollowTripKey) {
+      this.updateCitizenFollowCamera(dt);
+      return;
+    }
+
     if (this.isRidingBrtBus) {
       this.updateRidingBrtBus();
       return;
@@ -1363,6 +1499,33 @@ export class FirstPersonController {
     }
 
     // Query nearest boardable Trans-Nusantara BRT bus (works standing OR sitting on Halte bench!)
+    // Also probe facing building for 1:1 Facade Renovation [B] and nearby NPC for "Jalani Harinya" [J]
+    this.sidewalkProbeAccumS += dt;
+    if (!this.insideBuildingId && this.sidewalkProbeAccumS >= 0.14) {
+      this.sidewalkProbeAccumS = 0;
+      const facing = this.findFacingBuildingForRenovation(28.0);
+      const nextBldId = facing?.id ?? null;
+      const nextBldName = facing?.name ?? null;
+      const nearNpc = this.findNearbyFollowNpc(12.0);
+      const nextNpcKey = nearNpc?.tripKey ?? null;
+      const nextNpcName = nearNpc?.citizenName ?? null;
+      if (
+        nextBldId !== this.facingRenovationBuildingId ||
+        nextNpcKey !== this.nearbyFollowNpcTripKey
+      ) {
+        this.facingRenovationBuildingId = nextBldId;
+        this.facingRenovationBuildingName = nextBldName;
+        this.nearbyFollowNpcTripKey = nextNpcKey;
+        this.nearbyFollowNpcName = nextNpcName;
+        this.emitState();
+      }
+    } else if (this.insideBuildingId && (this.facingRenovationBuildingId || this.nearbyFollowNpcTripKey)) {
+      this.facingRenovationBuildingId = null;
+      this.facingRenovationBuildingName = null;
+      this.nearbyFollowNpcTripKey = null;
+      this.nearbyFollowNpcName = null;
+    }
+
     const prevNearbyBusId = this.nearbyBrtBusId;
     const prevNearbyBusLabel = this.nearbyBrtBusLabel;
     if (!this.insideBuildingId && this.engine?.brtTransitManager) {
@@ -1495,9 +1658,17 @@ export class FirstPersonController {
 
     // Smooth horizontal velocity acceleration & deceleration (heavier momentum in Driving Mode)
     const isSprinting = this.keysDown.has('ShiftLeft') || this.keysDown.has('ShiftRight');
+    const walkingFloodDepth =
+      !this.isDrivingMode && !this.insideBuildingId && this.engine?.floodSimulationSystem
+        ? this.engine.floodSimulationSystem.getWaterDepthAt(this.position.x, this.position.z)
+        : 0;
+    const wadeSpeedScale =
+      walkingFloodDepth > 0.035
+        ? THREE.MathUtils.lerp(0.88, 0.56, THREE.MathUtils.clamp((walkingFloodDepth - 0.035) / 0.36, 0, 1))
+        : 1.0;
     const maxSpeed = this.isDrivingMode
       ? (isSprinting ? this.drivingBoostSpeed : this.drivingSpeed)
-      : (isSprinting ? this.sprintSpeed : this.walkSpeed);
+      : (isSprinting ? this.sprintSpeed : this.walkSpeed) * wadeSpeedScale;
 
     let forward = 0;
     let strafe = 0;
@@ -1629,14 +1800,30 @@ export class FirstPersonController {
       }
     }
 
-    // T3.5: Surface material footstep audio triggered every 1.8m traversed
+    // T3.5 + v9.0 Gate 1: Surface material footstep audio + 3D shallow-water splash bursts
     const horizontalDist = Math.hypot(dx, dz);
     if (this.isGrounded && horizontalDist > 0.0001) {
       this.traversedDistance += horizontalDist;
-      if (this.traversedDistance >= 1.8) {
-        this.traversedDistance -= 1.8;
-        const mat = this.detectSurfaceMaterial();
-        proceduralAudio.playFootstep(mat);
+      const strideInterval = walkingFloodDepth > 0.035 ? 1.15 : 1.8;
+      if (this.traversedDistance >= strideInterval) {
+        this.traversedDistance -= strideInterval;
+        if (walkingFloodDepth > 0.035) {
+          const speedNow = Math.hypot(this.currentVelocityX, this.currentVelocityZ);
+          this.engine?.splashParticlePool?.emitFootstepSplash(
+            this.position.x,
+            groundY,
+            this.position.z,
+            walkingFloodDepth,
+            speedNow
+          );
+          proceduralAudio.playWaterSplash(
+            THREE.MathUtils.clamp(0.42 + walkingFloodDepth * 1.4, 0.42, 0.95),
+            'footstep'
+          );
+        } else {
+          const mat = this.detectSurfaceMaterial();
+          proceduralAudio.playFootstep(mat);
+        }
       }
     }
 
@@ -4095,8 +4282,17 @@ export class FirstPersonController {
       return null;
     }
 
+    const iis = InteriorInteractiveSystem.getInstance();
+    const doorOpenRatio = iis.getBuildingDoorOpenFactor(bld.id);
+    const sunMetrics = this.engine?.volumetricSunbeamSystem?.getLastMetrics();
+    const solarIntensity = this.engine?.lightingSystem?.currentSolarCoords?.intensity ?? 0.8;
+    const isDay = this.engine?.lightingSystem?.currentSolarCoords?.isDaylight ?? true;
+    const sunMatchesRoom = sunMetrics && sunMetrics.buildingId === bld.id && sunMetrics.floor === this.currentFloor;
+    const occlusionFrac = sunMatchesRoom ? sunMetrics.avgOcclusionFactor : 0;
+    const directBeamLux = sunMatchesRoom ? sunMetrics.directSolarLuxContribution : 0;
+
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const stateKey = `${this.insideBuildingId}|${this.currentFloor}|${this.isCeilingLightOn ? 1 : 0}|${bld.interiorVariant || 'variant_a'}`;
+    const stateKey = `${this.insideBuildingId}|${this.currentFloor}|${this.isCeilingLightOn ? 1 : 0}|${bld.interiorVariant || 'variant_a'}|${Math.round(doorOpenRatio * 10)}|${Math.round(occlusionFrac * 10)}|${Math.round(solarIntensity * 10)}`;
     const movedDistSq = this.position.distanceToSquared(this.lastRoomMetricsPos);
 
     if (
@@ -4122,19 +4318,43 @@ export class FirstPersonController {
       activeRoom = layout.rooms[0];
     }
 
-    const daylightFactor = activeRoom.type === 'living_room' || activeRoom.type === 'terrace' ? 0.025 : 0.016;
-    const rawLux = Math.round(9500 * daylightFactor + (this.isCeilingLightOn ? 320 : 55));
-    const lux = Math.max(40, Math.min(1000, rawLux));
+    // Real daylight Lux = diffuse sky daylight (attenuated by neighbor shadow) + direct VolumetricSunbeam lux + [L] ceiling light
+    const daylightFactor = activeRoom.type === 'living_room' || activeRoom.type === 'terrace' ? 0.024 : 0.015;
+    const diffuseSkyLux = isDay
+      ? 6800 * Math.max(0.08, solarIntensity) * daylightFactor * (1.0 - occlusionFrac * 0.58)
+      : 12;
+    const lampLux = this.isCeilingLightOn ? 260 : 0;
+    const rawLux = Math.round(diffuseSkyLux + directBeamLux + lampLux);
+    const lux = Math.max(18, Math.min(1200, rawLux));
 
     let sniLuxStatus: MicroRoomMetrics['sniLuxStatus'] = 'Optimum (SNI)';
     if (lux < 120) sniLuxStatus = 'Kurang Cahaya';
-    else if (lux > 500) sniLuxStatus = 'Terlalu Terang';
-    else if (lux >= 150 && lux <= 350) sniLuxStatus = 'Optimum (SNI)';
+    else if (lux > 550) sniLuxStatus = 'Terlalu Terang';
+    else if (lux >= 150 && lux <= 380) sniLuxStatus = 'Optimum (SNI)';
     else sniLuxStatus = 'Cukup';
 
-    const ach = activeRoom.type === 'terrace' ? 12.5 : 6.4;
-    const temperatureC = 27.6;
-    const noiseDba = activeRoom.type === 'terrace' ? 56 : 41;
+    // Real live room acoustics coupled to AcousticAnalyzer + physical door open/closed + roadside trees
+    let noiseDba = activeRoom.type === 'terrace' ? 56 : 41;
+    let treeBufferDba = 0;
+    if (this.engine?.roadManager && this.engine?.landscapeManager && this.buildingManager) {
+      const rep = acousticAnalyzer.evaluateBuilding(
+        bld,
+        this.engine.roadManager,
+        this.engine.landscapeManager,
+        this.buildingManager,
+        this.engine.lotManager
+      );
+      noiseDba = activeRoom.type === 'terrace' ? rep.receivedNoiseDba : rep.indoorNoiseDba;
+      treeBufferDba = rep.treeBufferDba;
+    } else if (doorOpenRatio > 0.05) {
+      noiseDba = Math.round((noiseDba + doorOpenRatio * 10.5) * 10) / 10;
+    }
+
+    const acousticStatusLabel: MicroRoomMetrics['acousticStatusLabel'] =
+      noiseDba <= 45 ? 'Tenang' : noiseDba <= 56 ? 'Sedang' : 'Bising';
+
+    const ach = activeRoom.type === 'terrace' ? 12.5 : Number((5.2 + doorOpenRatio * 4.4).toFixed(1));
+    const temperatureC = Number((27.6 - treeBufferDba * 0.12 - doorOpenRatio * 0.25 - occlusionFrac * 0.5).toFixed(1));
 
     const variantKey = bld.interiorVariant || 'variant_a';
     const variantNames: Record<string, string> = {
@@ -4152,7 +4372,13 @@ export class FirstPersonController {
       sniLuxStatus,
       ach,
       temperatureC,
-      noiseDba,
+      noiseDba: Math.round(noiseDba * 10) / 10,
+      acousticStatusLabel,
+      doorOpenRatio: Number(doorOpenRatio.toFixed(2)),
+      treeBufferDba: Number(treeBufferDba.toFixed(1)),
+      neighborShadowOcclusion: occlusionFrac,
+      blockingNeighborName: sunMatchesRoom ? sunMetrics.blockingNeighborName : null,
+      activeSunbeamCount: sunMatchesRoom ? sunMetrics.activeShaftCount : 0,
       interiorVariantName: variantNames[variantKey] || 'Varian A: Standar Tropis'
     };
 
@@ -4167,6 +4393,187 @@ export class FirstPersonController {
 
   public getInsideBuildingId(): string | null {
     return this.insideBuildingId;
+  }
+
+  /**
+   * Arscity v9.0 Gate 3: Starts 1:1 "Jalani Hari Warga" follow mode tracking a real citizen's daily routine.
+   */
+  public startCitizenFollow(
+    tripKey: string,
+    perspective: 'third_person' | 'first_person' = 'third_person',
+    returnMode: 'orbit' | 'first_person' = 'orbit'
+  ): boolean {
+    const tripMgr = this.engine?.citizenTripManager;
+    if (!tripMgr) return false;
+    const pose = tripMgr.getLiveAgentPose(tripKey);
+    if (!pose) return false;
+    this.citizenFollowTripKey = tripKey;
+    this.citizenFollowPerspective = perspective;
+    this.citizenFollowReturnMode = returnMode;
+    this.citizenFollowCamInit = false;
+    if (this.playerAvatar) this.playerAvatar.setVisible(false);
+    this.releasePointerLock();
+    useUIStore.getState().setFacadeRenovationBuildingId(null);
+    this.updateCitizenFollowCamera(0.016);
+    this.emitState();
+    return true;
+  }
+
+  public stopCitizenFollow(): 'orbit' | 'first_person' {
+    const ret = this.citizenFollowReturnMode;
+    this.citizenFollowTripKey = null;
+    this.citizenFollowCamInit = false;
+    if (ret === 'first_person' && this.perspectiveMode === 'third_person' && this.playerAvatar) {
+      this.playerAvatar.setVisible(true);
+    }
+    this.emitState();
+    return ret;
+  }
+
+  public toggleCitizenFollowPerspective(): 'third_person' | 'first_person' {
+    this.citizenFollowPerspective =
+      this.citizenFollowPerspective === 'third_person' ? 'first_person' : 'third_person';
+    this.citizenFollowCamInit = false;
+    const trip = this.citizenFollowTripKey
+      ? this.engine?.citizenTripManager?.getTrip(this.citizenFollowTripKey) ?? null
+      : null;
+    useUIStore.getState().setCitizenFollowState(trip, this.citizenFollowPerspective);
+    this.updateCitizenFollowCamera(0.016);
+    this.emitState();
+    return this.citizenFollowPerspective;
+  }
+
+  private updateCitizenFollowCamera(dt: number): void {
+    if (!this.citizenFollowTripKey || !this.engine?.citizenTripManager) return;
+    const pose = this.engine.citizenTripManager.getLiveAgentPose(this.citizenFollowTripKey);
+    if (!pose) {
+      this.engine.exitCitizenFollowMode();
+      return;
+    }
+
+    const fwdX = Math.sin(pose.headingYaw);
+    const fwdZ = Math.cos(pose.headingYaw);
+    const rightX = Math.cos(pose.headingYaw);
+    const rightZ = -Math.sin(pose.headingYaw);
+
+    this.yaw = pose.headingYaw;
+    this.position.set(pose.position.x, pose.position.y + 1.56, pose.position.z);
+    if (this.playerAvatar) this.playerAvatar.setVisible(false);
+
+    if (this.citizenFollowPerspective === 'first_person') {
+      // Eye-level POV walking in the citizen's shoes
+      const targetCam = this._scratchCamOrigin.set(
+        pose.position.x + fwdX * 0.24,
+        pose.position.y + 1.56,
+        pose.position.z + fwdZ * 0.24
+      );
+      if (!this.citizenFollowCamInit) {
+        this.citizenFollowCamPos.copy(targetCam);
+        this.citizenFollowCamInit = true;
+      } else {
+        this.citizenFollowCamPos.lerp(targetCam, Math.min(1, dt * 12.0));
+      }
+      this.camera.position.copy(this.citizenFollowCamPos);
+      this._scratchLookTarget.set(
+        pose.position.x + fwdX * 8.0,
+        pose.position.y + 1.48,
+        pose.position.z + fwdZ * 8.0
+      );
+      this.camera.lookAt(this._scratchLookTarget);
+    } else {
+      // Smooth 3rd-person over-shoulder citizen follow camera
+      const targetCam = this._scratchCamOrigin.set(
+        pose.position.x - fwdX * 3.6 + rightX * 0.65,
+        pose.position.y + 2.25,
+        pose.position.z - fwdZ * 3.6 + rightZ * 0.65
+      );
+      if (!this.citizenFollowCamInit) {
+        this.citizenFollowCamPos.copy(targetCam);
+        this.citizenFollowCamInit = true;
+      } else {
+        this.citizenFollowCamPos.lerp(targetCam, Math.min(1, dt * 7.5));
+      }
+      this.camera.position.copy(this.citizenFollowCamPos);
+      this._scratchLookTarget.set(
+        pose.position.x + fwdX * 2.2,
+        pose.position.y + 1.32,
+        pose.position.z + fwdZ * 2.2
+      );
+      this.camera.lookAt(this._scratchLookTarget);
+    }
+    this.camera.updateMatrixWorld(true);
+  }
+
+  /**
+   * Finds the nearest active pedestrian/citizen near the 1:1 walking player for [J] Jalani Harinya.
+   */
+  public findNearbyFollowNpc(maxDistM: number = 12.0): { tripKey: string; citizenName: string; distance: number } | null {
+    const tripMgr = this.engine?.citizenTripManager;
+    const pedSys = this.engine?.ambientPedestrianSystem;
+    if (!tripMgr || !pedSys || !pedSys.enabled) return null;
+    if (tripMgr.trips.size === 0) tripMgr.rebuildTrips();
+
+    let best: { tripKey: string; citizenName: string; distance: number } | null = null;
+    for (let i = 0; i < pedSys.agents.length; i++) {
+      const a = pedSys.agents[i];
+      const d = Math.hypot(a.position.x - this.position.x, a.position.z - this.position.z);
+      if (d <= maxDistM && (!best || d < best.distance)) {
+        const key = `pedestrian:${a.id}`;
+        const trip = tripMgr.getTrip(key);
+        if (trip) {
+          best = { tripKey: key, citizenName: trip.citizenName, distance: d };
+        }
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Arscity v9.0 Gate 4: Finds the building currently faced by the 1:1 sidewalk player
+   * for live street-level Facade Renovation ([B]).
+   */
+  public findFacingBuildingForRenovation(maxDistM: number = 28.0): BuildingInstance | null {
+    if (!this.buildingManager || this.buildingManager.buildings.size === 0) return null;
+    const lookX = Math.sin(this.yaw);
+    const lookZ = Math.cos(this.yaw);
+
+    let best: BuildingInstance | null = null;
+    let bestScore = Infinity;
+
+    for (const b of this.buildingManager.buildings.values()) {
+      const dx = b.position.x - this.position.x;
+      const dz = b.position.z - this.position.z;
+      const dist = Math.hypot(dx, dz);
+      const radius = Math.max(b.width || 8, b.length || 8) * 0.55;
+      const edgeDist = Math.max(0.5, dist - radius);
+      if (edgeDist > maxDistM) continue;
+      if (dist < 0.5) continue;
+
+      const dot = (dx * lookX + dz * lookZ) / dist;
+      if (dot < 0.42) continue; // Must be generally facing the building (~65 deg forward cone)
+      const score = edgeDist / Math.max(0.35, dot);
+      if (score < bestScore) {
+        bestScore = score;
+        best = b;
+      }
+    }
+    return best;
+  }
+
+  /**
+   * Opens the side-docked 1:1 Live Facade Renovation panel for the facing (or explicitly specified) building.
+   */
+  public openFacingFacadeRenovation(explicitBuildingId?: string): string | null {
+    const targetId =
+      explicitBuildingId ||
+      this.facingRenovationBuildingId ||
+      this.findFacingBuildingForRenovation(30.0)?.id ||
+      null;
+    if (!targetId) return null;
+    this.releasePointerLock();
+    useUIStore.getState().setFacadeRenovationBuildingId(targetId);
+    this.emitState();
+    return targetId;
   }
 
   /**
@@ -4960,8 +5367,27 @@ export class FirstPersonController {
       }
     }
 
-    // Wet-road / flood-water tire spray droplets + handbrake drift skidmarks, smoke & tire screech audio
+    // Wet-road / flood-water tire spray droplets + 3D water splash bursts + handbrake drift skidmarks
     this.updateTireSpray(dt);
+    const vehicleFloodDepthNow = this.activeVehiclePhysics.currentFloodDepthM;
+    const vehicleAbsSpeed = Math.abs(this.activeVehiclePhysics.forwardSpeed);
+    if (vehicleFloodDepthNow > 0.035 && vehicleAbsSpeed > 1.5) {
+      const bSpec = ProceduralVehicleBuilder.getArchetype(this.activeVehiclePhysics.archetype).spec;
+      this.engine?.splashParticlePool?.emitVehicleSplash(
+        this.activeVehiclePhysics.position.x,
+        this.activeVehiclePhysics.position.y,
+        this.activeVehiclePhysics.position.z,
+        this.activeVehiclePhysics.headingYaw,
+        this.activeVehiclePhysics.forwardSpeed,
+        vehicleFloodDepthNow,
+        bSpec.width * 0.48,
+        bSpec.length * 0.44
+      );
+      proceduralAudio.playWaterSplash(
+        THREE.MathUtils.clamp(0.4 + vehicleFloodDepthNow * 1.3 + vehicleAbsSpeed * 0.02, 0.4, 1.0),
+        'tire'
+      );
+    }
     this.updateDriftEffects(dt);
 
     const carPos = this.activeVehiclePhysics.position;

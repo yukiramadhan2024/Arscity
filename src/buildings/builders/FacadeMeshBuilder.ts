@@ -105,6 +105,14 @@ export class FacadeMeshBuilder {
     const sideSpanLen = Math.max(0.2, l - t * 2);
 
     const upperFloorWindowCutouts: Array<{ floor: number; face: string; width: number; height: number; yCenter: number }> = [];
+    const windowApertureSpecs: Array<{
+      floor: number;
+      face: 'front' | 'back' | 'left' | 'right';
+      localPos: [number, number, number];
+      outwardNormal: [number, number, number];
+      width: number;
+      height: number;
+    }> = [];
     let totalRealWindowCutouts = 0;
 
     // Build all 4 perimeter walls floor-by-floor through SubQuadWallBuilder so Floor 1, 2, 3+ all have real punched openings
@@ -198,18 +206,45 @@ export class FacadeMeshBuilder {
         }
       }
 
-      const recordOpenings = (face: string, ops: WallOpening[]) => {
+      const recordOpenings = (face: 'front' | 'back' | 'left' | 'right', ops: WallOpening[]) => {
         for (const op of ops) {
           if (op.type.startsWith('window')) {
             totalRealWindowCutouts++;
+            const yCenter = fy + op.sillHeight + op.height * 0.5;
+            const floorNumber = f >= 1 ? f + 1 : baseY >= 2.2 ? Math.max(2, Math.round(baseY / Math.max(2.6, effectiveFlH)) + 1) : 1;
+            if (floorNumber <= 3) {
+              let localPos: [number, number, number] = [0, yCenter, 0];
+              let outwardNormal: [number, number, number] = [0, 0, 1];
+              if (face === 'front') {
+                localPos = [-halfW + op.positionRatio * w, yCenter, wallCenterZFront];
+                outwardNormal = [0, 0, 1];
+              } else if (face === 'back') {
+                localPos = [halfW - op.positionRatio * w, yCenter, wallCenterZBack];
+                outwardNormal = [0, 0, -1];
+              } else if (face === 'left') {
+                localPos = [wallCenterXLeft, yCenter, sideSpanStartZ + op.positionRatio * sideSpanLen];
+                outwardNormal = [-1, 0, 0];
+              } else {
+                localPos = [wallCenterXRight, yCenter, sideSpanEndZ - op.positionRatio * sideSpanLen];
+                outwardNormal = [1, 0, 0];
+              }
+              windowApertureSpecs.push({
+                floor: floorNumber,
+                face,
+                localPos,
+                outwardNormal,
+                width: op.width,
+                height: op.height,
+              });
+            }
             const isUpperLevel = f >= 1 || baseY >= 2.2;
             if (isUpperLevel) {
               upperFloorWindowCutouts.push({
-                floor: f >= 1 ? f + 1 : Math.max(2, Math.round(baseY / Math.max(2.6, effectiveFlH)) + 1),
+                floor: floorNumber,
                 face,
                 width: op.width,
                 height: op.height,
-                yCenter: fy + op.sillHeight + op.height * 0.5,
+                yCenter,
               });
             }
           }
@@ -317,6 +352,7 @@ export class FacadeMeshBuilder {
 
     group.userData.realWindowCutoutsCount = totalRealWindowCutouts;
     group.userData.upperFloorWindowCutouts = upperFloorWindowCutouts;
+    group.userData.windowApertureSpecs = windowApertureSpecs;
 
     // Clean projected floor belt bands (>= 0.12m outward + polygonOffset) so they never z-fight with side walls
     const beltMat = this.getMaterial('floor_belt');

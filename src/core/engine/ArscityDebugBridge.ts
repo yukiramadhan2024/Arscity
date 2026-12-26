@@ -208,6 +208,17 @@ export interface ArscityDebugBridge {
     npcVariantCount: number;
     preloadStages: number;
   };
+  getV90AuditTelemetry(): {
+    flood: import('../../simulation/FloodSimulationSystem').FloodTelemetry;
+    splashActiveCount: number;
+    splashTotalBursts: number;
+    venturi: ReturnType<import('../../simulation/VenturiWindCorridorSystem').VenturiWindCorridorSystem['getTelemetry']>;
+    sunbeams: import('../../buildings/VolumetricSunbeamSystem').VolumetricSunbeamMetrics;
+    chrono: import('../../simulation/ChronoUrbanismSystem').ChronoUrbanismTelemetry;
+    construction: { count: number; avgProgressPct: number; speedMultiplier: 1 | 5 };
+    citizenFollowTripKey: string | null;
+    facadeRenovationBuildingId: string | null;
+  };
 }
 
 export function createArscityDebugBridge(engine: Engine): ArscityDebugBridge {
@@ -1081,6 +1092,24 @@ export function createArscityDebugBridge(engine: Engine): ArscityDebugBridge {
         npcHasStylizedFaces: Boolean(npcMat?.userData?.hasStylizedNpcFaces),
         npcVariantCount: Number(npcMat?.userData?.npcVariantCount ?? 0),
         preloadStages: engine.lastPreloadSummary?.stages ?? 0,
+      };
+    },
+
+    getV90AuditTelemetry() {
+      const cSummary = engine.constructionAnimator.getActiveBuildingConstructionSummary();
+      return {
+        flood: engine.floodSimulationSystem.getTelemetry(),
+        splashActiveCount: engine.splashParticlePool.getActiveCount(),
+        splashTotalBursts: engine.splashParticlePool.getTotalBurstsEmitted(),
+        venturi: engine.venturiWindCorridorSystem.getTelemetry(),
+        sunbeams: engine.volumetricSunbeamSystem.getLastMetrics(),
+        chrono: engine.chronoUrbanismSystem.getTelemetry(),
+        construction: {
+          ...cSummary,
+          speedMultiplier: engine.constructionAnimator.speedMultiplier,
+        },
+        citizenFollowTripKey: engine.firstPersonController.citizenFollowTripKey,
+        facadeRenovationBuildingId: useUIStore.getState().facadeRenovationBuildingId,
       };
     },
   };

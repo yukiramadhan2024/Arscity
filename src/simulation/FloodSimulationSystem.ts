@@ -17,8 +17,21 @@ export interface FloodTelemetry {
   floodedCellCount: number;
   floodedBuildingCount: number;
   drainagePipeReliefPct: number;
+  bioswaleCount: number;
+  sumurResapanCount: number;
   isActive: boolean;
   riskStatus: 'safe' | 'watch' | 'flood';
+}
+
+export interface FloodReflectionEnv {
+  timeSec: number;
+  skyTopColor?: THREE.Color;
+  skyHorizonColor?: THREE.Color;
+  sunDirection?: THREE.Vector3;
+  nightFactor?: number;
+  rainIntensity?: number;
+  lampPositions?: ReadonlyArray<THREE.Vector3>;
+  qualityLevel?: number; // 0 = low, 1 = medium, 2 = high/ultra
 }
 
 const TS_DIM = 32;
@@ -44,6 +57,25 @@ export class FloodSimulationSystem {
   private hasSubsurfaceDrainage: boolean = false;
   private drainageCorridorCount: number = 0;
   private drainageCapacityMultiplier: number = 1.0;
+  private bioswaleCount: number = 0;
+  private sumurResapanCount: number = 0;
+  private isHiddenFor2D: boolean = false;
+
+  // Physical reflective shallow-water shader uniforms (shared across shader compile)
+  public readonly shaderUniforms = {
+    uFloodDataTex: { value: null as THREE.DataTexture | null },
+    uTime: { value: 0.0 },
+    uSkyTopColor: { value: new THREE.Color(0x5da9e9) },
+    uSkyHorizonColor: { value: new THREE.Color(0xd3effa) },
+    uSunDir: { value: new THREE.Vector3(0.55, 0.72, 0.42).normalize() },
+    uNightFactor: { value: 0.0 },
+    uRainIntensity: { value: 0.85 },
+    uQualityLevel: { value: 2.0 },
+    uLampPositions: {
+      value: Array.from({ length: 8 }, () => new THREE.Vector3(9999, 0, 9999)),
+    },
+    uLampCount: { value: 0 },
+  };
 
   // TS fallback grid (when WASM not initialized)
   private tsGround = new Float32Array(TS_CELLS);
@@ -85,28 +117,43 @@ export class FloodSimulationSystem {
     this.floodDataTex.wrapT = THREE.ClampToEdgeWrapping;
     this.floodDataTex.flipY = false;
     this.floodDataTex.generateMipmaps = false;
+    this.shaderUniforms.uFloodDataTex.value = this.floodDataTex;
 
     this.overlayMat = new THREE.MeshStandardMaterial({
-      color: 0xffffff,
-      roughness: 0.25,
-      metalness: 0.05,
+      color: 0x091624,
+      roughness: 0.08,
+      metalness: 0.12,
+      envMapIntensity: 0.22,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.96,
       depthWrite: false,
       polygonOffset: true,
       polygonOffsetFactor: -1.5,
       polygonOffsetUnits: -1.5,
     });
-    this.overlayMat.customProgramCacheKey = () => 'arscity_flood_gpu_datatex_v6';
+    this.overlayMat.customProgramCacheKey = () => 'arscity_flood_reflective_shallow_v9_3';
     this.overlayMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uFloodDataTex = { value: this.floodDataTex };
+      shader.uniforms.uFloodDataTex = this.shaderUniforms.uFloodDataTex;
+      shader.uniforms.uTime = this.shaderUniforms.uTime;
+      shader.uniforms.uSkyTopColor = this.shaderUniforms.uSkyTopColor;
+      shader.uniforms.uSkyHorizonColor = this.shaderUniforms.uSkyHorizonColor;
+      shader.uniforms.uSunDir = this.shaderUniforms.uSunDir;
+      shader.uniforms.uNightFactor = this.shaderUniforms.uNightFactor;
+      shader.uniforms.uRainIntensity = this.shaderUniforms.uRainIntensity;
+      shader.uniforms.uQualityLevel = this.shaderUniforms.uQualityLevel;
+      shader.uniforms.uLampPositions = this.shaderUniforms.uLampPositions;
+      shader.uniforms.uLampCount = this.shaderUniforms.uLampCount;
+
       shader.vertexShader = shader.vertexShader
         .replace(
           '#include <common>',
           `#include <common>
 uniform sampler2D uFloodDataTex;
+uniform float uTime;
 varying float vFloodDepth;
-varying float vFloodGround;`
+varying float vFloodGround;
+varying vec2 vFloodUv;
+varying vec3 vFloodWorldPos;`
         )
         .replace(
           '#include <begin_vertex>',
@@ -114,33 +161,189 @@ varying float vFloodGround;`
 vec2 floodUv = vec2((uv.x * 63.0 + 0.5) / 64.0, ((1.0 - uv.y) * 63.0 + 0.5) / 64.0);
 vec4 floodTexel = texture2D(uFloodDataTex, floodUv);
 float fGround = floodTexel.r;
-float fDepth = floodTexel.g;
+float fDepth = clamp(floodTexel.g, 0.0, 0.45);
+vFloodUv = vec2(uv.x, 1.0 - uv.y);
 vFloodGround = fGround;
 vFloodDepth = fDepth;
-transformed.y = (fDepth > 0.03 && fGround >= -0.25) ? (fGround + fDepth + 0.02) : (fGround - 0.65);`
+float waveLift = sin(position.x * 0.65 + uTime * 2.8) * cos(position.z * 0.62 - uTime * 2.2) * 0.006 * smoothstep(0.025, 0.16, fDepth);
+float wetRise = 0.145 + fDepth * 0.48;
+transformed.y = (fGround >= -0.25) ? (fGround + wetRise + waveLift) : (fGround - 0.25);
+vFloodWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
           '#include <common>',
           `#include <common>
+uniform sampler2D uFloodDataTex;
+uniform float uTime;
+uniform vec3 uSkyTopColor;
+uniform vec3 uSkyHorizonColor;
+uniform vec3 uSunDir;
+uniform float uNightFactor;
+uniform float uRainIntensity;
+uniform float uQualityLevel;
+uniform vec3 uLampPositions[8];
+uniform int uLampCount;
 varying float vFloodDepth;
-varying float vFloodGround;`
+varying float vFloodGround;
+varying vec2 vFloodUv;
+varying vec3 vFloodWorldPos;
+
+float floodHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}
+
+float floodValueNoise(vec2 p) {
+  vec2 i = floor(p);
+  vec2 f = fract(p);
+  vec2 u = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(floodHash21(i + vec2(0.0, 0.0)), floodHash21(i + vec2(1.0, 0.0)), u.x),
+    mix(floodHash21(i + vec2(0.0, 1.0)), floodHash21(i + vec2(1.0, 1.0)), u.x),
+    u.y
+  );
+}
+
+// Smooth bilinear lookup across the 64x64 RGBA32F shallow-water texture (works without OES_texture_float_linear)
+vec2 sampleFloodBilinear(vec2 uv01) {
+  vec2 gc = clamp(uv01, 0.0, 1.0) * 63.0;
+  vec2 f = fract(gc);
+  vec2 base = floor(gc);
+  vec2 i0 = (base + 0.5) / 64.0;
+  vec2 i1 = (min(base + 1.0, vec2(63.0)) + 0.5) / 64.0;
+  vec2 t00 = texture2D(uFloodDataTex, vec2(i0.x, i0.y)).rg;
+  vec2 t10 = texture2D(uFloodDataTex, vec2(i1.x, i0.y)).rg;
+  vec2 t01 = texture2D(uFloodDataTex, vec2(i0.x, i1.y)).rg;
+  vec2 t11 = texture2D(uFloodDataTex, vec2(i1.x, i1.y)).rg;
+  return mix(mix(t00, t10, f.x), mix(t01, t11, f.x), f.y);
+}
+
+// Concentric raindrop impact rings (returns xy normal perturbation, z ring crest intensity)
+vec3 computeRainRippleInfo(vec2 wp, float t) {
+  vec3 res = vec3(0.0);
+  if (uRainIntensity < 0.05) return res;
+  vec2 cell = floor(wp * 0.58);
+  vec2 local = fract(wp * 0.58) - 0.5;
+  float h = floodHash21(cell);
+  float cycle = fract(t * 0.82 + h);
+  float r = length(local);
+  float ringRadius = cycle * 0.46;
+  float distToRing = r - ringRadius;
+  float env = (1.0 - cycle) * exp(-abs(distToRing) * 22.0) * smoothstep(0.48, 0.10, r);
+  float wave = sin(distToRing * 48.0) * env;
+  res.xy += normalize(local + vec2(0.0001)) * wave * 0.24 * uRainIntensity;
+  res.z += abs(wave) * 1.15 * uRainIntensity;
+
+  if (uQualityLevel > 0.5) {
+    vec2 cell2 = floor(wp * 1.04 + vec2(7.3, 13.7));
+    vec2 local2 = fract(wp * 1.04 + vec2(7.3, 13.7)) - 0.5;
+    float h2 = floodHash21(cell2);
+    float cycle2 = fract(t * 1.08 + h2);
+    float r2 = length(local2);
+    float ringR2 = cycle2 * 0.44;
+    float d2 = r2 - ringR2;
+    float env2 = (1.0 - cycle2) * exp(-abs(d2) * 26.0) * smoothstep(0.46, 0.08, r2);
+    float wave2 = sin(d2 * 54.0) * env2;
+    res.xy += normalize(local2 + vec2(0.0001)) * wave2 * 0.20 * uRainIntensity;
+    res.z += abs(wave2) * 0.92 * uRainIntensity;
+  }
+  return res;
+}`
         )
         .replace(
           '#include <color_fragment>',
           `#include <color_fragment>
-float fRatio = clamp(vFloodDepth / 0.35, 0.0, 1.0);
-vec3 shallowCol = vec3(0.55, 0.84, 0.95);
-vec3 deepCol = vec3(0.14, 0.50, 0.78);
-diffuseColor.rgb *= mix(shallowCol, deepCol, fRatio);
-diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGround);`
+vec2 sampledFlood = sampleFloodBilinear(vFloodUv);
+float shoreNoise = (floodValueNoise(vFloodWorldPos.xz * 0.22) - 0.5) * 0.042 + (floodValueNoise(vFloodWorldPos.xz * 0.55) - 0.5) * 0.018;
+float smoothDepth = clamp(sampledFlood.y + shoreNoise * smoothstep(0.0, 0.12, sampledFlood.y), 0.0, 0.45);
+if (smoothDepth < 0.018 || sampledFlood.x < -0.25) discard;
+float fRatio = clamp(smoothDepth / 0.36, 0.0, 1.0);
+vec3 dayWaterBase = mix(vec3(0.07, 0.19, 0.30), vec3(0.03, 0.11, 0.21), fRatio);
+vec3 nightWaterBase = mix(vec3(0.012, 0.025, 0.052), vec3(0.006, 0.014, 0.032), fRatio);
+diffuseColor.rgb = mix(dayWaterBase, nightWaterBase, uNightFactor);
+vec3 fViewDir = normalize(cameraPosition - vFloodWorldPos);
+float fNdotV = max(fViewDir.y, 0.0);
+float fFresnelA = clamp(0.10 + 0.90 * pow(1.0 - fNdotV, 3.2), 0.12, 0.94);
+float shoreEdgeAlpha = smoothstep(0.018, 0.095, smoothDepth);
+diffuseColor.a = shoreEdgeAlpha * mix(0.62, 0.92, max(fRatio * 0.78, fFresnelA));`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#include <emissivemap_fragment>
+vec2 sampledFloodE = sampleFloodBilinear(vFloodUv);
+float rfRatio = clamp(sampledFloodE.y / 0.36, 0.0, 1.0);
+vec3 viewDirW = normalize(cameraPosition - vFloodWorldPos);
+float wx = vFloodWorldPos.x;
+float wz = vFloodWorldPos.z;
+float cap1 = sin(wx * 2.4 + uTime * 3.1 + sin(wz * 1.6 - uTime * 1.9));
+float cap2 = cos(wz * 2.6 - uTime * 2.8 + cos(wx * 1.5 + uTime * 2.2));
+vec3 rainInfo = computeRainRippleInfo(vFloodWorldPos.xz, uTime);
+vec3 waterN = normalize(vec3(
+  cap1 * 0.075 + rainInfo.x,
+  1.0,
+  cap2 * 0.075 + rainInfo.y
+));
+
+// Glossy Schlick Fresnel mirror reflection of sky dome & horizon
+float NdotV = max(dot(waterN, viewDirW), 0.0);
+float fresnel = clamp(0.08 + 0.92 * pow(1.0 - NdotV, 3.3), 0.10, 0.95);
+vec3 reflDir = reflect(-viewDirW, waterN);
+float skyElev = clamp(reflDir.y * 1.8, 0.0, 1.0);
+vec3 daySkyMirror = mix(
+  mix(uSkyHorizonColor, vec3(0.66, 0.84, 0.96), 0.35),
+  mix(uSkyTopColor, vec3(0.22, 0.48, 0.74), 0.35),
+  pow(skyElev, 0.65)
+);
+vec3 nightSkyMirror = mix(vec3(0.035, 0.075, 0.16), vec3(0.012, 0.028, 0.075), pow(skyElev, 0.7));
+vec3 skyRefl = mix(daySkyMirror, nightSkyMirror, uNightFactor);
+
+// Crisp solar specular highlight during day / golden hour
+vec3 sunHalf = normalize(normalize(uSunDir) + viewDirW);
+float sunSpec = pow(max(dot(waterN, sunHalf), 0.0), 82.0) * (1.0 - uNightFactor * 0.95);
+vec3 sunGlintCol = mix(vec3(1.0, 0.96, 0.88), vec3(1.0, 0.72, 0.42), clamp(1.0 - uSunDir.y * 2.0, 0.0, 1.0));
+
+// Nighttime warm 2700K streetlight & glowing window reflection streaks shimmering on dark rippled water
+vec3 nightLampRefl = vec3(0.0);
+if (uNightFactor > 0.05) {
+  vec3 warmLampCol = vec3(1.0, 0.74, 0.30);
+  vec3 amberWindowCol = vec3(1.0, 0.64, 0.22);
+  for (int i = 0; i < 8; i++) {
+    if (i >= uLampCount) break;
+    vec3 toLamp = uLampPositions[i] - vFloodWorldPos;
+    float dHoriz = length(toLamp.xz);
+    float atten = 1.0 / (1.0 + dHoriz * dHoriz * 0.0022);
+    vec3 lDir = normalize(vec3(toLamp.x, max(3.6, toLamp.y), toLamp.z));
+    vec3 hVec = normalize(lDir + viewDirW);
+    float shimmerRipple = 0.62 + 0.38 * sin(wx * 3.1 + wz * 2.7 + uTime * 3.8 + cap1 * 3.4);
+    float specColumn = pow(max(dot(waterN, hVec), 0.0), 26.0) * shimmerRipple;
+    float midStreak = pow(max(dot(waterN, hVec), 0.0), 7.5) * (0.72 + 0.28 * cap2);
+    nightLampRefl += warmLampCol * (specColumn * 4.2 + midStreak * 0.88) * atten * uNightFactor;
+  }
+  // Shimmering warm amber window glow ribbons reflected from adjacent storefronts along ripples
+  float winShimmer = pow(max(0.0, 0.5 + 0.5 * sin(wx * 1.15 + cap1 * 3.8) * cos(wz * 0.85 + cap2 * 3.8)), 3.2);
+  nightLampRefl += amberWindowCol * winShimmer * (0.20 + 0.36 * fresnel) * uNightFactor;
+}
+
+// Crisp bright concentric raindrop ring crests
+vec3 ringHighlight = mix(vec3(0.84, 0.94, 1.0), vec3(1.0, 0.80, 0.44), uNightFactor) * clamp(rainInfo.z * 0.78, 0.0, 0.58);
+
+totalEmissiveRadiance += skyRefl * mix(0.22, 0.72, fresnel) * mix(0.88, 1.12, rfRatio) * (1.0 - uNightFactor * 0.72);
+totalEmissiveRadiance += sunGlintCol * sunSpec * 0.95;
+totalEmissiveRadiance += nightLampRefl;
+totalEmissiveRadiance += ringHighlight;`
         );
     };
 
     this.overlayMesh = new THREE.Mesh(this.overlayGeo, this.overlayMat);
     this.overlayMesh.name = 'FloodWaterOverlayMesh';
     this.overlayMesh.visible = false;
+    this.overlayMesh.castShadow = false;
+    this.overlayMesh.receiveShadow = false;
     this.overlayMesh.renderOrder = 4;
+    this.overlayMesh.userData.isNoCollision = true;
+    this.overlayMesh.userData.excludeFromGTAO = true;
     this.scene.add(this.overlayMesh);
   }
 
@@ -162,11 +365,114 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
 
   public setOverlayVisible(visible: boolean): void {
     this.overlayVisible = visible;
-    if (!visible) {
+    if (!visible || this.isHiddenFor2D) {
       this.overlayMesh.visible = false;
     } else if (this.lastFloodedCellCount > 0) {
       this.overlayMesh.visible = true;
     }
+  }
+
+  public set2DModeHidden(hidden: boolean): void {
+    this.isHiddenFor2D = hidden;
+    if (hidden) {
+      this.overlayMesh.visible = false;
+    } else if (this.overlayVisible && this.lastFloodedCellCount > 0) {
+      this.overlayMesh.visible = true;
+    }
+  }
+
+  public setReflectionEnvironment(env: FloodReflectionEnv): void {
+    this.shaderUniforms.uTime.value = env.timeSec;
+    if (env.skyTopColor) this.shaderUniforms.uSkyTopColor.value.copy(env.skyTopColor);
+    if (env.skyHorizonColor) this.shaderUniforms.uSkyHorizonColor.value.copy(env.skyHorizonColor);
+    if (env.sunDirection) this.shaderUniforms.uSunDir.value.copy(env.sunDirection).normalize();
+    if (typeof env.nightFactor === 'number') {
+      this.shaderUniforms.uNightFactor.value = THREE.MathUtils.clamp(env.nightFactor, 0, 1);
+    }
+    if (typeof env.rainIntensity === 'number') {
+      this.shaderUniforms.uRainIntensity.value = THREE.MathUtils.clamp(env.rainIntensity, 0, 1.25);
+    }
+    if (typeof env.qualityLevel === 'number') {
+      this.shaderUniforms.uQualityLevel.value = env.qualityLevel;
+    }
+    if (env.lampPositions) {
+      const lamps = this.shaderUniforms.uLampPositions.value;
+      const count = Math.min(8, env.lampPositions.length);
+      this.shaderUniforms.uLampCount.value = count;
+      for (let i = 0; i < count; i++) {
+        lamps[i].copy(env.lampPositions[i]);
+      }
+    }
+  }
+
+  /**
+   * Injects localized standing flood water (0..0.45m) into the active WASM or TS shallow-water grid.
+   * Useful for deterministic heavy-storm depressions and real-time drainage tests.
+   */
+  public seedFloodPuddle(worldX: number, worldZ: number, radiusM: number = 18.0, depthM: number = 0.28): void {
+    const clampedDepth = THREE.MathUtils.clamp(depthM, 0.02, 0.45);
+    const core = this.resolveCore();
+    const half = this.worldSize * 0.5;
+    if (core) {
+      const dim = core.exports.flood_grid_dim();
+      const depths = core.f32View(core.exports.flood_depths_ptr(), dim * dim);
+      const grounds = core.f32View(core.exports.flood_ground_ptr(), dim * dim);
+      const invDenom = 1 / Math.max(1, dim - 1);
+      let cells = 0;
+      let maxD = 0;
+      let vol = 0;
+      const cellSize = this.worldSize / dim;
+      const cellArea = cellSize * cellSize;
+      for (let r = 0; r < dim; r++) {
+        const wz = -half + r * invDenom * this.worldSize;
+        for (let c = 0; c < dim; c++) {
+          const wx = -half + c * invDenom * this.worldSize;
+          const idx = r * dim + c;
+          const d = Math.hypot(wx - worldX, wz - worldZ);
+          if (d <= radiusM && grounds[idx] >= -0.25) {
+            const falloff = Math.cos((d / Math.max(1, radiusM)) * Math.PI * 0.5);
+            const target = clampedDepth * Math.max(0.25, falloff);
+            if (target > depths[idx]) depths[idx] = target;
+          }
+          if (depths[idx] > maxD) maxD = depths[idx];
+          vol += depths[idx] * cellArea;
+          if (depths[idx] > 0.02 && grounds[idx] >= -0.25) cells++;
+        }
+      }
+      this.lastMaxDepthM = Math.max(this.lastMaxDepthM, maxD);
+      this.lastFloodedCellCount = Math.max(this.lastFloodedCellCount, cells);
+      this.lastFloodedAreaM2 = Math.max(this.lastFloodedAreaM2, cells * cellArea);
+      this.lastTotalVolumeM3 = Math.max(this.lastTotalVolumeM3, vol);
+      this.refreshOverlayGeometry(core);
+      return;
+    }
+
+    const cellSize = this.worldSize / TS_DIM;
+    const cellArea = cellSize * cellSize;
+    let cells = 0;
+    let maxD = 0;
+    let vol = 0;
+    for (let r = 0; r < TS_DIM; r++) {
+      const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
+      for (let c = 0; c < TS_DIM; c++) {
+        const wx = -half + (c / (TS_DIM - 1)) * this.worldSize;
+        const idx = r * TS_DIM + c;
+        const d = Math.hypot(wx - worldX, wz - worldZ);
+        if (d <= radiusM && this.tsGround[idx] >= -0.25) {
+          const falloff = Math.cos((d / Math.max(1, radiusM)) * Math.PI * 0.5);
+          const target = clampedDepth * Math.max(0.25, falloff);
+          if (target > this.tsDepth[idx]) this.tsDepth[idx] = target;
+        }
+        if (this.tsDepth[idx] > maxD) maxD = this.tsDepth[idx];
+        vol += this.tsDepth[idx] * cellArea;
+        if (this.tsDepth[idx] > 0.02 && this.tsGround[idx] >= -0.25) cells++;
+      }
+    }
+    this.lastMaxDepthM = Math.max(this.lastMaxDepthM, maxD);
+    this.lastFloodedCellCount = Math.max(this.lastFloodedCellCount, cells);
+    this.lastFloodedAreaM2 = Math.max(this.lastFloodedAreaM2, cells * cellArea);
+    this.lastTotalVolumeM3 = Math.max(this.lastTotalVolumeM3, vol);
+    this.refreshOverlayGeometry(null);
   }
 
   public clearWater(): void {
@@ -208,7 +514,11 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
       this.overlayMesh = new THREE.Mesh(this.overlayGeo, this.overlayMat);
       this.overlayMesh.name = 'FloodWaterOverlayMesh';
       this.overlayMesh.visible = false;
+      this.overlayMesh.castShadow = false;
+      this.overlayMesh.receiveShadow = false;
       this.overlayMesh.renderOrder = 4;
+      this.overlayMesh.userData.isNoCollision = true;
+      this.overlayMesh.userData.excludeFromGTAO = true;
       this.scene.add(this.overlayMesh);
     }
 
@@ -219,12 +529,65 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
       }
     }
 
+    this.bioswaleCount = 0;
+    this.sumurResapanCount = 0;
+    const landscapeDrainCorridors: Array<{ ax: number; az: number; bx: number; bz: number; radiusM: number; drainRate: number }> = [];
+    if (landscapeManager) {
+      for (const item of landscapeManager.items.values()) {
+        if (item.type === 'bioswale_channel') {
+          this.bioswaleCount++;
+          const halfLen = Math.max(4.0, (item.length || 12) * 0.5);
+          const rot = item.rotationY || 0;
+          const dx = Math.sin(rot) * halfLen;
+          const dz = Math.cos(rot) * halfLen;
+          landscapeDrainCorridors.push({
+            ax: item.position.x - dx,
+            az: item.position.z - dz,
+            bx: item.position.x + dx,
+            bz: item.position.z + dz,
+            radiusM: 22.0,
+            drainRate: 0.046,
+          });
+        } else if (item.type === 'well') {
+          this.sumurResapanCount++;
+          landscapeDrainCorridors.push({
+            ax: item.position.x - 0.5,
+            az: item.position.z,
+            bx: item.position.x + 0.5,
+            bz: item.position.z,
+            radiusM: 18.0,
+            drainRate: 0.056,
+          });
+        } else if (item.type === 'biopore') {
+          landscapeDrainCorridors.push({
+            ax: item.position.x - 0.3,
+            az: item.position.z,
+            bx: item.position.x + 0.3,
+            bz: item.position.z,
+            radiusM: 11.0,
+            drainRate: 0.022,
+          });
+        } else if (item.type === 'retention_pond') {
+          landscapeDrainCorridors.push({
+            ax: item.position.x - 4.0,
+            az: item.position.z,
+            bx: item.position.x + 4.0,
+            bz: item.position.z,
+            radiusM: 24.0,
+            drainRate: 0.042,
+          });
+        }
+      }
+    }
+
     const drainCorridors = subsurfaceUtilityManager ? subsurfaceUtilityManager.getDrainageCorridors() : [];
-    this.drainageCorridorCount = drainCorridors.length;
-    this.hasSubsurfaceDrainage = drainCorridors.length > 0;
-    this.drainageCapacityMultiplier = subsurfaceUtilityManager
-      ? subsurfaceUtilityManager.getDrainageCapacityMultiplier()
-      : 1.0;
+    const allDrainCorridors = [...drainCorridors, ...landscapeDrainCorridors];
+    this.drainageCorridorCount = allDrainCorridors.length;
+    this.hasSubsurfaceDrainage = allDrainCorridors.length > 0;
+    this.drainageCapacityMultiplier =
+      (subsurfaceUtilityManager ? subsurfaceUtilityManager.getDrainageCapacityMultiplier() : 1.0) +
+      this.bioswaleCount * 0.12 +
+      this.sumurResapanCount * 0.15;
 
     const core = this.resolveCore();
     if (core) {
@@ -267,7 +630,13 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
 
       if (landscapeManager) {
         for (const item of landscapeManager.items.values()) {
-          if (item.type === 'grass_garden' || item.type === 'tree_banyan_kurung' || item.type.startsWith('tree_')) {
+          if (item.type === 'bioswale_channel') {
+            ex.flood_apply_lot_kdh(item.position.x, item.position.z, 14.0, 14.0, 0.95);
+          } else if (item.type === 'well') {
+            ex.flood_apply_lot_kdh(item.position.x, item.position.z, 12.0, 12.0, 0.92);
+          } else if (item.type === 'biopore' || item.type === 'retention_pond') {
+            ex.flood_apply_lot_kdh(item.position.x, item.position.z, 10.0, 10.0, 0.85);
+          } else if (item.type === 'grass_garden' || item.type === 'tree_banyan_kurung' || item.type.startsWith('tree_')) {
             ex.flood_apply_lot_kdh(item.position.x, item.position.z, 6.0, 6.0, 0.45);
           }
         }
@@ -290,7 +659,7 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
         }
       }
 
-      for (const c of drainCorridors) {
+      for (const c of allDrainCorridors) {
         ex.flood_add_drainage_corridor(c.ax, c.az, c.bx, c.bz, c.radiusM, c.drainRate);
       }
 
@@ -330,7 +699,7 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
         }
       }
     }
-    for (const c of drainCorridors) {
+    for (const c of allDrainCorridors) {
       for (let r = 0; r < TS_DIM; r++) {
         const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
         for (let col = 0; col < TS_DIM; col++) {
@@ -342,6 +711,27 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
           const d = Math.hypot(wx - (c.ax + dx * t), wz - (c.az + dz * t));
           if (d <= c.radiusM) {
             this.tsDrain[r * TS_DIM + col] += c.drainRate * (1 - (d / c.radiusM) * 0.4);
+          }
+        }
+      }
+    }
+    if (landscapeManager) {
+      for (const item of landscapeManager.items.values()) {
+        if (item.type === 'bioswale_channel' || item.type === 'well' || item.type === 'biopore' || item.type === 'retention_pond') {
+          const rad = item.type === 'bioswale_channel' ? 16.0 : item.type === 'well' ? 14.0 : 10.0;
+          const bonusInfil = item.type === 'well' ? 0.032 : item.type === 'bioswale_channel' ? 0.028 : 0.015;
+          for (let r = 0; r < TS_DIM; r++) {
+            const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
+            for (let col = 0; col < TS_DIM; col++) {
+              const wx = -half + (col / (TS_DIM - 1)) * this.worldSize;
+              const dist = Math.hypot(wx - item.position.x, wz - item.position.z);
+              if (dist <= rad) {
+                this.tsInfil[r * TS_DIM + col] = Math.max(
+                  this.tsInfil[r * TS_DIM + col],
+                  bonusInfil * (1 - (dist / rad) * 0.45)
+                );
+              }
+            }
           }
         }
       }
@@ -494,7 +884,7 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
   }
 
   private refreshOverlayGeometry(core: WasmCoreInstance | null): void {
-    if (!this.overlayVisible || this.lastFloodedCellCount === 0) {
+    if (!this.overlayVisible || this.isHiddenFor2D || this.lastFloodedCellCount === 0) {
       this.overlayMesh.visible = false;
       return;
     }
@@ -546,8 +936,10 @@ diffuseColor.a *= smoothstep(0.03, 0.055, vFloodDepth) * step(-0.25, vFloodGroun
       floodedCellCount: this.lastFloodedCellCount,
       floodedBuildingCount: this.lastFloodedBuildingCount,
       drainagePipeReliefPct: this.hasSubsurfaceDrainage
-        ? Math.min(92, Math.round((22 + this.drainageCorridorCount * 3) * (0.75 + 0.25 * this.drainageCapacityMultiplier)))
+        ? Math.min(96, Math.round((22 + this.drainageCorridorCount * 3 + this.bioswaleCount * 6 + this.sumurResapanCount * 7) * (0.75 + 0.25 * Math.min(3.0, this.drainageCapacityMultiplier))))
         : 0,
+      bioswaleCount: this.bioswaleCount,
+      sumurResapanCount: this.sumurResapanCount,
       isActive: this.lastFloodedCellCount > 0,
       riskStatus,
     };

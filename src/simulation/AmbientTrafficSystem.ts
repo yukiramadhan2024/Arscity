@@ -28,6 +28,7 @@ import {
   applySelectiveVehiclePaintTint,
   getVehicleBodyTintProfile,
 } from '../assets/VehiclePaintTintShader';
+import type { SplashParticlePool } from './SplashParticlePool';
 
 export type UrbanLifeDensity = 'low' | 'normal' | 'high';
 export type VehicleKind = VehicleArchetype;
@@ -334,6 +335,8 @@ export class AmbientTrafficSystem {
   public currentHour: number = 12.0;
   public dailyActivityProfile: DailyActivityProfile = getDailyActivityProfile(12.0);
   private floodDepthSampler: ((x: number, z: number) => number) | null = null;
+  private splashParticlePool: SplashParticlePool | null = null;
+  private aiSplashEmitAccum: number = 0;
   private pedestrianYieldSource: {
     agents: ReadonlyArray<{ position: THREE.Vector3; currentWalkSpeed: number }>;
   } | null = null;
@@ -1114,6 +1117,39 @@ export class AmbientTrafficSystem {
 
   public setFloodDepthSampler(fn: ((x: number, z: number) => number) | null): void {
     this.floodDepthSampler = fn;
+  }
+
+  public setSplashParticlePool(pool: SplashParticlePool | null): void {
+    this.splashParticlePool = pool;
+  }
+
+  private emitAiFloodSplashes(dt: number): void {
+    if (!this.splashParticlePool || !this.floodDepthSampler || this.agents.length === 0) return;
+    this.aiSplashEmitAccum += dt;
+    if (this.aiSplashEmitAccum < 0.09) return;
+    this.aiSplashEmitAccum = 0;
+
+    let emittedCars = 0;
+    for (let i = 0; i < this.agents.length && emittedCars < 6; i++) {
+      const a = this.agents[i];
+      if (Math.abs(a.currentSpeed) < 1.5) continue;
+      const depth = this.floodDepthSampler(a.position.x, a.position.z);
+      if (depth > 0.035) {
+        a.isInFloodWater = true;
+        const spec = VEHICLE_ARCHETYPE_SPECS[a.kind];
+        this.splashParticlePool.emitVehicleSplash(
+          a.position.x,
+          a.position.y,
+          a.position.z,
+          a.headingYaw,
+          a.currentSpeed,
+          depth,
+          (spec?.width ?? 1.7) * 0.46,
+          (spec?.length ?? 3.8) * 0.44
+        );
+        emittedCars++;
+      }
+    }
   }
 
   public setPedestrianYieldSource(
@@ -2112,6 +2148,7 @@ export class AmbientTrafficSystem {
       }
       this.updateTrafficSignalVisuals();
       this.pullWasmStateAndMatrices(false);
+      this.emitAiFloodSplashes(dt);
       return;
     }
 
@@ -2119,6 +2156,7 @@ export class AmbientTrafficSystem {
     this.updateTrafficSignalVisuals();
     this.stepAgentListTS(this.agents, dt);
     this.syncInstanceMatrices(false);
+    this.emitAiFloodSplashes(dt);
   }
 
   private stepAgentListTS(list: VehicleAgentState[], dt: number): void {

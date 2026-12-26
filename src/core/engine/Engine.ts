@@ -65,6 +65,10 @@ import { isScooterArchetype } from '../../simulation/ProceduralVehicleBuilder';
 import { AmbientPedestrianSystem } from '../../simulation/AmbientPedestrianSystem';
 import { IndoorNpcSystem } from '../../simulation/IndoorNpcSystem';
 import { FloodSimulationSystem } from '../../simulation/FloodSimulationSystem';
+import { SplashParticlePool } from '../../simulation/SplashParticlePool';
+import { VenturiWindCorridorSystem } from '../../simulation/VenturiWindCorridorSystem';
+import { ChronoUrbanismSystem } from '../../simulation/ChronoUrbanismSystem';
+import { VolumetricSunbeamSystem } from '../../buildings/VolumetricSunbeamSystem';
 import { TransitWalkabilitySystem, type TransitStopInfo } from '../../simulation/TransitWalkabilitySystem';
 import { BrtTransitManager } from '../../simulation/BrtTransitManager';
 import { RailTransitSystem, type RailElevationMode } from '../../simulation/RailTransitSystem';
@@ -183,6 +187,20 @@ export class Engine {
   public subsurfaceUtilityManager: SubsurfaceUtilityManager;
   public marineAndSkyEcosystem: MarineAndSkyEcosystem;
   public floodSimulationSystem: FloodSimulationSystem;
+  public splashParticlePool: SplashParticlePool;
+  public venturiWindCorridorSystem: VenturiWindCorridorSystem;
+  public volumetricSunbeamSystem: VolumetricSunbeamSystem;
+  public chronoUrbanismSystem: ChronoUrbanismSystem;
+  private floodReflectionClockS: number = 0;
+  private fpAcousticCacheAccumS: number = 0;
+  private fpAcousticCacheHostId: string | null = '__init__';
+  private fpAcousticCacheDoorBucket: number = -1;
+  private fpAcousticCacheTreeDba: number = 0;
+  private fpAcousticCacheIndoorDba: number = 42;
+  private fpAcousticCacheOutdoorDba: number = 56;
+  private readonly _floodLampAnchorsScratch: THREE.Vector3[] = Array.from({ length: 8 }, () => new THREE.Vector3());
+  private readonly _floodSkyTopScratch: THREE.Color = new THREE.Color();
+  private readonly _floodSkyHorScratch: THREE.Color = new THREE.Color();
   public transitWalkabilitySystem: TransitWalkabilitySystem;
   public brtTransitManager: BrtTransitManager;
   public railTransitSystem: RailTransitSystem;
@@ -451,10 +469,6 @@ export class Engine {
       this.riverManager,
       this.lotManager
     );
-    this.landscapeManager.onLandscapeUpdated = () => {
-      this.lotManager.evaluateAllLots();
-      this.thermalComfortEngine.scheduleRecalculate();
-    };
     this.riverManager.onRiverUpdated = () => {
       this.thermalComfortEngine.scheduleRecalculate();
     };
@@ -519,6 +533,13 @@ export class Engine {
         this.subsurfaceUtilityManager,
         this.buildingManager
       );
+      this.chronoUrbanismSystem?.rebuildForWorld({
+        roadManager: this.roadManager,
+        buildingManager: this.buildingManager,
+        landscapeManager: this.landscapeManager,
+        transitSystem: this.transitWalkabilitySystem,
+        terrain: this.terrain,
+      });
     };
 
     this.buildingManager.onStatsChanged = (count, areaM2) => {
@@ -531,9 +552,17 @@ export class Engine {
       spatialAudio.rebuildZones(this.buildingManager, this.roadManager, this.landscapeManager);
       this.ambientPedestrianSystem?.rebuildAgents();
       this.citizenTripManager?.rebuildTrips();
+      this.venturiWindCorridorSystem?.rebuildCorridors(this.buildingManager, this.terrain);
+      this.chronoUrbanismSystem?.rebuildForWorld({
+        roadManager: this.roadManager,
+        buildingManager: this.buildingManager,
+        landscapeManager: this.landscapeManager,
+        transitSystem: this.transitWalkabilitySystem,
+        terrain: this.terrain,
+      });
     };
 
-    // Living Nusantara Engine (Arscity v5.0 / v6.0 / v8.5): Traffic, Cyclists, Pedestrians, Subsurface Utilities, Flood 2D, Transit, & Maquette
+    // Living Nusantara Engine (Arscity v5.0 / v6.0 / v8.5 / v9.0): Traffic, Cyclists, Pedestrians, Flood, Splash, Venturi Wind, Sunbeams, Chrono-Urbanism
     this.ambientTrafficSystem = new AmbientTrafficSystem(this.scene, this.roadManager.graph, this.terrain);
     this.ambientCyclistSystem = new AmbientCyclistSystem(this.scene, this.roadManager.graph, this.terrain);
     this.ambientPedestrianSystem = new AmbientPedestrianSystem(
@@ -547,6 +576,10 @@ export class Engine {
     this.marineAndSkyEcosystem = new MarineAndSkyEcosystem(this.scene);
     this.dataOverlayManager = new DataOverlayManager(this.scene);
     this.floodSimulationSystem = new FloodSimulationSystem(this.scene);
+    this.splashParticlePool = new SplashParticlePool(this.scene, 220);
+    this.venturiWindCorridorSystem = new VenturiWindCorridorSystem(this.scene);
+    this.volumetricSunbeamSystem = new VolumetricSunbeamSystem(this.scene);
+    this.chronoUrbanismSystem = new ChronoUrbanismSystem(this.scene);
     this.transitWalkabilitySystem = new TransitWalkabilitySystem(this.scene);
     this.brtTransitManager = new BrtTransitManager(this.scene);
     this.railTransitSystem = new RailTransitSystem(this.scene, this.terrain, this.roadManager);
@@ -605,11 +638,34 @@ export class Engine {
     this.ambientPedestrianSystem.setTimeOfDay(this.lightingSystem.currentHour);
     this.indoorNpcSystem.setTimeOfDay(this.lightingSystem.currentHour);
     this.citizenTripManager.setTimeOfDay(this.lightingSystem.currentHour);
-    this.ambientTrafficSystem.setFloodDepthSampler((x, z) =>
-      this.floodSimulationSystem ? this.floodSimulationSystem.getWaterDepthAt(x, z) : 0
-    );
+    const sampleFloodDepth = (x: number, z: number) =>
+      this.floodSimulationSystem ? this.floodSimulationSystem.getWaterDepthAt(x, z) : 0;
+    this.ambientTrafficSystem.setFloodDepthSampler(sampleFloodDepth);
+    this.ambientTrafficSystem.setSplashParticlePool(this.splashParticlePool);
     this.ambientTrafficSystem.setPedestrianYieldSource(this.ambientPedestrianSystem);
+    this.ambientPedestrianSystem.setFloodDepthSampler(sampleFloodDepth);
     this.ambientPedestrianSystem.syncShadeSources(this.landscapeManager);
+    this.landscapeManager.onLandscapeUpdated = () => {
+      this.lotManager.evaluateAllLots();
+      this.thermalComfortEngine.scheduleRecalculate();
+      spatialAudio.rebuildZones(this.buildingManager, this.roadManager, this.landscapeManager);
+      this.floodSimulationSystem?.syncEnvironment(
+        this.terrain,
+        this.lotManager,
+        this.landscapeManager,
+        this.riverManager,
+        this.subsurfaceUtilityManager,
+        this.buildingManager
+      );
+      this.ambientPedestrianSystem?.syncShadeSources(this.landscapeManager);
+      this.chronoUrbanismSystem?.rebuildForWorld({
+        roadManager: this.roadManager,
+        buildingManager: this.buildingManager,
+        landscapeManager: this.landscapeManager,
+        transitSystem: this.transitWalkabilitySystem,
+        terrain: this.terrain,
+      });
+    };
     this.lotManager.onLotsUpdated = () => {
       this.syncLotParkedVehicles();
     };
@@ -1082,6 +1138,10 @@ export class Engine {
         this.zoneTool.finishPolygon();
       }
     } else if (e.code === 'Escape') {
+      // FirstPersonController owns Escape exclusively while in 1:1 / Citizen Follow / Facade Renovation
+      if (this.currentCameraMode === 'first_person') {
+        return;
+      }
       if (this.citizenTripManager?.followingTripKey) {
         this.citizenTripManager.stopFollowing();
       } else if (this.followingTrainId) {
@@ -1333,6 +1393,13 @@ export class Engine {
     if (this.landscapeManager) {
       this.landscapeManager.set2DSymbolMode(enabled);
     }
+    this.floodSimulationSystem?.set2DModeHidden(enabled);
+    this.venturiWindCorridorSystem?.set2DModeHidden(enabled);
+    this.volumetricSunbeamSystem?.set2DModeHidden(enabled);
+    this.chronoUrbanismSystem?.set2DModeHidden(enabled);
+    if (enabled) {
+      this.splashParticlePool?.setVisible(false);
+    }
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const elapsedMs = Number((t1 - t0).toFixed(2));
     if (enabled || this.last2DSwitchMs === 0) {
@@ -1402,6 +1469,12 @@ export class Engine {
 
       // Cleanly teardown first-person or drone state before switching to orthographic 2D plan
       if (this.currentCameraMode === 'first_person') {
+        this.volumetricSunbeamSystem?.hideAll();
+        useUIStore.getState().setFacadeRenovationBuildingId(null);
+        if (this.firstPersonController.citizenFollowTripKey) {
+          this.firstPersonController.stopCitizenFollow();
+          useUIStore.getState().setCitizenFollowState(null);
+        }
         this.cameraController.target.copy(this.firstPersonController.position);
         this.cameraController.target.y = 0;
         this.firstPersonController.exit();
@@ -1450,6 +1523,12 @@ export class Engine {
     // Teardown previous mode
     const wasImmersive = this.currentCameraMode === 'first_person' || this.currentCameraMode === 'cinematic_drone';
     if (this.currentCameraMode === 'first_person') {
+      this.volumetricSunbeamSystem?.hideAll();
+      useUIStore.getState().setFacadeRenovationBuildingId(null);
+      if (this.firstPersonController.citizenFollowTripKey) {
+        this.firstPersonController.stopCitizenFollow();
+        useUIStore.getState().setCitizenFollowState(null);
+      }
       this.cameraController.target.copy(this.firstPersonController.position);
       this.cameraController.target.y = 0;
       this.cameraController.focusAt(this.cameraController.target);
@@ -1578,14 +1657,69 @@ export class Engine {
       if (useUIStore.getState().currentScreen === 'game') {
         const hostId = this.firstPersonController.getInsideBuildingId();
         const hostBld = hostId ? this.buildingManager.getBuilding(hostId) : undefined;
+        // Arscity v9.0 Gate 2: Volumetric Indoor Sunbeams & live neighbor shadow occlusion (Floors 1-3)
+        this.volumetricSunbeamSystem?.update({
+          dtSec: deltaTime,
+          insideBuildingId: hostId,
+          currentFloor: this.firstPersonController.currentFloor,
+          buildingManager: this.buildingManager,
+          solarCoords: this.lightingSystem.currentSolarCoords,
+          weather: this.weatherSystem.currentWeather,
+        });
+        // Couple SpatialAudio lowpassFilter & attenuation to live door open/closed state & roadside trees (throttled ~180ms or immediate on door/room transition)
+        const iis = InteriorInteractiveSystem.getInstance();
+        const doorOpenFactor = hostId ? iis.getBuildingDoorOpenFactor(hostId) : 0;
+        const windowOpenFactor = hostId ? iis.getBuildingWindowOpenFactor(hostId) : 0;
+        const doorBucket = Math.round(doorOpenFactor * 20);
+        this.fpAcousticCacheAccumS += deltaTime;
+        if (
+          this.fpAcousticCacheAccumS >= 0.18 ||
+          this.fpAcousticCacheHostId !== hostId ||
+          this.fpAcousticCacheDoorBucket !== doorBucket
+        ) {
+          this.fpAcousticCacheAccumS = 0;
+          this.fpAcousticCacheHostId = hostId;
+          this.fpAcousticCacheDoorBucket = doorBucket;
+          if (hostBld) {
+            const acRep = acousticAnalyzer.evaluateBuilding(
+              hostBld,
+              this.roadManager,
+              this.landscapeManager,
+              this.buildingManager,
+              this.lotManager
+            );
+            this.fpAcousticCacheTreeDba = acRep.treeBufferDba;
+            this.fpAcousticCacheIndoorDba = acRep.indoorNoiseDba;
+            this.fpAcousticCacheOutdoorDba = acRep.receivedNoiseDba;
+          } else {
+            const ptAc = acousticAnalyzer.evaluatePointNoiseDba(
+              this.cameraController.camera.position.x,
+              this.cameraController.camera.position.z,
+              this.roadManager,
+              this.landscapeManager,
+              this.buildingManager
+            );
+            this.fpAcousticCacheTreeDba = ptAc.treeBufferDba;
+            this.fpAcousticCacheOutdoorDba = ptAc.outdoorDba;
+            this.fpAcousticCacheIndoorDba = ptAc.outdoorDba;
+          }
+        }
         spatialAudio.update(
           this.cameraController.camera.position,
           this.weatherSystem.currentWeather,
           this.firstPersonController.isUnderRoof,
-          hostBld?.roofMaterial
+          hostBld?.roofMaterial,
+          {
+            doorOpenFactor,
+            windowOpenFactor,
+            treeBufferDba: this.fpAcousticCacheTreeDba,
+            indoorDba: this.fpAcousticCacheIndoorDba,
+            outdoorDba: this.fpAcousticCacheOutdoorDba,
+          }
         );
       }
     } else if (this.currentCameraMode === 'cinematic_drone') {
+      this.volumetricSunbeamSystem?.hideAll();
       InteriorInteractiveSystem.getInstance().update(
         deltaTime,
         this.cameraController.camera.position,
@@ -1846,7 +1980,12 @@ export class Engine {
       this.ambientTrafficSystem?.setWetness(curWetness);
       this.ambientPedestrianSystem?.setWetness(curWetness);
     }
-    updateWindTime(deltaTime, this.weatherSystem.getWindStrength());
+    const baseWindStr = this.weatherSystem.getWindStrength();
+    const coupledWindStr = this.venturiWindCorridorSystem
+      ? this.venturiWindCorridorSystem.getCoupledWindShaderStrength(baseWindStr, activeCam.position)
+      : baseWindStr;
+    updateWindTime(deltaTime, coupledWindStr);
+    this.venturiWindCorridorSystem?.update(deltaTime, baseWindStr, activeCam.position);
     const matLib = MaterialLibrary.getInstance();
     matLib.updateWaterTime(deltaTime);
     matLib.flushTextureUploadQueue(MaterialLibrary.MAX_TEXTURE_UPLOADS_PER_FRAME);
@@ -1909,6 +2048,48 @@ export class Engine {
     this.indoorNpcSystem?.update(deltaTime, activeCam.position, this.lightingSystem?.currentHour ?? 12.0);
     this.marineAndSkyEcosystem?.update(deltaTime);
     this.floodSimulationSystem?.update(deltaTime, this.weatherSystem.currentWeather, curWetness);
+    if (this.floodSimulationSystem) {
+      this.floodReflectionClockS += deltaTime;
+      const skyU = this.lightingSystem.getSkyDomeUniforms();
+      const skyTop = (skyU?.uZenithColor?.value as THREE.Color | undefined) ?? this._floodSkyTopScratch.setHex(0x5da9e9);
+      const skyHor = (skyU?.uHorizonColor?.value as THREE.Color | undefined) ?? this._floodSkyHorScratch.setHex(0xd3effa);
+      const nightFac = this.lightingSystem.currentNightGlowFactor;
+      const lampList = this._floodLampAnchorsScratch;
+      // Pick the 8 ACTUAL nearest roadside streetlights around the camera / target so nighttime puddle reflections match real streetlamps!
+      const focusX = this.currentCameraMode === 'orbit' ? this.cameraController.target.x : activeCam.position.x;
+      const focusZ = this.currentCameraMode === 'orbit' ? this.cameraController.target.z : activeCam.position.z;
+      let lampCount = RoadPropPlacer.getNearestStreetLights(focusX, focusZ, 8, lampList);
+      if (lampCount < 8 && this.buildingManager.buildings.size > 0) {
+        const landmarks = this.buildingManager.getLandmarkPositions();
+        for (let li = 0; li < landmarks.length && lampCount < 8; li++) {
+          const lp = landmarks[li].position;
+          lampList[lampCount++].set(lp.x, lp.y + 4.5, lp.z);
+        }
+      }
+      if (lampCount < 8 && this.roadManager?.graph?.nodes) {
+        for (const nd of this.roadManager.graph.nodes.values()) {
+          if (lampCount >= 8) break;
+          lampList[lampCount++].set(nd.position.x, nd.position.y + 5.2, nd.position.z);
+        }
+      }
+      const qNum = this.currentQuality === 'low' ? 0 : this.currentQuality === 'medium' ? 1 : 2;
+      this.floodSimulationSystem.setReflectionEnvironment({
+        timeSec: this.floodReflectionClockS,
+        skyTopColor: skyTop,
+        skyHorizonColor: skyHor,
+        sunDirection: this.lightingSystem.currentSolarCoords.direction,
+        nightFactor: nightFac,
+        rainIntensity: this.weatherSystem.currentWeather === 'rain' ? Math.max(0.75, curWetness) : curWetness * 0.25,
+        lampPositions: lampList.slice(0, lampCount),
+        qualityLevel: qNum,
+      });
+    }
+    this.splashParticlePool?.update(deltaTime, this.lightingSystem?.currentNightGlowFactor ?? 0);
+    this.chronoUrbanismSystem?.update(
+      deltaTime,
+      this.lightingSystem?.currentHour ?? 12.0,
+      this.weatherSystem.currentWeather
+    );
 
     if (this.subsurfaceUtilityManager) {
       const buildingCount = this.buildingManager.buildings.size;
@@ -2104,6 +2285,19 @@ export class Engine {
         this.cameraController.camera.position
       );
     }
+    this.venturiWindCorridorSystem?.rebuildCorridors(this.buildingManager, this.terrain);
+    this.chronoUrbanismSystem?.rebuildForWorld({
+      roadManager: this.roadManager,
+      buildingManager: this.buildingManager,
+      landscapeManager: this.landscapeManager,
+      transitSystem: this.transitWalkabilitySystem,
+      terrain: this.terrain,
+    });
+    this.chronoUrbanismSystem?.update(
+      0.016,
+      this.lightingSystem?.currentHour ?? 12.0,
+      this.weatherSystem.currentWeather
+    );
     if (this.cityEventManager) {
       this.cityEventManager.updateForHour(hour);
       try {
@@ -2118,6 +2312,7 @@ export class Engine {
     this.ambientPedestrianSystem?.setTimeOfDay(hour);
     this.indoorNpcSystem?.setTimeOfDay(hour);
     this.citizenTripManager?.setTimeOfDay(hour);
+    this.chronoUrbanismSystem?.update(0.016, hour, this.weatherSystem.currentWeather);
     this.sunPathVisualizer?.updateTime(hour, this.lightingSystem, dayOfYear);
     const occBucket = Math.floor((((hour % 24) + 24) % 24) * 2); // 30-min buckets
     if (occBucket !== this.lastParkingOccupancyBucket) {
@@ -2258,6 +2453,19 @@ export class Engine {
       this.ambientTrafficSystem,
       this.ambientPedestrianSystem
     );
+    this.venturiWindCorridorSystem?.rebuildCorridors(this.buildingManager, this.terrain);
+    this.chronoUrbanismSystem?.rebuildForWorld({
+      roadManager: this.roadManager,
+      buildingManager: this.buildingManager,
+      landscapeManager: this.landscapeManager,
+      transitSystem: this.transitWalkabilitySystem,
+      terrain: this.terrain,
+    });
+    this.chronoUrbanismSystem?.update(
+      0.016,
+      this.lightingSystem?.currentHour ?? 12.0,
+      this.weatherSystem.currentWeather
+    );
     if (this.cityEventManager) {
       this.cityEventManager.rebuildForWorld();
       this.cityEventManager.updateForHour(this.lightingSystem?.currentHour ?? 16.25);
@@ -2278,6 +2486,57 @@ export class Engine {
         this.cameraController.camera.position
       );
     }
+  }
+
+  public enterCitizenFollowMode(
+    tripKey: string,
+    perspective: 'third_person' | 'first_person' = 'third_person'
+  ): boolean {
+    if (!this.citizenTripManager) return false;
+    if (this.citizenTripManager.trips.size === 0) {
+      this.citizenTripManager.rebuildTrips();
+    }
+    const trip = this.citizenTripManager.getTrip(tripKey);
+    if (!trip) return false;
+
+    const returnMode: 'orbit' | 'first_person' =
+      this.currentCameraMode === 'first_person' ? 'first_person' : 'orbit';
+    if (this.currentCameraMode !== 'first_person') {
+      this.setCameraMode('first_person');
+      try {
+        useUIStore.setState({ cameraMode: 'first_person' });
+      } catch {}
+    }
+
+    const ok = this.firstPersonController.startCitizenFollow(tripKey, perspective, returnMode);
+    if (ok) {
+      this.citizenTripManager.selectTrip(tripKey);
+      // Hide the Orbit ground route polyline during 1:1 follow so it never slices through the citizen's feet!
+      this.citizenTripManager.setRouteHighlightVisible(false);
+      try {
+        useUIStore.getState().setCitizenFollowState(trip, perspective);
+      } catch {}
+    }
+    return ok;
+  }
+
+  public exitCitizenFollowMode(): void {
+    const returnMode = this.firstPersonController.stopCitizenFollow();
+    this.citizenTripManager?.clearSelection();
+    this.citizenTripManager?.setRouteHighlightVisible(true);
+    try {
+      useUIStore.getState().setCitizenFollowState(null);
+    } catch {}
+    if (returnMode === 'orbit' && this.currentCameraMode === 'first_person') {
+      this.setCameraMode('orbit');
+      try {
+        useUIStore.setState({ cameraMode: 'orbit' });
+      } catch {}
+    }
+  }
+
+  public toggleCitizenFollowPerspective(): 'third_person' | 'first_person' {
+    return this.firstPersonController.toggleCitizenFollowPerspective();
   }
 
   public toggleCarFreeDay(): boolean {
@@ -2768,6 +3027,8 @@ export class Engine {
 
     this.lightingSystem.setGraphicsQuality(level);
     this.weatherSystem.setGraphicsQuality(level);
+    this.venturiWindCorridorSystem?.setGraphicsQuality(level);
+    this.volumetricSunbeamSystem?.setGraphicsQuality(level);
     this.commandManager.setMaxHistory(config.maxUndoHistory);
 
     // Dynamic Anisotropic Filtering & Adaptive Texture Resolution Tiering (low=512, medium=1024, high/ultra=2048)
@@ -3783,6 +4044,10 @@ export class Engine {
     this.indoorNpcSystem?.dispose();
     this.maquetteModeController?.dispose();
     this.floodSimulationSystem?.dispose();
+    this.splashParticlePool?.dispose();
+    this.venturiWindCorridorSystem?.dispose();
+    this.volumetricSunbeamSystem?.dispose();
+    this.chronoUrbanismSystem?.dispose();
     this.cityEventManager?.dispose();
     this.trafficSignalSystem?.dispose();
     this.brtTransitManager?.dispose();

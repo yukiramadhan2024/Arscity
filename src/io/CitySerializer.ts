@@ -71,6 +71,7 @@ export interface SerializedBuilding {
   customColor?: string;
   wallTexture?: string;
   interiorVariant?: string;
+  architecturalStyle?: string;
   massingShape?: string;
   windowStyle?: string;
   hasBalcony?: boolean;
@@ -476,6 +477,7 @@ export class CitySerializer {
         hasSolarPV: building.hasSolarPV,
         customColor: building.customColor,
         wallTexture: building.wallTexture,
+        architecturalStyle: building.architecturalStyle,
         massingShape: building.massingShape,
         windowStyle: building.windowStyle,
         hasBalcony: building.hasBalcony,
@@ -1155,6 +1157,7 @@ export class CitySerializer {
             hasSolarPV: b.hasSolarPV,
             customColor: b.customColor,
             wallTexture: b.wallTexture,
+            architecturalStyle: b.architecturalStyle as any,
             massingShape: b.massingShape,
             windowStyle: b.windowStyle,
             hasBalcony: b.hasBalcony,

@@ -11,6 +11,7 @@ import { CommandPaletteModal } from './CommandPaletteModal';
 import { ActiveToolHintStrip } from './ActiveToolHintStrip';
 import { ContextualObjectPill } from './ContextualObjectPill';
 import { CitizenTripPill } from './CitizenTripPill';
+import { ConstructionControlPill } from './ConstructionControlPill';
 import { QuickOnboardingToast } from './QuickOnboardingToast';
 import { PerformanceProfilerPanel } from './PerformanceProfilerPanel';
 import { useUIStore } from '../state/useUIStore';
@@ -109,6 +110,9 @@ export const HudLayout: React.FC<HudLayoutProps> = ({ onOpenHelp }) => {
 
       {/* Origin-Destination Citizen/Vehicle Trip Capsule & Follow Camera */}
       <CitizenTripPill />
+
+      {/* Realistic ~18s Multi-Stage Construction Speed (1x/5x) & Instant Finish Control */}
+      <ConstructionControlPill />
 
       {/* Non-Blocking 3-Step Empty New City Micro-Guide */}
       <QuickOnboardingToast />

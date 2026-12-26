@@ -158,6 +158,7 @@ interface UIState {
 
   canUndo: boolean;
   canRedo: boolean;
+  historyVersion: number;
   setHistoryState: (canUndo: boolean, canRedo: boolean) => void;
 
   // City statistics
@@ -284,6 +285,17 @@ interface UIState {
   selectedCitizenTrip: CitizenTripProfile | null;
   isFollowingCitizen: boolean;
   setSelectedCitizenTrip: (trip: CitizenTripProfile | null, following?: boolean) => void;
+  citizenFollowTrip: CitizenTripProfile | null;
+  citizenFollowPerspective: 'third_person' | 'first_person';
+  setCitizenFollowState: (
+    trip: CitizenTripProfile | null,
+    perspective?: 'third_person' | 'first_person'
+  ) => void;
+  facadeRenovationBuildingId: string | null;
+  setFacadeRenovationBuildingId: (buildingId: string | null) => void;
+  constructionSpeed: 1 | 5;
+  setConstructionSpeed: (speed: 1 | 5) => void;
+  completeAllConstructions: () => void;
   carFreeDayActive: boolean;
   pasarMalamActive: boolean;
   toggleCarFreeDay: () => void;
@@ -983,7 +995,9 @@ export const useUIStore = create<UIState>((set, get) => {
 
     canUndo: false,
     canRedo: false,
-    setHistoryState: (canUndo, canRedo) => set({ canUndo, canRedo }),
+    historyVersion: 0,
+    setHistoryState: (canUndo, canRedo) =>
+      set((s) => ({ canUndo, canRedo, historyVersion: s.historyVersion + 1 })),
 
     stats: {
       buildingCount: 0,
@@ -1331,6 +1345,31 @@ export const useUIStore = create<UIState>((set, get) => {
     isFollowingCitizen: false,
     setSelectedCitizenTrip: (selectedCitizenTrip, following = false) => {
       set({ selectedCitizenTrip, isFollowingCitizen: Boolean(selectedCitizenTrip && following) });
+    },
+    citizenFollowTrip: null,
+    citizenFollowPerspective: 'third_person',
+    setCitizenFollowState: (citizenFollowTrip, perspective) => {
+      set((s) => ({
+        citizenFollowTrip,
+        citizenFollowPerspective: perspective ?? s.citizenFollowPerspective,
+      }));
+    },
+    facadeRenovationBuildingId: null,
+    setFacadeRenovationBuildingId: (facadeRenovationBuildingId) => {
+      set({ facadeRenovationBuildingId });
+      const fp = get().engine?.firstPersonController;
+      if (fp && facadeRenovationBuildingId) {
+        fp.releasePointerLock();
+      }
+    },
+    constructionSpeed: 1,
+    setConstructionSpeed: (constructionSpeed) => {
+      const safe: 1 | 5 = constructionSpeed === 5 ? 5 : 1;
+      constructionAnimator.setSpeedMultiplier(safe);
+      set({ constructionSpeed: safe });
+    },
+    completeAllConstructions: () => {
+      constructionAnimator.completeAllActiveConstructions();
     },
     carFreeDayActive: false,
     pasarMalamActive: false,

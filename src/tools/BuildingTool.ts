@@ -799,9 +799,10 @@ export class BuildingTool {
       };
     }
 
-    // Execute via CommandManager for full Undo/Redo capability (with 2.5s 3-phase Staged Construction)!
+    // Execute via CommandManager for full Undo/Redo capability (with 18s Realistic Multi-Stage Construction)!
     const buildAnimOpts = {
       staged: true,
+      realistic: true,
       ...(staggerDelay !== undefined ? { delay: staggerDelay } : {}),
     };
     if (this.engine) {

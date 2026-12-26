@@ -715,14 +715,39 @@ export class LandscapeManager {
       }
 
       case 'well': {
-        // Sumur resapan circular surface ring + subterranean infiltration shaft (-3.0m)
-        const r = item.radius || 0.8;
-        const wellGeom = new THREE.CylinderGeometry(r, r, 0.4, 16);
+        // Sumur Resapan (Infiltration Well): precast concrete ring, river-stone collar, slotted cast-iron grate & subterranean percolation shaft (-3.0m)
+        const r = item.radius || 0.95;
+        const collarGeom = new THREE.CylinderGeometry(r * 1.28, r * 1.38, 0.14, 18);
+        const collarMat = matLib.getMaterial('stone_plinth');
+        const collarMesh = new THREE.Mesh(collarGeom, collarMat);
+        collarMesh.position.y = 0.07;
+        collarMesh.receiveShadow = true;
+        group.add(collarMesh);
+
+        const wellGeom = new THREE.CylinderGeometry(r, r * 1.04, 0.34, 18);
         const wellMat = matLib.getMaterial('concrete');
         const wellMesh = new THREE.Mesh(wellGeom, wellMat);
-        wellMesh.position.y = 0.2;
-        wellMesh.castShadow = false;
+        wellMesh.position.y = 0.20;
+        wellMesh.castShadow = true;
+        wellMesh.receiveShadow = true;
         group.add(wellMesh);
+
+        // Dark recessed drain basin + slotted cast-iron infiltration grate on top
+        const basinMesh = new THREE.Mesh(
+          new THREE.CylinderGeometry(r * 0.78, r * 0.78, 0.05, 16),
+          matLib.getMaterial('dark_metal')
+        );
+        basinMesh.position.y = 0.36;
+        group.add(basinMesh);
+
+        const barMat = matLib.getMaterial('stone_candi', { color: 0x334155 });
+        for (let bi = -2; bi <= 2; bi++) {
+          const offset = bi * (r * 0.27);
+          const barLen = Math.sqrt(Math.max(0.08, (r * 0.74) ** 2 - offset ** 2)) * 2;
+          const bar = new THREE.Mesh(new THREE.BoxGeometry(barLen, 0.04, 0.06), barMat);
+          bar.position.set(0, 0.39, offset);
+          group.add(bar);
+        }
 
         // Subterranean concrete percolation well shaft down to -3.0m
         const shaftGeom = new THREE.CylinderGeometry(r * 0.95, r * 0.95, 3.0, 16);
@@ -733,12 +758,12 @@ export class LandscapeManager {
         shaftMesh.userData = { isSubsurface: true };
         group.add(shaftMesh);
 
-        // Cyan water infiltration diffusion sphere at bottom of well (-3.0m)
+        // Infiltration diffusion sphere at bottom of well (-3.0m) visible in subsurface X-Ray
         const bubbleGeom = new THREE.SphereGeometry(r * 2.2, 16, 16);
         const bubbleMat = matLib.getPooledBasicMaterial('landscape_well_bubble', () => new THREE.MeshBasicMaterial({
-          color: 0x00e5ff,
+          color: 0x38bdf8,
           transparent: true,
-          opacity: 0.45,
+          opacity: 0.42,
           wireframe: false
         }));
         const bubbleMesh = new THREE.Mesh(bubbleGeom, bubbleMat);
@@ -888,26 +913,69 @@ export class LandscapeManager {
       }
 
       case 'bioswale_channel': {
-        const w = item.width || 3;
-        const l = item.length || 12;
+        // Taman Resapan (Bioswale): engineered stone curb, river-pebble infiltration channel & lush wetland sedge/iris clumps
+        const w = item.width || 3.4;
+        const l = item.length || 12.0;
 
-        // Vegetated grass depression
-        const grassGeom = new THREE.PlaneGeometry(w, l);
-        grassGeom.rotateX(-Math.PI / 2);
+        // Vegetated sunken bio-retention bed (lifted cleanly above paving/grass)
+        const grassGeom = new THREE.BoxGeometry(w, 0.14, l);
         const grassMat = matLib.getMaterial('grass');
         const grassMesh = new THREE.Mesh(grassGeom, grassMat);
-        grassMesh.position.y = 0.03;
+        grassMesh.position.y = 0.09;
         grassMesh.receiveShadow = true;
         group.add(grassMesh);
 
-        // Gravel / rock drainage spine in the middle
-        const rockGeom = new THREE.PlaneGeometry(w * 0.4, l);
-        rockGeom.rotateX(-Math.PI / 2);
+        // Permeable river-pebble infiltration spine along center
+        const rockGeom = new THREE.BoxGeometry(w * 0.44, 0.16, l - 0.5);
         const rockMat = matLib.getMaterial('stone_plinth');
         const rockMesh = new THREE.Mesh(rockGeom, rockMat);
-        rockMesh.position.y = 0.04;
+        rockMesh.position.y = 0.11;
         rockMesh.receiveShadow = true;
         group.add(rockMesh);
+
+        // Low granite border curbs with stormwater curb-cuts
+        const curbMat = matLib.getMaterial('concrete');
+        const curbGeo = new THREE.BoxGeometry(0.22, 0.28, l);
+        for (const sx of [-w * 0.5 + 0.11, w * 0.5 - 0.11]) {
+          const curb = new THREE.Mesh(curbGeo, curbMat);
+          curb.position.set(sx, 0.16, 0);
+          curb.castShadow = true;
+          curb.receiveShadow = true;
+          group.add(curb);
+        }
+
+        // Lush bio-retention sedge tufts & decorative river boulders along swale edges
+        const sedgeMat = matLib.getPooledStandardMaterial('bioswale_sedge_v9', () => new THREE.MeshStandardMaterial({
+          color: 0x3b7a3e,
+          roughness: 0.82,
+          metalness: 0.0,
+        }));
+        const reedMat = matLib.getPooledStandardMaterial('bioswale_reed_v9', () => new THREE.MeshStandardMaterial({
+          color: 0x65a30d,
+          roughness: 0.78,
+          metalness: 0.0,
+        }));
+        const boulderMat = matLib.getMaterial('stone_candi', { color: 0x64748b });
+
+        const tuftGeo = new THREE.ConeGeometry(0.36, 0.68, 6);
+        const boulderGeo = new THREE.DodecahedronGeometry(0.24, 0);
+        const steps = Math.max(4, Math.floor(l / 2.2));
+        for (let i = 0; i < steps; i++) {
+          const tz = -l * 0.42 + (i / Math.max(1, steps - 1)) * (l * 0.84);
+          for (const side of [-1, 1]) {
+            const tuft = new THREE.Mesh(tuftGeo, i % 2 === 0 ? sedgeMat : reedMat);
+            tuft.position.set(side * (w * 0.30), 0.36, tz + (side * 0.25));
+            tuft.scale.set(0.9 + (i % 3) * 0.15, 0.85 + (i % 2) * 0.28, 0.9);
+            tuft.castShadow = true;
+            group.add(tuft);
+          }
+          if (i % 2 === 0) {
+            const rock = new THREE.Mesh(boulderGeo, boulderMat);
+            rock.position.set((i % 4 === 0 ? -0.22 : 0.24), 0.14, tz);
+            rock.scale.set(1.1, 0.65, 0.9);
+            group.add(rock);
+          }
+        }
         break;
       }
     }

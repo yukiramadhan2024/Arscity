@@ -917,9 +917,19 @@ export class DrivableVehiclePhysics {
     this.currentFloodDepthM = env.sampleFloodDepth
       ? Math.max(0, env.sampleFloodDepth(this.position.x, this.position.z))
       : 0;
-    if (this.currentFloodDepthM > 0.05) {
-      const hydroDrag = Math.max(0.85, 1.0 - this.currentFloodDepthM * 1.4 * safeDt);
+    if (this.currentFloodDepthM > 0.035) {
+      // Realistic shallow-water hydroplaning drag + subtle steering pull in deeper puddles (0.04m - 0.45m)
+      const depthNorm = THREE.MathUtils.clamp((this.currentFloodDepthM - 0.035) / 0.38, 0, 1);
+      const hydroDrag = Math.max(0.76, 1.0 - (0.9 + depthNorm * 2.4) * safeDt);
       this.forwardSpeed *= hydroDrag;
+      if (Math.abs(this.forwardSpeed) > 6.5 && depthNorm > 0.15) {
+        this.driftSlipAngle = THREE.MathUtils.damp(
+          this.driftSlipAngle,
+          this.steerInputSmoothed * depthNorm * 0.16,
+          4.5,
+          safeDt
+        );
+      }
     }
 
     const halfWb = bodySpec.wheelbase * 0.5;

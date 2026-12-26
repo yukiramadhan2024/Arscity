@@ -349,22 +349,22 @@ export const LANDSCAPE_CATALOG: LandscapeItemOption[] = [
   {
     type: 'bioswale_channel',
     category: 'waterfront',
-    label: 'Bioswale',
-    sublabel: 'Parit Resapan',
+    label: 'Taman Resapan (Bioswale)',
+    sublabel: 'Drainase Alami',
     icon: Spline,
-    badge: '4 m3/jam',
+    badge: '-Banjir',
     badgeColor: '#10b981',
-    desc: 'Parit vegetasi pinggir jalan penapis polutan limpasan air'
+    desc: 'Taman parit resapan vegetasi yang mempercepat infiltrasi & menyurutkan genangan hujan secara real-time'
   },
   {
     type: 'well',
     category: 'waterfront',
     label: 'Sumur Resapan',
-    sublabel: 'Konservasi Air',
+    sublabel: 'Infiltrasi Cepat',
     icon: Droplets,
-    badge: 'Peresap',
+    badge: '-Banjir',
     badgeColor: '#38bdf8',
-    desc: 'Sumur peresapan air hujan langsung ke akuifer tanah'
+    desc: 'Sumur resapan berjeruji besi yang mengalirkan genangan banjir langsung ke akuifer tanah secara real-time'
   },
   {
     type: 'biopore',
