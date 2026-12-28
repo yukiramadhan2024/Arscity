@@ -9,7 +9,7 @@
     "start": "vite --open",
     "build": "tsc && vite build",
     "desktop": "node scripts/launch-desktop.mjs",
-    "desktop:build": "npm run build && electron-builder --win --dir",
+    "desktop:build": "npm run build && electron-builder --win --dir && node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\"",
     "desktop:icons": "node scripts/generate-desktop-icons.mjs",
     "build:wasm": "node scripts/build-wasm.mjs",
     "compress:ktx2": "node scripts/compress-textures-ktx2.mjs",
@@ -25,6 +25,10 @@
   "build": {
     "appId": "com.arscity.desktop",
     "productName": "Arscity",
+    "electronLanguages": [
+      "en-US",
+      "id"
+    ],
     "directories": {
       "output": "dist-desktop",
       "buildResources": "build"
@@ -34,7 +38,8 @@
       "electron/**/*",
       "build/icon.png",
       "build/icon.ico",
-      "package.json"
+      "package.json",
+      "!node_modules/**/*"
     ],
     "win": {
       "target": [
