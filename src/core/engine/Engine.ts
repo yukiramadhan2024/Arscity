@@ -3,7 +3,7 @@ import { CameraController } from './CameraController';
 import { LightingSystem, GeographicAtmospherePreset, type CloudDensityMode } from './LightingSystem';
 import { Terrain, GeographicPresetMode } from '../../world/Terrain';
 import { GridSystem } from '../../world/GridSystem';
-import { WeatherSystem, WeatherType } from '../../world/WeatherSystem';
+import { WeatherSystem, WeatherType, type RainBuildingOccluder } from '../../world/WeatherSystem';
 import { RaycastManager } from './RaycastManager';
 import { RoadManager } from '../../roads/RoadManager';
 import { RoadMaterialHelper } from '../../roads/RoadMaterialHelper';
@@ -580,6 +580,7 @@ export class Engine {
     this.venturiWindCorridorSystem = new VenturiWindCorridorSystem(this.scene);
     this.volumetricSunbeamSystem = new VolumetricSunbeamSystem(this.scene);
     this.chronoUrbanismSystem = new ChronoUrbanismSystem(this.scene);
+    this.ambientPedestrianSystem.setChronoUrbanismSystem(this.chronoUrbanismSystem);
     this.transitWalkabilitySystem = new TransitWalkabilitySystem(this.scene);
     this.brtTransitManager = new BrtTransitManager(this.scene);
     this.railTransitSystem = new RailTransitSystem(this.scene, this.terrain, this.roadManager);
@@ -1937,6 +1938,9 @@ export class Engine {
     } else {
       this._lastHoverPtrGen = -1;
       this.spatialHighlighter.hideHover();
+      if (this.currentCameraMode === 'first_person' || this.currentCameraMode === 'cinematic_drone') {
+        this.raycastManager.setCursorVisible(false);
+      }
     }
 
     // Lighting, Weather & Vegetation Wind (track player position in First-Person mode so shadows follow avatar)
@@ -1962,7 +1966,25 @@ export class Engine {
         );
       }
     }
-    this.weatherSystem.update(deltaTime, this.cameraController.camera.position);
+    const rainOccluders: RainBuildingOccluder[] = [];
+    if (this.weatherSystem.currentWeather === 'rain' && this.buildingManager?.buildings?.size > 0) {
+      for (const b of this.buildingManager.buildings.values()) {
+        if (!b?.position) continue;
+        const rot = -(b.rotationY || 0);
+        const totalH = (b.floorCount || 1) * (b.floorHeight || 3.4) + 1.2;
+        rainOccluders.push({
+          cx: b.position.x,
+          cz: b.position.z,
+          halfW: (b.width || 10) * 0.5,
+          halfL: (b.length || 10) * 0.5,
+          cosNegRot: Math.cos(rot),
+          sinNegRot: Math.sin(rot),
+          roofTopY: b.position.y + totalH,
+          baseY: b.position.y,
+        });
+      }
+    }
+    this.weatherSystem.update(deltaTime, this.cameraController.camera.position, rainOccluders);
     this.lightingSystem.updateSky(
       deltaTime,
       this.weatherSystem.getWindStrength(),
@@ -2920,9 +2942,12 @@ export class Engine {
     this.postProcessingManager?.setNightBloomFactor(this.lightingSystem.currentNightGlowFactor);
     this.buildingManager?.refreshNightLighting(this.lightingSystem.currentNightGlowFactor, this.lightingSystem.currentHour);
     this.ambientTrafficSystem?.setWeather(weather);
+    this.cityEventManager?.setWeather(weather);
+    this.chronoUrbanismSystem?.update(0, this.lightingSystem?.currentHour ?? 12.0, weather);
     if (immediate) {
       this.lastWetnessPuddleSync = this.weatherSystem.wetnessFactor;
       RoadMaterialHelper.applyWetWeatherState(this.weatherSystem.wetnessFactor);
+      RoadPropPlacer.setWetness(this.weatherSystem.wetnessFactor);
       this.lotManager?.updateRainPuddles(this.weatherSystem.wetnessFactor, this.landscapeManager);
       this.ambientTrafficSystem?.setWetness(this.weatherSystem.wetnessFactor);
       this.ambientPedestrianSystem?.setWetness(this.weatherSystem.wetnessFactor);
@@ -2972,6 +2997,8 @@ export class Engine {
     this.buildingManager?.refreshNightLighting(this.lightingSystem.currentNightGlowFactor, this.lightingSystem.currentHour);
     this.ambientTrafficSystem?.setTimeOfDay(cfg.hour);
     this.ambientTrafficSystem?.setWeather(nextWeather);
+    this.cityEventManager?.setWeather(nextWeather);
+    this.chronoUrbanismSystem?.update(0, cfg.hour, nextWeather);
     this.sunPathVisualizer?.updateTime(cfg.hour, this.lightingSystem, this.lightingSystem.currentDayOfYear);
     try {
       useUIStore.setState({ timeOfDay: cfg.hour, weather: nextWeather });
@@ -3331,6 +3358,7 @@ export class Engine {
     this.railTransitSystem?.clearAll();
     this.trafficSignalSystem?.rebuildFromGraph(null);
     this.transitWalkabilitySystem?.clearManualStops();
+    this.transitWalkabilitySystem?.rebuildTransitNetwork(null, null, null, this.terrain);
     this.brtTransitManager?.rebuildFromTransitSystem(
       this.transitWalkabilitySystem,
       null,
@@ -3338,6 +3366,16 @@ export class Engine {
       this.ambientTrafficSystem,
       this.ambientPedestrianSystem
     );
+    this.cityEventManager?.clearAll();
+    this.chronoUrbanismSystem?.rebuildForWorld({
+      roadManager: null,
+      buildingManager: null,
+      landscapeManager: null,
+      transitSystem: null,
+      terrain: this.terrain,
+    });
+    this.venturiWindCorridorSystem?.clear();
+    this.splashParticlePool?.clear();
     this.buildingManager.clearAll();
     this.roadManager.clearAll();
     this.lotManager.clearAll();
@@ -3566,9 +3604,10 @@ export class Engine {
       this.roadManager.rebuildAll();
     }
 
-    // Slope-aware lot cut-and-fill terracing & retaining skirts for generated hillside / valley buildings
+    // Slope-aware lot cut-and-fill terracing & retaining skirts for generated hillside / valley / coastal buildings
     if (
       (config.topography && config.topography !== 'flat_plain') ||
+      (config.geographicPreset && config.geographicPreset !== 'mainland') ||
       riverCurves.length > 0
     ) {
       for (const bld of this.buildingManager.buildings.values()) {
@@ -3605,35 +3644,69 @@ export class Engine {
       for (const cand of candidates) {
         if (seeded >= targetTreeCount) break;
         const { x: tx, z: tz, rotY, scale } = cand;
+        const canopyRadius = 3.0 * scale;
 
-        // Avoid river trench if present
-        if (riverCurves.length > 0 && this.terrain) {
-          const elev = this.terrain.getHeightAt(tx, tz);
-          if (elev < -0.1) continue;
+        // Prevent underwater trees on ALL geographic presets (coastal_beach, island, archipelago, caldera_lake, river_valley)
+        const elev = this.terrain ? this.terrain.getHeightAt(tx, tz) : 0;
+        const isCoastalGeo =
+          config.geographicPreset === 'coastal_beach' ||
+          config.geographicPreset === 'island' ||
+          config.geographicPreset === 'archipelago' ||
+          config.geographicPreset === 'caldera_lake';
+        const minDryElev = isCoastalGeo ? 0.30 : -0.15;
+        if (this.terrain) {
+          if (elev < minDryElev) continue;
+          if (
+            typeof (this.terrain as any).isPointInLakeWater === 'function' &&
+            (this.terrain as any).isPointInLakeWater(tx, tz, 1.0)
+          ) {
+            continue;
+          }
+          if (this.riverManager && typeof this.riverManager.isPointInRiver === 'function' && this.riverManager.isPointInRiver(tx, tz)) {
+            continue;
+          }
         }
 
         // Avoid asphalt/sidewalks if roads exist
         if (this.roadManager && typeof this.roadManager.getNearestRoadSample === 'function') {
           const sample = this.roadManager.getNearestRoadSample(new THREE.Vector2(tx, tz));
-          if (sample && sample.distance < sample.corridorHalfWidth + 2.2) {
+          if (sample && sample.distance < sample.corridorHalfWidth + 2.5) {
             continue;
           }
         }
 
-        // Avoid building footprints
-        if (this.buildingManager && this.buildingManager.getBuildingAtPosition(tx, tz)) {
-          continue;
+        // Enforce full oriented building canopy clearance (>= canopyRadius + 0.85m) so trees NEVER poke into rooms!
+        if (this.buildingManager) {
+          if (this.buildingManager.getBuildingAtPosition(tx, tz)) continue;
+          const canopyClearance = Math.max(3.8, canopyRadius + 0.85);
+          let tooCloseToBuilding = false;
+          for (const bld of this.buildingManager.buildings.values()) {
+            const dx = tx - bld.position.x;
+            const dz = tz - bld.position.z;
+            const rot = bld.rotationY || 0;
+            const cosR = Math.cos(rot);
+            const sinR = Math.sin(rot);
+            const lx = dx * cosR - dz * sinR;
+            const lz = dx * sinR + dz * cosR;
+            if (
+              Math.abs(lx) <= (bld.width || 10) * 0.5 + canopyClearance &&
+              Math.abs(lz) <= (bld.length || 10) * 0.5 + canopyClearance
+            ) {
+              tooCloseToBuilding = true;
+              break;
+            }
+          }
+          if (tooCloseToBuilding) continue;
         }
 
         const species = treeSpecies[seeded % treeSpecies.length];
-        const elev = this.terrain ? this.terrain.getHeightAt(tx, tz) : 0;
         this.landscapeManager.addItem(
           {
             id: `custom_tree_${seeded}_${Date.now()}`,
             type: species,
             position: new THREE.Vector3(tx, elev, tz),
             rotationY: rotY,
-            radius: 3.0 * scale,
+            radius: canopyRadius,
           },
           { skipAnimation: true }
         );

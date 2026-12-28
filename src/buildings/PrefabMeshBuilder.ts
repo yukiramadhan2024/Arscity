@@ -848,6 +848,7 @@ export class PrefabMeshBuilder {
         (building.interiorLayouts[0] as any)._dimsKey = dimsKey;
       }
     }
+    effectiveBuilding.interiorLayouts = building.interiorLayouts;
 
     // Compute single-source-of-truth interior envelope & StairwellSpec BEFORE exterior/interior construction
     // so the 4-sub-slab stairwell hole, 3D stairs, 3-sided guardrails, and FirstPersonController colliders share 0.000m precision!
@@ -983,6 +984,8 @@ export class PrefabMeshBuilder {
     const rawExterior = new THREE.Group();
     rawExterior.userData._activeStairwellSpec = sharedStairwellSpec;
     rawExterior.userData._activeBuildingId = building.id;
+    this.currentBuildTopCeilY =
+      floorBaseY + Math.max(1, effectiveBuilding.floorCount || 1) * (effectiveBuilding.floorHeight || 3.6);
     const rawDetailProps = new THREE.Group();
 
     switch (effectiveBuilding.presetKey) {
@@ -1097,6 +1100,7 @@ export class PrefabMeshBuilder {
 
       rawExterior.add(terasGroup);
     }
+    this.currentBuildTopCeilY = undefined;
 
     // 1b. Scatter realistic architectural rooftop equipment into rawDetailProps (flat roofs only)
     const totalFloors = Math.max(1, effectiveBuilding.floorCount || 1);
@@ -1131,30 +1135,40 @@ export class PrefabMeshBuilder {
     // Partition rawExterior into modular sub-parts (podium_base, main_tower, side_wing, roof_crown)
     this.partitionAndCustomizeSubParts(rawExterior, building);
 
-    // 2. Build raw interior details (Floor 1 layout + synchronized StairwellSpec across ALL floors)
+    // 2. Build raw interior details (Floors 1..3 full room layouts + synchronized StairwellSpec across ALL floors)
     const rawInterior = new THREE.Group();
 
     if (!skipEnclosedInterior && building.interiorLayouts && building.interiorLayouts.length > 0) {
-      const layout = building.interiorLayouts[0];
-      const interiorGroup = InteriorMeshBuilder.buildFloorInterior(
-        layout,
-        floorBaseY,
-        effectiveBuilding.floorHeight || 3.6,
-        building.id,
-        building.archetype || building.presetKey || building.category || 'residential',
-        building.position,
-        building.userData?.floorMaterial,
-        building.userData?.floorColor,
-        {
-          width: interiorW,
-          length: interiorL,
-          insetPerSide: 0.29,
-          centerX: interiorCenterX,
-          centerZ: interiorCenterZ
-        },
-        sharedStairwellSpec
-      );
-      rawInterior.add(interiorGroup);
+      const flH = effectiveBuilding.floorHeight || 3.6;
+      const archStr = String(item?.archetype || building.archetype || '').toLowerCase();
+      const hasCustomSubParts = Boolean(building.subParts && Object.keys(building.subParts).length > 0);
+      // Stepped/cantilevered upper modules (cafe_container or custom subParts) keep Floor 1 interior layout to avoid wall coplanarity
+      const maxFloorsForLayout = archStr === 'cafe_container' || hasCustomSubParts ? 1 : 3;
+      const furnishedFloorCount = Math.min(maxFloorsForLayout, building.interiorLayouts.length, Math.max(1, totalFloors));
+      for (let flIdx = 0; flIdx < furnishedFloorCount; flIdx++) {
+        const layout = building.interiorLayouts[flIdx];
+        if (!layout) continue;
+        const interiorGroup = InteriorMeshBuilder.buildFloorInterior(
+          layout,
+          floorBaseY + flIdx * flH,
+          flH,
+          building.id,
+          building.archetype || building.presetKey || building.category || 'residential',
+          building.position,
+          building.userData?.floorMaterial,
+          building.userData?.floorColor,
+          {
+            width: interiorW,
+            length: interiorL,
+            insetPerSide: 0.29,
+            centerX: interiorCenterX,
+            centerZ: interiorCenterZ
+          },
+          sharedStairwellSpec,
+          building.rotationY || 0
+        );
+        rawInterior.add(interiorGroup);
+      }
     }
 
     // Build real 3D continuous flight of stairs with 0.95m 3-sided upper-floor guardrails synced to StairwellSpec
@@ -1722,55 +1736,64 @@ export class PrefabMeshBuilder {
       );
     }
 
-    // 2. Live Interior Room Doors from Floor 1 layout (so internal room doorways also swing cleanly!)
-    if (interiorEnv && !interiorEnv.skipEnclosedInterior && building.interiorLayouts?.[0]) {
-      const layout = building.interiorLayouts[0];
+    // 2. Live Interior Room Doors from Floors 1..3 layouts (so internal room doorways on ALL furnished floors swing cleanly!)
+    if (interiorEnv && !interiorEnv.skipEnclosedInterior && building.interiorLayouts && building.interiorLayouts.length > 0) {
+      const flH = building.floorHeight || 3.6;
+      const archStr = String(building.archetype || '').toLowerCase();
+      const hasCustomSubParts = Boolean(building.subParts && Object.keys(building.subParts).length > 0);
+      const maxDoorFloors = archStr === 'cafe_container' || hasCustomSubParts ? 1 : 3;
+      const doorFloorCount = Math.min(maxDoorFloors, building.interiorLayouts.length, Math.max(1, building.floorCount || 1));
       const insetPerSide = 0.29;
       const minXLimit = interiorEnv.centerX - interiorEnv.width * 0.5 + insetPerSide;
       const maxXLimit = interiorEnv.centerX + interiorEnv.width * 0.5 - insetPerSide;
       const minZLimit = interiorEnv.centerZ - interiorEnv.length * 0.5 + insetPerSide;
       const maxZLimit = interiorEnv.centerZ + interiorEnv.length * 0.5 - insetPerSide;
-      for (const wall of layout.walls) {
-        if (!wall.doorOpening) continue;
-        const th = wall.thickness || 0.15;
-        const pad = th * 0.5 + 0.02;
-        const p1 = new THREE.Vector2(
-          THREE.MathUtils.clamp(wall.start.x, minXLimit + pad, maxXLimit - pad),
-          THREE.MathUtils.clamp(wall.start.y, minZLimit + pad, maxZLimit - pad)
-        );
-        const p2 = new THREE.Vector2(
-          THREE.MathUtils.clamp(wall.end.x, minXLimit + pad, maxXLimit - pad),
-          THREE.MathUtils.clamp(wall.end.y, minZLimit + pad, maxZLimit - pad)
-        );
-        const dir = new THREE.Vector2().subVectors(p2, p1);
-        const len = dir.length();
-        if (len < 0.8) continue;
-        const angle = Math.atan2(dir.y, dir.x);
-        const op = wall.doorOpening;
-        const doorW = Math.min(op.width || 0.95, Math.max(0.5, len - 0.16));
-        const doorH = Math.min((wall.height || building.floorHeight || 3.4) - 0.2, Math.max(2.1, op.height || 2.2));
-        const halfDoorClear = Math.min(len * 0.5, doorW * 0.5 + 0.05);
-        const doorCenter = THREE.MathUtils.clamp(op.positionRatio * len, halfDoorClear, Math.max(halfDoorClear, len - halfDoorClear));
+      for (let flIdx = 0; flIdx < doorFloorCount; flIdx++) {
+        const layout = building.interiorLayouts[flIdx];
+        if (!layout) continue;
+        const flBaseY = interiorEnv.floorBaseY + flIdx * flH;
+        for (const wall of layout.walls) {
+          if (!wall.doorOpening) continue;
+          const th = wall.thickness || 0.15;
+          const pad = th * 0.5 + 0.02;
+          const p1 = new THREE.Vector2(
+            THREE.MathUtils.clamp(wall.start.x, minXLimit + pad, maxXLimit - pad),
+            THREE.MathUtils.clamp(wall.start.y, minZLimit + pad, maxZLimit - pad)
+          );
+          const p2 = new THREE.Vector2(
+            THREE.MathUtils.clamp(wall.end.x, minXLimit + pad, maxXLimit - pad),
+            THREE.MathUtils.clamp(wall.end.y, minZLimit + pad, maxZLimit - pad)
+          );
+          const dir = new THREE.Vector2().subVectors(p2, p1);
+          const len = dir.length();
+          if (len < 0.8) continue;
+          const angle = Math.atan2(dir.y, dir.x);
+          const op = wall.doorOpening;
+          const doorW = Math.min(op.width || 0.95, Math.max(0.5, len - 0.16));
+          const doorH = Math.min((wall.height || flH) - 0.2, Math.max(2.1, op.height || 2.2));
+          const halfDoorClear = Math.min(len * 0.5, doorW * 0.5 + 0.05);
+          const doorCenter = THREE.MathUtils.clamp(op.positionRatio * len, halfDoorClear, Math.max(halfDoorClear, len - halfDoorClear));
 
-        const wallDoorHolder = new THREE.Group();
-        wallDoorHolder.name = `InteriorDoorHolder_${wall.id}`;
-        wallDoorHolder.position.set(p1.x, interiorEnv.floorBaseY, p1.y);
-        wallDoorHolder.rotation.y = -angle;
-        doorsGroup.add(wallDoorHolder);
+          const wallDoorHolder = new THREE.Group();
+          wallDoorHolder.name = `InteriorDoorHolder_L${flIdx}_${wall.id}`;
+          wallDoorHolder.position.set(p1.x, flBaseY, p1.y);
+          wallDoorHolder.rotation.y = -angle;
+          doorsGroup.add(wallDoorHolder);
 
-        createHingedDoorLeaf(
-          `Door_${buildingId}_L0_${wall.id}`,
-          doorCenter - doorW * 0.5 + 0.02,
-          0,
-          0,
-          Math.max(0.45, doorW - 0.04),
-          doorH - 0.02,
-          false,
-          wallDoorHolder,
-          new THREE.Vector3(doorCenter, doorH * 0.5, 0),
-          doorW,
-          0
-        );
+          createHingedDoorLeaf(
+            `Door_${buildingId}_L${flIdx}_${wall.id}`,
+            doorCenter - doorW * 0.5 + 0.02,
+            0,
+            0,
+            Math.max(0.45, doorW - 0.04),
+            doorH - 0.02,
+            false,
+            wallDoorHolder,
+            new THREE.Vector3(doorCenter, doorH * 0.5, 0),
+            doorW,
+            0
+          );
+        }
       }
     }
 
@@ -2152,6 +2175,8 @@ export class PrefabMeshBuilder {
    * with open walk-through portal so cameras (Drone View & Walk Mode) can enter
    * and intermediate floor slabs with stair/atrium void cutouts.
    */
+  private static currentBuildTopCeilY: number | undefined = undefined;
+
   public static buildHollowPerimeterShell(
     group: THREE.Group,
     w: number,
@@ -2179,7 +2204,8 @@ export class PrefabMeshBuilder {
       floors,
       flH,
       group.userData?._activeStairwellSpec,
-      group.userData?._activeBuildingId
+      group.userData?._activeBuildingId,
+      this.currentBuildTopCeilY
     );
     const defaultPart: BuildingSubPartType = group.userData?.partType || 'main_tower';
     for (let i = startIdx; i < group.children.length; i++) {
@@ -3880,9 +3906,10 @@ export class PrefabMeshBuilder {
     rl: number,
     baseY: number,
     roofH: number,
-    roofMat: THREE.Material
+    roofMat: THREE.Material,
+    skipCeilingSoffit: boolean = false
   ): void {
-    RoofMeshBuilder.buildGableRoof(group, rw, rl, baseY, roofH, roofMat);
+    RoofMeshBuilder.buildGableRoof(group, rw, rl, baseY, roofH, roofMat, undefined, skipCeilingSoffit);
   }
 
   /**
@@ -3894,9 +3921,10 @@ export class PrefabMeshBuilder {
     rl: number,
     baseY: number,
     roofH: number,
-    roofMat: THREE.Material
+    roofMat: THREE.Material,
+    skipCeilingSoffit: boolean = false
   ): void {
-    RoofMeshBuilder.buildLimasanRoof(group, rw, rl, baseY, roofH, roofMat);
+    RoofMeshBuilder.buildLimasanRoof(group, rw, rl, baseY, roofH, roofMat, undefined, skipCeilingSoffit);
   }
 
   // ==========================================================================
@@ -5442,7 +5470,8 @@ export class PrefabMeshBuilder {
     const naveGroup = new THREE.Group();
     const naveFloors = Math.max(2, bld.floorCount || 2);
     this.buildHollowPerimeterShell(naveGroup, naveW, naveH, naveL, plinthH, stoneMat, true, 3.0, 3.2, naveFloors, naveH / naveFloors);
-    this.buildModernGableRoof(naveGroup, naveW + 1.2, naveL + 1.0, plinthH + naveH, 3.2, slateMat);
+    // Cathedral nave vaulted roof sits at naveH while multi-story stairwell climbs above; leave soffit open for gothic vault headroom
+    this.buildModernGableRoof(naveGroup, naveW + 1.2, naveL + 1.0, plinthH + naveH, 3.2, slateMat, true);
     naveGroup.position.set(0, 0, naveZ);
     group.add(naveGroup);
 
@@ -5515,7 +5544,8 @@ export class PrefabMeshBuilder {
 
       const rw = tw + 1.8;
       const rl = tl + 1.8;
-      this.buildModernHipRoof(group, rw, rl, ty + tierH * 0.65, 1.4, roofMat);
+      // Only seal the topmost pagoda tier roof; intermediate pagoda eaves stay open for internal stairwell headroom!
+      this.buildModernHipRoof(group, rw, rl, ty + tierH * 0.65, 1.4, roofMat, t < tiers - 1);
     }
 
     // 3. Ornate gold stupa pinnacle at top apex

@@ -47,6 +47,7 @@ export class RoadPropPlacer {
   private static currentNightGlowFactor: number = 0;
   private static currentWetnessFactor: number = 0;
   private static registeredGlowMeshes: Set<THREE.Object3D> = new Set();
+  private static registeredRainHideMeshes: Set<THREE.Object3D> = new Set();
 
   private static treeTrunkGeom: THREE.BufferGeometry | null = null;
   private static treeTrunkMat: THREE.MeshStandardMaterial | null = null;
@@ -120,6 +121,20 @@ export class RoadPropPlacer {
       }
     }
     return false;
+  }
+
+  /**
+   * Returns a flat snapshot of all placed roadside prop obstacle circles (poles, trees, bollards, benches, cafe tables)
+   * so pedestrian simulation can smoothly steer around physical streetscape furniture.
+   */
+  public static getPlacedPropObstacles(): Array<{ x: number; z: number; r: number }> {
+    const out: Array<{ x: number; z: number; r: number }> = [];
+    for (const props of RoadPropPlacer.placedPropsByEdge.values()) {
+      for (let i = 0; i < props.length; i++) {
+        out.push(props[i]);
+      }
+    }
+    return out;
   }
 
   /**
@@ -247,6 +262,8 @@ export class RoadPropPlacer {
     // 1. Street Lights, Companion Bollards, Park Benches, Street Bins & Terracotta Planter Pots (All Instanced)
     const lightTransforms: THREE.Matrix4[] = [];
     const lightPoolTransforms: THREE.Matrix4[] = [];
+    const posSidePoleAnchors: THREE.Vector3[] = [];
+    const negSidePoleAnchors: THREE.Vector3[] = [];
     const bollardTransforms: THREE.Matrix4[] = [];
     const benchTransforms: THREE.Matrix4[] = [];
     const potTransforms: THREE.Matrix4[] = [];
@@ -278,6 +295,11 @@ export class RoadPropPlacer {
           m.makeRotationY(Math.atan2(-side * norm.x, -side * norm.z));
           m.setPosition(lightPos);
           lightTransforms.push(m);
+          if (!isBridge) {
+            const baseAnchor = new THREE.Vector3(lightPos.x, lightPos.y, lightPos.z);
+            if (side === 1) posSidePoleAnchors.push(baseAnchor);
+            else negSidePoleAnchors.push(baseAnchor);
+          }
 
           // Ground pool matrix sits slightly toward the lane under the lantern head while keeping lightPos.y invariant
           const poolPos = pt.clone().addScaledVector(norm, side * poolOffset);
@@ -389,12 +411,20 @@ export class RoadPropPlacer {
       }
     }
 
-    // 2. Trees and Flush Tree Pits (curbside furnishing zone, strictly clear of yellow tactile strip & deduplicated against LandscapeManager trees)
+    // 2. Trees and Flush Tree Pits (curbside furnishing zone, strictly clear of yellow tactile strip, building walls, water & LandscapeManager trees)
     const treeTransforms: THREE.Matrix4[] = [];
     const planterTransforms: THREE.Matrix4[] = [];
     if (profile.hasTrees && profile.treeSpacing > 0 && swWidth > 0) {
-      const treeLateral =
-        profile.width * 0.5 + (swWidth >= 3.5 ? 1.25 : Math.max(0.75, swWidth * 0.34));
+      // Match RoadGeometryBuilder tactile strip inner edge so granite tree pits NEVER overlap yellow tactile paving
+      const tacCenterFromCurb = swWidth >= 3.5 ? swWidth * 0.60 : swWidth >= 2.2 ? swWidth * 0.68 : swWidth * 0.46;
+      const tacInnerEdgeFromCurb = tacCenterFromCurb - 0.225;
+      const pitScale = swWidth >= 3.5 ? 1.0 : 0.68;
+      const pitOuterHalf = 0.68 * pitScale;
+      const maxTreeDistFromCurb = Math.max(0.50, tacInnerEdgeFromCurb - pitOuterHalf - 0.14);
+      const desiredTreeFromCurb = swWidth >= 3.5 ? 1.25 : Math.min(0.75, swWidth * 0.30);
+      const treeFromCurb = Math.min(desiredTreeFromCurb, maxTreeDistFromCurb);
+      const treeLateral = profile.width * 0.5 + treeFromCurb;
+
       let rootObj: THREE.Object3D | null = group;
       while (rootObj && rootObj.parent) {
         rootObj = rootObj.parent;
@@ -403,6 +433,32 @@ export class RoadPropPlacer {
         (terrain as any)?.scene?.userData?._activeLandscapeManager ??
         (rootObj as any)?.userData?._activeLandscapeManager ??
         null;
+      const activeBuildingMgr =
+        (terrain as any)?.buildingManager ??
+        (terrain as any)?.scene?.userData?._activeBuildingManager ??
+        (rootObj as any)?.userData?._activeBuildingManager ??
+        null;
+
+      // Enforce full tree canopy clearance (>= 3.8m from every building wall) so roadside tree canopies NEVER poke into rooms!
+      const isTooCloseToAnyBuilding = (wx: number, wz: number, canopyClearanceM: number = 3.8): boolean => {
+        if (!activeBuildingMgr?.buildings) return false;
+        for (const bld of activeBuildingMgr.buildings.values()) {
+          if (!bld?.position) continue;
+          const dx = wx - bld.position.x;
+          const dz = wz - bld.position.z;
+          const rot = bld.rotationY || 0;
+          const cosR = Math.cos(rot);
+          const sinR = Math.sin(rot);
+          const lx = dx * cosR - dz * sinR;
+          const lz = dx * sinR + dz * cosR;
+          const hw = (bld.width || 10) * 0.5 + canopyClearanceM;
+          const hl = (bld.length || 10) * 0.5 + canopyClearanceM;
+          if (Math.abs(lx) <= hw && Math.abs(lz) <= hl) {
+            return true;
+          }
+        }
+        return false;
+      };
 
       const hasNearbyLandscapeTree = (wx: number, wz: number, minDist: number): boolean => {
         if (!activeLandscapeMgr?.items) return false;
@@ -439,15 +495,29 @@ export class RoadPropPlacer {
         const treePos = pt.clone().addScaledVector(norm, treeOffset);
         treePos.y = resolvePropY(treePos.x, treePos.z, gy, onBridgeSpan);
 
-        // Check if treePos falls on another road's asphalt or collides with existing curated landscape trees/lamps
+        // Sample pre-recess design ground height so flat mainland roadbeds (-0.36m trench) are NOT mistaken for underwater!
+        const groundAtTree = terrain
+          ? (typeof (terrain as any).getDesignSurfaceHeightAt === 'function'
+              ? (terrain as any).getDesignSurfaceHeightAt(treePos.x, treePos.z)
+              : terrain.getHeightAt(treePos.x, treePos.z))
+          : treePos.y;
+        const isCoastalPreset =
+          terrain?.activeGeographicPreset === 'coastal_beach' ||
+          terrain?.activeGeographicPreset === 'island' ||
+          terrain?.activeGeographicPreset === 'archipelago' ||
+          terrain?.activeGeographicPreset === 'caldera_lake';
+        const isUnderwater = groundAtTree < (isCoastalPreset ? 0.20 : -0.15);
+
+        // Check if treePos falls on another road's asphalt, water, or collides with buildings/landscape trees/lamps
         const treeOverlapsOtherRoad = roadManager
           ? roadManager.isPointOnRoadAsphalt(treePos.x, treePos.z, 0.5, edge.id)
           : false;
         const collidesExisting =
           hasNearbyLandscapeTree(treePos.x, treePos.z, 7.0) ||
-          hasNearbyPole(treePos.x, treePos.z, 2.8);
+          hasNearbyPole(treePos.x, treePos.z, 2.8) ||
+          isTooCloseToAnyBuilding(treePos.x, treePos.z, 3.8);
 
-        if (!treeOverlapsOtherRoad && !onBridgeSpan && !collidesExisting) {
+        if (!treeOverlapsOtherRoad && !onBridgeSpan && !isUnderwater && !collidesExisting) {
           const scale = 0.94 + ((Math.floor(d) * 31) % 5) * 0.045;
           const rotY = ((treeIdx * 2.39996) % (Math.PI * 2));
           const m = new THREE.Matrix4().compose(
@@ -457,9 +527,12 @@ export class RoadPropPlacer {
           );
           treeTransforms.push(m);
 
-          // Flush Granite Tree Pit around every road tree
-          const pm = new THREE.Matrix4();
-          pm.setPosition(treePos);
+          // Flush Granite Tree Pit scaled cleanly so it NEVER clips the yellow tactile paving strip
+          const pm = new THREE.Matrix4().compose(
+            treePos,
+            new THREE.Quaternion(),
+            new THREE.Vector3(pitScale, 1.0, pitScale)
+          );
           planterTransforms.push(pm);
           treeIdx++;
         }
@@ -589,25 +662,74 @@ export class RoadPropPlacer {
       }
     }
 
-    // Warm overhead corridor festoon string-lights along arterial/pedestrian sidewalks (suspended cleanly between poles at y = +4.65m)
-    if (profile.hasStreetLights && swWidth >= 2.2 && lightTransforms.length >= 2) {
-      const poleSideOffset = profile.width * 0.5 + Math.min(0.95, Math.max(0.55, swWidth * 0.28));
-      const spanLen = Math.min(18.0, Math.max(8.0, profile.lightSpacing || 16.0));
-      for (let sd = startRadius + spanLen * 0.5; sd < edge.length - endRadius - spanLen * 0.5; sd += spanLen) {
-        const st = sd / edge.length;
-        const spt = graph.sampleBezier(edge.controlPoints, st);
-        const { norm: sNorm, gy: sGy, isBridge: sBridge } = sampleAtT(st);
-        if (sBridge) continue;
-        const stringPos = spt.clone().addScaledVector(sNorm, poleSideOffset);
-        stringPos.y = resolvePropY(stringPos.x, stringPos.z, sGy, false);
-        const yaw = Math.atan2(-sNorm.z, sNorm.x);
-        const sm = new THREE.Matrix4().compose(
-          stringPos,
-          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yaw),
-          new THREE.Vector3(1.0, 1.0, Math.min(1.25, spanLen / 12.0))
-        );
-        stringLightTransforms.push(sm);
-      }
+    // Warm overhead corridor festoon string-lights anchored strictly pole-to-pole between actual placed streetlight poles
+    // (3D slope compensation locks wire ends directly to pole tops with 0.000m detachment even on steep hills/embankments!)
+    if (profile.hasStreetLights && swWidth >= 2.2) {
+      const maxSpanDist = Math.min(30.0, Math.max(18.0, (profile.lightSpacing || 20) * 1.35));
+      let rootForLights: THREE.Object3D | null = group;
+      while (rootForLights && rootForLights.parent) rootForLights = rootForLights.parent;
+      const bldMgrForLights =
+        (terrain as any)?.buildingManager ??
+        (terrain as any)?.scene?.userData?._activeBuildingManager ??
+        (rootForLights as any)?.userData?._activeBuildingManager ??
+        null;
+      const pointInsideBuildingFootprint = (wx: number, wz: number): boolean => {
+        if (!bldMgrForLights?.buildings) return false;
+        for (const bld of bldMgrForLights.buildings.values()) {
+          if (!bld?.position) continue;
+          const dx = wx - bld.position.x;
+          const dz = wz - bld.position.z;
+          const rot = bld.rotationY || 0;
+          const cosR = Math.cos(rot);
+          const sinR = Math.sin(rot);
+          const lx = dx * cosR - dz * sinR;
+          const lz = dx * sinR + dz * cosR;
+          if (Math.abs(lx) <= (bld.width || 10) * 0.5 + 0.35 && Math.abs(lz) <= (bld.length || 10) * 0.5 + 0.35) {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const connectSidePoles = (poles: THREE.Vector3[]): void => {
+        const colX = new THREE.Vector3();
+        const colY = new THREE.Vector3(0, 1, 0);
+        const colZ = new THREE.Vector3();
+        for (let pi = 0; pi < poles.length - 1; pi++) {
+          const baseA = poles[pi];
+          const baseB = poles[pi + 1];
+          const spanDist = baseA.distanceTo(baseB);
+          if (spanDist < 4.0 || spanDist > maxSpanDist) continue;
+          const midX = (baseA.x + baseB.x) * 0.5;
+          const midZ = (baseA.z + baseB.z) * 0.5;
+          if (pointInsideBuildingFootprint(midX, midZ)) continue;
+
+          // Pure vertical-Y + sloped-Z affine basis anchored at exact ground midpoint (midX, midBaseY, midZ):
+          // - Local (0, +4.55, -6) maps to (baseA.x, baseA.y + 4.55, baseA.z) with 0.000m error!
+          // - Local (0, +4.55, +6) maps to (baseB.x, baseB.y + 4.55, baseB.z) with 0.000m error!
+          // - Hanging bulbs remain strictly vertical (colY = (0, 1, 0)), and matrix origin stays flush on sidewalk ground!
+          const dx = baseB.x - baseA.x;
+          const dy = baseB.y - baseA.y;
+          const dz = baseB.z - baseA.z;
+          const horizLen = Math.hypot(dx, dz);
+          if (horizLen < 1.0) continue;
+          const midBaseY = (baseA.y + baseB.y) * 0.5;
+          let posY = midBaseY;
+          if (terrain && typeof (terrain as any).getDesignSurfaceHeightAt === 'function') {
+            const localDesignY = (terrain as any).getDesignSurfaceHeightAt(midX, midZ);
+            posY = THREE.MathUtils.clamp(midBaseY, localDesignY + 0.20, localDesignY + 0.55);
+          }
+          const yScale = Math.max(0.5, (midBaseY + 4.55 - posY) / 4.55);
+          colX.set(dz / horizLen, 0, -dx / horizLen);
+          colY.set(0, yScale, 0);
+          colZ.set(dx / 12.0, dy / 12.0, dz / 12.0);
+          const sm = new THREE.Matrix4().makeBasis(colX, colY, colZ);
+          sm.setPosition(midX, posY, midZ);
+          stringLightTransforms.push(sm);
+        }
+      };
+      connectSidePoles(posSidePoleAnchors);
+      connectSidePoles(negSidePoleAnchors);
     }
 
     // Register roadside sidewalk benches as sittable InteractiveSeat slots cleanly per edge
@@ -781,9 +903,18 @@ export class RoadPropPlacer {
     const bulbsMesh = batcher.getPartMesh('street_lights', 'StreetLightBulbs');
     const halosMesh = batcher.getPartMesh('street_lights', 'StreetLightHalos');
     const poolsMesh = batcher.getPartMesh('street_lights', 'StreetLightGroundPools');
-    if (bulbsMesh) this.registeredGlowMeshes.add(bulbsMesh);
-    if (halosMesh) this.registeredGlowMeshes.add(halosMesh);
-    if (poolsMesh) this.registeredGlowMeshes.add(poolsMesh);
+    if (bulbsMesh) {
+      bulbsMesh.visible = isNightActive;
+      this.registeredGlowMeshes.add(bulbsMesh);
+    }
+    if (halosMesh) {
+      halosMesh.visible = isNightActive;
+      this.registeredGlowMeshes.add(halosMesh);
+    }
+    if (poolsMesh) {
+      poolsMesh.visible = isNightActive;
+      this.registeredGlowMeshes.add(poolsMesh);
+    }
 
     for (let i = 0; i < payload.lightTransforms.length; i++) {
       const m = payload.lightTransforms[i];
@@ -954,15 +1085,21 @@ export class RoadPropPlacer {
     }
 
     if (payload.cafeSetTransforms && payload.cafeSetTransforms.length > 0) {
+      const showParasols = this.currentWetnessFactor <= 0.25;
       if (!batcher.hasSpecies('sidewalk_cafe_sets')) {
         batcher.registerSpecies(
           'sidewalk_cafe_sets',
           [
             { name: 'SidewalkCafeWood', geometry: this.cafeWoodGeom!, material: this.benchWoodMat!, castShadow: false, receiveShadow: true },
-            { name: 'SidewalkCafeParasols', geometry: this.cafeCanopyGeom!, material: this.cafeCanopyMat!, castShadow: false, receiveShadow: true },
+            { name: 'SidewalkCafeParasols', geometry: this.cafeCanopyGeom!, material: this.cafeCanopyMat!, castShadow: false, receiveShadow: true, visible: showParasols },
           ],
           64
         );
+      }
+      const parasolMesh = batcher.getPartMesh('sidewalk_cafe_sets', 'SidewalkCafeParasols');
+      if (parasolMesh) {
+        parasolMesh.visible = showParasols;
+        this.registeredRainHideMeshes.add(parasolMesh);
       }
       for (let i = 0; i < payload.cafeSetTransforms.length; i++) {
         batcher.upsertInstance(`${edgeId}:cafe_set:${i}`, 'sidewalk_cafe_sets', payload.cafeSetTransforms[i]);
@@ -1462,15 +1599,15 @@ export class RoadPropPlacer {
     this.cafeCanopyMat = new THREE.MeshStandardMaterial({ color: 0xf4ece1, roughness: 0.80, metalness: 0.02 });
     this.cafeCanopyMat.userData.isSharedMaterial = true;
 
-    // 12. Warm Overhead Corridor String-Lights (Festoon Garland, geometry translated +4.55m above ground origin)
+    // 12. Warm Overhead Corridor String-Lights (Festoon Garland translated +4.55m above ground origin; base length 12.0m scaled exactly to pole-to-pole span)
     const wire = new THREE.CylinderGeometry(0.014, 0.014, 12.0, 5);
     wire.rotateX(Math.PI / 2);
     wire.translate(0, 4.55, 0);
     this.stringLightWireGeom = wire;
     const bulbParts: THREE.BufferGeometry[] = [];
     for (let bi = -2; bi <= 2; bi++) {
-      const zOff = bi * 2.1;
-      const sagY = 4.55 - 0.26 * (1 - (bi / 2.6) * (bi / 2.6));
+      const zOff = bi * 2.0;
+      const sagY = 4.55 - 0.24 * (1 - (bi / 2.8) * (bi / 2.8));
       const b = new THREE.SphereGeometry(0.068, 6, 5);
       b.translate(0, sagY - 0.08, zOff);
       bulbParts.push(b);
@@ -1543,6 +1680,14 @@ export class RoadPropPlacer {
       const isNightActive = this.currentNightGlowFactor > 0.01;
       const wetReflectBoost = 0.14 + 0.18 * clamped;
       this.groundPoolMat.opacity = isNightActive ? this.currentNightGlowFactor * wetReflectBoost : 0.0;
+    }
+    const showOutdoorParasols = clamped <= 0.25;
+    for (const obj of this.registeredRainHideMeshes) {
+      if (obj.parent !== null) {
+        obj.visible = showOutdoorParasols;
+      } else {
+        this.registeredRainHideMeshes.delete(obj);
+      }
     }
   }
 

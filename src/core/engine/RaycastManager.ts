@@ -156,6 +156,7 @@ export class RaycastManager {
     });
     this.cursorMarker = new THREE.Mesh(ringGeom, ringMat);
     this.cursorMarker.position.set(0, 0.05, 0);
+    this.cursorMarker.visible = false;
     this.cursorMarker.name = 'CursorMarker';
     scene.add(this.cursorMarker);
 
@@ -311,6 +312,11 @@ export class RaycastManager {
   }
 
   public update(): void {
+    if (!this.cursorVisibleEnabled) {
+      this.isHoveringGround = false;
+      this.cursorMarker.visible = false;
+      return;
+    }
     if (!this.camera || this.mouse.x < -1 || this.mouse.x > 1 || this.mouse.y < -1 || this.mouse.y > 1) {
       this.isHoveringGround = false;
       this.cursorMarker.visible = false;

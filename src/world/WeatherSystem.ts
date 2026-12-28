@@ -8,6 +8,17 @@ import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 
 export type WeatherType = 'clear' | 'overcast' | 'rain' | 'fog';
 
+export interface RainBuildingOccluder {
+  cx: number;
+  cz: number;
+  halfW: number;
+  halfL: number;
+  cosNegRot: number;
+  sinNegRot: number;
+  roofTopY: number;
+  baseY: number;
+}
+
 export class WeatherSystem {
   public static readonly WETNESS_TRANSITION_DURATION_SEC = 4.0;
 
@@ -234,7 +245,11 @@ export class WeatherSystem {
     this.scene.add(this.rainParticles);
   }
 
-  public update(deltaTime: number, cameraPosition: THREE.Vector3): void {
+  public update(
+    deltaTime: number,
+    cameraPosition: THREE.Vector3,
+    buildingOccluders?: ReadonlyArray<RainBuildingOccluder>
+  ): void {
     const dt = Math.max(0, deltaTime);
     // Smooth 4-second transition for wetnessFactor (0.0 clear -> 1.0 rain in 4.0s, and dries back to 0.0)
     const targetWetness = this.currentWeather === 'rain' ? 1.0 : 0.0;
@@ -283,18 +298,94 @@ export class WeatherSystem {
       } else {
         const speed = 65 * deltaTime;
         const boxSize = 100;
+        const topResetY = Math.max(50, cameraPosition.y + 35);
 
         for (let i = 0; i < this.rainCount; i++) {
           positions[i * 3 + 1] -= speed; // Fall downwards
 
           // Reset if hit ground or out of view
-          if (positions[i * 3 + 1] < 0) {
-            positions[i * 3 + 1] = 50 + Math.random() * 15;
+          if (positions[i * 3 + 1] < Math.min(0, cameraPosition.y - 25)) {
+            positions[i * 3 + 1] = topResetY + Math.random() * 15;
             positions[i * 3] = cameraPosition.x + (Math.random() - 0.5) * boxSize * 2;
             positions[i * 3 + 2] = cameraPosition.z + (Math.random() - 0.5) * boxSize * 2;
           }
         }
       }
+
+      // Roof & Interior Rain Occlusion: keep ZERO rain streaks inside building volumes
+      // while leaving rain 100% visible outside windows and above roofs!
+      if (buildingOccluders && buildingOccluders.length > 0) {
+        const nearby: RainBuildingOccluder[] = [];
+        for (let b = 0; b < buildingOccluders.length; b++) {
+          const occ = buildingOccluders[b];
+          const dxC = occ.cx - cameraPosition.x;
+          const dzC = occ.cz - cameraPosition.z;
+          const maxR = Math.max(occ.halfW, occ.halfL) + 115;
+          if (dxC * dxC + dzC * dzC <= maxR * maxR) {
+            nearby.push(occ);
+          }
+        }
+
+        if (nearby.length > 0) {
+          const eavePad = 0.55;
+          for (let i = 0; i < this.rainCount; i++) {
+            let rx = positions[i * 3];
+            let ry = positions[i * 3 + 1];
+            let rz = positions[i * 3 + 2];
+
+            for (let b = 0; b < nearby.length; b++) {
+              const occ = nearby[b];
+              if (ry > occ.roofTopY + 0.45) continue;
+              const dx = rx - occ.cx;
+              const dz = rz - occ.cz;
+              // World -> local rotation by -rotY in Three.js XZ space:
+              // lx = dx * cos(-rotY) + dz * sin(-rotY), lz = -dx * sin(-rotY) + dz * cos(-rotY)
+              const lx = dx * occ.cosNegRot + dz * occ.sinNegRot;
+              const lz = -dx * occ.sinNegRot + dz * occ.cosNegRot;
+              const limW = occ.halfW + eavePad;
+              const limL = occ.halfL + eavePad;
+              if (Math.abs(lx) <= limW && Math.abs(lz) <= limL) {
+                // Eject raindrop cleanly outside the nearest exterior wall so outdoor rain stays lush through windows
+                const penX = limW - Math.abs(lx);
+                const penZ = limL - Math.abs(lz);
+                let outLx = lx;
+                let outLz = lz;
+                if (penX < penZ) {
+                  outLx = (lx >= 0 ? 1 : -1) * (limW + 1.15);
+                } else {
+                  outLz = (lz >= 0 ? 1 : -1) * (limL + 1.15);
+                }
+                // Local -> world rotation by +rotY (cos(+r) = cosNegRot, sin(+r) = -sinNegRot)
+                rx = occ.cx + outLx * occ.cosNegRot - outLz * occ.sinNegRot;
+                rz = occ.cz + outLx * occ.sinNegRot + outLz * occ.cosNegRot;
+                // Guard against pushing into an adjacent neighboring building
+                let hitsOther = false;
+                for (let b2 = 0; b2 < nearby.length; b2++) {
+                  if (b2 === b) continue;
+                  const o2 = nearby[b2];
+                  if (ry > o2.roofTopY + 0.45) continue;
+                  const dx2 = rx - o2.cx;
+                  const dz2 = rz - o2.cz;
+                  const lx2 = dx2 * o2.cosNegRot + dz2 * o2.sinNegRot;
+                  const lz2 = -dx2 * o2.sinNegRot + dz2 * o2.cosNegRot;
+                  if (Math.abs(lx2) <= o2.halfW + eavePad && Math.abs(lz2) <= o2.halfL + eavePad) {
+                    hitsOther = true;
+                    break;
+                  }
+                }
+                if (hitsOther) {
+                  ry = occ.roofTopY + 8.0 + (i % 7) * 1.5;
+                }
+                positions[i * 3] = rx;
+                positions[i * 3 + 1] = ry;
+                positions[i * 3 + 2] = rz;
+                break;
+              }
+            }
+          }
+        }
+      }
+
       this.rainGeometry.attributes.position.needsUpdate = true;
     }
   }

@@ -9,6 +9,26 @@ import { WasmGeometryBridge } from '../../wasm/WasmGeometryBridge';
  * Joglo, Limasan (Hip), Gable (Pelana), Sawtooth, Shed, Arched Vault, Butterfly, Flat.
  */
 export class RoofMeshBuilder {
+  private static sharedCeilingSoffitMat: THREE.Material | null = null;
+
+  public static getSharedCeilingSoffitMaterial(): THREE.Material {
+    if (!this.sharedCeilingSoffitMat) {
+      const plasterMat = this.getMaterial('plaster', '#F7F6F2');
+      const soffitMat = plasterMat.clone();
+      soffitMat.side = THREE.DoubleSide;
+      if (soffitMat instanceof THREE.MeshStandardMaterial) {
+        soffitMat.color.setHex(0xf7f6f2);
+        soffitMat.emissive.setHex(0x4a4843);
+        soffitMat.emissiveIntensity = 0.38;
+        soffitMat.roughness = 0.92;
+        soffitMat.metalness = 0.0;
+      }
+      soffitMat.userData.isSharedMaterial = true;
+      this.sharedCeilingSoffitMat = soffitMat;
+    }
+    return this.sharedCeilingSoffitMat;
+  }
+
   private static getMaterial(name: string, fallbackColor?: string): THREE.Material {
     return MaterialLibrary.get(name) || MaterialLibrary.getInstance().getMaterial(name, {
       color: fallbackColor ? parseInt(fallbackColor.replace('#', '0x')) : 0xcccccc
@@ -373,6 +393,7 @@ export class RoofMeshBuilder {
     finialMesh.castShadow = true;
     group.add(finialMesh);
 
+    this.addInteriorCeilingSoffit(group, rw, rl, roofBaseY);
     this.addOverhangContactAO(group, rw, rl, roofBaseY, 0.20);
   }
 
@@ -386,7 +407,8 @@ export class RoofMeshBuilder {
     baseY: number,
     roofH: number,
     roofMat: THREE.Material,
-    lisplangMat?: THREE.Material
+    lisplangMat?: THREE.Material,
+    skipCeilingSoffit: boolean = false
   ): void {
     const halfW = rw * 0.5;
     const halfL = rl * 0.5;
@@ -498,6 +520,9 @@ export class RoofMeshBuilder {
     this.addBox(group, rw + 0.16, 0.06, 0.10, 0, baseY + 0.04, -halfL - 0.02, fasciaMat, 0, 0, 0, false);
     this.addBox(group, 0.10, 0.06, rl + 0.16, halfW + 0.02, baseY + 0.04, 0, fasciaMat, 0, 0, 0, false);
     this.addBox(group, 0.10, 0.06, rl + 0.16, -halfW - 0.02, baseY + 0.04, 0, fasciaMat, 0, 0, 0, false);
+    if (!skipCeilingSoffit) {
+      this.addInteriorCeilingSoffit(group, rw, rl, baseY);
+    }
     this.addOverhangContactAO(group, rw, rl, baseY, 0.19);
   }
 
@@ -511,7 +536,8 @@ export class RoofMeshBuilder {
     baseY: number,
     roofH: number,
     roofMat: THREE.Material,
-    lisplangMat?: THREE.Material
+    lisplangMat?: THREE.Material,
+    skipCeilingSoffit: boolean = false
   ): void {
     const halfW = rw * 0.5;
     const halfL = rl * 0.5;
@@ -612,7 +638,41 @@ export class RoofMeshBuilder {
     this.addBox(group, slopeLen + 0.12, 0.18, 0.08, halfW * 0.5, baseY + roofH * 0.5, halfL + 0.02, fasciaMat, 0, 0, -slopeAngle, false);
     this.addBox(group, slopeLen + 0.12, 0.18, 0.08, -halfW * 0.5, baseY + roofH * 0.5, -halfL - 0.02, fasciaMat, 0, 0, slopeAngle, false);
     this.addBox(group, slopeLen + 0.12, 0.18, 0.08, halfW * 0.5, baseY + roofH * 0.5, -halfL - 0.02, fasciaMat, 0, 0, -slopeAngle, false);
+    if (!skipCeilingSoffit) {
+      this.addInteriorCeilingSoffit(group, rw, rl, baseY);
+    }
     this.addOverhangContactAO(group, rw, rl, baseY, 0.19);
+  }
+
+  /**
+   * Adds an opaque downward-facing matte plaster ceiling slab/soffit at the base of any pitched/curved roof
+   * so standing on the top floor and looking up NEVER exposes sky, clouds, or floating pendant lamps.
+   */
+  public static addInteriorCeilingSoffit(
+    group: THREE.Group,
+    rw: number,
+    rl: number,
+    baseY: number
+  ): THREE.Mesh {
+    // Inset slightly inside roof eave overhang so ceiling slab never z-fights with exterior fascia or stone walls
+    const slabW = Math.max(0.5, rw - 0.58);
+    const slabL = Math.max(0.5, rl - 0.58);
+    const slabThickness = 0.14;
+    const soffitMat = this.getSharedCeilingSoffitMaterial();
+    const slabGeo = new THREE.BoxGeometry(slabW, slabThickness, slabL);
+    const slabMesh = new THREE.Mesh(slabGeo, soffitMat);
+    slabMesh.position.set(0, baseY - slabThickness * 0.5 - 0.004, 0);
+    slabMesh.receiveShadow = true;
+    slabMesh.castShadow = false;
+    slabMesh.name = 'RoofInteriorCeilingSlab';
+    slabMesh.userData = {
+      xrayRole: 'roof',
+      surfaceType: 'ceiling',
+      isFloorSlab: true,
+      isRoofCeilingSlab: true,
+    };
+    group.add(slabMesh);
+    return slabMesh;
   }
 
   /**
@@ -637,6 +697,7 @@ export class RoofMeshBuilder {
       this.addBox(group, rw, 0.12, slopeLen, 0, baseY + roofH * 0.5, toothCenterZ, roofMat, -angle);
       this.addBox(group, rw * 0.95, roofH, 0.05, 0, baseY + roofH * 0.5, toothCenterZ + toothLen * 0.5, glassMat, 0, 0, 0, false);
     }
+    this.addInteriorCeilingSoffit(group, rw, rl, baseY);
   }
 
   /**
@@ -661,6 +722,7 @@ export class RoofMeshBuilder {
     // Papan Lisplang
     const fasciaMat = lisplangMat || this.getMaterial('wood_slat', '#451a03');
     this.addBox(group, rw + 0.1, 0.18, 0.08, 0, baseY + 0.09, rl * 0.5, fasciaMat, 0, 0, 0, false);
+    this.addInteriorCeilingSoffit(group, rw, rl, baseY);
     this.addOverhangContactAO(group, rw, rl, baseY, 0.18);
   }
 
@@ -688,6 +750,7 @@ export class RoofMeshBuilder {
       const py = baseY + Math.cos(a) * vaultH;
       this.addBox(group, segW, 0.14, rl, px, py, 0, roofMat, 0, 0, -a);
     }
+    this.addInteriorCeilingSoffit(group, rw, rl, baseY);
   }
 
   /**
@@ -712,6 +775,7 @@ export class RoofMeshBuilder {
     const fasciaMat = lisplangMat || this.getMaterial('wood_slat', '#451a03');
     this.addBox(group, 0.08, 0.18, rl + 0.1, -halfW, baseY + roofH + 0.09, 0, fasciaMat, 0, 0, 0, false);
     this.addBox(group, 0.08, 0.18, rl + 0.1, halfW, baseY + roofH + 0.09, 0, fasciaMat, 0, 0, 0, false);
+    this.addInteriorCeilingSoffit(group, rw, rl, baseY);
   }
 
   /**

@@ -1218,6 +1218,477 @@ async function runGateV90(page, report) {
   console.log('[visual-audit] Gate v90 Telemetry:', JSON.stringify(report.gateV90, null, 2));
 }
 
+async function runGateV91(page, report) {
+  console.log('\n--- Running GATE v91 (18 Systemic Logic & Visual Fixes — Hilly Coastal Rain + Sunny CFD + Rotated Ruko Interiors) ---');
+  // 1. Dismiss landing overlay cleanly via Malioboro load, then initialize hilly coastal_beach + waterfront_coastal custom map!
+  await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    const eng = window.__arscityDebug.getEngine();
+    eng.initializeCustomMap({
+      cityName: 'Audit Pesisir Berbukit',
+      mapSize: 800,
+      geographicPreset: 'coastal_beach',
+      gameMode: 'simulation',
+      layoutTemplate: 'waterfront_coastal',
+      topography: 'hills',
+      hillHeight: 12,
+      treeDensityPercent: 55,
+      startTime: 11.25,
+    });
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setTimeOfDay(11.25);
+  });
+  await waitFrames(page, 22);
+
+  // Collect rigorous automated scene diagnostics on the live hilly coastal map
+  const coastalDiagnostics = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const terrain = eng.terrain;
+    let riverLinerCount = 0;
+    terrain.riverLinerGroup?.traverse((o) => { if (o.isMesh) riverLinerCount++; });
+
+    let underwaterTrees = 0;
+    let treePenetratingBuilding = 0;
+    for (const item of eng.landscapeManager.items.values()) {
+      const tStr = String(item.type || '');
+      if (!tStr.includes('tree') && !tStr.includes('palm') && !tStr.includes('pine')) continue;
+      if (terrain.getHeightAt(item.position.x, item.position.z) < 0.20) underwaterTrees++;
+      for (const bld of eng.buildingManager.buildings.values()) {
+        const dx = item.position.x - bld.position.x;
+        const dz = item.position.z - bld.position.z;
+        const rot = bld.rotationY || 0;
+        const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
+        const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+        if (Math.abs(lx) <= bld.width * 0.5 + 3.2 && Math.abs(lz) <= bld.length * 0.5 + 3.2) {
+          treePenetratingBuilding++;
+        }
+      }
+    }
+
+    const bldSummaries = Array.from(eng.buildingManager.buildings.values()).map((b) => ({
+      id: b.id,
+      name: b.name,
+      presetKey: b.presetKey,
+      rotY: Number((b.rotationY || 0).toFixed(3)),
+      floors: b.floorCount,
+      pos: [Number(b.position.x.toFixed(1)), Number(b.position.y.toFixed(2)), Number(b.position.z.toFixed(1))],
+    }));
+
+    return {
+      uCoastalWaterPresent: terrain.contourUniforms?.uCoastalWaterPresent?.value ?? null,
+      riverLinerCount,
+      underwaterTrees,
+      treePenetratingBuilding,
+      boatCount: eng.marineAndSkyEcosystem?.vessels?.length ?? 0,
+      bldSummaries: bldSummaries.slice(0, 8),
+    };
+  });
+
+  // Shot 1: Coastal Orbit overview showing town, smooth organic beach shoreline, ocean water edge & sculpted boats!
+  await page.evaluate(() => {
+    window.__arscityDebug.setCameraMode('orbit');
+    window.__arscityDebug.setOrbitCamera([82, 66, 205], [-5, 0.5, 58]);
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v91_01_coastal_orbit_shoreline_boats.png');
+
+  // Shot 8 (capture while in clear coastal mode): Low close-up on sculpted tapered boat + feathered V-wake
+  await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const v = eng.marineAndSkyEcosystem?.vessels?.[0];
+    if (v) {
+      eng.marineAndSkyEcosystem.update(0.05);
+      const fwdX = Math.sin(v.headingYaw);
+      const fwdZ = Math.cos(v.headingYaw);
+      const rightX = Math.cos(v.headingYaw);
+      const rightZ = -Math.sin(v.headingYaw);
+      window.__arscityDebug.setOrbitCamera(
+        [v.position.x + rightX * 11 - fwdX * 7, v.position.y + 4.8, v.position.z + rightZ * 11 - fwdZ * 7],
+        [v.position.x - fwdX * 1.5, v.position.y + 0.6, v.position.z - fwdZ * 1.5]
+      );
+    } else {
+      window.__arscityDebug.setOrbitCamera([25, 10, 165], [0, 0, 145]);
+    }
+  });
+  await waitFrames(page, 8);
+  await snap(page, 'v91_08_boat_closeup_sculpted_wake.png');
+
+  // Shot 2: Hilly outer sidewalk retaining wall, T-junction straight-side apron, corner skirt, tactile strip & pole-to-pole string lights
+  await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const nodes = Array.from(eng.roadManager.graph.nodes.values());
+    const junction = nodes.find((n) => n.connectedEdgeIds.length >= 3);
+    if (junction) {
+      const gy = eng.terrain.getExactGroundSupportY(junction.position.x, junction.position.z, 'sidewalk');
+      // Low outside-slope vantage looking directly at outer retaining skirts & intersection sidewalk apron!
+      window.__arscityDebug.setOrbitCamera(
+        [junction.position.x - 19, gy + 2.4, junction.position.z + 22],
+        [junction.position.x + 2, gy + 0.5, junction.position.z - 2]
+      );
+    }
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v91_02_hilly_sidewalk_and_intersection_closeup.png');
+
+  // Shot 9 (while in clear coastal mode): Live 1:1 wooden pier walkability + deep ocean barrier verification (even with X-Ray ON!)
+  const shorelinePierStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const fp = eng.firstPersonController;
+    const dockPos = eng.marineAndSkyEcosystem?.dockPositions?.[0];
+    let dockFeetY = null;
+    let dockWaterBlocked = null;
+    let openSeaBlockedNormal = null;
+    let openSeaBlockedXRay = null;
+    let carBlockedXRay = null;
+
+    // Locate deep sea point
+    let seaPt = [0, 145];
+    for (let z = -160; z <= 180; z += 10) {
+      if (eng.terrain.getHeightAt(0, z) < -1.2) {
+        seaPt = [0, z];
+        break;
+      }
+    }
+    fp.fpGhostWalkXRay = false;
+    openSeaBlockedNormal = fp.isDeepUnbridgedWater(seaPt[0], seaPt[1]);
+    fp.fpGhostWalkXRay = true;
+    openSeaBlockedXRay = fp.isDeepUnbridgedWater(seaPt[0], seaPt[1]);
+    carBlockedXRay = !fp.canVehicleMoveTo(0, 0, seaPt[0], seaPt[1], 1.0, 2.2, 0);
+    fp.fpGhostWalkXRay = false;
+
+    if (dockPos) {
+      dockWaterBlocked = fp.isDeepUnbridgedWater(dockPos.x, dockPos.z);
+      dockFeetY = Number(fp.calculateGroundHeight(dockPos.x, dockPos.z, true).toFixed(3));
+      window.__arscityDebug.teleportFP(dockPos.x, dockFeetY + 1.65, dockPos.z, 0.25, -0.14, { handsFree: true });
+      fp.setPerspectiveMode('third_person');
+      fp.thirdPersonDistanceM = 4.2;
+      fp.update(0.016);
+    }
+    return {
+      hasDock: Boolean(dockPos),
+      dockWaterBlocked,
+      dockFeetY,
+      openSeaBlockedNormal,
+      openSeaBlockedXRay,
+      carBlockedXRay,
+    };
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v91_09_shoreline_pier_and_ocean_block.png');
+  await page.evaluate(() => window.__arscityDebug.setCameraMode('orbit'));
+
+  // Shot 3: Rainy 1:1 First-Person sidewalk (08:00, pouring rain) -> verify umbrellas at head height, HUD says 'Hujan' NOT 'Terik',
+  // ZERO CFD arch or open market stalls in rain, ZERO stray pink cursor ring, NPCs avoiding poles!
+  const rainySidewalkStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.setTimeOfDay(8.0);
+    window.__arscityDebug.setWeather('rain', true);
+    eng.cityEventManager?.updateForHour(8.0);
+    eng.chronoUrbanismSystem?.update(0.05, 8.0, 'rain');
+    // Run multi-second live pedestrian simulation (30 steps = 1.5s) to verify continuous obstacle deflection & peer separation!
+    for (let k = 0; k < 30; k++) {
+      eng.ambientPedestrianSystem?.update(0.05, eng.cameraController.camera.position);
+    }
+
+    // Position 1:1 FP player on main arterial sidewalk facing pedestrians with umbrellas
+    const ped = eng.ambientPedestrianSystem?.agents?.find((a) => a.zoneKind === 'sidewalk' && !a.seatedAtHalte) ||
+      eng.ambientPedestrianSystem?.agents?.[0];
+    if (ped) {
+      const fwdX = Math.sin(ped.headingYaw);
+      const fwdZ = Math.cos(ped.headingYaw);
+      const cx = ped.position.x + fwdX * 7.5;
+      const cz = ped.position.z + fwdZ * 7.5;
+      const cy = eng.terrain.getExactGroundSupportY(cx, cz, 'sidewalk');
+      const lookYaw = Math.atan2(ped.position.x - cx, ped.position.z - cz);
+      window.__arscityDebug.teleportFP(cx, cy + 1.65, cz, lookYaw, -0.04, { handsFree: true });
+    } else {
+      window.__arscityDebug.teleportFP(0, 3.0, 12, 0, -0.05, { handsFree: true });
+    }
+    const fp = eng.firstPersonController;
+    fp.setPerspectiveMode('first_person');
+    fp.outdoorComfortAccumS = 1.0;
+    const comfort = fp.getOutdoorComfortTelemetry();
+    fp.emitState();
+
+    // Audit umbrella heights relative to ground
+    const umbMesh = eng.ambientPedestrianSystem?.umbrellaMesh;
+    let maxUmbHipAboveGround = 0;
+    if (umbMesh && umbMesh.visible && umbMesh.count > 0) {
+      const arr = umbMesh.instanceMatrix.array;
+      for (let u = 0; u < umbMesh.count; u++) {
+        const b = u * 16;
+        const sx = Math.hypot(arr[b], arr[b + 1], arr[b + 2]);
+        if (sx < 0.01) continue;
+        const gY = eng.terrain.getExactGroundSupportY(arr[b + 12], arr[b + 14], 'sidewalk');
+        const delta = arr[b + 13] - gY;
+        if (delta > maxUmbHipAboveGround) maxUmbHipAboveGround = delta;
+      }
+    }
+
+    return {
+      weatherLabel: comfort.weatherLabel,
+      cursorMarkerVisible: eng.raycastManager.cursorMarker.visible,
+      cfdVisibleInRain: eng.cityEventManager?.cfdGroup?.visible ?? false,
+      chronoMorningVisibleInRain: eng.chronoUrbanismSystem?.morningGroup?.visible ?? false,
+      umbrellaCount: umbMesh?.count ?? 0,
+      maxUmbHipAboveGround: Number(maxUmbHipAboveGround.toFixed(3)),
+    };
+  });
+  await waitFrames(page, 12);
+  await snap(page, 'v91_03_rainy_fp_sidewalk_umbrellas_hud.png');
+
+  // Shot 5, 6, 7: Inside rotated Ruko Tepian Air 1 during pouring rain!
+  const rotatedRukoStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const fp = eng.firstPersonController;
+    const blds = Array.from(eng.buildingManager.buildings.values());
+    const targetBld =
+      blds.find((b) => (b.floorCount || 1) >= 2 && Math.abs(b.rotationY || 0) > 0.25) ||
+      blds.find((b) => (b.floorCount || 1) >= 2) ||
+      blds[0];
+    if (!targetBld) return null;
+
+    // Enter Floor 1 of rotated Ruko Tepian Air 1 cleanly, then let FirstPersonController discover its live nearby sofa & sit ON it!
+    const fl1BaseY = targetBld.position.y + (targetBld.plinthHeight ?? 0.35);
+    window.__arscityDebug.teleportFP(
+      targetBld.position.x,
+      fl1BaseY + 1.65,
+      targetBld.position.z,
+      0,
+      -0.06,
+      { handsFree: true }
+    );
+    fp.insideBuildingId = targetBld.id;
+    fp.setPerspectiveMode('third_person');
+    fp.thirdPersonDistanceM = 3.0;
+    fp.update(0.016);
+
+    // Trigger real sitDown on the detected Floor 1 sofa (or closest registered seat inside this building)
+    const seatToSit = fp.nearbySeat;
+    if (seatToSit) {
+      fp.sitDown(seatToSit);
+      fp.seatYawTarget = null;
+      fp.isPointerLocked = true;
+      fp.yaw = seatToSit.facingAngle + Math.PI - 0.55;
+      fp.pitch = -0.14;
+      fp.update(0.016);
+    }
+
+    let seatLocalOffsetInside = false;
+    if (seatToSit) {
+      const dx = seatToSit.worldPosition.x - targetBld.position.x;
+      const dz = seatToSit.worldPosition.z - targetBld.position.z;
+      const rot = targetBld.rotationY || 0;
+      const lx = dx * Math.cos(rot) - dz * Math.sin(rot);
+      const lz = dx * Math.sin(rot) + dz * Math.cos(rot);
+      seatLocalOffsetInside = Math.abs(lx) <= targetBld.width * 0.5 && Math.abs(lz) <= targetBld.length * 0.5;
+    }
+
+    return {
+      buildingId: targetBld.id,
+      buildingName: targetBld.name,
+      rotY: Number((targetBld.rotationY || 0).toFixed(3)),
+      isSeated: fp.isSeated,
+      seatedOn: seatToSit?.label ?? null,
+      seatWorldPos: seatToSit
+        ? [
+            Number(seatToSit.worldPosition.x.toFixed(2)),
+            Number(seatToSit.worldPosition.y.toFixed(2)),
+            Number(seatToSit.worldPosition.z.toFixed(2)),
+          ]
+        : null,
+      seatLocalOffsetInside,
+    };
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v91_05_ruko_fl1_seated_on_sofa_rain.png');
+
+  // Shot 6: Inside Floor 2 (Lt. 2/2!) of rotated Ruko Tepian Air 1 during pouring rain -> furnished Master Bedroom, ZERO tree canopy, ZERO rain indoors!
+  const fl2Stats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const fp = eng.firstPersonController;
+    fp.standUp();
+    fp.setPerspectiveMode('first_person');
+    const blds = Array.from(eng.buildingManager.buildings.values());
+    const targetBld =
+      blds.find((b) => (b.floorCount || 1) >= 2 && b.interiorLayouts?.[1]?.rooms?.some((r) => r.type === 'bedroom')) ||
+      blds.find((b) => (b.floorCount || 1) >= 2) ||
+      blds[0];
+    if (!targetBld) return null;
+
+    // Use real gameplay goToFloor(2) so player stands firmly on Floor 2 (Lt. 2/2)!
+    fp.insideBuildingId = targetBld.id;
+    fp.goToFloor(2);
+    const flH = targetBld.floorHeight || 3.4;
+    const fl2Y = targetBld.position.y + (targetBld.plinthHeight ?? 0.35) + flH;
+    const rot = targetBld.rotationY || 0;
+    // Frame the Floor 2 bedroom interior cleanly from the foot of the bed so bed, pillows, wardrobe, desk & windows are all visible!
+    const bedRoom = targetBld.interiorLayouts?.[1]?.rooms?.find((r) => r.type === 'bedroom');
+    const targetLx = bedRoom ? bedRoom.labelPosition.x : -targetBld.width * 0.2;
+    const targetLz = bedRoom ? bedRoom.labelPosition.y : -targetBld.length * 0.1;
+    const camLx = targetLx + 0.4;
+    const camLz = targetLz + 2.85;
+    const wx = targetBld.position.x + camLx * Math.cos(rot) + camLz * Math.sin(rot);
+    const wz = targetBld.position.z - camLx * Math.sin(rot) + camLz * Math.cos(rot);
+    const tx = targetBld.position.x + targetLx * Math.cos(rot) + targetLz * Math.sin(rot);
+    const tz = targetBld.position.z - targetLx * Math.sin(rot) + targetLz * Math.cos(rot);
+    fp.position.set(wx, fl2Y + fp.eyeHeight, wz);
+    fp.currentFloor = 2;
+    fp.yaw = Math.atan2(tx - wx, tz - wz);
+    fp.pitch = -0.18;
+    fp.velocityY = 0;
+    fp.isGrounded = true;
+    fp.update(0.016);
+    fp.emitState();
+    return {
+      buildingId: targetBld.id,
+      buildingName: targetBld.name,
+      currentFloor: fp.currentFloor,
+      playerY: Number(fp.position.y.toFixed(2)),
+      fl2Rooms: (targetBld.interiorLayouts?.[1]?.rooms || []).map((r) => r.type),
+    };
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v91_06_ruko_fl2_bedroom_furnished_no_tree.png');
+
+  // Shot 7: Standing on Floor 2 (Lt. 2/2) looking straight UP at ceiling under pitched roof during pouring rain!
+  await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const fp = eng.firstPersonController;
+    fp.pitch = 1.15;
+    fp.update(0.016);
+  });
+  await waitFrames(page, 8);
+  await snap(page, 'v91_07_ruko_fl2_ceiling_lookup_rain.png');
+
+  // Shot 4: Sunny morning Car Free Day + Morning Market on Malioboro (07:45 WIB, clear)
+  const sunnyCfdStats = await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setTimeOfDay(7.75);
+    eng.cityEventManager?.rebuildForWorld();
+    eng.cityEventManager?.setWeather('clear');
+    eng.cityEventManager?.updateForHour(7.75);
+    eng.chronoUrbanismSystem?.update(0.05, 7.75, 'clear');
+    for (let k = 0; k < 25; k++) {
+      eng.ambientPedestrianSystem?.update(0.05, eng.cameraController.camera.position);
+    }
+    eng.cityPulseAdvisor?.evaluate?.(
+      {
+        hour: 7.75,
+        wetnessFactor: 0,
+        floodedAreaM2: 0,
+        floodedBuildingCount: 0,
+        greenRatioPercent: 25,
+        buildingCount: eng.buildingManager?.buildings?.size ?? 10,
+        trafficPhaseLabel: 'Pagi',
+        isRushHour: true,
+      },
+      999
+    );
+
+    const snapEv = eng.cityEventManager?.getSnapshot();
+    const anchor = snapEv?.cfdAnchor;
+    if (anchor) {
+      window.__arscityDebug.setCameraMode('orbit');
+      window.__arscityDebug.setOrbitCamera(
+        [anchor.x + 12, anchor.y + 6.5, anchor.z + 24],
+        [anchor.x, anchor.y + 3.2, anchor.z]
+      );
+    }
+    // Check min CFD pillar distance to any Halte stop
+    let minPillarToHalteM = 999;
+    const stopStates = eng.brtTransitManager?.stopStates ?? [];
+    eng.cityEventManager?.cfdGroup?.updateMatrixWorld(true);
+    eng.cityEventManager?.cfdGroup?.traverse((obj) => {
+      if (obj.name === 'CfdArchPillar') {
+        const wp = new window.__ARSCITY_THREE__.Vector3();
+        obj.getWorldPosition(wp);
+        for (const st of stopStates) {
+          if (!st?.stop?.position) continue;
+          const d = Math.hypot(wp.x - st.stop.position.x, wp.z - st.stop.position.z);
+          if (d < minPillarToHalteM) minPillarToHalteM = d;
+        }
+      }
+    });
+    return {
+      cfdActive: snapEv?.carFreeDayActive ?? false,
+      cfdPropCount: snapEv?.cfdPropCount ?? 0,
+      minPillarToHalteM: Number(minPillarToHalteM.toFixed(2)),
+      activePulseAlertId: eng.cityPulseAdvisor?.getActiveAlert?.()?.id ?? null,
+      chronoMorningStalls: eng.chronoUrbanismSystem?.getTelemetry()?.morningStallCount ?? 0,
+      activeChronoObstacles: eng.chronoUrbanismSystem?.getActiveObstacles()?.length ?? 0,
+    };
+  });
+  await waitFrames(page, 12);
+  await snap(page, 'v91_04_sunny_cfd_and_morning_market.png');
+
+  // Shot 10: Live caldera_lake geographic preset -> verify clearCurrentWorld() removes ALL stale buses/shelters AND starter town stays strictly on dry caldera shore!
+  const calderaStats = await page.evaluate(async () => {
+    const eng = window.__arscityDebug.getEngine();
+    eng.clearCurrentWorld();
+    const lingeringBuses = eng.brtTransitManager?.getSnapshot?.().activeBusCount ?? 0;
+    const lingeringShelters = eng.transitWalkabilitySystem?.sheltersGroup?.children?.length ?? 0;
+    const lingeringCfd = eng.cityEventManager?.getSnapshot?.().cfdPropCount ?? 0;
+    const lingeringChrono = eng.chronoUrbanismSystem?.getTelemetry?.().totalCorridorsEvaluated ?? 0;
+
+    eng.initializeCustomMap({
+      cityName: 'Danau Kaldera Audit',
+      layoutTemplate: 'blank_canvas',
+      geographicPreset: 'caldera_lake',
+      topography: 'hills',
+      mapSize: 400,
+      gameMode: 'sandbox',
+      startTime: 10.5,
+      treeDensityPercent: 55,
+    });
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setTimeOfDay(10.5);
+    window.__arscityDebug.setCameraMode('orbit');
+    window.__arscityDebug.setOrbitCamera([0, 95, 225], [0, 6, 15]);
+    let underwaterTrees = 0;
+    for (const it of eng.landscapeManager.items.values()) {
+      const t = String(it.type || '');
+      if (!t.includes('tree') && !t.includes('palm') && !t.includes('pine')) continue;
+      const elev = eng.terrain.getDesignSurfaceHeightAt(it.position.x, it.position.z);
+      const inLake = eng.terrain.isPointInLakeWater(it.position.x, it.position.z, 0.2);
+      if (elev < 0.15 || inLake) underwaterTrees++;
+    }
+    let submergedBuildings = 0;
+    for (const b of eng.buildingManager.buildings.values()) {
+      if (eng.terrain.isPointInLakeWater(b.position.x, b.position.z, 0.5)) {
+        submergedBuildings++;
+      }
+    }
+    return {
+      coastalShaderActive: eng.terrain.contourUniforms?.uCoastalWaterPresent?.value ?? 0,
+      lakeBasinCount: eng.terrain.lakeBasins?.length ?? 0,
+      lingeringBuses,
+      lingeringShelters,
+      lingeringCfd,
+      lingeringChrono,
+      submergedBuildings,
+      underwaterTrees,
+    };
+  });
+  await waitFrames(page, 12);
+  await snap(page, 'v91_10_caldera_lake_smooth_shoreline.png');
+
+  report.gateV91 = {
+    coastalDiagnostics,
+    shorelinePierStats,
+    rainySidewalkStats,
+    rotatedRukoStats,
+    fl2Stats,
+    sunnyCfdStats,
+    calderaStats,
+  };
+  console.log('[visual-audit] Gate v91 Telemetry:', JSON.stringify(report.gateV91, null, 2));
+}
+
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const executablePath = findLocalBrowserExecutable();
@@ -1291,6 +1762,9 @@ async function main() {
     }
     if (SELECTED_GATE === 'v90' || SELECTED_GATE === 'all') {
       await runGateV90(page, report);
+    }
+    if (SELECTED_GATE === 'v91' || SELECTED_GATE === 'all') {
+      await runGateV91(page, report);
     }
 
     report.consoleErrors = consoleErrors;

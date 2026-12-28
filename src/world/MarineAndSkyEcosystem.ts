@@ -113,6 +113,8 @@ export class MarineAndSkyEcosystem {
   private readonly birdBodyMat: THREE.MeshStandardMaterial;
   private readonly birdWingMat: THREE.MeshStandardMaterial;
   private readonly surfFoamMat: THREE.MeshBasicMaterial;
+  private readonly boatWakeTex: THREE.CanvasTexture | null;
+  private readonly surfFoamTex: THREE.CanvasTexture | null;
   private readonly dockWoodMat: THREE.MeshStandardMaterial;
   private readonly dockPilingMat: THREE.MeshStandardMaterial;
   private readonly dockLanternMat: THREE.MeshStandardMaterial;
@@ -145,18 +147,16 @@ export class MarineAndSkyEcosystem {
     this.rootGroup.add(this.docksGroup);
     this.scene.add(this.rootGroup);
 
-    // Tapered boat hull + cabin + V-wake plane
-    const hull = new THREE.BoxGeometry(1.0, 0.42, 3.2);
-    hull.translate(0, 0.14, 0);
-    this.boatHullGeo = hull;
+    // Sculpted tapered Nusantara boat hull (pointed bow, flared sheer, transom stern, recessed deck lip)
+    this.boatHullGeo = MarineAndSkyEcosystem.createSculptedBoatHullGeometry();
 
-    const cabin = new THREE.BoxGeometry(0.76, 0.46, 1.65);
-    cabin.translate(0, 0.56, -0.15);
-    this.boatCabinGeo = cabin;
+    // Layered boat cabin superstructure with raked wheelhouse windshield, dark window bands & canopy brow
+    this.boatCabinGeo = MarineAndSkyEcosystem.createSculptedBoatCabinGeometry();
 
-    const wake = new THREE.PlaneGeometry(1.6, 4.4);
+    // Trailing feathered V-wake plane behind stern (alpha=0 soft edges — never a flat grey rectangle)
+    const wake = new THREE.PlaneGeometry(2.5, 5.4);
     wake.rotateX(-Math.PI * 0.5);
-    wake.translate(0, 0.03, -3.1);
+    wake.translate(0, 0.09, -3.55);
     this.boatWakeGeo = wake;
 
     // Articulated bird torso + separate left/right wings pivoted at wing root (X = 0)
@@ -176,23 +176,44 @@ export class MarineAndSkyEcosystem {
     surf.rotateX(-Math.PI * 0.5);
     this.surfFoamGeo = surf;
 
-    this.boatHullMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.72, metalness: 0.06 });
-    this.boatCabinMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.65, metalness: 0.04 });
+    this.boatWakeTex = MarineAndSkyEcosystem.createFeatheredWakeTexture();
+    this.surfFoamTex = MarineAndSkyEcosystem.createFeatheredSurfTexture();
+
+    this.boatHullMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.68,
+      metalness: 0.06,
+    });
+    this.boatCabinMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      vertexColors: true,
+      roughness: 0.58,
+      metalness: 0.08,
+    });
     this.boatWakeMat = new THREE.MeshBasicMaterial({
-      color: 0xe6f6ff,
+      color: 0xf4fbff,
+      map: this.boatWakeTex,
       transparent: true,
-      opacity: 0.46,
+      opacity: this.boatWakeTex ? 0.84 : 0.22,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
       side: THREE.DoubleSide,
     });
 
     this.birdBodyMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, metalness: 0.0 });
     this.birdWingMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.82, metalness: 0.0 });
     this.surfFoamMat = new THREE.MeshBasicMaterial({
-      color: 0xf0f9ff,
+      color: 0xf4fbff,
+      map: this.surfFoamTex,
       transparent: true,
-      opacity: 0.54,
+      opacity: this.surfFoamTex ? 0.72 : 0.28,
       depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
       side: THREE.DoubleSide,
     });
 
@@ -630,12 +651,12 @@ export class MarineAndSkyEcosystem {
         this.boatHullMesh.setMatrixAt(i, this._mat);
         this.boatCabinMesh.setMatrixAt(i, this._mat);
 
-        // Animated trailing soft wake scaled by vessel speed & wave pulse
-        const wakePulse = 0.88 + 0.16 * Math.sin(this.simClockS * 3.8 + v.bobPhase);
+        // Animated trailing soft wake scaled by vessel speed & wave pulse (sits cleanly above water plane waves!)
+        const wakePulse = 0.92 + 0.12 * Math.sin(this.simClockS * 3.2 + v.bobPhase);
         this._euler.set(0, v.headingYaw, 0, 'YXZ');
         this._quat.setFromEuler(this._euler);
         this._scale.set(sWid * 1.25 * wakePulse, 1, sLen * 1.25 * wakePulse);
-        this._pos.set(v.position.x, -0.40, v.position.z);
+        this._pos.set(v.position.x, -0.36, v.position.z);
         this._mat.compose(this._pos, this._quat, this._scale);
         this.boatWakeMesh.setMatrixAt(i, this._mat);
       }
@@ -750,11 +771,251 @@ export class MarineAndSkyEcosystem {
     this.birdBodyMat.dispose();
     this.birdWingMat.dispose();
     this.surfFoamMat.dispose();
+    this.boatWakeTex?.dispose();
+    this.surfFoamTex?.dispose();
     this.dockWoodMat.dispose();
     this.dockPilingMat.dispose();
     this.dockLanternMat.dispose();
     if (this.rootGroup.parent) {
       this.rootGroup.parent.remove(this.rootGroup);
     }
+  }
+
+  /**
+   * Builds a multi-station lofted tapered boat hull (+Z bow, -Z transom stern)
+   * with flared sheer, rising bow stem, dark anti-fouling waterline band, and warm teak gunwale rim.
+   */
+  public static createSculptedBoatHullGeometry(): THREE.BufferGeometry {
+    // Stations from stern (-Z) to pointed bow (+Z): [z, keelHalfW, chineHalfW, gunwaleHalfW, keelY, chineY, gunwaleY]
+    const stations: Array<[number, number, number, number, number, number, number]> = [
+      [-1.58, 0.30, 0.42, 0.48, -0.06, 0.06, 0.36],
+      [-0.95, 0.36, 0.49, 0.56, -0.10, 0.05, 0.34],
+      [-0.10, 0.38, 0.53, 0.60, -0.11, 0.05, 0.34],
+      [0.68, 0.28, 0.43, 0.51, -0.09, 0.07, 0.38],
+      [1.26, 0.12, 0.22, 0.30, -0.04, 0.12, 0.46],
+      [1.76, 0.015, 0.025, 0.04, 0.04, 0.20, 0.54],
+    ];
+
+    const positions: number[] = [];
+    const colors: number[] = [];
+    const indices: number[] = [];
+
+    const cKeel = new THREE.Color(0x526478); // Subtle anti-fouling lower hull tint
+    const cChine = new THREE.Color(0xdbe3eb); // Clean hull side (multiplied by instanceColor)
+    const cGunwale = new THREE.Color(0xffffff); // Bright sunlit sheer rim
+    const cDeck = new THREE.Color(0xd7c4a5); // Warm timber deck interior
+
+    // 7 profile vertices per station: [leftGunwale, leftChine, leftKeel, rightKeel, rightChine, rightGunwale, deckCenter]
+    const ringSize = 7;
+    for (let s = 0; s < stations.length; s++) {
+      const [z, kw, cw, gw, ky, cy, gy] = stations[s];
+      const deckY = gy - 0.08;
+      const ring: Array<[number, number, number, THREE.Color]> = [
+        [-gw, gy, z, cGunwale],
+        [-cw, cy, z, cChine],
+        [-kw, ky, z, cKeel],
+        [kw, ky, z, cKeel],
+        [cw, cy, z, cChine],
+        [gw, gy, z, cGunwale],
+        [0, deckY, z, cDeck],
+      ];
+      for (const [x, y, zz, col] of ring) {
+        positions.push(x, y, zz);
+        colors.push(col.r, col.g, col.b);
+      }
+    }
+
+    const pushQuad = (a: number, b: number, c: number, d: number) => {
+      indices.push(a, b, c, a, c, d);
+    };
+
+    for (let s = 0; s < stations.length - 1; s++) {
+      const r0 = s * ringSize;
+      const r1 = (s + 1) * ringSize;
+      // Outer hull skin around sides and keel bottom
+      for (let k = 0; k < 5; k++) {
+        pushQuad(r0 + k, r0 + k + 1, r1 + k + 1, r1 + k);
+      }
+      // Recessed deck floor across leftGunwale -> deckCenter -> rightGunwale
+      pushQuad(r0 + 0, r1 + 0, r1 + 6, r0 + 6);
+      pushQuad(r0 + 6, r1 + 6, r1 + 5, r0 + 5);
+    }
+
+    // Close transom stern (station 0) and bow stem cap (last station)
+    const st0 = 0;
+    indices.push(st0 + 0, st0 + 6, st0 + 1, st0 + 1, st0 + 6, st0 + 2, st0 + 2, st0 + 6, st0 + 3, st0 + 3, st0 + 6, st0 + 4, st0 + 4, st0 + 6, st0 + 5);
+    const stN = (stations.length - 1) * ringSize;
+    indices.push(stN + 0, stN + 1, stN + 6, stN + 1, stN + 2, stN + 6, stN + 2, stN + 3, stN + 6, stN + 3, stN + 4, stN + 6, stN + 4, stN + 5, stN + 6);
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geom.setIndex(indices);
+    geom.computeVertexNormals();
+    return geom;
+  }
+
+  /**
+   * Builds a sculpted wheelhouse cabin + bridge window glazing band + sun-visor roof overhang
+   * + forward bow deck seat (all merged into one lightweight BufferGeometry with vertex colors).
+   */
+  public static createSculptedBoatCabinGeometry(): THREE.BufferGeometry {
+    const parts: Array<{ geo: THREE.BufferGeometry; col: number }> = [];
+
+    // Main lower cabin coaming
+    const base = new THREE.BoxGeometry(0.76, 0.24, 1.48);
+    base.translate(0, 0.42, -0.22);
+    parts.push({ geo: base, col: 0xf8fafc });
+
+    // Tinted bridge window band (sloped forward slightly via upper cabin taper)
+    const winBand = new THREE.BoxGeometry(0.72, 0.20, 1.30);
+    winBand.translate(0, 0.62, -0.26);
+    parts.push({ geo: winBand, col: 0x1e3a5f });
+
+    // Overhanging sunshade roof canopy with slim brow
+    const roof = new THREE.BoxGeometry(0.86, 0.07, 1.68);
+    roof.translate(0, 0.76, -0.24);
+    parts.push({ geo: roof, col: 0xffffff });
+
+    // Roof navigation mast / radar spar
+    const mast = new THREE.CylinderGeometry(0.02, 0.03, 0.42, 6);
+    mast.translate(0, 0.98, -0.10);
+    parts.push({ geo: mast, col: 0x475569 });
+
+    // Forward deck bench trim near bow
+    const bowSeat = new THREE.BoxGeometry(0.56, 0.08, 0.36);
+    bowSeat.translate(0, 0.36, 0.86);
+    parts.push({ geo: bowSeat, col: 0xc29b6e });
+
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const colors: number[] = [];
+    const tmpCol = new THREE.Color();
+
+    for (const part of parts) {
+      const nonIdx = part.geo.index ? part.geo.toNonIndexed() : part.geo;
+      if (!nonIdx.attributes.normal) nonIdx.computeVertexNormals();
+      const pos = nonIdx.attributes.position as THREE.BufferAttribute;
+      const norm = nonIdx.attributes.normal as THREE.BufferAttribute;
+      tmpCol.setHex(part.col);
+      for (let i = 0; i < pos.count; i++) {
+        positions.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+        normals.push(norm.getX(i), norm.getY(i), norm.getZ(i));
+        colors.push(tmpCol.r, tmpCol.g, tmpCol.b);
+      }
+      if (nonIdx !== part.geo) nonIdx.dispose();
+      part.geo.dispose();
+    }
+
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+    merged.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    return merged;
+  }
+
+  /**
+   * Procedural soft feathered V-wake CanvasTexture (alpha=0 borders, realistic twin Kelvin wake arms & stern froth).
+   */
+  public static createFeatheredWakeTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 128;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+    // PlaneGeometry.rotateX(-PI/2) maps UV v=0 (canvas bottom y=height-1) to +Z (stern) and UV v=1 (canvas top y=0) to -Z (far tail).
+    // Compute v = 0 at stern (narrow V-apex + prop wash) and v = 1 at far trailing tail (wide feathered Kelvin V-arms fading to 0)!
+    const img = ctx.createImageData(canvas.width, canvas.height);
+    const data = img.data;
+    for (let y = 0; y < canvas.height; y++) {
+      const v = 1.0 - y / (canvas.height - 1); // 0 = right behind stern (+Z), 1 = far trail (-Z)
+      const longFade = Math.sin(Math.min(1, v * 6.5) * Math.PI * 0.5) * Math.pow(1.0 - v, 1.55);
+      // V-arm half-spread fans outward cleanly from 0.07 at stern to 0.41 at tail
+      const armOffset = 0.07 + v * 0.34;
+      const armWidth = 0.042 + v * 0.082;
+
+      for (let x = 0; x < canvas.width; x++) {
+        const u = x / (canvas.width - 1) - 0.5; // -0.5 .. +0.5
+        const absU = Math.abs(u);
+        const edgeFade = 1.0 - THREE.MathUtils.smoothstep(absU, 0.36, 0.495);
+
+        // Twin smooth Kelvin V-arms
+        const distArm = Math.abs(absU - armOffset);
+        const arm = Math.exp(-(distArm * distArm) / (2 * armWidth * armWidth));
+
+        // Central propeller turbulence froth fading faster behind stern
+        const centerWidth = 0.055 + v * 0.13;
+        const centerTurbulence =
+          Math.exp(-(absU * absU) / (2 * centerWidth * centerWidth)) * Math.pow(1.0 - v, 1.45) * 0.62;
+
+        // Soft organic foam feathering (zero high-frequency horizontal barcode stripes!)
+        const softFoam = 0.86 + 0.14 * Math.sin(v * 11.0 + absU * 14.0) * Math.cos(v * 7.5 - absU * 9.0);
+        const alpha = THREE.MathUtils.clamp((arm * 0.90 + centerTurbulence) * longFade * edgeFade * softFoam, 0, 1);
+
+        const idx = (y * canvas.width + x) * 4;
+        data[idx] = 242;
+        data[idx + 1] = 251;
+        data[idx + 2] = 255;
+        data[idx + 3] = Math.round(alpha * 228);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  /**
+   * Procedural feathered coastal surf-foam lace CanvasTexture (alpha=0 edges, eliminates hard white rectangles in ocean!).
+   */
+  public static createFeatheredSurfTexture(): THREE.CanvasTexture | null {
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 128;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    const img = ctx.createImageData(canvas.width, canvas.height);
+    const data = img.data;
+    for (let y = 0; y < canvas.height; y++) {
+      const v = y / (canvas.height - 1);
+      for (let x = 0; x < canvas.width; x++) {
+        const u = x / (canvas.width - 1);
+        const edgeX = Math.sin(u * Math.PI);
+        const smoothX = Math.pow(Math.max(0, edgeX), 0.65);
+
+        const waveCurve = 0.50 + 0.14 * Math.sin(u * Math.PI * 3.0) + 0.06 * Math.cos(u * Math.PI * 7.0);
+        const bandDist = Math.abs(v - waveCurve);
+        const mainRibbon = Math.exp(-(bandDist * bandDist) / (2 * 0.12 * 0.12));
+        const trailLace =
+          v > waveCurve
+            ? Math.exp(-((v - waveCurve) * (v - waveCurve)) / (2 * 0.24 * 0.24)) *
+              (0.42 + 0.30 * Math.sin(u * 42.0 + v * 19.0))
+            : 0;
+        const edgeY = Math.sin(v * Math.PI);
+        const alpha = THREE.MathUtils.clamp((mainRibbon * 0.78 + trailLace * 0.42) * smoothX * Math.pow(Math.max(0, edgeY), 0.7), 0, 1);
+
+        const idx = (y * canvas.width + x) * 4;
+        data[idx] = 242;
+        data[idx + 1] = 250;
+        data[idx + 2] = 255;
+        data[idx + 3] = Math.round(alpha * 195);
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    return tex;
   }
 }

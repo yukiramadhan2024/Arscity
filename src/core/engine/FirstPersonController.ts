@@ -246,8 +246,11 @@ export class FirstPersonController {
     noiseDba: number;
     surface: FootstepMaterial;
     isShaded: boolean;
-  } = { tempC: 28.5, noiseDba: 52, surface: 'paving', isShaded: false };
+    weatherLabel: string;
+  } = { tempC: 28.5, noiseDba: 52, surface: 'paving', isShaded: false, weatherLabel: 'Cerah' };
   private outdoorComfortAccumS: number = 1.0;
+  private lastOutdoorWeather: string = '';
+  private lastOutdoorHourBucket: number = -1;
   private readonly _sprayMat4 = new THREE.Matrix4();
   private readonly _sprayPos = new THREE.Vector3();
   private readonly _sprayScale = new THREE.Vector3();
@@ -1706,8 +1709,24 @@ export class FirstPersonController {
 
     if (Math.abs(dx) > 0.00001 || Math.abs(dz) > 0.00001) {
       if (this.fpGhostWalkXRay) {
-        this.position.x += dx;
-        this.position.z += dz;
+        // X-Ray ("Tembus Gedung") bypasses building wall colliders, but NEVER lets the player stroll off-map into deep open ocean!
+        const nx = this.position.x + dx;
+        const nz = this.position.z + dz;
+        if (!this.isDeepUnbridgedWater(nx, nz)) {
+          this.position.x = nx;
+          this.position.z = nz;
+        } else {
+          if (Math.abs(dx) > 0.00001 && !this.isDeepUnbridgedWater(this.position.x + dx, this.position.z)) {
+            this.position.x += dx;
+            this.currentVelocityZ = 0;
+          } else if (Math.abs(dz) > 0.00001 && !this.isDeepUnbridgedWater(this.position.x, this.position.z + dz)) {
+            this.position.z += dz;
+            this.currentVelocityX = 0;
+          } else {
+            this.currentVelocityX = 0;
+            this.currentVelocityZ = 0;
+          }
+        }
       } else {
         const stepUp = this.evaluatePredictiveStepUp(dx, dz);
         const canMove =
@@ -2702,6 +2721,31 @@ export class FirstPersonController {
       }
     }
 
+    // Raycast walkable timber waterfront docks / piers so stepping onto coastal piers keeps feet firmly ON the deck!
+    const docksGroup = (this.engine as any)?.marineAndSkyEcosystem?.docksGroup;
+    if (docksGroup && docksGroup.children && docksGroup.children.length > 0) {
+      const dockRayStartY = Math.max(rayCastStartY, terrainY + 6.0, 12.0);
+      this._scratchRayOrigin.set(x, dockRayStartY, z);
+      this.downRaycaster.set(this._scratchRayOrigin, this._scratchDownDir);
+      this.downRaycaster.far = Math.max(20.0, dockRayStartY - terrainY + 5.0);
+      const dockHits = this.downRaycaster.intersectObjects(docksGroup.children, true);
+      for (const hit of dockHits) {
+        if (hit.face) {
+          this._scratchWorldNormal
+            .copy(hit.face.normal)
+            .applyQuaternion(hit.object.getWorldQuaternion(this._scratchWorldQuat));
+          if (this._scratchWorldNormal.y > 0.6) {
+            const underDockRescue = !this.insideBuildingId && currentFeetY < hit.point.y - 0.10;
+            if (isSpawning || hit.point.y <= currentFeetY + 0.65 || underDockRescue) {
+              if (hit.point.y > highestFloorY) {
+                highestFloorY = hit.point.y;
+              }
+            }
+          }
+        }
+      }
+    }
+
     if (isAtPlinth) {
       if (isSpawning || plinthTargetY <= currentFeetY + 0.55) {
         if (plinthTargetY > highestFloorY) {
@@ -2714,18 +2758,57 @@ export class FirstPersonController {
   }
 
   /**
-   * Prevents First-Person from stepping off bridges or riverbanks into deep unbridged water (terrainY < -0.15m)
-   * unless there is a walkable road bridge deck, sidewalk, or waterfront platform overhead.
+   * Prevents First-Person from stepping off beaches, bridges, docks, or riverbanks into deep unbridged
+   * sea/lake/river water or outside terrain world bounds unless there is a walkable road bridge deck,
+   * dock pier, sidewalk, or building overhead. Enforced even during X-Ray ("Tembus Gedung") outdoors.
    */
   public isDeepUnbridgedWater(wx: number, wz: number): boolean {
-    if (!this.terrain || this.insideBuildingId || this.fpGhostWalkXRay) return false;
-    const terrainY = this.terrain.getHeightAt(wx, wz);
-    if (terrainY >= -0.15) return false;
+    if (!this.terrain || this.insideBuildingId) return false;
 
-    const rayStartY = Math.max(terrainY + 8.0, 20.0);
+    const worldHalf = ((this.terrain as any).size ?? 400) * 0.5;
+    if (Math.abs(wx) > worldHalf - 2.0 || Math.abs(wz) > worldHalf - 2.0) {
+      return true;
+    }
+
+    const terrainY = this.terrain.getHeightAt(wx, wz);
+    let inLakeBasin = false;
+    let lakeSurfaceY = -0.45;
+    const lakeBasins: Array<{ x: number; z: number; radius: number; waterLevelY: number }> | undefined =
+      (this.terrain as any).lakeBasins;
+    if (lakeBasins && lakeBasins.length > 0) {
+      for (let i = 0; i < lakeBasins.length; i++) {
+        const lake = lakeBasins[i];
+        const r = lake.radius + 0.2;
+        const dx = wx - lake.x;
+        const dz = wz - lake.z;
+        if (dx * dx + dz * dz <= r * r && terrainY < lake.waterLevelY - 0.10) {
+          inLakeBasin = true;
+          lakeSurfaceY = Math.max(lakeSurfaceY, lake.waterLevelY);
+        }
+      }
+    } else if (
+      typeof (this.terrain as any).isPointInLakeWater === 'function' &&
+      (this.terrain as any).isPointInLakeWater(wx, wz, 0.2)
+    ) {
+      inLakeBasin = true;
+      lakeSurfaceY = Math.max(0.0, terrainY + 0.5);
+    }
+
+    const riverMgr = (this.engine as any)?.riverManager ?? (this.terrain as any)?.riverManager;
+    const inRiverChannel =
+      riverMgr && typeof riverMgr.isPointInRiver === 'function' && riverMgr.isPointInRiver(wx, wz);
+
+    // Dry land outside deep sea, lakes, and rivers is freely walkable
+    if (terrainY >= -0.15 && !inLakeBasin && !inRiverChannel) return false;
+
+    // Walkable bridge/dock/building deck must sit cleanly above the actual local water surface
+    // (critical on elevated caldera_lake where lakeSurfaceY = +4.8m!)
+    const minWalkableSurfaceY = inLakeBasin ? lakeSurfaceY - 0.12 : -0.10;
+
+    const rayStartY = Math.max(terrainY + 12.0, lakeSurfaceY + 12.0, 24.0);
     this._scratchRayOrigin.set(wx, rayStartY, wz);
     this.downRaycaster.set(this._scratchRayOrigin, this._scratchDownDir);
-    this.downRaycaster.far = Math.max(30.0, rayStartY - terrainY + 5.0);
+    this.downRaycaster.far = Math.max(36.0, rayStartY - terrainY + 8.0);
 
     const roadMaster =
       (this.engine as any)?.roadManager?.masterGroup ??
@@ -2752,8 +2835,17 @@ export class FirstPersonController {
           ) {
             continue;
           }
-          if (hit.point.y >= -0.10) return false;
+          if (hit.point.y >= minWalkableSurfaceY) return false;
         }
+      }
+    }
+
+    // Allow walking onto timber waterfront docks / piers over coastal or lake water
+    const docksGroup = (this.engine as any)?.marineAndSkyEcosystem?.docksGroup;
+    if (docksGroup && docksGroup.children && docksGroup.children.length > 0) {
+      const dockHits = this.downRaycaster.intersectObjects(docksGroup.children, true);
+      for (const hit of dockHits) {
+        if (hit.point.y >= minWalkableSurfaceY) return false;
       }
     }
 
@@ -2769,7 +2861,7 @@ export class FirstPersonController {
       if (nearbyBlds.length > 0) {
         const bldHits = this.downRaycaster.intersectObjects(nearbyBlds, true);
         for (const hit of bldHits) {
-          if (hit.point.y >= -0.10) return false;
+          if (hit.point.y >= minWalkableSurfaceY) return false;
         }
       }
     }
@@ -5291,8 +5383,9 @@ export class FirstPersonController {
     halfL: number,
     yaw: number
   ): boolean {
-    if (this.fpGhostWalkXRay) return true;
+    // Never allow driving out into deep unbridged ocean/lake water even while X-Ray building walkthrough is enabled!
     if (this.isDeepUnbridgedWater(toX, toZ)) return false;
+    if (this.fpGhostWalkXRay) return true;
 
     const fwdX = Math.sin(yaw);
     const fwdZ = Math.cos(yaw);
@@ -5683,22 +5776,59 @@ export class FirstPersonController {
 
   /**
    * Cached 1:1 outdoor local microclimate readout (refreshed ~every 0.5s outdoors).
+   * Accurately reflects real WeatherSystem state & solar time (NEVER reports 'Terik' during rain, fog, overcast, or night!).
    */
   public getOutdoorComfortTelemetry(): {
     tempC: number;
     noiseDba: number;
     surface: FootstepMaterial;
     isShaded: boolean;
+    weatherLabel: string;
   } {
+    const curWeather = this.engine?.weatherSystem?.currentWeather ?? 'clear';
+    const curHour = this.engine?.lightingSystem?.currentHour ?? 12;
+    const curHourBucket = Math.floor(curHour * 2);
+    const weatherOrTimeChanged =
+      curWeather !== this.lastOutdoorWeather || curHourBucket !== this.lastOutdoorHourBucket;
     this.outdoorComfortAccumS += 0.05;
-    if (this.outdoorComfortAccumS >= 0.5) {
+    if (this.outdoorComfortAccumS >= 0.5 || weatherOrTimeChanged) {
       this.outdoorComfortAccumS = 0;
-      const hour = this.engine?.lightingSystem?.currentHour ?? 12;
+      this.lastOutdoorWeather = curWeather;
+      this.lastOutdoorHourBucket = curHourBucket;
+      const hour = curHour;
+      const weather = curWeather;
       const wetness = this.engine?.weatherSystem?.wetnessFactor ?? 0;
       const isShaded =
         this.engine?.ambientPedestrianSystem?.isPointNearShade(this.position.x, this.position.z) ?? false;
-      const solarWarmth = Math.sin(THREE.MathUtils.clamp((hour - 6) / 12, 0, 1) * Math.PI) * 5.2;
-      const baseTemp = 26.2 + solarWarmth - wetness * 3.1 - (isShaded ? 2.4 : 0);
+      const isNight = hour < 6.0 || hour >= 18.5;
+      const cloudAttenuation =
+        weather === 'rain' ? 0.22 : weather === 'overcast' ? 0.55 : weather === 'fog' ? 0.45 : 1.0;
+      const solarWarmth =
+        Math.sin(THREE.MathUtils.clamp((hour - 6) / 12, 0, 1) * Math.PI) * 5.2 * cloudAttenuation;
+      const baseTemp =
+        26.0 +
+        solarWarmth -
+        (weather === 'rain' ? Math.max(2.6, wetness * 3.4) : wetness * 2.2) -
+        (isShaded && weather === 'clear' && !isNight ? 2.4 : 0) -
+        (isNight ? 1.8 : 0);
+
+      let weatherLabel: string;
+      if (weather === 'rain' || wetness >= 0.35) {
+        weatherLabel = 'Hujan';
+      } else if (weather === 'fog') {
+        weatherLabel = 'Berkabut';
+      } else if (weather === 'overcast') {
+        weatherLabel = 'Mendung';
+      } else if (isNight) {
+        weatherLabel = 'Malam Sejuk';
+      } else if (isShaded) {
+        weatherLabel = 'Teduh';
+      } else if (hour < 9.0 || hour >= 16.0) {
+        weatherLabel = 'Cerah';
+      } else {
+        weatherLabel = 'Terik';
+      }
+
       const surface = this.detectSurfaceMaterial();
       const nearestRoad = this.engine?.roadManager?.getNearestRoadSample?.(
         new THREE.Vector2(this.position.x, this.position.z)
@@ -5712,6 +5842,7 @@ export class FirstPersonController {
         noiseDba,
         surface,
         isShaded,
+        weatherLabel,
       };
     }
     return { ...this.outdoorComfortCache };

@@ -663,6 +663,51 @@ export class RoadGeometryBuilder {
       ? endRadius
       : (endCulMetrics ? Math.min(totalArcLen * 0.42, endCulMetrics.neckTrimDistance) : 0);
 
+    // Smoothly level road ends to match exact intersection asphalt elevation across the junction overlap
+    // + a 4m C1 transition ramp so hilly road-to-intersection seams NEVER exhibit vertical steps or dark gaps.
+    if (terrain && !isElevatedEdge) {
+      const startJunctionY =
+        startIsJunction && startNode && !isBridgeSample[0]
+          ? IntersectionBuilder.getJunctionAsphaltY(startNode, graph, terrain)
+          : null;
+      const endJunctionY =
+        endIsJunction && endNode && !isBridgeSample[segments]
+          ? IntersectionBuilder.getJunctionAsphaltY(endNode, graph, terrain)
+          : null;
+      if (startJunctionY !== null || endJunctionY !== null) {
+        const blendSpan = 4.5;
+        for (let i = 0; i <= segments; i++) {
+          if (isBridgeSample[i]) continue;
+          const d = distances[i];
+          let y = roadBaseY[i];
+          if (startJunctionY !== null && d <= startRadius + blendSpan) {
+            if (d <= startRadius + 0.15) {
+              y = Math.max(y, startJunctionY);
+            } else {
+              const u = THREE.MathUtils.clamp((d - startRadius - 0.15) / blendSpan, 0, 1);
+              const s = u * u * (3 - 2 * u);
+              y = Math.max(y, THREE.MathUtils.lerp(startJunctionY, y, s));
+            }
+          }
+          if (endJunctionY !== null && d >= totalArcLen - endRadius - blendSpan) {
+            if (d >= totalArcLen - endRadius - 0.15) {
+              y = Math.max(y, endJunctionY);
+            } else {
+              const u = THREE.MathUtils.clamp((totalArcLen - endRadius - 0.15 - d) / blendSpan, 0, 1);
+              const s = u * u * (3 - 2 * u);
+              y = Math.max(y, THREE.MathUtils.lerp(endJunctionY, y, s));
+            }
+          }
+          roadBaseY[i] = y;
+          if (wasmPositions) {
+            const baseIdx = i * 2;
+            wasmPositions[baseIdx * 3 + 1] = y;
+            wasmPositions[(baseIdx + 1) * 3 + 1] = y;
+          }
+        }
+      }
+    }
+
     // 1. Road Carriageway Ribbon (Badan Jalan Utama)
     const roadGeom = new THREE.BufferGeometry();
     const posCount = (segments + 1) * 2;
@@ -1066,7 +1111,7 @@ export class RoadGeometryBuilder {
         return swMesh;
       };
 
-      // Concrete Curb Bevel (Batu Pembatas Trotoar 3D)
+      // Concrete Curb Bevel (Batu Pembatas Trotoar 3D) with grounded base lip on slopes
       const createCurbBevelMesh = (sideMultiplier: number): THREE.Mesh | null => {
         const curbPositions: number[] = [];
         const curbUvs: number[] = [];
@@ -1120,7 +1165,8 @@ export class RoadGeometryBuilder {
         const tacIndices: number[] = [];
         let vertIdx = 0;
         const tacWidth = 0.45;
-        const innerWalkRatio = swWidth >= 2.2 ? 0.60 : 0.46;
+        // Keep tactile strip well clear of curbside granite tree pits on both collector (2.5m) & arterial (5.5m) sidewalks
+        const innerWalkRatio = swWidth >= 3.5 ? 0.60 : swWidth >= 2.2 ? 0.68 : 0.46;
         const tacOffset = sideMultiplier * (halfWidth + swWidth * innerWalkRatio);
 
         for (let i = 0; i < segments; i++) {
@@ -1231,15 +1277,56 @@ export class RoadGeometryBuilder {
       });
     }
 
-    // 3c. Roadside Retaining Embankment Skirts on hills/slopes (separate embankmentMaterial, never overlaps curbs)
+    // 3c. Roadside Retaining Embankment Skirts + Solid Sidewalk End-Cap Walls on hills/slopes
+    // Eliminates hollow sidewalk underbellies ("trotoar terlihat kolongnya") along edges, junctions & termini.
     if (terrain) {
       const outerEdgeDist = halfWidth + (profile.sidewalkWidth > 0 ? profile.sidewalkWidth : 0.22);
-      const topLipH = Math.max(0.15, profile.curbHeight || 0.16) - 0.01;
+      const skirtDepthBelowTerrain = 1.5;
+
+      const pushRetainingQuad = (
+        positionsOut: number[],
+        uvsOut: number[],
+        indicesOut: number[],
+        vCountRef: { v: number },
+        x0: number,
+        z0: number,
+        topY0: number,
+        botY0: number,
+        x1: number,
+        z1: number,
+        topY1: number,
+        botY1: number,
+        u0: number,
+        u1: number
+      ): void => {
+        const baseV = vCountRef.v;
+        positionsOut.push(x0, topY0, z0);
+        positionsOut.push(x0, botY0, z0);
+        positionsOut.push(x1, topY1, z1);
+        positionsOut.push(x1, botY1, z1);
+        uvsOut.push(
+          u0,
+          0,
+          u0,
+          Math.max(0.25, topY0 - botY0),
+          u1,
+          0,
+          u1,
+          Math.max(0.25, topY1 - botY1)
+        );
+        indicesOut.push(baseV, baseV + 1, baseV + 2);
+        indicesOut.push(baseV + 1, baseV + 3, baseV + 2);
+        vCountRef.v += 4;
+      };
+
       [-1, 1].forEach((side) => {
         const embPositions: number[] = [];
         const embUvs: number[] = [];
         const embIndices: number[] = [];
-        let vertIdx = 0;
+        const vertRef = { v: 0 };
+
+        let firstSpanSample: ReturnType<typeof sampleAtDistance> | null = null;
+        let lastSpanSample: ReturnType<typeof sampleAtDistance> | null = null;
 
         for (let i = 0; i < segments; i++) {
           if (isBridgeSample[i] || isBridgeSample[i + 1]) continue;
@@ -1252,27 +1339,68 @@ export class RoadGeometryBuilder {
 
           const s0 = sampleAtDistance(ca);
           const s1 = sampleAtDistance(cb);
+          if (!firstSpanSample) firstSpanSample = s0;
+          lastSpanSample = s1;
 
           const out0 = s0.pt.clone().addScaledVector(s0.norm, side * outerEdgeDist);
           const out1 = s1.pt.clone().addScaledVector(s1.norm, side * outerEdgeDist);
           const gy0 = terrain.getHeightAt(out0.x, out0.z);
           const gy1 = terrain.getHeightAt(out1.x, out1.z);
-          const topY0 = s0.gy + curbStep - 0.01;
-          const topY1 = s1.gy + curbStep - 0.01;
-          const botY0 = Math.min(gy0, s0.gy) - 0.85;
-          const botY1 = Math.min(gy1, s1.gy) - 0.85;
+          const topY0 = resolveSurfaceY(out0.x, out0.z, s0.gy, s0.isBridge) + curbStep;
+          const topY1 = resolveSurfaceY(out1.x, out1.z, s1.gy, s1.isBridge) + curbStep;
+          const botY0 = Math.min(gy0, topY0) - skirtDepthBelowTerrain;
+          const botY1 = Math.min(gy1, topY1) - skirtDepthBelowTerrain;
 
-          const baseV = vertIdx;
-          embPositions.push(out0.x, topY0, out0.z);
-          embPositions.push(out0.x, botY0, out0.z);
-          embPositions.push(out1.x, topY1, out1.z);
-          embPositions.push(out1.x, botY1, out1.z);
-          embUvs.push(ca * 0.25, 0, ca * 0.25, Math.max(0.2, topY0 - botY0), cb * 0.25, 0, cb * 0.25, Math.max(0.2, topY1 - botY1));
-
-          embIndices.push(baseV, baseV + 1, baseV + 2);
-          embIndices.push(baseV + 1, baseV + 3, baseV + 2);
-          vertIdx += 4;
+          pushRetainingQuad(
+            embPositions,
+            embUvs,
+            embIndices,
+            vertRef,
+            out0.x,
+            out0.z,
+            topY0,
+            botY0,
+            out1.x,
+            out1.z,
+            topY1,
+            botY1,
+            ca * 0.25,
+            cb * 0.25
+          );
         }
+
+        // Solid cross-sectional end-cap retaining walls at start & end of every sidewalk span
+        // so looking at a sidewalk terminus or junction corner NEVER exposes a hollow underbelly.
+        const appendSidewalkEndCap = (sample: ReturnType<typeof sampleAtDistance> | null): void => {
+          if (!sample || sample.isBridge) return;
+          const inPt = sample.pt.clone().addScaledVector(sample.norm, side * halfWidth);
+          const outPt = sample.pt.clone().addScaledVector(sample.norm, side * outerEdgeDist);
+          const gyIn = terrain.getHeightAt(inPt.x, inPt.z);
+          const gyOut = terrain.getHeightAt(outPt.x, outPt.z);
+          const topIn = resolveSurfaceY(inPt.x, inPt.z, sample.gy, sample.isBridge) + curbStep;
+          const topOut = resolveSurfaceY(outPt.x, outPt.z, sample.gy, sample.isBridge) + curbStep;
+          const botIn = Math.min(gyIn, topIn) - skirtDepthBelowTerrain;
+          const botOut = Math.min(gyOut, topOut) - skirtDepthBelowTerrain;
+          const capWidth = Math.max(0.2, outerEdgeDist - halfWidth);
+          pushRetainingQuad(
+            embPositions,
+            embUvs,
+            embIndices,
+            vertRef,
+            inPt.x,
+            inPt.z,
+            topIn,
+            botIn,
+            outPt.x,
+            outPt.z,
+            topOut,
+            botOut,
+            0,
+            capWidth * 0.25
+          );
+        };
+        appendSidewalkEndCap(firstSpanSample);
+        appendSidewalkEndCap(lastSpanSample);
 
         if (embPositions.length > 0) {
           const embGeom = new THREE.BufferGeometry();
@@ -1288,6 +1416,51 @@ export class RoadGeometryBuilder {
           group.add(embMesh);
         }
       });
+
+      // Seal dead-end carriageway termini (where no intersection or cul-de-sac caps the asphalt end)
+      const capPositions: number[] = [];
+      const capUvs: number[] = [];
+      const capIndices: number[] = [];
+      const capVertRef = { v: 0 };
+      const appendCarriagewayEndCap = (dPos: number, isEndOpen: boolean): void => {
+        if (!isEndOpen || isElevatedEdge) return;
+        const s = sampleAtDistance(dPos);
+        if (s.isBridge) return;
+        const pL = s.pt.clone().addScaledVector(s.norm, -halfWidth);
+        const pR = s.pt.clone().addScaledVector(s.norm, halfWidth);
+        const topY = resolveSurfaceY(s.pt.x, s.pt.z, s.gy, false);
+        const gyL = terrain.getHeightAt(pL.x, pL.z);
+        const gyR = terrain.getHeightAt(pR.x, pR.z);
+        pushRetainingQuad(
+          capPositions,
+          capUvs,
+          capIndices,
+          capVertRef,
+          pL.x,
+          pL.z,
+          topY,
+          Math.min(gyL, topY) - skirtDepthBelowTerrain,
+          pR.x,
+          pR.z,
+          topY,
+          Math.min(gyR, topY) - skirtDepthBelowTerrain,
+          0,
+          halfWidth * 0.5
+        );
+      };
+      appendCarriagewayEndCap(0, startSwRadius <= 0);
+      appendCarriagewayEndCap(totalArcLen, endSwRadius <= 0);
+      if (capPositions.length > 0) {
+        const capGeom = new THREE.BufferGeometry();
+        capGeom.setAttribute('position', new THREE.Float32BufferAttribute(capPositions, 3));
+        capGeom.setAttribute('uv', new THREE.Float32BufferAttribute(capUvs, 2));
+        capGeom.setIndex(capIndices);
+        capGeom.computeVertexNormals();
+        const capMesh = new THREE.Mesh(capGeom, RoadGeometryBuilder.embankmentMaterial!);
+        capMesh.name = 'RoadEmbankmentEndCap';
+        capMesh.receiveShadow = true;
+        group.add(capMesh);
+      }
     }
 
     // 3d. Boulevard Central Planted Median (Arterial / Median Roads)

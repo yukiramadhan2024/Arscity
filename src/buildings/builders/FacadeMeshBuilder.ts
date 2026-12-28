@@ -74,7 +74,8 @@ export class FacadeMeshBuilder {
     floors: number = 1,
     flH: number = 4.2,
     stairwellSpec?: StairwellSpec,
-    buildingId?: string
+    buildingId?: string,
+    buildingTopCeilY?: number
   ): void {
     const t = 0.25;
     const frameMat = this.getMaterial('frame');
@@ -425,6 +426,45 @@ export class FacadeMeshBuilder {
       }
 
       group.userData.stairwellSpec = resolvedSpec;
+    }
+
+    // Solid opaque top-floor ceiling slab & matte plaster soffit at f = safeFloors (inset strictly inside walls -> 0 Z-fighting!).
+    // Only cap the stairwell shaft when this shell actually reaches the building's topmost roof ceiling
+    // (never seal intermediate podiums, stepped lower containers, or lower tiers whose stairwell climbs higher!).
+    {
+      const topSlabThick = 0.16;
+      const minInsetTotal = Math.max(t * 2, 0.48);
+      const topCeilW = Math.max(0.5, w - minInsetTotal);
+      const topCeilL = Math.max(0.5, l - minInsetTotal);
+      const topCeilY = baseY + safeFloors * effectiveFlH;
+      const expectedTopY =
+        typeof buildingTopCeilY === 'number'
+          ? buildingTopCeilY
+          : stairwellSpec && stairwellSpec.totalFloors > 1
+            ? stairwellSpec.plinthH + stairwellSpec.totalFloors * stairwellSpec.floorHeight
+            : topCeilY;
+      const hasHigherStoriesAbove = topCeilY < expectedTopY - 0.35;
+      if (!hasHigherStoriesAbove) {
+        const topCeilingPlasterMat = RoofMeshBuilder.getSharedCeilingSoffitMaterial();
+        const topSlab = RoofMeshBuilder.addBox(
+          group,
+          topCeilW,
+          topSlabThick,
+          topCeilL,
+          0,
+          topCeilY - topSlabThick * 0.5 - 0.004,
+          0,
+          topCeilingPlasterMat
+        );
+        topSlab.name = 'TopFloorCeilingSlab';
+        topSlab.userData = {
+          ...topSlab.userData,
+          xrayRole: 'roof',
+          surfaceType: 'ceiling',
+          isFloorSlab: true,
+          isRoofCeilingSlab: true,
+        };
+      }
     }
   }
 
@@ -925,6 +965,7 @@ export class FacadeMeshBuilder {
       name?: string;
       hasFrontArcade?: boolean;
       roofType?: string;
+      interiorLayouts?: unknown[];
       userData?: Record<string, any>;
     },
     w: number,
@@ -1240,6 +1281,8 @@ export class FacadeMeshBuilder {
       );
 
       for (let f = 0; f < dressedFloors; f++) {
+        // Skip generic window-visible fallback furniture ONLY on floors (0..2) that build full InteriorMeshBuilder room layouts
+        if (f < 3 && building.interiorLayouts && building.interiorLayouts[f]) continue;
         const fy = interiorEnv.floorBaseY + f * flH;
         // Center table & pair of chairs strictly inside safe inset bounds, avoiding stairwell hole
         let tx = interiorEnv.centerX;

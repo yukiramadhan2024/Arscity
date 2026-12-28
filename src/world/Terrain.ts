@@ -218,6 +218,7 @@ export class Terrain {
       uMajorContourInterval: { value: 10.0 },
       uContourColor: { value: new THREE.Color(0x183818) }, // Deep topographic moss line
       uMajorContourColor: { value: new THREE.Color(0x0a1e0a) }, // Crisp dark index contour line
+      uCoastalWaterPresent: { value: 0.0 },
       uGrassMap: { value: grassMat.map },
       uSoilMap: { value: soilMat.map },
       uSandMap: { value: sandMat.map },
@@ -234,6 +235,7 @@ export class Terrain {
       shader.uniforms.uMajorContourInterval = this.contourUniforms.uMajorContourInterval;
       shader.uniforms.uContourColor = this.contourUniforms.uContourColor;
       shader.uniforms.uMajorContourColor = this.contourUniforms.uMajorContourColor;
+      shader.uniforms.uCoastalWaterPresent = this.contourUniforms.uCoastalWaterPresent;
       shader.uniforms.uGrassMap = this.contourUniforms.uGrassMap;
       shader.uniforms.uSoilMap = this.contourUniforms.uSoilMap;
       shader.uniforms.uSandMap = this.contourUniforms.uSandMap;
@@ -267,6 +269,7 @@ export class Terrain {
         uniform float uMajorContourInterval;
         uniform vec3 uContourColor;
         uniform vec3 uMajorContourColor;
+        uniform float uCoastalWaterPresent;
         uniform sampler2D uGrassMap;
         uniform sampler2D uSoilMap;
         uniform sampler2D uSandMap;
@@ -305,12 +308,27 @@ export class Terrain {
 
           float sandMask = 0.0;
           float seaMask = 0.0;
-          #ifdef USE_COLOR
-            float warmSpread = vColor.r - vColor.b;
-            float notGreenDominant = 1.0 - smoothstep(0.03, 0.10, vColor.g - vColor.r);
-            sandMask = smoothstep(0.06, 0.20, warmSpread) * smoothstep(0.35, 0.65, vColor.r) * notGreenDominant * (1.0 - smoothstep(1.8, 3.2, elev));
-            seaMask = smoothstep(0.04, 0.16, vColor.b - vColor.g) * (1.0 - smoothstep(-0.25, 0.35, elev));
-          #endif
+          // Continuous per-pixel multi-frequency organic shoreline noise (eliminates blocky grid-vertex staircases!)
+          float shoreNoise =
+            sin(wp.x * 0.042 + cos(wp.y * 0.048) * 1.35) * 0.28 +
+            sin(wp.x * 0.115 - wp.y * 0.098 + 1.7) * 0.13 +
+            cos(wp.x * 0.27 + wp.y * 0.23) * 0.055;
+          float effElev = elev + shoreNoise;
+
+          if (uCoastalWaterPresent > 0.5) {
+            // Smooth continuous beach band driven by per-pixel world height + organic noise
+            float aboveDeepSea = smoothstep(-0.65, -0.08, effElev);
+            float belowGrassLine = 1.0 - smoothstep(1.18, 2.35, effElev);
+            sandMask = aboveDeepSea * belowGrassLine;
+            seaMask = 1.0 - smoothstep(-0.55, -0.05, effElev);
+          } else {
+            #ifdef USE_COLOR
+              float warmSpread = vColor.r - vColor.b;
+              float notGreenDominant = 1.0 - smoothstep(0.03, 0.10, vColor.g - vColor.r);
+              sandMask = smoothstep(0.06, 0.20, warmSpread) * smoothstep(0.35, 0.65, vColor.r) * notGreenDominant * (1.0 - smoothstep(1.2, 2.4, effElev));
+              seaMask = smoothstep(0.04, 0.16, vColor.b - vColor.g) * (1.0 - smoothstep(-0.40, 0.10, effElev));
+            #endif
+          }
 
           vec3 biomeAlbedo = mix(lushBase, sandTex, sandMask * (1.0 - cliffMask * 0.75));
           biomeAlbedo = mix(biomeAlbedo, rockTex, rockWeight);
@@ -319,18 +337,21 @@ export class Terrain {
         #endif`
       );
 
-      // Preserve biome chroma (green grass vs sand vs slate peak) without crushing Linear-sRGB green to grey
+      // Preserve biome chroma (green grass vs sand vs slate peak) without crushing Linear-sRGB green to grey.
+      // Attenuate per-vertex chroma across coastal shorelines so coarse grid vertex steps never telegraph through smooth beach transitions.
       shader.fragmentShader = shader.fragmentShader.replace(
         '#include <color_fragment>',
         `#if defined( USE_COLOR_ALPHA )
           float vLuma = max(0.08, dot(vColor.rgb, vec3(0.299, 0.587, 0.114)));
           vec3 biomeChroma = clamp(vColor.rgb / vLuma, 0.58, 1.36);
-          diffuseColor.rgb *= mix(vec3(1.0), biomeChroma, 0.36);
+          float coastalDamp = uCoastalWaterPresent > 0.5 ? (1.0 - smoothstep(1.8, 3.8, vWorldPositionTerrain.y)) : 0.0;
+          diffuseColor.rgb *= mix(vec3(1.0), biomeChroma, 0.36 * (1.0 - coastalDamp * 0.92));
           diffuseColor.a *= vColor.a;
         #elif defined( USE_COLOR )
           float vLuma = max(0.08, dot(vColor.rgb, vec3(0.299, 0.587, 0.114)));
           vec3 biomeChroma = clamp(vColor.rgb / vLuma, 0.58, 1.36);
-          diffuseColor.rgb *= mix(vec3(1.0), biomeChroma, 0.36);
+          float coastalDamp = uCoastalWaterPresent > 0.5 ? (1.0 - smoothstep(1.8, 3.8, vWorldPositionTerrain.y)) : 0.0;
+          diffuseColor.rgb *= mix(vec3(1.0), biomeChroma, 0.36 * (1.0 - coastalDamp * 0.92));
         #endif`
       );
 
@@ -913,7 +934,11 @@ export class Terrain {
     const isCoastalPreset =
       this.activeGeographicPreset === 'coastal_beach' ||
       this.activeGeographicPreset === 'island' ||
-      this.activeGeographicPreset === 'archipelago';
+      this.activeGeographicPreset === 'archipelago' ||
+      this.activeGeographicPreset === 'caldera_lake';
+    if (this.contourUniforms?.uCoastalWaterPresent) {
+      this.contourUniforms.uCoastalWaterPresent.value = isCoastalPreset ? 1.0 : 0.0;
+    }
 
     // Accelerated C++20/WASM SIMD128 zero-copy path (2-pass chamfer + normals + Linear-sRGB biome colors)
     if (this.wasmCore && this.syncHeightsToWasm()) {
@@ -1749,7 +1774,7 @@ export class Terrain {
             targetY = THREE.MathUtils.lerp(riverbedBaseY, currentY, smoothT);
           }
 
-          if (currentY > targetY) {
+          if (currentY > targetY && currentY > -0.55) {
             modifiedIndices.push(idx);
             oldHeights.push(currentY);
             pos.setY(idx, targetY);
@@ -1848,13 +1873,24 @@ export class Terrain {
 
     ([-1, 1] as const).forEach((side) => {
       const positions: number[] = [];
+      const uvs: number[] = [];
       const colors: number[] = [];
       const indices: number[] = [];
+      const validRows: boolean[] = new Array(bankSnapshot.length).fill(false);
 
       for (let i = 0; i < bankSnapshot.length; i++) {
         const s = bankSnapshot[i];
         const rawCrestY = side === -1 ? s.crestYLeft : s.crestYRight;
         const rawOuterY = side === -1 ? s.outerYLeft : s.outerYRight;
+        const centerBedY = this.getHeightAt(s.pt.x, s.pt.z);
+
+        // Clip riverbank liners strictly to real dry-land banks bordering a submerged river channel:
+        // never span open ocean/estuaries (rawCrestY < waterY + 0.14) or dry uncarved hillside ridges!
+        const isDryBankAtWater =
+          rawCrestY >= waterY + 0.14 &&
+          rawOuterY >= waterY + 0.04 &&
+          centerBedY <= waterY + 0.25;
+        validRows[i] = isDryBankAtWater;
 
         // Keep bank shoreline smooth above coarse grid triangles, while staying safely below bridge decks (>= 0.10m)
         const shoreY = Math.min(rawCrestY - 0.04, waterY + 0.15);
@@ -1873,10 +1909,11 @@ export class Terrain {
           const wx = s.pt.x + s.lat.x * (side * latDist);
           const wz = s.pt.z + s.lat.z * (side * latDist);
           positions.push(wx, y, wz);
+          uvs.push(wx * 0.22, wz * 0.22);
           colors.push(col.r, col.g, col.b);
         }
 
-        if (i > 0) {
+        if (i > 0 && validRows[i] && validRows[i - 1]) {
           const prevBase = (i - 1) * 4;
           const curBase = i * 4;
           for (let strip = 0; strip < 3; strip++) {
@@ -1895,8 +1932,11 @@ export class Terrain {
         }
       }
 
+      if (indices.length === 0) return;
+
       const geom = new THREE.BufferGeometry();
       geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      geom.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
       geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
       geom.setIndex(indices);
       geom.computeVertexNormals();

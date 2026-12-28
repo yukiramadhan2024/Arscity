@@ -275,8 +275,10 @@ export class ChronoUrbanismSystem {
         const dx = x - b.position.x;
         const dz = z - b.position.z;
         const rot = b.rotationY || 0;
-        const cosR = Math.cos(-rot);
-        const sinR = Math.sin(-rot);
+        // World -> building local in Three.js XZ space (inverse of makeRotationY(rot)):
+        // lx = dx*cos(rot) - dz*sin(rot), lz = dx*sin(rot) + dz*cos(rot)
+        const cosR = Math.cos(rot);
+        const sinR = Math.sin(rot);
         const lx = dx * cosR - dz * sinR;
         const lz = dx * sinR + dz * cosR;
         if (Math.abs(lx) <= (b.width || 8) * 0.5 + pad && Math.abs(lz) <= (b.length || 8) * 0.5 + pad) {
@@ -331,13 +333,16 @@ export class ChronoUrbanismSystem {
 
       const sampleFractions = edge.length >= 48 ? [0.28, 0.72] : [0.50];
       const slideShifts = [0, 0.04, -0.04, 0.08, -0.08, 0.12, -0.12, 0.16, -0.16, 0.20, -0.20];
-      // RoadPropPlacer puts roadside trees/benches/lamps at roadW/2 + swW * 0.65; prefer clean tiled bays at 0.36 * swW first, then 0.56 * swW
+      // Place Chrono-Urbanism stalls strictly along the outer forecourt/furnishing edge of wide sidewalks
+      // so the central pedestrian channel & yellow tactile paving strip stay 100% clear for walking NPCs!
       const lateralCandidates =
         edge.type === 'pedestrian'
-          ? [1.4]
-          : sidewalkWidthM >= 3.5
-            ? [roadW * 0.5 + sidewalkWidthM * 0.36, roadW * 0.5 + sidewalkWidthM * 0.58]
-            : [roadW * 0.5 + sidewalkWidthM * 0.52];
+          ? [Math.max(1.8, roadW * 0.38)]
+          : sidewalkWidthM >= 4.0
+            ? [roadW * 0.5 + sidewalkWidthM - 1.05, roadW * 0.5 + sidewalkWidthM * 0.78]
+            : sidewalkWidthM >= 3.2
+              ? [roadW * 0.5 + sidewalkWidthM - 0.95]
+              : [roadW * 0.5 + sidewalkWidthM * 0.76];
 
       for (const baseFrac of sampleFractions) {
         for (const side of [1, -1] as const) {
@@ -727,10 +732,10 @@ export class ChronoUrbanismSystem {
 
     this.rootGroup.visible = true;
     const isHeavyRain = weather === 'rain';
-    // Even during light/heavy rain, morning/evening stalls stay up under tarps; midday parasols fold only in heavy storm
-    this.morningGroup.visible = nextPhase === 'morning_market' && this.morningStallCount > 0;
+    // Automatically pack up outdoor morning market stalls, midday cafe parasols, and evening Angkringan carts during heavy rain!
+    this.morningGroup.visible = nextPhase === 'morning_market' && this.morningStallCount > 0 && !isHeavyRain;
     this.middayGroup.visible = nextPhase === 'midday_terrace' && this.middayParasolCount > 0 && !isHeavyRain;
-    this.eveningGroup.visible = nextPhase === 'evening_angkringan' && this.eveningAngkringanCount > 0;
+    this.eveningGroup.visible = nextPhase === 'evening_angkringan' && this.eveningAngkringanCount > 0 && !isHeavyRain;
 
     // Animate rising soft feathered warm charcoal grill smoke wisps from each active Angkringan anglo
     if (this.eveningGroup.visible && this.smokeOrigins.length > 0) {
@@ -766,6 +771,26 @@ export class ChronoUrbanismSystem {
 
   public getCorridors(): ReadonlyArray<ChronoCorridorProfile> {
     return this.corridors;
+  }
+
+  /**
+   * Returns 2D physical obstacle circles for all CURRENTLY VISIBLE outdoor Chrono-Urbanism
+   * stalls, cafe terraces, and Angkringan carts so pedestrians smoothly walk around them.
+   */
+  public getActiveObstacles(): Array<{ x: number; z: number; r: number }> {
+    if (!this.rootGroup.visible || this.corridors.length === 0) return [];
+    const out: Array<{ x: number; z: number; r: number }> = [];
+    for (let i = 0; i < this.corridors.length; i++) {
+      const c = this.corridors[i];
+      if (this.morningGroup.visible && c.qualifiesForMorningMarket) {
+        out.push({ x: c.position.x, z: c.position.z, r: 1.55 });
+      } else if (this.middayGroup.visible && c.qualifiesForMiddayTerrace) {
+        out.push({ x: c.position.x, z: c.position.z, r: 1.45 });
+      } else if (this.eveningGroup.visible && c.qualifiesForAngkringan) {
+        out.push({ x: c.position.x, z: c.position.z, r: 1.85 });
+      }
+    }
+    return out;
   }
 
   /**

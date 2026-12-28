@@ -1347,9 +1347,69 @@ export class LandscapeManager {
       }
 
       const tStr = String(item.type || '');
+      const isTreeItem = tStr.includes('tree') || tStr.includes('palm') || tStr.includes('pine');
+
+      // Prune underwater trees/shrubs on coastal, lake, or river presets (NEVER prune dry flat mainland land at y = 0!)
+      if (
+        isTreeItem &&
+        item.type !== 'flora_lotus_water' &&
+        item.type !== 'bioswale_channel'
+      ) {
+        // Use pre-recess design ground height so flat mainland roadbeds (-0.36m trench) are NEVER mistaken for underwater!
+        const rawElev = resolveDesignTerrainY(nx, nz);
+        const isCoastalPreset =
+          terrain.activeGeographicPreset === 'coastal_beach' ||
+          terrain.activeGeographicPreset === 'island' ||
+          terrain.activeGeographicPreset === 'archipelago' ||
+          terrain.activeGeographicPreset === 'caldera_lake';
+        const submergedThreshold = isCoastalPreset ? 0.20 : -0.15;
+        const inLake =
+          typeof (terrain as any).isPointInLakeWater === 'function' &&
+          (terrain as any).isPointInLakeWater(nx, nz, 0.6);
+        const activeRivMgr =
+          (terrain as any).riverManager ?? (this.scene?.userData?._activeRiverManager as any) ?? null;
+        const inRiver =
+          activeRivMgr && typeof activeRivMgr.isPointInRiver === 'function' && activeRivMgr.isPointInRiver(nx, nz);
+        if (rawElev < submergedThreshold || inLake || inRiver) {
+          this.removeItem(item.id);
+          relocatedCount++;
+          continue;
+        }
+
+        // Enforce full oriented canopy clearance (>= canopyRadius + 0.85m) from every building wall
+        // for unowned scattered / auto-biome trees so canopies NEVER penetrate Floor 1 / Floor 2 interior rooms!
+        const activeBldMgr =
+          (terrain as any).buildingManager ?? (this.scene?.userData?._activeBuildingManager as BuildingManager) ?? null;
+        if (!item.lotId && activeBldMgr?.buildings) {
+          const canopyPad = Math.max(3.8, (item.radius || 3.0) + 0.85);
+          let penetratesBuilding = false;
+          for (const bld of activeBldMgr.buildings.values()) {
+            if (!bld?.position) continue;
+            const dxB = nx - bld.position.x;
+            const dzB = nz - bld.position.z;
+            const rot = bld.rotationY || 0;
+            const cosR = Math.cos(rot);
+            const sinR = Math.sin(rot);
+            const lx = dxB * cosR - dzB * sinR;
+            const lz = dxB * sinR + dzB * cosR;
+            const hw = (bld.width || 10) * 0.5 + canopyPad;
+            const hl = (bld.length || 10) * 0.5 + canopyPad;
+            if (Math.abs(lx) <= hw && Math.abs(lz) <= hl) {
+              penetratesBuilding = true;
+              break;
+            }
+          }
+          if (penetratesBuilding) {
+            this.removeItem(item.id);
+            relocatedCount++;
+            continue;
+          }
+        }
+      }
+
       if (
         roadManager?.propBatcher &&
-        (tStr.includes('tree') || tStr.includes('palm') || tStr.includes('pine'))
+        isTreeItem
       ) {
         const evictedTreeIds = roadManager.propBatcher.removeInstancesInBucketNear2D(
           'road_trees',
@@ -1497,9 +1557,18 @@ export class LandscapeManager {
         }
         if (activeBldMgr.buildings) {
           for (const bld of activeBldMgr.buildings.values()) {
-            const hw = (bld.width || 10) * 0.5 + 2.5;
-            const hl = (bld.length || 10) * 0.5 + 2.5;
-            if (Math.abs(x - bld.position.x) <= hw && Math.abs(z - bld.position.z) <= hl) {
+            if (!bld?.position) continue;
+            const dx = x - bld.position.x;
+            const dz = z - bld.position.z;
+            const rot = bld.rotationY || 0;
+            const cosR = Math.cos(rot);
+            const sinR = Math.sin(rot);
+            const lx = dx * cosR - dz * sinR;
+            const lz = dx * sinR + dz * cosR;
+            // Full canopy radius clearance (>= 4.2m outside oriented building walls) prevents foliage penetrating Floor 2 bedrooms
+            const hw = (bld.width || 10) * 0.5 + 4.2;
+            const hl = (bld.length || 10) * 0.5 + 4.2;
+            if (Math.abs(lx) <= hw && Math.abs(lz) <= hl) {
               return true;
             }
           }
@@ -1612,7 +1681,14 @@ export class LandscapeManager {
 
       if (activeBldMgr?.buildings) {
         for (const bld of activeBldMgr.buildings.values()) {
-          ex.flora_add_building(bld.position.x, bld.position.z, bld.width || 10, bld.length || 10, bld.rotationY || 0);
+          // Expand OBB by full tree canopy radius (+6.4m total span -> +3.2m extra per side beyond WASM inner pad)
+          ex.flora_add_building(
+            bld.position.x,
+            bld.position.z,
+            (bld.width || 10) + 6.4,
+            (bld.length || 10) + 6.4,
+            bld.rotationY || 0
+          );
         }
       }
 
@@ -1664,6 +1740,9 @@ export class LandscapeManager {
         for (let i = 0; i < totalPlanted; i++) {
           const spCode = oSpec[i];
           const sc = oScale[i];
+          if (isForbiddenRoadOrBuilding(ox[i], oz[i])) continue;
+          const groundCheckY = terrain.getHeightAt(ox[i], oz[i]);
+          if (groundCheckY < 0.30) continue;
           const posVec = new THREE.Vector3(ox[i], oy[i], oz[i]);
           if (spCode === 0) {
             this.addItem(

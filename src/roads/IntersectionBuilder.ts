@@ -93,9 +93,9 @@ export class IntersectionBuilder {
     }
     if (!this.culDeSacFoliageMaterial) {
       this.culDeSacFoliageMaterial = new THREE.MeshStandardMaterial({
-        color: 0x4ca64c,
-        roughness: 0.78,
-        metalness: 0.02,
+        color: 0x3b6e3c,
+        roughness: 0.92,
+        metalness: 0.0,
       });
       this.culDeSacFoliageMaterial.userData.isSharedMaterial = true;
     }
@@ -598,25 +598,47 @@ export class IntersectionBuilder {
     freezeMesh(grassMesh);
     mesh.add(grassMesh);
 
-    // Central Shade Tree on island
-    const treeScale = edge.type === 'alley' ? 0.72 : 1.0;
-    const trunkH = 1.9 * treeScale;
-    const trunkGeom = new THREE.CylinderGeometry(0.14 * treeScale, 0.22 * treeScale, trunkH, 7);
+    // Central Shade Tree on island (grounded botanical crown & branching trunk — never a floating bright-green sphere)
+    const treeScale = edge.type === 'alley' ? 0.72 : 0.95;
+    const trunkH = 1.65 * treeScale;
+    const trunkGeom = new THREE.CylinderGeometry(0.14 * treeScale, 0.24 * treeScale, trunkH + 0.2, 8);
     const trunkMesh = new THREE.Mesh(trunkGeom, mats.trunk);
-    trunkMesh.position.set(cx, centerY + islandCurbH + trunkH * 0.5, cz);
+    trunkMesh.position.set(cx, centerY + islandCurbH + trunkH * 0.5 - 0.05, cz);
     trunkMesh.name = `CulDeSacIslandTreeTrunk_${node.id}`;
     trunkMesh.castShadow = true;
     trunkMesh.receiveShadow = true;
     freezeMesh(trunkMesh);
     mesh.add(trunkMesh);
 
-    const canopyOffsets: Array<[number, number, number, number]> = [
-      [0, trunkH + 0.85 * treeScale, 0, 1.32 * treeScale],
-      [-0.62 * treeScale, trunkH + 0.45 * treeScale, 0.35 * treeScale, 0.92 * treeScale],
-      [0.58 * treeScale, trunkH + 0.52 * treeScale, -0.32 * treeScale, 0.96 * treeScale],
+    // Connecting structural boughs anchoring foliage crown firmly to the trunk
+    const boughSpecs: Array<[number, number, number]> = [
+      [0.36, 0.48, 0.22],
+      [-0.38, -0.45, -0.24],
     ];
-    canopyOffsets.forEach(([ox, oy, oz, rad], idx) => {
-      const foliageGeom = new THREE.IcosahedronGeometry(rad, 1);
+    boughSpecs.forEach(([tiltZ, tiltX, az], bIdx) => {
+      const bLen = 1.05 * treeScale;
+      const bGeo = new THREE.CylinderGeometry(0.06 * treeScale, 0.11 * treeScale, bLen, 6);
+      bGeo.translate(0, bLen * 0.5, 0);
+      bGeo.rotateZ(tiltZ);
+      bGeo.rotateX(tiltX);
+      bGeo.rotateY(az);
+      const bMesh = new THREE.Mesh(bGeo, mats.trunk);
+      bMesh.position.set(cx, centerY + islandCurbH + trunkH * 0.78, cz);
+      bMesh.name = `CulDeSacIslandTreeBranch_${node.id}_${bIdx}`;
+      bMesh.castShadow = true;
+      freezeMesh(bMesh);
+      mesh.add(bMesh);
+    });
+
+    const canopyOffsets: Array<[number, number, number, number, number]> = [
+      [0, trunkH + 0.62 * treeScale, 0, 1.36 * treeScale, 0.72],
+      [-0.64 * treeScale, trunkH + 0.34 * treeScale, 0.36 * treeScale, 0.96 * treeScale, 0.70],
+      [0.60 * treeScale, trunkH + 0.38 * treeScale, -0.34 * treeScale, 0.98 * treeScale, 0.70],
+      [0.12 * treeScale, trunkH + 0.30 * treeScale, 0.58 * treeScale, 0.84 * treeScale, 0.68],
+    ];
+    canopyOffsets.forEach(([ox, oy, oz, rad, ySquash], idx) => {
+      const foliageGeom = new THREE.DodecahedronGeometry(rad, 1);
+      foliageGeom.scale(1.0, ySquash, 1.0);
       const foliageMesh = new THREE.Mesh(foliageGeom, mats.foliage);
       foliageMesh.position.set(cx + ox, centerY + islandCurbH + oy, cz + oz);
       foliageMesh.name = `CulDeSacIslandTreeCanopy_${node.id}_${idx}`;
@@ -1233,9 +1255,9 @@ export class IntersectionBuilder {
 
         const base = (skirtPositions.length / 3);
         skirtPositions.push(p0.x, intersectionAsphaltY - 0.005, p0.z);
-        skirtPositions.push(p0.x, Math.min(gy0, intersectionAsphaltY) - 1.8, p0.z);
+        skirtPositions.push(p0.x, Math.min(gy0, intersectionAsphaltY) - 2.2, p0.z);
         skirtPositions.push(p1.x, intersectionAsphaltY - 0.005, p1.z);
-        skirtPositions.push(p1.x, Math.min(gy1, intersectionAsphaltY) - 1.8, p1.z);
+        skirtPositions.push(p1.x, Math.min(gy1, intersectionAsphaltY) - 2.2, p1.z);
 
         skirtIndices.push(base, base + 1, base + 2);
         skirtIndices.push(base + 1, base + 3, base + 2);
@@ -1261,6 +1283,140 @@ export class IntersectionBuilder {
         skirtMesh.updateMatrix();
         skirtMesh.updateMatrixWorld(true);
         mesh.add(skirtMesh);
+      }
+
+      // Corner Sidewalk Aprons & Outer Retaining Skirts closing intersection sidewalk corners on hilly slopes
+      const cornerApronPositions: number[] = [];
+      const cornerApronUvs: number[] = [];
+      const cornerApronIndices: number[] = [];
+      const cornerSkirtPositions: number[] = [];
+      const cornerSkirtUvs: number[] = [];
+      const cornerSkirtIndices: number[] = [];
+      let apV = 0;
+      let skV = 0;
+
+      for (let i = 0; i < edgeData.length; i++) {
+        const curr = edgeData[i];
+        const next = edgeData[(i + 1) % edgeData.length];
+        let dAngle = next.angle - curr.angle;
+        if (dAngle < 0) dAngle += Math.PI * 2;
+        if (dAngle <= 0.35 || dAngle >= 3.55) continue;
+
+        const currEdge = graph.edges.get(curr.edgeId);
+        const nextEdge = graph.edges.get(next.edgeId);
+        const currProf = currEdge ? { ...ROAD_PROFILES[currEdge.type], ...currEdge.customProfile } : ROAD_PROFILES[curr.type];
+        const nextProf = nextEdge ? { ...ROAD_PROFILES[nextEdge.type], ...nextEdge.customProfile } : ROAD_PROFILES[next.type];
+        const sw1 = currProf.sidewalkWidth || 0;
+        const sw2 = nextProf.sidewalkWidth || 0;
+        if (sw1 <= 0 && sw2 <= 0) continue;
+
+        const right = new THREE.Vector3(-curr.dir.z, 0, curr.dir.x).normalize();
+        const nextLeft = new THREE.Vector3(next.dir.z, 0, -next.dir.x).normalize();
+        const hw1 = curr.width * 0.5;
+        const hw2 = next.width * 0.5;
+        const curbStep = Math.max(0.10, Math.max(currProf.curbHeight || 0.16, nextProf.curbHeight || 0.16) - 0.06);
+        const apronY = intersectionAsphaltY + curbStep;
+
+        const in1 = node.position.clone().addScaledVector(curr.dir, radius).addScaledVector(right, hw1);
+        const out1 = node.position.clone().addScaledVector(curr.dir, radius).addScaledVector(right, hw1 + sw1);
+        const in2 = node.position.clone().addScaledVector(next.dir, radius).addScaledVector(nextLeft, hw2);
+        const out2 = node.position.clone().addScaledVector(next.dir, radius).addScaledVector(nextLeft, hw2 + sw2);
+
+        // Straight-through side of a T-junction (dAngle ~ PI, 2.7..3.55 rad): bridge directly in a straight sidewalk band!
+        const isStraightSide = dAngle >= 2.7;
+        const midCorner = isStraightSide
+          ? new THREE.Vector3((out1.x + out2.x) * 0.5, 0, (out1.z + out2.z) * 0.5)
+          : node.position
+              .clone()
+              .addScaledVector(right, hw1 + sw1 * 0.72)
+              .addScaledVector(nextLeft, hw2 + sw2 * 0.72);
+        const innerCorner = isStraightSide
+          ? new THREE.Vector3((in1.x + in2.x) * 0.5, 0, (in1.z + in2.z) * 0.5)
+          : node.position
+              .clone()
+              .addScaledVector(right, hw1 * 0.95)
+              .addScaledVector(nextLeft, hw2 * 0.95);
+        const fMid = isStraightSide
+          ? innerCorner
+          : new THREE.Vector3(
+              0.25 * in1.x + 0.5 * innerCorner.x + 0.25 * in2.x,
+              0,
+              0.25 * in1.z + 0.5 * innerCorner.z + 0.25 * in2.z
+            );
+
+        const poly = [in1, out1, midCorner, out2, in2, fMid];
+        const baseIdx = apV;
+        for (const p of poly) {
+          cornerApronPositions.push(p.x, apronY, p.z);
+          cornerApronUvs.push(p.x / 1.5, p.z / 1.5);
+          apV++;
+        }
+        const tris: Array<[number, number, number]> = [
+          [0, 1, 2],
+          [0, 2, 5],
+          [5, 2, 3],
+          [5, 3, 4],
+        ];
+        for (const [a, b, c] of tris) {
+          const pA = poly[a];
+          const pB = poly[b];
+          const pC = poly[c];
+          const ny = (pB.z - pA.z) * (pC.x - pA.x) - (pB.x - pA.x) * (pC.z - pA.z);
+          if (ny >= 0) {
+            cornerApronIndices.push(baseIdx + a, baseIdx + b, baseIdx + c);
+          } else {
+            cornerApronIndices.push(baseIdx + a, baseIdx + c, baseIdx + b);
+          }
+        }
+
+        const skirtEdges: Array<[THREE.Vector3, THREE.Vector3, number]> = [
+          [out1, midCorner, 2.0],
+          [midCorner, out2, 2.0],
+          [in1, fMid, 0.35],
+          [fMid, in2, 0.35],
+        ];
+        for (const [e0, e1, drop] of skirtEdges) {
+          const g0 = terrain.getHeightAt(e0.x, e0.z);
+          const g1 = terrain.getHeightAt(e1.x, e1.z);
+          const b0 = Math.min(g0, intersectionAsphaltY) - drop;
+          const b1 = Math.min(g1, intersectionAsphaltY) - drop;
+          const sBase = skV;
+          cornerSkirtPositions.push(e0.x, apronY, e0.z, e0.x, b0, e0.z, e1.x, apronY, e1.z, e1.x, b1, e1.z);
+          cornerSkirtUvs.push(0, 0, 0, Math.max(0.2, apronY - b0), 1, 0, 1, Math.max(0.2, apronY - b1));
+          cornerSkirtIndices.push(sBase, sBase + 1, sBase + 2, sBase + 1, sBase + 3, sBase + 2);
+          skV += 4;
+        }
+      }
+
+      if (cornerApronPositions.length > 0) {
+        const apronGeom = new THREE.BufferGeometry();
+        apronGeom.setAttribute('position', new THREE.Float32BufferAttribute(cornerApronPositions, 3));
+        apronGeom.setAttribute('uv', new THREE.Float32BufferAttribute(cornerApronUvs, 2));
+        apronGeom.setIndex(cornerApronIndices);
+        apronGeom.computeVertexNormals();
+        const mats = this.getCulDeSacMaterials();
+        const apronMesh = new THREE.Mesh(apronGeom, mats.curb);
+        apronMesh.name = `IntersectionSidewalkApron_${node.id}`;
+        apronMesh.receiveShadow = true;
+        apronMesh.matrixAutoUpdate = false;
+        apronMesh.updateMatrix();
+        apronMesh.updateMatrixWorld(true);
+        mesh.add(apronMesh);
+      }
+
+      if (cornerSkirtPositions.length > 0) {
+        const cSkirtGeom = new THREE.BufferGeometry();
+        cSkirtGeom.setAttribute('position', new THREE.Float32BufferAttribute(cornerSkirtPositions, 3));
+        cSkirtGeom.setAttribute('uv', new THREE.Float32BufferAttribute(cornerSkirtUvs, 2));
+        cSkirtGeom.setIndex(cornerSkirtIndices);
+        cSkirtGeom.computeVertexNormals();
+        const cSkirtMesh = new THREE.Mesh(cSkirtGeom, this.getEmbankmentMaterial());
+        cSkirtMesh.name = `IntersectionCornerSkirt_${node.id}`;
+        cSkirtMesh.receiveShadow = true;
+        cSkirtMesh.matrixAutoUpdate = false;
+        cSkirtMesh.updateMatrix();
+        cSkirtMesh.updateMatrixWorld(true);
+        mesh.add(cSkirtMesh);
       }
     }
 

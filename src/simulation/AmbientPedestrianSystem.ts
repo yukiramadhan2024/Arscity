@@ -25,6 +25,8 @@ import {
 import { WasmCoreBridge, type WasmCoreInstance } from '../wasm/WasmCoreBridge';
 import type { TrafficSignalSystem } from './TrafficSignalSystem';
 import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
+import { RoadPropPlacer } from '../roads/RoadPropPlacer';
+import type { ChronoUrbanismSystem } from './ChronoUrbanismSystem';
 
 export type PedestrianZoneKind = 'sidewalk' | 'plaza';
 
@@ -212,6 +214,7 @@ export class AmbientPedestrianSystem {
   private brtHalteStops: Array<{ id: string; position: THREE.Vector3; yaw: number }> = [];
   public brtBoardingPulseCount: number = 0;
   private trafficSignalSystem: TrafficSignalSystem | null = null;
+  private chronoUrbanismSystem: ChronoUrbanismSystem | null = null;
   public carFreeDayActive: boolean = false;
   public pasarMalamActive: boolean = false;
   private cfdAnchor: THREE.Vector3 | null = null;
@@ -575,36 +578,71 @@ export class AmbientPedestrianSystem {
       this.rightArmMesh,
     ];
 
-    // Snap every WASM pedestrian vertically onto exact sidewalk / plaza ground support Y (0 floating NPCs!)
+    // Snap every WASM pedestrian vertically onto exact sidewalk / plaza ground support Y (0 floating NPCs!),
+    // spread single-file conga lines organically across wide sidewalks, AND steer smoothly around poles, trees, bollards & active Chrono-Urbanism stalls!
     const canSnapExactGround = Boolean(
       this.terrain && typeof (this.terrain as Terrain).getExactGroundSupportY === 'function'
     );
-    const deltaYByIdx = canSnapExactGround ? new Float32Array(count) : null;
-    if (canSnapExactGround && deltaYByIdx) {
-      const terr = this.terrain as Terrain;
-      let defaultCurbStep = 0.10;
-      if (this.graph) {
-        for (const e of this.graph.edges.values()) {
-          const prof = { ...ROAD_PROFILES[e.type], ...e.customProfile };
-          const step = Math.max(0.10, (prof.curbHeight || 0.16) - 0.06);
-          if (step > defaultCurbStep) defaultCurbStep = step;
-        }
+    const rawPosX = new Float32Array(count);
+    const rawPosZ = new Float32Array(count);
+    const shiftXByIdx = new Float32Array(count);
+    const shiftZByIdx = new Float32Array(count);
+    for (let i = 0; i < count; i++) {
+      rawPosX[i] = this.agents[i].position.x;
+      rawPosZ[i] = this.agents[i].position.z;
+    }
+
+    const obstaclePool = this.collectActiveSidewalkObstacles();
+
+    let defaultCurbStep = 0.10;
+    if (this.graph) {
+      for (const e of this.graph.edges.values()) {
+        const prof = { ...ROAD_PROFILES[e.type], ...e.customProfile };
+        const step = Math.max(0.10, (prof.curbHeight || 0.16) - 0.06);
+        if (step > defaultCurbStep) defaultCurbStep = step;
       }
-      for (let i = 0; i < count; i++) {
-        const a = this.agents[i];
+    }
+
+    for (let i = 0; i < count; i++) {
+      const a = this.agents[i];
+      const avoid = this.computeObstacleAvoidanceShift(
+        i,
+        a.id,
+        rawPosX[i],
+        rawPosZ[i],
+        a.headingYaw,
+        a.zoneKind,
+        obstaclePool
+      );
+      shiftXByIdx[i] = avoid.dx;
+      shiftZByIdx[i] = avoid.dz;
+      a.position.x = rawPosX[i] + avoid.dx;
+      a.position.z = rawPosZ[i] + avoid.dz;
+
+      let dy = 0;
+      if (canSnapExactGround && this.terrain) {
+        const terr = this.terrain as Terrain;
         const wasmY = posY[i];
         const exactY =
           a.zoneKind === 'plaza'
             ? Math.max(0, terr.getDesignSurfaceHeightAt(a.position.x, a.position.z)) + 0.06
             : terr.getExactGroundSupportY(a.position.x, a.position.z, 'sidewalk', defaultCurbStep);
-        const dy = exactY - wasmY;
-        deltaYByIdx[i] = dy;
+        dy = exactY - wasmY;
         a.position.y = exactY;
-        if (Math.abs(dy) > 0.002 && !this.activeRiggedAgentIds.has(a.id)) {
-          const ySlot = i * 16 + 13;
-          for (let p = 0; p < partMeshes.length; p++) {
-            (partMeshes[p].instanceMatrix.array as Float32Array)[ySlot] += dy;
-          }
+      }
+
+      if (
+        !this.activeRiggedAgentIds.has(a.id) &&
+        (Math.abs(avoid.dx) > 0.002 || Math.abs(avoid.dz) > 0.002 || Math.abs(dy) > 0.002)
+      ) {
+        const xSlot = i * 16 + 12;
+        const ySlot = i * 16 + 13;
+        const zSlot = i * 16 + 14;
+        for (let p = 0; p < partMeshes.length; p++) {
+          const arr = partMeshes[p].instanceMatrix.array as Float32Array;
+          arr[xSlot] += avoid.dx;
+          arr[ySlot] += dy;
+          arr[zSlot] += avoid.dz;
         }
       }
     }
@@ -652,19 +690,68 @@ export class AmbientPedestrianSystem {
     this.umbrellaMesh.visible = umbCount > 0;
     if (umbCount > 0) {
       const umbArr = this.umbrellaMesh.instanceMatrix.array as Float32Array;
+      const torsoArr = this.torsoHeadMesh.instanceMatrix.array as Float32Array;
+      const claimedOwners = new Uint8Array(count);
+      const tmpTorsoMat = new THREE.Matrix4();
+      const tmpPos = new THREE.Vector3();
+      const tmpTorsoQuat = new THREE.Quaternion();
+      const tmpScale = new THREE.Vector3();
+      let leftArmModified = false;
+
       umbArr.set(core.f32View(ex.pedestrian_umbrella_matrices_ptr(), umbCount * 16));
-      if (canSnapExactGround && this.terrain) {
-        const terr = this.terrain as Terrain;
-        for (let u = 0; u < umbCount; u++) {
-          const base = u * 16;
-          const ux = umbArr[base + 12];
-          const uz = umbArr[base + 14];
-          const exactGround = terr.getExactGroundSupportY(ux, uz, 'sidewalk');
-          // Umbrella canopy sits ~1.88m above shoe sole
-          if (Math.abs(umbArr[base + 13] - (exactGround + 1.88)) > 0.25) {
-            umbArr[base + 13] = exactGround + 1.88;
+      for (let u = 0; u < umbCount; u++) {
+        const base = u * 16;
+        const ux = umbArr[base + 12];
+        const uz = umbArr[base + 14];
+        // Match umbrella deterministically to its unique owning NPC by pre-shift WASM XZ so umbrella inherits
+        // exact lateral avoidance, hip Y, AND raises the owner's left arm to hold the umbrella handle!
+        // Note: ProceduralPedestrianBuilder.getUmbrellaGeometry() places canopy at local +1.16m above HIP origin (0.86m),
+        // so hipY - 0.08*scaleY seats the canopy snugly ~14cm above head crown and handle right in the raised hand.
+        let ownerIdx = -1;
+        let bestDistSq = 0.35 * 0.35;
+        for (let i = 0; i < count; i++) {
+          if (claimedOwners[i]) continue;
+          const dx = ux - rawPosX[i];
+          const dz = uz - rawPosZ[i];
+          const dSq = dx * dx + dz * dz;
+          if (dSq < bestDistSq) {
+            bestDistSq = dSq;
+            ownerIdx = i;
           }
         }
+        if (ownerIdx >= 0) {
+          claimedOwners[ownerIdx] = 1;
+          const owner = this.agents[ownerIdx];
+          if (owner.seatedAtHalte || this.activeRiggedAgentIds.has(owner.id)) {
+            for (let k = 0; k < 16; k++) umbArr[base + k] = 0;
+            continue;
+          }
+          const scaleY = Math.hypot(umbArr[base + 4], umbArr[base + 5], umbArr[base + 6]) || 1.0;
+          umbArr[base + 12] = ux + shiftXByIdx[ownerIdx];
+          umbArr[base + 14] = uz + shiftZByIdx[ownerIdx];
+          umbArr[base + 13] = torsoArr[ownerIdx * 16 + 13] - 0.04 * scaleY;
+
+          // Pose owner's left arm raised forward to grip the umbrella shaft cleanly
+          tmpTorsoMat.fromArray(torsoArr, ownerIdx * 16);
+          tmpTorsoMat.decompose(tmpPos, tmpTorsoQuat, tmpScale);
+          const s = tmpScale.y || owner.heightScale || 1.0;
+          this._offsetVec.set(0.158 * s, 0.472 * s, 0).applyQuaternion(tmpTorsoQuat);
+          this._socketPos.copy(tmpPos).add(this._offsetVec);
+          this._euler.set(-0.88, 0.0, -0.05, 'XYZ');
+          this._localQuat.setFromEuler(this._euler);
+          this._partQuat.copy(tmpTorsoQuat).multiply(this._localQuat);
+          this._mat.compose(this._socketPos, this._partQuat, tmpScale);
+          this.leftArmMesh.setMatrixAt(ownerIdx, this._mat);
+          leftArmModified = true;
+        } else if (canSnapExactGround && this.terrain) {
+          const terr = this.terrain as Terrain;
+          const exactGround = terr.getExactGroundSupportY(ux, uz, 'sidewalk', defaultCurbStep);
+          const scaleY = Math.hypot(umbArr[base + 4], umbArr[base + 5], umbArr[base + 6]) || 1.0;
+          umbArr[base + 13] = exactGround + (ProceduralPedestrianBuilder.HIP_HEIGHT_M - 0.04) * scaleY;
+        }
+      }
+      if (leftArmModified) {
+        this.leftArmMesh.instanceMatrix.needsUpdate = true;
       }
       this.umbrellaMesh.instanceMatrix.needsUpdate = true;
       if (updateColors) {
@@ -724,6 +811,142 @@ export class AmbientPedestrianSystem {
       this.umbrellaMesh.count = 0;
       this.umbrellaMesh.visible = false;
     }
+  }
+
+  public setChronoUrbanismSystem(sys: ChronoUrbanismSystem | null): void {
+    this.chronoUrbanismSystem = sys;
+  }
+
+  private collectActiveSidewalkObstacles(): Array<{ x: number; z: number; r: number }> {
+    const out = RoadPropPlacer.getPlacedPropObstacles();
+    const chronoObs = this.chronoUrbanismSystem?.getActiveObstacles();
+    if (chronoObs && chronoObs.length > 0) {
+      for (let i = 0; i < chronoObs.length; i++) out.push(chronoObs[i]);
+    }
+    // Include BRT Halte shelter pillar columns so walking NPCs smoothly pass around Halte structure
+    for (let h = 0; h < this.brtHalteStops.length; h++) {
+      const st = this.brtHalteStops[h];
+      const backX = -Math.sin(st.yaw);
+      const backZ = -Math.cos(st.yaw);
+      out.push({ x: st.position.x + backX * 0.55, z: st.position.z + backZ * 0.55, r: 1.05 });
+    }
+    return out;
+  }
+
+  /**
+   * Computes smooth lateral deflection around roadside poles, trees, bollards, benches, Halte columns,
+   * active Chrono-Urbanism stalls, and nearby fellow pedestrians while spreading single-file conga lines organically.
+   * Guarantees deflected point stays strictly clear of asphalt carriageways, intersections, and building walls.
+   */
+  private computeObstacleAvoidanceShift(
+    agentIdx: number,
+    agentId: number,
+    x: number,
+    z: number,
+    headingYaw: number,
+    zoneKind: PedestrianZoneKind,
+    obstacles: ReadonlyArray<{ x: number; z: number; r: number }>
+  ): { dx: number; dz: number } {
+    let dx = 0;
+    let dz = 0;
+
+    // 1. Subtle deterministic per-agent lateral lane spread perpendicular to heading (breaks single-file conga lines!)
+    if (zoneKind === 'sidewalk') {
+      const rightX = Math.cos(headingYaw);
+      const rightZ = -Math.sin(headingYaw);
+      const laneFrac = hashSeed(agentId * 37 + 19) * 2.0 - 1.0; // -1 .. +1
+      const spreadM = laneFrac * 0.72;
+      const candX = x + rightX * spreadM;
+      const candZ = z + rightZ * spreadM;
+      if (
+        !this.isPointOnRoadOrIntersection(candX, candZ) &&
+        !this.isPointInsideBuildingWall(candX, candZ, 0.35)
+      ) {
+        dx += rightX * spreadM;
+        dz += rightZ * spreadM;
+      }
+    }
+
+    // 2. Smooth physical deflection around streetlamps, trees, bollards, benches, Halte columns & active market stalls
+    for (let oi = 0; oi < obstacles.length; oi++) {
+      const obs = obstacles[oi];
+      const ox = x + dx - obs.x;
+      const oz = z + dz - obs.z;
+      const minClear = obs.r + 0.48;
+      const dSq = ox * ox + oz * oz;
+      if (dSq < minClear * minClear) {
+        const dist = Math.sqrt(dSq);
+        let nx: number;
+        let nz: number;
+        if (dist > 1e-4) {
+          nx = ox / dist;
+          nz = oz / dist;
+        } else {
+          const sideSign = agentId % 2 === 0 ? 1 : -1;
+          nx = Math.cos(headingYaw) * sideSign;
+          nz = -Math.sin(headingYaw) * sideSign;
+        }
+        const push = minClear - dist + 0.10;
+        dx += nx * push;
+        dz += nz * push;
+      }
+    }
+
+    // 3. Full personal-space separation from fellow pedestrians to eliminate body-to-body clipping
+    for (let j = 0; j < agentIdx; j++) {
+      const other = this.agents[j];
+      if (!other || other.seatedAtHalte) continue;
+      const px = x + dx - other.position.x;
+      const pz = z + dz - other.position.z;
+      const minSep = 0.90;
+      const dSq = px * px + pz * pz;
+      if (dSq < minSep * minSep) {
+        const dist = Math.sqrt(dSq);
+        let nx: number;
+        let nz: number;
+        if (dist > 1e-4) {
+          nx = px / dist;
+          nz = pz / dist;
+        } else {
+          // Separate cleanly sideways + slightly back if coincident
+          const sgn = agentId % 2 === 0 ? 1 : -1;
+          nx = Math.cos(headingYaw) * sgn * 0.7 - Math.sin(headingYaw) * 0.7;
+          nz = -Math.sin(headingYaw) * sgn * 0.7 - Math.cos(headingYaw) * 0.7;
+        }
+        const push = (minSep - dist) * 0.95;
+        dx += nx * push;
+        dz += nz * push;
+      }
+    }
+
+    // Clamp max total deflection and verify final point stays strictly on safe sidewalk/plaza
+    const mag = Math.hypot(dx, dz);
+    if (mag > 2.6) {
+      dx = (dx / mag) * 2.6;
+      dz = (dz / mag) * 2.6;
+    }
+    const isSafePt = (wx: number, wz: number): boolean =>
+      !this.isPointOnRoadOrIntersection(wx, wz) && !this.isPointInsideBuildingWall(wx, wz, 0.30);
+
+    if (mag > 1e-4 && !isSafePt(x + dx, z + dz)) {
+      // Try opposite lateral side first, then tangential slide along walk heading, then damped partial shift
+      const fwdX = Math.sin(headingYaw);
+      const fwdZ = Math.cos(headingYaw);
+      const tangDot = dx * fwdX + dz * fwdZ;
+      const candidates: Array<[number, number]> = [
+        [-dx * 0.9, -dz * 0.9],
+        [fwdX * (tangDot >= 0 ? 0.85 : -0.85), fwdZ * (tangDot >= 0 ? 0.85 : -0.85)],
+        [dx * 0.55, dz * 0.55],
+        [-dx * 0.50, -dz * 0.50],
+      ];
+      for (const [cx, cz] of candidates) {
+        if (isSafePt(x + cx, z + cz)) {
+          return { dx: cx, dz: cz };
+        }
+      }
+      return { dx: 0, dz: 0 };
+    }
+    return { dx, dz };
   }
 
   public setTimeOfDay(hour: number): void {
@@ -1541,9 +1764,14 @@ export class AmbientPedestrianSystem {
     }
     const halfRoadW = (prof.width || 8.0) * 0.5;
     const swWidth = prof.sidewalkWidth || 1.5;
-    // Strictly lock sidewalk zone to [halfRoadWidth + 1.15m .. halfRoadWidth + 2.10m], respecting actual paved curb width
-    const minOff = halfRoadW + AmbientPedestrianSystem.SIDEWALK_MIN_OFFSET_M;
-    const maxOff = halfRoadW + Math.min(AmbientPedestrianSystem.SIDEWALK_MAX_OFFSET_M, Math.max(1.25, swWidth - 0.15));
+    // Spread pedestrians naturally across wide sidewalks (avoiding curbside poles & outer market stalls!)
+    // while keeping narrow sidewalks strictly locked to paved curb width.
+    const minOff = halfRoadW + (swWidth >= 3.2 ? 1.55 : AmbientPedestrianSystem.SIDEWALK_MIN_OFFSET_M);
+    const maxOff =
+      halfRoadW +
+      (swWidth >= 3.5
+        ? Math.min(3.85, Math.max(2.3, swWidth - 1.45))
+        : Math.min(AmbientPedestrianSystem.SIDEWALK_MAX_OFFSET_M, Math.max(1.25, swWidth - 0.15)));
     return THREE.MathUtils.lerp(minOff, maxOff, THREE.MathUtils.clamp(seedVal, 0, 1));
   }
 
@@ -2016,6 +2244,35 @@ export class AmbientPedestrianSystem {
       }
     }
 
+    // Apply physical sidewalk obstacle avoidance AFTER placeOnSidewalk so lane spreading,
+    // pole/tree/stall avoidance & peer separation persist cleanly into rendered matrices!
+    const tsObstacles = this.collectActiveSidewalkObstacles();
+    if (tsObstacles.length > 0 || this.agents.length > 1) {
+      for (let i = 0; i < this.agents.length; i++) {
+        const a = this.agents[i];
+        if (a.showcaseLocked || a.seatedAtHalte) continue;
+        const avoid = this.computeObstacleAvoidanceShift(
+          i,
+          a.id,
+          a.position.x,
+          a.position.z,
+          a.headingYaw,
+          a.zoneKind,
+          tsObstacles
+        );
+        if (Math.abs(avoid.dx) > 0.002 || Math.abs(avoid.dz) > 0.002) {
+          a.position.x += avoid.dx;
+          a.position.z += avoid.dz;
+          a.position.y = this.sampleSidewalkY(
+            a.position.x,
+            a.position.z,
+            a.position.y,
+            a.zoneKind === 'plaza' ? 0.06 : 0.16
+          );
+        }
+      }
+    }
+
     this.updateRiggedNpcPool(dt, this.lastCameraPos);
     this.syncInstanceBuffers(false);
   }
@@ -2213,10 +2470,13 @@ export class AmbientPedestrianSystem {
       this._mat.compose(this._kneePos, this._partQuat, this._scale);
       this.rightCalfMesh.setMatrixAt(i, this._mat);
 
-      // 3. Left & Right Arms (counter-phase swing, open natural shoulder stance, relaxed bent elbow in armGeo)
-      const leftArmSwing = isWalking
-        ? -Math.sin(p) * 0.42 * walkBlend
-        : Math.sin(this.simTime * 1.8 + a.id) * 0.035;
+      // 3. Left & Right Arms (raise left arm cleanly to grip rain umbrella when holding one; otherwise counter-phase walk swing)
+      const holdingUmbrella = showUmbrellas && a.hasUmbrella;
+      const leftArmSwing = holdingUmbrella
+        ? -0.88
+        : isWalking
+          ? -Math.sin(p) * 0.42 * walkBlend
+          : Math.sin(this.simTime * 1.8 + a.id) * 0.035;
       const rightArmSwing = isWalking
         ? -Math.sin(p + Math.PI) * 0.42 * walkBlend
         : -Math.sin(this.simTime * 1.8 + a.id) * 0.035;
@@ -2224,7 +2484,7 @@ export class AmbientPedestrianSystem {
       // Left Shoulder socket (tucked cleanly into shoulder contour)
       this._offsetVec.set(0.158 * s, 0.472 * s, 0).applyQuaternion(this._torsoQuat);
       this._socketPos.copy(this._hipPos).add(this._offsetVec);
-      this._euler.set(leftArmSwing, 0, 0.045, 'XYZ');
+      this._euler.set(leftArmSwing, 0, holdingUmbrella ? -0.05 : 0.045, 'XYZ');
       this._localQuat.setFromEuler(this._euler);
       this._partQuat.copy(this._torsoQuat).multiply(this._localQuat);
       this._mat.compose(this._socketPos, this._partQuat, this._scale);
@@ -2250,9 +2510,10 @@ export class AmbientPedestrianSystem {
         this.rightCalfMesh.setColorAt(i, a.pantsColor);
       }
 
-      // 5. Rain Umbrella (aligned smoothly over torso when wetnessFactor > 0.2)
-      if (showUmbrellas && a.hasUmbrella) {
-        this._mat.compose(this._hipPos, this._torsoQuat, this._scale);
+      // 5. Rain Umbrella (aligned snugly above head & gripped in raised left hand when wetnessFactor > 0.2)
+      if (holdingUmbrella) {
+        this._socketPos.set(this._hipPos.x, this._hipPos.y - 0.04 * s, this._hipPos.z);
+        this._mat.compose(this._socketPos, this._torsoQuat, this._scale);
         this.umbrellaMesh.setMatrixAt(umbrellaCount, this._mat);
         if (updateColors) {
           this.umbrellaMesh.setColorAt(umbrellaCount, a.umbrellaColor);

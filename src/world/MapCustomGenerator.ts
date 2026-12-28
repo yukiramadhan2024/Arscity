@@ -158,6 +158,15 @@ export function normalizeTopographyMode(
 export function resolveRiverMode(config: CustomMapConfig): RiverPatternMode {
   if (config.riverMode) return config.riverMode;
   if (config.topography === 'tropical_river_valley') return 'meander';
+  // Coastal, island, and archipelago presets already provide a natural ocean/bay waterfront;
+  // never carve an unsolicited straight/meandering river straight across the beach & open ocean.
+  if (
+    config.geographicPreset === 'coastal_beach' ||
+    config.geographicPreset === 'island' ||
+    config.geographicPreset === 'archipelago'
+  ) {
+    return 'none';
+  }
   if (config.layoutTemplate === 'waterfront_coastal') return 'meander';
   return 'none';
 }
@@ -623,6 +632,165 @@ function buildWaterfrontCoastalData(config: CustomMapConfig): CitySaveData {
   };
 }
 
+/**
+ * Relocates (and if spanning across the full basin, cleanly prunes) starter layouts
+ * onto dry caldera lakeshore/rim terrain outside the central caldera lake basin
+ * (`r <= 0.115 * mapSize`, waterLevelY = 4.8m) and away from the southern coastal flank.
+ */
+export function relocateLayoutForCalderaLake(
+  data: CitySaveData,
+  mapSize: number
+): CitySaveData {
+  const safeSize = Math.max(400, mapSize);
+  const half = safeSize * 0.5;
+  const lakeRadius = safeSize * 0.115;
+  const lakeSafeR = lakeRadius + 6.0;
+  const edgeMargin = 18.0;
+
+  const isInsideLake = (x: number, z: number, extraPad: number = 0): boolean =>
+    Math.hypot(x, z) < lakeSafeR + extraPad;
+
+  const isBuildingInWater = (b: SerializedBuilding): boolean => {
+    const cx = b.position[0];
+    const cz = b.position[2];
+    const cornerR = Math.hypot(b.width || 10, b.length || 10) * 0.5 + 1.5;
+    if (isInsideLake(cx, cz, cornerR)) return true;
+    const hw = (b.width || 10) * 0.5;
+    const hl = (b.length || 10) * 0.5;
+    const rot = b.rotationY || 0;
+    const cosR = Math.cos(rot);
+    const sinR = Math.sin(rot);
+    const corners: Array<[number, number]> = [
+      [-hw, -hl],
+      [hw, -hl],
+      [hw, hl],
+      [-hw, hl],
+    ];
+    for (const [lx, lz] of corners) {
+      const wx = cx + lx * cosR + lz * sinR;
+      const wz = cz - lx * sinR + lz * cosR;
+      if (isInsideLake(wx, wz, 1.5)) return true;
+      const rNorm = Math.hypot(wx, wz) / half;
+      const nz = wz / half;
+      if (rNorm > 0.78 && nz > 0.45) return true;
+    }
+    return false;
+  };
+
+  let needsShift = false;
+  let minZ = Infinity;
+  let maxZ = -Infinity;
+  for (const n of data.roads.nodes) {
+    if (n.z < minZ) minZ = n.z;
+    if (n.z > maxZ) maxZ = n.z;
+    if (isInsideLake(n.x, n.z, 0)) needsShift = true;
+  }
+  for (const b of data.buildings) {
+    const hr = Math.hypot(b.width || 10, b.length || 10) * 0.5;
+    if (b.position[2] - hr < minZ) minZ = b.position[2] - hr;
+    if (b.position[2] + hr > maxZ) maxZ = b.position[2] + hr;
+    if (isBuildingInWater(b)) needsShift = true;
+  }
+
+  if (!needsShift) {
+    return data;
+  }
+
+  // Shift layout northward (-Z) onto the dry caldera lakeshore/rim terrace
+  const targetShiftZ = Number.isFinite(maxZ) ? -(lakeSafeR + 4.0 + maxZ) : 0;
+  const minAllowedShiftZ = Number.isFinite(minZ) ? -half + edgeMargin - minZ : targetShiftZ;
+  const shiftZ = minAllowedShiftZ < 0 ? Math.max(minAllowedShiftZ, targetShiftZ) : 0;
+
+  if (shiftZ !== 0) {
+    for (const n of data.roads.nodes) {
+      n.z = Math.round((n.z + shiftZ) * 10) / 10;
+    }
+    for (const e of data.roads.edges) {
+      e.controlPoints = e.controlPoints.map((cp) => [
+        cp[0],
+        cp[1],
+        Math.round((cp[2] + shiftZ) * 10) / 10,
+      ]);
+    }
+    for (const b of data.buildings) {
+      b.position = [
+        b.position[0],
+        b.position[1],
+        Math.round((b.position[2] + shiftZ) * 10) / 10,
+      ];
+    }
+    if (data.lots) {
+      for (const l of data.lots) {
+        l.position = [
+          l.position[0],
+          l.position[1],
+          Math.round((l.position[2] + shiftZ) * 10) / 10,
+        ];
+      }
+    }
+    if (data.landscape) {
+      for (const it of data.landscape) {
+        it.position = [
+          it.position[0],
+          it.position[1],
+          Math.round((it.position[2] + shiftZ) * 10) / 10,
+        ];
+      }
+    }
+  }
+
+  // Prune any remaining road nodes, edges, buildings, lots, or landscape items overlapping the central lake
+  const validNodeIds = new Set<string>();
+  data.roads.nodes = data.roads.nodes.filter((n) => {
+    const rNorm = Math.hypot(n.x, n.z) / half;
+    const nz = n.z / half;
+    if (isInsideLake(n.x, n.z, 0) || (rNorm > 0.78 && nz > 0.45)) return false;
+    validNodeIds.add(n.id);
+    return true;
+  });
+
+  const edgeCrossesLake = (e: SerializedRoadEdge): boolean => {
+    if (!e.controlPoints || e.controlPoints.length < 2) return true;
+    const p0 = e.controlPoints[0];
+    const pEnd = e.controlPoints[e.controlPoints.length - 1];
+    for (let s = 0; s <= 6; s++) {
+      const t = s / 6;
+      const sx = p0[0] + (pEnd[0] - p0[0]) * t;
+      const sz = p0[2] + (pEnd[2] - p0[2]) * t;
+      if (isInsideLake(sx, sz, 0)) return true;
+    }
+    return false;
+  };
+
+  data.roads.edges = data.roads.edges.filter(
+    (e) =>
+      validNodeIds.has(e.startNodeId) &&
+      validNodeIds.has(e.endNodeId) &&
+      !edgeCrossesLake(e)
+  );
+  const keptEdgeIds = new Set(data.roads.edges.map((e) => e.id));
+  for (const n of data.roads.nodes) {
+    n.connectedEdgeIds = n.connectedEdgeIds.filter((eid) => keptEdgeIds.has(eid));
+  }
+  // Remove orphaned nodes that lost all edges
+  const usedNodeIds = new Set<string>();
+  for (const e of data.roads.edges) {
+    usedNodeIds.add(e.startNodeId);
+    usedNodeIds.add(e.endNodeId);
+  }
+  data.roads.nodes = data.roads.nodes.filter((n) => usedNodeIds.has(n.id));
+
+  data.buildings = data.buildings.filter((b) => !isBuildingInWater(b));
+  if (data.lots) {
+    data.lots = data.lots.filter((l) => !isInsideLake(l.position[0], l.position[2], 2.0));
+  }
+  if (data.landscape) {
+    data.landscape = data.landscape.filter((it) => !isInsideLake(it.position[0], it.position[2], 2.0));
+  }
+
+  return data;
+}
+
 export function createCustomMapCityData(
   config: CustomMapConfig,
   terrain?: Terrain,
@@ -648,8 +816,15 @@ export function createCustomMapCityData(
   }
 
   if (result) {
+    const resolvedMapSize =
+      typeof config.mapSize === 'number' && config.mapSize >= 400
+        ? Math.min(MAX_MAP_SIZE_METERS, Math.round(config.mapSize))
+        : 400;
     if (typeof config.mapSize === 'number' && config.mapSize >= 400) {
-      result.mapSize = Math.min(MAX_MAP_SIZE_METERS, Math.round(config.mapSize));
+      result.mapSize = resolvedMapSize;
+    }
+    if (config.geographicPreset === 'caldera_lake') {
+      result = relocateLayoutForCalderaLake(result, resolvedMapSize);
     }
     if (config.gameMode) {
       result.gameMode = config.gameMode;

@@ -241,6 +241,16 @@ export class CityPulseAdvisor {
       };
     }
 
+    // Clear stale weather-dependent flood/drainage alerts immediately once weather dries up!
+    if (
+      this.activeAlert &&
+      (this.activeAlert.id === 'flood_active' || this.activeAlert.id === 'drainage_capacity_overload') &&
+      input.wetnessFactor <= 0.15 &&
+      input.floodedAreaM2 < 80
+    ) {
+      this.activeAlert = null;
+    }
+
     if (!candidate) {
       return this.getActiveAlert();
     }

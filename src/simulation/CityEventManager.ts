@@ -1,7 +1,10 @@
 import * as THREE from 'three';
 import type { RoadManager } from '../roads/RoadManager';
+import { ROAD_PROFILES } from '../roads/RoadTypes';
+import { RoadPropPlacer } from '../roads/RoadPropPlacer';
 import type { BuildingManager } from '../buildings/BuildingManager';
 import type { Terrain } from '../world/Terrain';
+import type { WeatherType } from '../world/WeatherSystem';
 import type { AmbientTrafficSystem } from './AmbientTrafficSystem';
 import type { AmbientPedestrianSystem } from './AmbientPedestrianSystem';
 import type { BrtTransitManager } from './BrtTransitManager';
@@ -78,9 +81,16 @@ export class CityEventManager {
   public carFreeDayActive: boolean = false;
   public pasarMalamActive: boolean = false;
   public currentHour: number = 16.25;
+  public currentWeather: WeatherType = 'clear';
 
   private cfdAnchor: THREE.Vector3 | null = null;
   private cfdYaw: number = 0;
+  private cfdRoadWidth: number = 14.0;
+  private cfdHasMedian: boolean = false;
+  private cfdMedianWidth: number = 0;
+  private cfdEdge: any = null;
+  private cfdEdgeT: number = 0.5;
+  private cfdBannerTexture: THREE.CanvasTexture | null = null;
   private pasarMalamAnchor: THREE.Vector3 | null = null;
   private cfdPropCount: number = 0;
   private pasarMalamStallCount: number = 0;
@@ -146,7 +156,11 @@ export class CityEventManager {
     }
   }
 
-  private sampleGroundY(x: number, z: number): number {
+  private sampleGroundY(x: number, z: number, surfaceKind: 'asphalt' | 'sidewalk' | 'terrain' = 'terrain'): number {
+    if (this.terrain && typeof (this.terrain as any).getExactGroundSupportY === 'function') {
+      const y = (this.terrain as any).getExactGroundSupportY(x, z, surfaceKind);
+      if (Number.isFinite(y)) return Math.max(0.06, y);
+    }
     if (this.terrain) {
       const y = this.terrain.getHeightAt(x, z);
       if (Number.isFinite(y)) return Math.max(0.06, y);
@@ -154,12 +168,68 @@ export class CityEventManager {
     return 0.06;
   }
 
+  private getOrCreateCfdBannerTexture(): THREE.CanvasTexture | null {
+    if (this.cfdBannerTexture) return this.cfdBannerTexture;
+    if (typeof document === 'undefined') return null;
+    const canvas = document.createElement('canvas');
+    // 8:1 aspect ratio matching the ~7.5m x 0.94m centered banner plane cleanly (0 horizontal stretching!)
+    canvas.width = 2048;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    // Dark Navy Archviz background (#0A2E5B) with Matte Pastel Crimson Pink (#FC8296) & Seal Blue (#D3EFFA) trim
+    ctx.fillStyle = '#0A2E5B';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    ctx.fillStyle = '#FC8296';
+    ctx.fillRect(0, 0, canvas.width, 18);
+    ctx.fillRect(0, canvas.height - 18, canvas.width, 18);
+
+    // Side architectural emblem bars (0 emojis)
+    ctx.fillStyle = '#D3EFFA';
+    ctx.fillRect(52, 46, 16, 164);
+    ctx.fillRect(canvas.width - 68, 46, 16, 164);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#FFFFFF';
+    ctx.font = '800 104px "Plus Jakarta Sans", "Segoe UI", Arial, sans-serif';
+    ctx.fillText('CAR FREE DAY', canvas.width / 2, 100);
+
+    ctx.fillStyle = '#D3EFFA';
+    ctx.font = '600 44px "Plus Jakarta Sans", "Segoe UI", Arial, sans-serif';
+    ctx.fillText('ZONA PEJALAN KAKI  -  BEBAS KENDARAAN BERMOTOR', canvas.width / 2, 184);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    this.cfdBannerTexture = tex;
+    return tex;
+  }
+
   private resolveEventAnchors(): void {
     this.cfdAnchor = null;
     this.cfdYaw = 0;
+    this.cfdRoadWidth = 14.0;
+    this.cfdHasMedian = false;
+    this.cfdMedianWidth = 0;
+    this.cfdEdge = null;
+    this.cfdEdgeT = 0.5;
     this.pasarMalamAnchor = null;
 
-    // 1. CFD anchor: midpoint of longest arterial edge (or longest vehicular edge)
+    // Collect active Halte BRT stop positions so CFD arch pillars NEVER spear through bus shelters!
+    const haltePoints: Array<{ x: number; z: number }> = [];
+    if (this.brtManager?.stopStates) {
+      for (const st of this.brtManager.stopStates) {
+        if (st?.stop?.position) {
+          haltePoints.push({ x: st.stop.position.x, z: st.stop.position.z });
+        }
+      }
+    }
+
+    // 1. CFD anchor: scan longest arterial/vehicular edge for a clean pillar bay clear of Halte shelters, poles & trees
     if (this.roadManager?.graph && this.roadManager.graph.edges.size > 0) {
       let bestEdge: any = null;
       let bestScore = -1;
@@ -173,12 +243,70 @@ export class CityEventManager {
         }
       }
       if (bestEdge) {
-        const mid = this.roadManager.graph.sampleBezier(bestEdge.controlPoints, 0.5);
-        const pA = this.roadManager.graph.sampleBezier(bestEdge.controlPoints, 0.42);
-        const pB = this.roadManager.graph.sampleBezier(bestEdge.controlPoints, 0.58);
-        const y = this.sampleGroundY(mid.x, mid.z);
-        this.cfdAnchor = new THREE.Vector3(mid.x, y, mid.z);
-        this.cfdYaw = Math.atan2(pB.x - pA.x, pB.z - pA.z);
+        const prof = { ...ROAD_PROFILES[bestEdge.type as keyof typeof ROAD_PROFILES], ...bestEdge.customProfile };
+        this.cfdEdge = bestEdge;
+        this.cfdRoadWidth = Math.max(6.0, prof?.width || 14.0);
+        this.cfdHasMedian = Boolean(prof?.hasMedian && (prof?.medianWidth || 0) > 0 && (bestEdge.length || 0) >= 24);
+        this.cfdMedianWidth = this.cfdHasMedian ? (prof?.medianWidth || 2.0) : 0;
+
+        const halfRoadW = Math.max(3.5, this.cfdRoadWidth * 0.5);
+        const pillarHalfSpan = halfRoadW + 0.65;
+        const edgeLen = Math.max(12, bestEdge.length || 60);
+        const minMarginT = Math.min(0.28, 16.0 / edgeLen);
+        const candidateFracs = [
+          0.50, 0.44, 0.56, 0.38, 0.62, 0.32, 0.68, 0.26, 0.74, 0.20, 0.80,
+          0.47, 0.53, 0.41, 0.59, 0.35, 0.65,
+        ];
+
+        let chosenT = 0.5;
+        let chosenMid = this.roadManager.graph.sampleBezier(bestEdge.controlPoints, 0.5);
+        let chosenYaw = 0;
+        let lowestPenalty = Infinity;
+
+        for (const rawT of candidateFracs) {
+          const t = THREE.MathUtils.clamp(rawT, minMarginT, 1.0 - minMarginT);
+          const mid = this.roadManager.graph.sampleBezier(bestEdge.controlPoints, t);
+          const pA = this.roadManager.graph.sampleBezier(bestEdge.controlPoints, Math.max(0.01, t - 0.04));
+          const pB = this.roadManager.graph.sampleBezier(bestEdge.controlPoints, Math.min(0.99, t + 0.04));
+          const yaw = Math.atan2(pB.x - pA.x, pB.z - pA.z);
+          const cosY = Math.cos(yaw);
+          const sinY = Math.sin(yaw);
+
+          let penalty = Math.abs(t - 0.5) * 0.5;
+          for (const side of [-1, 1] as const) {
+            // Arch group local (+sx, 0, 0) rotated by +yaw -> world (mid.x + sx*cosY, mid.z - sx*sinY)
+            const sx = side * pillarHalfSpan;
+            const px = mid.x + sx * cosY;
+            const pz = mid.z - sx * sinY;
+
+            // Strict clearance from BRT Halte bus shelters (>= 6.2m from shelter center!)
+            for (let hi = 0; hi < haltePoints.length; hi++) {
+              const dH = Math.hypot(px - haltePoints[hi].x, pz - haltePoints[hi].z);
+              if (dH < 6.2) penalty += 1000 + (6.2 - dH) * 50;
+            }
+            // Strict clearance from streetlights, trees, bollards, benches, cafe tables
+            if (RoadPropPlacer.isPointNearRoadProp(px, pz, 2.1)) {
+              penalty += 200;
+            }
+            // Avoid overlapping cross-road asphalt
+            if (this.roadManager.isPointOnRoadAsphalt(px, pz, 0.6, bestEdge.id)) {
+              penalty += 800;
+            }
+          }
+
+          if (penalty < lowestPenalty) {
+            lowestPenalty = penalty;
+            chosenT = t;
+            chosenMid = mid;
+            chosenYaw = yaw;
+            if (penalty < 0.25) break;
+          }
+        }
+
+        this.cfdEdgeT = chosenT;
+        const y = this.sampleGroundY(chosenMid.x, chosenMid.z, 'asphalt');
+        this.cfdAnchor = new THREE.Vector3(chosenMid.x, y, chosenMid.z);
+        this.cfdYaw = chosenYaw;
       }
     }
 
@@ -241,7 +369,7 @@ export class CityEventManager {
   private buildCfdProps(): void {
     this.clearChildGroup(this.cfdGroup);
     this.cfdPropCount = 0;
-    const anchor = this.cfdAnchor ?? new THREE.Vector3(0, this.sampleGroundY(0, 0), 0);
+    const anchor = this.cfdAnchor ?? new THREE.Vector3(0, this.sampleGroundY(0, 0, 'asphalt'), 0);
 
     const archGroup = new THREE.Group();
     archGroup.name = 'CfdPortalArch';
@@ -250,34 +378,102 @@ export class CityEventManager {
 
     const navyMat = new THREE.MeshStandardMaterial({ color: 0x0a2e5b, roughness: 0.65, metalness: 0.1 });
     const pinkMat = new THREE.MeshStandardMaterial({ color: 0xfc8296, roughness: 0.6, metalness: 0.0 });
-    const sealMat = new THREE.MeshStandardMaterial({ color: 0xd3effa, roughness: 0.72, metalness: 0.0 });
     const coneMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.7, metalness: 0.0 });
+    const bannerTex = this.getOrCreateCfdBannerTexture();
+    const bannerFaceMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      map: bannerTex,
+      roughness: 0.55,
+      metalness: 0.04,
+    });
 
-    // Overhead Matte Pastel CFD Gateway Arch across arterial corridor
-    const pillarGeo = new THREE.BoxGeometry(0.45, 4.6, 0.45);
-    for (const sx of [-6.4, 6.4]) {
-      const post = new THREE.Mesh(pillarGeo, navyMat);
-      post.position.set(sx, 2.3, 0);
+    // Dynamically size arch pillar span strictly outside the actual carriageway curbs
+    // (never sitting on the central median or inside any driving lane!)
+    const halfRoadW = Math.max(3.5, this.cfdRoadWidth * 0.5);
+    const pillarHalfSpan = halfRoadW + 0.65;
+    const pillarH = 5.1;
+    const headerW = pillarHalfSpan * 2 + 0.85;
+    // Match 8:1 canvas texture aspect cleanly (7.5m x 0.94m -> 0 horizontal letter stretching on wide arterials!)
+    const bannerH = 0.94;
+    const bannerW = Math.min(headerW - 1.4, Math.max(5.8, bannerH * 8.0));
+
+    const cosY = Math.cos(this.cfdYaw);
+    const sinY = Math.sin(this.cfdYaw);
+
+    for (const sx of [-pillarHalfSpan, pillarHalfSpan]) {
+      const worldPx = anchor.x + sx * cosY;
+      const worldPz = anchor.z - sx * sinY;
+      const localGroundOffsetY = this.sampleGroundY(worldPx, worldPz, 'sidewalk') - anchor.y;
+      const baseFootY = Math.min(0, localGroundOffsetY) - 0.55;
+      const totalPostH = pillarH - baseFootY;
+
+      const post = new THREE.Mesh(new THREE.BoxGeometry(0.48, totalPostH, 0.48), navyMat);
+      post.name = 'CfdArchPillar';
+      post.position.set(sx, baseFootY + totalPostH * 0.5, 0);
       archGroup.add(post);
+
+      const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.42, 0.76), navyMat);
+      plinth.position.set(sx, localGroundOffsetY + 0.16, 0);
+      archGroup.add(plinth);
     }
-    const headerBeam = new THREE.Mesh(new THREE.BoxGeometry(13.4, 0.95, 0.35), pinkMat);
-    headerBeam.position.set(0, 4.35, 0);
+
+    const headerBeam = new THREE.Mesh(new THREE.BoxGeometry(headerW, 1.16, 0.42), pinkMat);
+    headerBeam.name = 'CfdHeaderBeam';
+    headerBeam.position.set(0, pillarH - 0.32, 0);
     archGroup.add(headerBeam);
 
-    const bannerPanel = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.52, 0.42), sealMat);
-    bannerPanel.position.set(0, 4.35, 0);
-    archGroup.add(bannerPanel);
+    // Crisp double-sided typography banner ("CAR FREE DAY — ZONA PEJALAN KAKI") on front & back faces
+    const bannerPlaneGeo = new THREE.PlaneGeometry(bannerW, bannerH);
+    const frontBanner = new THREE.Mesh(bannerPlaneGeo, bannerFaceMat);
+    frontBanner.name = 'CfdBannerPanelFront';
+    frontBanner.position.set(0, pillarH - 0.32, 0.225);
+    archGroup.add(frontBanner);
+
+    const backBanner = new THREE.Mesh(bannerPlaneGeo.clone(), bannerFaceMat);
+    backBanner.name = 'CfdBannerPanelBack';
+    backBanner.position.set(0, pillarH - 0.32, -0.225);
+    backBanner.rotation.y = Math.PI;
+    archGroup.add(backBanner);
     this.cfdPropCount++;
 
-    // Traffic cones closing arterial corridor at both portal ends
+    // Traffic cones closing carriageway lanes at both portal ends (following curved road centerline & strictly skipping central median!)
     const coneGeo = new THREE.ConeGeometry(0.24, 0.68, 8);
+    const medianHalfClear = this.cfdHasMedian ? this.cfdMedianWidth * 0.5 + 1.25 : 0;
+    const usableLaneSpan = Math.max(1.0, halfRoadW - 0.85 - medianHalfClear);
+    const edgeLen = Math.max(20, this.cfdEdge?.length || 60);
     for (const sz of [-14, 14]) {
-      for (const sx of [-4.2, -1.4, 1.4, 4.2]) {
-        const cone = new THREE.Mesh(coneGeo, coneMat);
-        cone.name = 'CfdBarrierCone';
-        cone.position.set(sx, 0.34, sz);
-        archGroup.add(cone);
-        this.cfdPropCount++;
+      const dt = THREE.MathUtils.clamp(sz / edgeLen, -0.35, 0.35);
+      let centerW = new THREE.Vector3(anchor.x + sz * sinY, anchor.y, anchor.z + sz * cosY);
+      let rightW = new THREE.Vector3(cosY, 0, -sinY);
+      if (this.cfdEdge?.controlPoints && this.roadManager?.graph) {
+        const tC = THREE.MathUtils.clamp(this.cfdEdgeT + dt, 0.08, 0.92);
+        const pC = this.roadManager.graph.sampleBezier(this.cfdEdge.controlPoints, tC);
+        const p0 = this.roadManager.graph.sampleBezier(this.cfdEdge.controlPoints, Math.max(0.02, tC - 0.03));
+        const p1 = this.roadManager.graph.sampleBezier(this.cfdEdge.controlPoints, Math.min(0.98, tC + 0.03));
+        const tx = p1.x - p0.x;
+        const tz = p1.z - p0.z;
+        const tLen = Math.hypot(tx, tz) || 1;
+        centerW.set(pC.x, anchor.y, pC.z);
+        rightW.set(tz / tLen, 0, -tx / tLen);
+      }
+
+      for (const side of [-1, 1] as const) {
+        for (const frac of [0.28, 0.78]) {
+          const lat = side * (medianHalfClear + usableLaneSpan * frac);
+          const worldX = centerW.x + rightW.x * lat;
+          const worldZ = centerW.z + rightW.z * lat;
+          const coneGroundY = this.sampleGroundY(worldX, worldZ, 'asphalt');
+          // Transform world cone position back into archGroup local space cleanly
+          const dx = worldX - anchor.x;
+          const dz = worldZ - anchor.z;
+          const lx = dx * cosY - dz * sinY;
+          const lz = dx * sinY + dz * cosY;
+          const cone = new THREE.Mesh(coneGeo, coneMat);
+          cone.name = 'CfdBarrierCone';
+          cone.position.set(lx, coneGroundY - anchor.y + 0.34, lz);
+          archGroup.add(cone);
+          this.cfdPropCount++;
+        }
       }
     }
 
@@ -325,7 +521,8 @@ export class CityEventManager {
       const sp = stallPositions[i];
       const stall = new THREE.Group();
       stall.name = `PasarMalamStall_${i + 1}`;
-      stall.position.set(sp.x, 0, sp.z);
+      const stallGroundY = this.sampleGroundY(anchor.x + sp.x, anchor.z + sp.z, 'terrain');
+      stall.position.set(sp.x, stallGroundY - anchor.y, sp.z);
       stall.rotation.y = sp.rotY;
 
       // 4 bamboo/timber corner posts
@@ -374,8 +571,11 @@ export class CityEventManager {
 
     for (const px of poleXs) {
       for (const pz of poleZs) {
-        const p = new THREE.Mesh(postGeo, navyMat);
-        p.position.set(px, 1.9, pz);
+        const poleGy = this.sampleGroundY(anchor.x + px, anchor.z + pz, 'terrain');
+        const footOffset = Math.min(0, poleGy - anchor.y) - 0.35;
+        const pH = 3.8 - footOffset;
+        const p = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, pH, 8), navyMat);
+        p.position.set(px, footOffset + pH * 0.5, pz);
         festoonGroup.add(p);
       }
     }
@@ -411,6 +611,29 @@ export class CityEventManager {
 
     marketRoot.add(festoonGroup);
     this.pasarMalamGroup.add(marketRoot);
+  }
+
+  public clearAll(): void {
+    this.clearChildGroup(this.cfdGroup);
+    this.clearChildGroup(this.pasarMalamGroup);
+    this.cfdGroup.visible = false;
+    this.pasarMalamGroup.visible = false;
+    this.cfdAnchor = null;
+    this.pasarMalamAnchor = null;
+    this.cfdPropCount = 0;
+    this.pasarMalamStallCount = 0;
+    this.festoonBulbCount = 0;
+    this.carFreeDayActive = false;
+    this.pasarMalamActive = false;
+    this.propsBuiltForWorld = false;
+    this.trafficSystem?.setCarFreeDayActive(false);
+    this.brtManager?.setCarFreeCorridorPaused(false);
+    this.pedestrianSystem?.setCityEventState({
+      carFreeDayActive: false,
+      pasarMalamActive: false,
+      cfdAnchor: null,
+      pasarMalamAnchor: null,
+    });
   }
 
   public rebuildForWorld(): void {
@@ -468,9 +691,21 @@ export class CityEventManager {
     });
   }
 
+  public setWeather(weather: WeatherType): boolean {
+    if (this.currentWeather === weather) return false;
+    this.currentWeather = weather;
+    return this.updateForHour(this.currentHour);
+  }
+
   public updateForHour(hour: number): boolean {
     this.currentHour = ((hour % 24) + 24) % 24;
+    const hasWorldEntities =
+      (this.roadManager?.graph?.edges?.size ?? 0) > 0 ||
+      (this.buildingManager?.buildings?.size ?? 0) > 0;
     if (!this.propsBuiltForWorld) {
+      if (!hasWorldEntities) {
+        return false;
+      }
       this.rebuildForWorld();
     }
     const evalRes = evaluateCityEventSchedule(
@@ -478,11 +713,15 @@ export class CityEventManager {
       this.carFreeDayMode,
       this.pasarMalamMode
     );
+    // Suspend outdoor civic events automatically during heavy rain so CFD arches & street stalls don't stay open in storms
+    const isPouringRain = this.currentWeather === 'rain';
+    const nextCfd = isPouringRain ? false : evalRes.carFreeDayActive;
+    const nextPasar = isPouringRain ? false : evalRes.pasarMalamActive;
     const changed =
-      evalRes.carFreeDayActive !== this.carFreeDayActive ||
-      evalRes.pasarMalamActive !== this.pasarMalamActive;
-    this.carFreeDayActive = evalRes.carFreeDayActive;
-    this.pasarMalamActive = evalRes.pasarMalamActive;
+      nextCfd !== this.carFreeDayActive ||
+      nextPasar !== this.pasarMalamActive;
+    this.carFreeDayActive = nextCfd;
+    this.pasarMalamActive = nextPasar;
     this.applyActiveEventStates();
     return changed;
   }
@@ -516,6 +755,8 @@ export class CityEventManager {
   public dispose(): void {
     this.clearChildGroup(this.cfdGroup);
     this.clearChildGroup(this.pasarMalamGroup);
+    this.cfdBannerTexture?.dispose();
+    this.cfdBannerTexture = null;
     this.propsBuiltForWorld = false;
     if (this.rootGroup.parent) {
       this.rootGroup.parent.remove(this.rootGroup);

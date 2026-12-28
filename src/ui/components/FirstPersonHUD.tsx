@@ -732,10 +732,15 @@ export const FirstPersonHUD: React.FC = () => {
                         fontFamily: FONT_MONO,
                         fontSize: '9.5px',
                         fontWeight: 700,
-                        color: outdoorComfort.isShaded ? '#10B981' : 'var(--label-secondary)',
+                        color:
+                          outdoorComfort.weatherLabel === 'Teduh' || outdoorComfort.weatherLabel === 'Malam Sejuk'
+                            ? '#10B981'
+                            : outdoorComfort.weatherLabel === 'Hujan' || outdoorComfort.weatherLabel === 'Mendung' || outdoorComfort.weatherLabel === 'Berkabut'
+                              ? '#D3EFFA'
+                              : 'var(--label-secondary)',
                       }}
                     >
-                      {`${outdoorComfort.isShaded ? 'Teduh' : 'Terik'} · ${outdoorComfort.tempC.toFixed(1)}°C · ${outdoorComfort.noiseDba} dBA`}
+                      {`${outdoorComfort.weatherLabel || (outdoorComfort.isShaded ? 'Teduh' : 'Cerah')} · ${outdoorComfort.tempC.toFixed(1)}°C · ${outdoorComfort.noiseDba} dBA`}
                     </div>
                   )}
                 </div>
