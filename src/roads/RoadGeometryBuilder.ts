@@ -172,28 +172,42 @@ export class RoadGeometryBuilder {
     this.sidewalkMaterial.polygonOffsetFactor = -1;
     this.sidewalkMaterial.polygonOffsetUnits = -1;
 
-    const baseConcreteMat = MaterialLibrary.getInstance().getMaterial('concrete', {
-      roughness: 0.90,
-      metalness: 0.0,
-      color: 0x94a3b8
-    });
-    this.curbMaterial = baseConcreteMat.clone();
-    this.curbMaterial.color.setHex(0x94a3b8);
-    this.curbMaterial.roughness = 0.90;
-    this.curbMaterial.metalness = 0.0;
-    this.curbMaterial.aoMap = null;
-    this.curbMaterial.envMap = null;
-    this.curbMaterial.envMapIntensity = 0.0;
-    this.curbMaterial.side = THREE.DoubleSide;
+    this.curbMaterial = MaterialLibrary.getInstance().getPooledStandardMaterial(
+      'road_curb_shared_v10',
+      () => {
+        const baseConcreteMat = MaterialLibrary.getInstance().getMaterial('concrete', {
+          roughness: 0.90,
+          metalness: 0.0,
+          color: 0x94a3b8
+        });
+        const m = baseConcreteMat.clone();
+        m.color.setHex(0x94a3b8);
+        m.roughness = 0.90;
+        m.metalness = 0.0;
+        m.aoMap = null;
+        m.envMap = null;
+        m.envMapIntensity = 0.0;
+        m.side = THREE.DoubleSide;
+        m.userData.isSharedMaterial = true;
+        return m;
+      }
+    );
     this.curbMaterial.userData.isSharedMaterial = true;
 
-    // Separate retaining wall / talud material (never shared with curbMaterial or sidewalkMaterial)
-    this.embankmentMaterial = new THREE.MeshStandardMaterial({
-      color: 0x64748b,
-      roughness: 0.92,
-      metalness: 0.0,
-      side: THREE.DoubleSide
-    });
+    // Separate retaining wall / talud material (shared city-wide between RoadGeometryBuilder & IntersectionBuilder for Mega-Batching)
+    this.embankmentMaterial = MaterialLibrary.getInstance().getPooledStandardMaterial(
+      'road_embankment_shared_v10',
+      () => {
+        const m = new THREE.MeshStandardMaterial({
+          color: 0x64748b,
+          roughness: 0.92,
+          metalness: 0.0,
+          side: THREE.DoubleSide
+        });
+        m.userData.isSharedMaterial = true;
+        return m;
+      }
+    );
     this.embankmentMaterial.userData.isSharedMaterial = true;
 
     this.tactileMaterial = MaterialLibrary.getInstance().getMaterial('tactile_paving', {
@@ -1701,13 +1715,19 @@ export class RoadGeometryBuilder {
       const curbLowH = 0.30;
       const curbLowThick = 0.22;
       const railMetalH = 1.00;
-      const railMetalMat = new THREE.MeshStandardMaterial({
-        color: 0x243b55, // Matte architectural Navy steel
-        roughness: 0.45,
-        metalness: 0.35,
-        side: THREE.DoubleSide,
-      });
-      railMetalMat.userData.isSharedMaterial = true;
+      const railMetalMat = MaterialLibrary.getInstance().getPooledStandardMaterial(
+        'road_bridge_rail_metal_v10',
+        () => {
+          const m = new THREE.MeshStandardMaterial({
+            color: 0x243b55, // Matte architectural Navy steel
+            roughness: 0.45,
+            metalness: 0.35,
+            side: THREE.DoubleSide,
+          });
+          m.userData.isSharedMaterial = true;
+          return m;
+        }
+      );
 
       const appendBoxSegment = (
         posArr: number[],

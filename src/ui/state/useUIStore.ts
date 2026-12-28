@@ -22,6 +22,12 @@ export type ThemeMode = 'auto' | 'light' | 'dark';
 export type GlassStyle = 'clear' | 'tinted';
 export type { GraphicsQuality } from '../../core/engine/GraphicsPresets';
 import type { GraphicsQuality } from '../../core/engine/GraphicsPresets';
+import {
+  type FpsCapOption,
+  getDesktopBridge,
+  normalizeFpsCapOption,
+} from '../../core/desktop/DesktopBridge';
+export type { FpsCapOption };
 import type { UrbanLifeDensity } from '../../simulation/AmbientTrafficSystem';
 import type { CitizenTripProfile } from '../../simulation/CitizenTripManager';
 import { constructionAnimator } from '../../core/ConstructionAnimator';
@@ -225,6 +231,11 @@ interface UIState {
   setIsPhotoMode: (val: boolean) => void;
   graphicsQuality: GraphicsQuality;
   setGraphicsQuality: (val: GraphicsQuality) => void;
+  fpsCap: FpsCapOption;
+  setFpsCap: (cap: FpsCapOption) => void;
+  isBorderlessFullscreen: boolean;
+  setBorderlessFullscreen: (enabled: boolean) => Promise<void>;
+  toggleBorderlessFullscreen: () => Promise<void>;
   urbanLifeEnabled: boolean;
   setUrbanLifeEnabled: (enabled: boolean) => void;
   noVehicles: boolean;
@@ -421,6 +432,7 @@ const initialCameraBobbing: boolean = savedSettings.cameraBobbing !== false;
 const initialHighContrast: boolean = !!savedSettings.highContrast;
 const initialMousepadSensitivity: number = typeof savedSettings.mousepadSensitivity === 'number' ? savedSettings.mousepadSensitivity : 1.0;
 const initialGraphicsQuality: GraphicsQuality = savedSettings.graphicsQuality || 'ultra';
+const initialFpsCap: FpsCapOption = normalizeFpsCapOption(savedSettings.fpsCap ?? 0);
 const initialUrbanLifeEnabled: boolean = savedSettings.urbanLifeEnabled !== false;
 const initialNoVehicles: boolean = savedSettings.noVehicles === true;
 const initialNoNpcs: boolean = savedSettings.noNpcs === true;
@@ -522,6 +534,7 @@ export const useUIStore = create<UIState>((set, get) => {
           cameraBobbing: state.cameraBobbing,
           highContrast: state.highContrast,
           graphicsQuality: state.graphicsQuality,
+          fpsCap: state.fpsCap,
           mousepadSensitivity: state.mousepadSensitivity,
           urbanLifeEnabled: state.urbanLifeEnabled,
           noVehicles: state.noVehicles,
@@ -548,6 +561,7 @@ export const useUIStore = create<UIState>((set, get) => {
       set({ engine });
       if (engine) {
         engine.setGraphicsQuality(get().graphicsQuality);
+        engine.setFpsCap?.(get().fpsCap);
         engine.setCloudDensityMode?.(get().cloudDensityMode, true);
         engine.setRainbowPreview?.(get().rainbowPreview, true);
         engine.setUrbanLifeConfig?.(get().urbanLifeEnabled, get().urbanLifeDensity, {
@@ -1446,6 +1460,75 @@ export const useUIStore = create<UIState>((set, get) => {
         get().reduceMotion,
         get().highContrast
       );
+    },
+
+    fpsCap: initialFpsCap,
+    setFpsCap: (rawCap) => {
+      const fpsCap = normalizeFpsCapOption(rawCap);
+      set({ fpsCap });
+      get().engine?.setFpsCap?.(fpsCap);
+      const desktop = getDesktopBridge();
+      if (desktop) {
+        desktop
+          .setFpsCap(fpsCap)
+          .then((res) => {
+            if (res && res.restartRequiredForUnlimited) {
+              import('./useSnackbarStore')
+                .then(({ showSnackbar }) => {
+                  showSnackbar({
+                    variant: 'info',
+                    title: 'FPS Unlimited Diaktifkan',
+                    detail: 'Mulai ulang Arscity.exe untuk membuka batas VSync driver GPU penuh.',
+                  });
+                })
+                .catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }
+      saveSettings();
+    },
+
+    isBorderlessFullscreen: false,
+    setBorderlessFullscreen: async (enabled) => {
+      const desktop = getDesktopBridge();
+      if (desktop) {
+        try {
+          const actual = await desktop.setFullscreen(enabled);
+          set({ isBorderlessFullscreen: Boolean(actual) });
+          return;
+        } catch {}
+      }
+      if (typeof document !== 'undefined') {
+        try {
+          if (enabled && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+            await document.documentElement.requestFullscreen();
+            set({ isBorderlessFullscreen: true });
+          } else if (!enabled && document.fullscreenElement && document.exitFullscreen) {
+            await document.exitFullscreen();
+            set({ isBorderlessFullscreen: false });
+          } else {
+            set({ isBorderlessFullscreen: Boolean(document.fullscreenElement) });
+          }
+        } catch {
+          set({ isBorderlessFullscreen: Boolean(document.fullscreenElement) });
+        }
+      }
+    },
+    toggleBorderlessFullscreen: async () => {
+      const desktop = getDesktopBridge();
+      if (desktop) {
+        try {
+          const actual = await desktop.toggleFullscreen();
+          set({ isBorderlessFullscreen: Boolean(actual) });
+          return;
+        } catch {}
+      }
+      const current =
+        typeof document !== 'undefined'
+          ? Boolean(document.fullscreenElement)
+          : get().isBorderlessFullscreen;
+      await get().setBorderlessFullscreen(!current);
     },
 
     urbanLifeEnabled: initialUrbanLifeEnabled,

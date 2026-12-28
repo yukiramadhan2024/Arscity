@@ -76,6 +76,7 @@ export class InteriorInteractiveSystem {
   public playerOccupiedSeatId: string | null = null;
 
   private scene: THREE.Scene | null = null;
+  public onDoorActivate?: (doorId: string) => void;
   private readonly _scratchLightPos: THREE.Vector3 = new THREE.Vector3();
 
   // Cached door open factor per building for physics analyzers (0.0 = all closed, 1.0 = all open)
@@ -189,6 +190,7 @@ export class InteriorInteractiveSystem {
     const door = this.doors.get(doorId);
     if (!door) return false;
     const triggerLeaf = (d: InteractiveDoor, opposite: boolean) => {
+      this.onDoorActivate?.(d.id);
       if (d.targetRatio < 0.5 && d.group) {
         const doorNormal = new THREE.Vector3(0, 0, 1);
         const q = new THREE.Quaternion();
@@ -417,6 +419,9 @@ export class InteriorInteractiveSystem {
 
       // Smooth interpolation (~0.45s for 0 deg -> 88 deg swing: lambda ~7.5)
       const prevRatio = door.currentRatio;
+      if (door.targetRatio > 0.001 || door.currentRatio > 0.001) {
+        this.onDoorActivate?.(door.id);
+      }
       door.currentRatio = THREE.MathUtils.damp(door.currentRatio, door.targetRatio, 7.5, dt);
 
       // Trigger hinge audio events at threshold
@@ -620,6 +625,7 @@ export class InteriorInteractiveSystem {
 
     const willOpen = door.targetRatio < 0.5;
     const applyToggle = (d: InteractiveDoor, oppositeSwing: boolean = false) => {
+      this.onDoorActivate?.(d.id);
       this.npcDoorHoldTimers.delete(d.id);
       d.targetRatio = willOpen ? 1.0 : 0.0;
       d.isOpen = willOpen;

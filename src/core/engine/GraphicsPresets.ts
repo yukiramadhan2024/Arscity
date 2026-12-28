@@ -22,6 +22,11 @@ export interface GraphicsPresetConfig {
   cloudOctaves: number;
   cloudSilverLining: boolean;
   lunarMariaDetail: boolean;
+  planarReflections: boolean;
+  dualCascadeShadows: boolean;
+  volumetricSunShafts: boolean;
+  aerialPerspective: boolean;
+  filmicGrading: boolean;
 }
 
 export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
@@ -45,6 +50,11 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     cloudOctaves: 2,
     cloudSilverLining: false,
     lunarMariaDetail: false,
+    planarReflections: false,
+    dualCascadeShadows: false,
+    volumetricSunShafts: false,
+    aerialPerspective: false,
+    filmicGrading: false,
   },
   medium: {
     id: 'medium',
@@ -66,6 +76,11 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     cloudOctaves: 3,
     cloudSilverLining: false,
     lunarMariaDetail: false,
+    planarReflections: false,
+    dualCascadeShadows: false,
+    volumetricSunShafts: false,
+    aerialPerspective: true,
+    filmicGrading: true,
   },
   high: {
     id: 'high',
@@ -87,6 +102,11 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     cloudOctaves: 5,
     cloudSilverLining: true,
     lunarMariaDetail: true,
+    planarReflections: true,
+    dualCascadeShadows: true,
+    volumetricSunShafts: true,
+    aerialPerspective: true,
+    filmicGrading: true,
   },
   ultra: {
     id: 'ultra',
@@ -108,5 +128,10 @@ export const GRAPHICS_PRESETS: Record<GraphicsQuality, GraphicsPresetConfig> = {
     cloudOctaves: 5,
     cloudSilverLining: true,
     lunarMariaDetail: true,
+    planarReflections: true,
+    dualCascadeShadows: true,
+    volumetricSunShafts: true,
+    aerialPerspective: true,
+    filmicGrading: true,
   },
 };

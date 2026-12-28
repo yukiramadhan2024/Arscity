@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { freezeStaticHierarchy } from '../core/engine/MatrixOptimizer';
+import { normalizeGeometryForBatch } from '../core/engine/BatchGeometryHelper';
 import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
 import { LotParcel } from '../zones/ZoneTypes';
 import { applyFoliageSubsurfaceShader, applyWindShader } from '../materials/WindShader';
@@ -126,6 +127,10 @@ export class LandscapeManager {
   private orbitFullDetailApplied: boolean = false;
   private firstPersonFullDetailApplied: boolean = false;
   private wasmCore: WasmCoreInstance | null = null;
+  private staticLandscapeBatches: THREE.BatchedMesh[] = [];
+  private staticLandscapeBatchedSources: THREE.Mesh[] = [];
+  private batchLandscapeSlotLookup: WeakMap<THREE.BatchedMesh, string[]> = new WeakMap();
+  private staticLandscapeBatchDirty: boolean = false;
 
   public attachWasmCore(core: WasmCoreInstance | null): void {
     this.wasmCore = core;
@@ -269,6 +274,12 @@ export class LandscapeManager {
   }
 
   public resolveHitToItemId(hit: THREE.Intersection): string | null {
+    const obj = hit?.object as any;
+    if (obj && obj.isBatchedMesh && typeof (hit as any).batchId === 'number') {
+      const lookup = this.batchLandscapeSlotLookup.get(obj as THREE.BatchedMesh);
+      const itemId = lookup?.[(hit as any).batchId];
+      if (itemId) return itemId;
+    }
     return this.instancedBatcher.resolveHitToItemId(hit);
   }
 
@@ -378,6 +389,10 @@ export class LandscapeManager {
   public updateItemPosition(id: string, newPos: THREE.Vector3): void {
     const item = this.items.get(id);
     if (!item) return;
+    if (this.staticLandscapeBatches.length > 0) {
+      this.restoreStaticLandscapeSourceMeshes();
+      this.staticLandscapeBatchDirty = true;
+    }
     item.position.copy(newPos);
     const group = this.itemGroups.get(id);
     if (group) {
@@ -512,6 +527,10 @@ export class LandscapeManager {
 
   public removeItem(id: string): boolean {
     if (!this.items.has(id)) return false;
+    if (this.staticLandscapeBatches.length > 0) {
+      this.restoreStaticLandscapeSourceMeshes();
+      this.staticLandscapeBatchDirty = true;
+    }
 
     this.instancedBatcher.removeInstance(id);
 
@@ -1065,7 +1084,171 @@ export class LandscapeManager {
     });
   }
 
+  public restoreStaticLandscapeSourceMeshes(): void {
+    for (const b of this.staticLandscapeBatches) {
+      this.masterGroup.remove(b);
+      b.dispose();
+    }
+    this.staticLandscapeBatches = [];
+    for (const m of this.staticLandscapeBatchedSources) {
+      m.visible = true;
+      if (m.userData) {
+        delete m.userData._batchedIntoLandscape;
+      }
+    }
+    this.staticLandscapeBatchedSources = [];
+  }
+
+  public rebuildStaticLandscapeBatches(): { batchesCreated: number; meshesConsolidated: number } {
+    this.restoreStaticLandscapeSourceMeshes();
+    this.staticLandscapeBatchDirty = false;
+
+    interface LandBucket {
+      material: THREE.Material;
+      castShadow: boolean;
+      needUv: boolean;
+      needColor: boolean;
+      items: Array<{ itemId: string; mesh: THREE.Mesh }>;
+    }
+    const buckets = new Map<string, LandBucket>();
+
+    for (const [itemId, grp] of this.itemGroups.entries()) {
+      if (!grp.visible || grp.userData?.isInstancedProxy || constructionAnimator.isActivelyStepping(grp)) {
+        continue;
+      }
+      grp.updateMatrixWorld(true);
+      grp.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (
+          !mesh.isMesh ||
+          (mesh as THREE.InstancedMesh).isInstancedMesh ||
+          (mesh as any).isBatchedMesh ||
+          !mesh.visible ||
+          mesh.children.length > 0 ||
+          Array.isArray(mesh.material) ||
+          !mesh.material ||
+          !mesh.geometry
+        ) {
+          return;
+        }
+        if (
+          mesh.userData?.isSubsurface ||
+          mesh.userData?.isAnimated ||
+          mesh.userData?.isDynamic ||
+          mesh.userData?.skipBatching ||
+          mesh.userData?.isGlow ||
+          mesh.userData?.isNightLight ||
+          mesh.userData?.isWater ||
+          mesh.name.toLowerCase().includes('glow') ||
+          mesh.name.toLowerCase().includes('kinetic')
+        ) {
+          return;
+        }
+        let p: THREE.Object3D | null = mesh.parent;
+        while (p && p !== grp) {
+          if (!p.visible || p.userData?.isAnimated || p.userData?.isDynamic || p.userData?.isSubsurface) {
+            return;
+          }
+          p = p.parent;
+        }
+        const posAttr = mesh.geometry.getAttribute('position');
+        if (!posAttr || posAttr.count <= 0) return;
+
+        const key = `${mesh.material.uuid}|${mesh.castShadow ? 'C1' : 'C0'}`;
+        let bucket = buckets.get(key);
+        if (!bucket) {
+          bucket = {
+            material: mesh.material,
+            castShadow: mesh.castShadow,
+            needUv: false,
+            needColor: false,
+            items: [],
+          };
+          buckets.set(key, bucket);
+        }
+        if (mesh.geometry.getAttribute('uv')) bucket.needUv = true;
+        if (mesh.geometry.getAttribute('color')) bucket.needColor = true;
+        bucket.items.push({ itemId, mesh });
+      });
+    }
+
+    let batchesCreated = 0;
+    let meshesConsolidated = 0;
+    let idx = 0;
+    for (const bucket of buckets.values()) {
+      if (bucket.items.length < 2) continue;
+      const normGeos: THREE.BufferGeometry[] = [];
+      const tempDispose: THREE.BufferGeometry[] = [];
+      let totalVerts = 0;
+      let totalIndices = 0;
+      for (const entry of bucket.items) {
+        const ng = normalizeGeometryForBatch(entry.mesh.geometry, {
+          includeUv: bucket.needUv,
+          includeColor: bucket.needColor,
+        });
+        normGeos.push(ng);
+        if (ng !== entry.mesh.geometry) tempDispose.push(ng);
+        totalVerts += ng.getAttribute('position').count;
+        totalIndices += ng.index ? ng.index.count : ng.getAttribute('position').count;
+      }
+      if (totalVerts <= 0) {
+        for (const g of tempDispose) g.dispose();
+        continue;
+      }
+      try {
+        const batched = new THREE.BatchedMesh(
+          bucket.items.length,
+          totalVerts,
+          Math.max(totalIndices, 1),
+          bucket.material
+        );
+        batched.name = `BatchedLandscapeStatic_${idx++}`;
+        batched.castShadow = bucket.castShadow;
+        batched.receiveShadow = true;
+        batched.frustumCulled = true;
+        batched.matrixAutoUpdate = false;
+        batched.updateMatrix();
+        batched.userData.isStaticLandscapeBatchedMesh = true;
+        const slotItemIds: string[] = [];
+        for (let i = 0; i < bucket.items.length; i++) {
+          const entry = bucket.items[i];
+          const m = entry.mesh;
+          const bid = batched.addGeometry(normGeos[i]);
+          batched.setMatrixAt(bid, m.matrixWorld);
+          batched.setVisibleAt(bid, true);
+          slotItemIds[bid] = entry.itemId;
+          m.visible = false;
+          m.userData._batchedIntoLandscape = true;
+          this.staticLandscapeBatchedSources.push(m);
+          meshesConsolidated++;
+        }
+        batched.computeBoundingBox();
+        batched.computeBoundingSphere();
+        this.batchLandscapeSlotLookup.set(batched, slotItemIds);
+        this.masterGroup.add(batched);
+        this.staticLandscapeBatches.push(batched);
+        batchesCreated++;
+      } catch {
+        for (const entry of bucket.items) {
+          entry.mesh.visible = true;
+          if (entry.mesh.userData) delete entry.mesh.userData._batchedIntoLandscape;
+        }
+      } finally {
+        for (const g of tempDispose) g.dispose();
+      }
+    }
+    return { batchesCreated, meshesConsolidated };
+  }
+
+  public flushStaticLandscapeBatches(): { batchesCreated: number; meshesConsolidated: number } {
+    if (this.staticLandscapeBatchDirty || this.staticLandscapeBatches.length === 0) {
+      return this.rebuildStaticLandscapeBatches();
+    }
+    return { batchesCreated: this.staticLandscapeBatches.length, meshesConsolidated: this.staticLandscapeBatchedSources.length };
+  }
+
   public rebuildAll(): void {
+    this.restoreStaticLandscapeSourceMeshes();
     this.instancedBatcher.clearAll();
     for (const grp of this.itemGroups.values()) {
       constructionAnimator.cancelAnimation(grp);
@@ -1100,6 +1283,7 @@ export class LandscapeManager {
   }
 
   public clearAll(): void {
+    this.restoreStaticLandscapeSourceMeshes();
     this.instancedBatcher.clearAll();
     for (const grp of this.itemGroups.values()) {
       constructionAnimator.cancelAnimation(grp);
@@ -1137,6 +1321,7 @@ export class LandscapeManager {
       grp.userData.currentZone = 0;
       this.itemZones.set(id, 0);
       grp.traverse((child) => {
+        if (child.userData?._batchedIntoLandscape) return;
         child.visible = true;
       });
     }
@@ -1191,6 +1376,7 @@ export class LandscapeManager {
       grp.userData.currentZone = 0;
       grp.visible = true;
       grp.traverse((child) => {
+        if (child.userData?._batchedIntoLandscape) return;
         child.visible = true;
       });
     }
@@ -1210,6 +1396,11 @@ export class LandscapeManager {
   ): { resnappedCount: number; relocatedCount: number } {
     if (!terrain || typeof terrain.getHeightAt !== 'function' || this.items.size === 0) {
       return { resnappedCount: 0, relocatedCount: 0 };
+    }
+    const hadLandscapeBatches = this.staticLandscapeBatches.length > 0;
+    if (hadLandscapeBatches) {
+      this.restoreStaticLandscapeSourceMeshes();
+      this.staticLandscapeBatchDirty = true;
     }
 
     let resnappedCount = 0;
@@ -1969,6 +2160,7 @@ export class LandscapeManager {
 
   public dispose(): void {
     LandscapeManager.activeManagers.delete(this);
+    this.restoreStaticLandscapeSourceMeshes();
     this.instancedBatcher.dispose();
     for (const grp of this.itemGroups.values()) {
       constructionAnimator.cancelAnimation(grp);

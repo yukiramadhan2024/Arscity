@@ -1,10 +1,16 @@
-import React, { Suspense, lazy, useState } from 'react';
-import { useUIStore, GraphicsQuality, UrbanLifeDensity } from '../state/useUIStore';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
+import { useUIStore, GraphicsQuality, UrbanLifeDensity, type FpsCapOption } from '../state/useUIStore';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
-import { X, Settings, ChevronDown, RefreshCw, Box } from 'lucide-react';
+import { X, Settings, ChevronDown, RefreshCw, Box, FolderOpen, Monitor, Cpu, Maximize2 } from 'lucide-react';
 import { blenderAssetManager, type BlenderAssetStatusSummary } from '../../assets/BlenderAssetManager';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { SegmentedControl } from '../primitives/SegmentedControl';
+import {
+  getDesktopBridge,
+  getRuntimeModeLabel,
+  type DesktopPathsInfo,
+} from '../../core/desktop/DesktopBridge';
+import { showSnackbar } from '../state/useSnackbarStore';
 
 const BlenderAssetStudioModal = lazy(() =>
   import('./BlenderAssetStudioModal').then((m) => ({ default: m.BlenderAssetStudioModal }))
@@ -26,6 +32,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
     setHighContrast,
     graphicsQuality,
     setGraphicsQuality,
+    fpsCap,
+    setFpsCap,
+    isBorderlessFullscreen,
+    setBorderlessFullscreen,
+    setShowSaveLoad,
     urbanLifeEnabled,
     setUrbanLifeEnabled,
     noVehicles,
@@ -58,6 +69,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   );
   const [reloadingBlender, setReloadingBlender] = useState<boolean>(false);
   const [studioOpen, setStudioOpen] = useState<boolean>(false);
+  const [desktopPaths, setDesktopPaths] = useState<DesktopPathsInfo | null>(null);
+  const desktopBridge = getDesktopBridge();
+  const runtimeModeLabel = getRuntimeModeLabel();
+
+  useEffect(() => {
+    if (!isOpen || !desktopBridge) return;
+    let active = true;
+    desktopBridge.getPaths().then((p) => {
+      if (active) setDesktopPaths(p);
+    }).catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isOpen, desktopBridge]);
+
+  const handleOpenProjectFolder = async () => {
+    proceduralAudio.playClick();
+    if (desktopBridge) {
+      const res = await desktopBridge.openProjectFolder();
+      if (res.ok) {
+        showSnackbar({
+          variant: 'info',
+          title: 'Folder Proyek Dibuka',
+          detail: res.path,
+        });
+      } else {
+        showSnackbar({
+          variant: 'warning',
+          title: 'Gagal Membuka Folder Proyek',
+          detail: res.error || res.path,
+        });
+      }
+      return;
+    }
+    onClose();
+    setShowSaveLoad(true);
+  };
+
+  const handleOpenModsFolder = async () => {
+    proceduralAudio.playClick();
+    if (desktopBridge) {
+      const res = await desktopBridge.openModsFolder();
+      if (res.ok) {
+        showSnackbar({
+          variant: 'info',
+          title: 'Folder Mod Blender (.glb) Dibuka',
+          detail: res.path,
+        });
+      } else {
+        showSnackbar({
+          variant: 'warning',
+          title: 'Gagal Membuka Folder Mod',
+          detail: res.error || res.path,
+        });
+      }
+      return;
+    }
+    setStudioOpen(true);
+  };
 
   const handleReloadBlenderAssets = async () => {
     setReloadingBlender(true);
@@ -113,12 +183,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const gpuName = gpuInfo?.renderer || 'Akselerator Grafis WebGL';
   const cleanGpuName = (() => {
     if (!gpuName) return 'Akselerator Grafis WebGL';
+    const stripPciAndDriver = (s: string) =>
+      s
+        .replace(/\s*\(0x[0-9a-fA-F]+\)?/g, '')
+        .replace(/\s*Direct3D\d+\b.*$/i, '')
+        .replace(/\s*vs_\d+_\d+.*$/i, '')
+        .replace(/\s*\(+$/g, '')
+        .trim();
     const match = gpuName.match(/(?:NVIDIA\s+GeForce\s+[^,)]+|Apple\s+M\d+[^,)]*|AMD\s+Radeon\s+[^,)]+|Intel\s+[^,)]+)/i);
-    if (match) return match[0].trim();
+    if (match) return stripPciAndDriver(match[0]);
     if (/SwiftShader/i.test(gpuName)) return 'SwiftShader Software WebGL';
     const angleMatch = gpuName.match(/ANGLE\s*\([^,]+,\s*([^,)]+)/i);
-    if (angleMatch) return angleMatch[1].replace(/\(+$/g, '').trim();
-    return gpuName.length > 36 ? gpuName.slice(0, 36) + '...' : gpuName;
+    if (angleMatch) return stripPciAndDriver(angleMatch[1]);
+    const cleaned = stripPciAndDriver(gpuName);
+    return cleaned.length > 36 ? cleaned.slice(0, 36) + '...' : cleaned;
   })();
 
   return (
@@ -502,32 +580,241 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 </label>
               </div>
 
-              {/* Perangkat Grafis */}
+              {/* Batas FPS (FPS Cap 60 / 120 / 144 / Unlimited) */}
               <div
                 className="inset-row"
                 style={{
-                  padding: '12px 16px'
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  gap: '10px',
+                  padding: '14px 16px',
+                  borderBottom: '1px solid rgba(7, 45, 89, 0.08)'
                 }}
               >
-                <div style={{ width: '100%' }}>
-                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', fontWeight: 700, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
-                    Akselerator Grafis Terdeteksi
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                    Batas Frame Rate (FPS Cap)
+                  </div>
+                  <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', marginTop: '2px', fontWeight: 500 }}>
+                    Kunci frame pacing untuk stabilitas termal atau pilih Unlimited untuk refresh rate penuh
+                  </div>
+                </div>
+                <SegmentedControl<string>
+                  ariaLabel="Batas Frame Rate FPS"
+                  options={[
+                    { value: '60', label: '60 FPS' },
+                    { value: '120', label: '120 FPS' },
+                    { value: '144', label: '144 FPS' },
+                    { value: '0', label: 'Unlimited' }
+                  ]}
+                  value={String(fpsCap)}
+                  onChange={(val) => {
+                    const nextCap = Number(val) as FpsCapOption;
+                    setFpsCap(nextCap);
+                    proceduralAudio.playClick();
+                  }}
+                  style={{
+                    width: '100%',
+                    backgroundColor: '#DBF2FC',
+                    border: '1.5px solid rgba(7, 45, 89, 0.16)'
+                  }}
+                />
+              </div>
+
+              {/* Layar Penuh Tanpa Bingkai (F11) */}
+              <div
+                className="inset-row"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  padding: '12px 16px',
+                  borderBottom: '1px solid rgba(7, 45, 89, 0.08)'
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+                  <Maximize2 size={16} color="#072D59" strokeWidth={2.2} />
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                      Layar Penuh Tanpa Bingkai (F11)
+                    </div>
+                    <div style={{ fontSize: '11px', color: 'var(--label-secondary)', marginTop: '2px', fontWeight: 500 }}>
+                      Tampilan PC game penuh tanpa bilah browser; tombol Esc tetap berada di dalam game
+                    </div>
+                  </div>
+                </div>
+                <label className="ios-switch">
+                  <input
+                    type="checkbox"
+                    aria-label="Layar Penuh Tanpa Bingkai (F11)"
+                    checked={isBorderlessFullscreen}
+                    onChange={(e) => {
+                      void setBorderlessFullscreen(e.target.checked);
+                      proceduralAudio.playClick();
+                    }}
+                  />
+                  <span className="ios-switch-slider" />
+                </label>
+              </div>
+
+              {/* Perangkat Grafis + Live GPU Verification Badge & Mode Aplikasi */}
+              <div
+                className="inset-row"
+                data-testid="settings-gpu-verification-badge"
+                style={{
+                  padding: '14px 16px',
+                  borderBottom: '1px solid rgba(7, 45, 89, 0.08)'
+                }}
+              >
+                <div style={{ width: '100%', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '11px', color: 'rgba(7, 45, 89, 0.72)', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.04em' }}>
+                      <Cpu size={13} color="#072D59" strokeWidth={2.2} />
+                      <span>Verifikasi GPU &amp; Mode Runtime</span>
+                    </div>
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                      <span
+                        data-testid="settings-runtime-mode-badge"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          padding: '3px 9px',
+                          borderRadius: '9999px',
+                          background: desktopBridge ? '#072D59' : '#DBF2FC',
+                          color: desktopBridge ? '#DBF2FC' : '#072D59',
+                          border: '1px solid rgba(7, 45, 89, 0.24)',
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          letterSpacing: '0.04em',
+                          textTransform: 'uppercase',
+                          fontFamily: 'var(--font-mono)'
+                        }}
+                      >
+                        <Monitor size={11} strokeWidth={2.3} />
+                        {runtimeModeLabel}
+                      </span>
+                      <span
+                        data-testid="settings-gpu-tier-badge"
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          padding: '3px 9px',
+                          borderRadius: '9999px',
+                          background: gpuInfo?.isDiscreteGpu ? '#FD6E8E' : '#EFF7FF',
+                          color: '#072D59',
+                          border: '1px solid rgba(7, 45, 89, 0.22)',
+                          fontSize: '10px',
+                          fontWeight: 800,
+                          letterSpacing: '0.04em',
+                          textTransform: 'uppercase',
+                          fontFamily: 'var(--font-mono)'
+                        }}
+                      >
+                        {gpuInfo?.isDiscreteGpu ? 'Discrete GPU' : gpuInfo?.tier === 'integrated' ? 'Integrated GPU' : 'WebGL GPU'}
+                      </span>
+                    </div>
                   </div>
                   <div
+                    data-testid="settings-gpu-renderer-name"
                     style={{
                       fontSize: '12px',
                       fontWeight: 700,
                       color: '#072D59',
-                      marginTop: '4px',
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
-                      fontFamily: 'var(--font-mono)'
+                      fontFamily: 'var(--font-mono)',
+                      padding: '8px 10px',
+                      borderRadius: '10px',
+                      background: '#EFF8FD',
+                      border: '1px solid rgba(7, 45, 89, 0.14)'
                     }}
                     title={gpuName}
                   >
                     {cleanGpuName}
                   </div>
+                </div>
+              </div>
+
+              {/* Penyimpanan Disk Lokal Windows & Folder Mod Blender (.glb) */}
+              <div
+                className="inset-row"
+                data-testid="settings-desktop-storage-row"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  gap: '10px',
+                  padding: '14px 16px'
+                }}
+              >
+                <div>
+                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                    Penyimpanan Proyek &amp; Mod Blender (.glb)
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '11px',
+                      color: 'var(--label-secondary)',
+                      marginTop: '2px',
+                      fontWeight: 500,
+                      fontFamily: desktopPaths ? 'var(--font-mono)' : 'var(--font-sans)'
+                    }}
+                  >
+                    {desktopPaths
+                      ? desktopPaths.rootDir
+                      : 'Mode Web Browser: simpanan memakai IndexedDB lokal. Jalankan Arscity.exe untuk akses langsung folder Documents/Arscity.'}
+                  </div>
+                </div>
+                <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    onClick={handleOpenProjectFolder}
+                    style={{
+                      flex: 1,
+                      minWidth: '170px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '7px',
+                      padding: '8px 12px',
+                      borderRadius: '11px',
+                      border: '1.5px solid #072D59',
+                      background: '#072D59',
+                      color: '#DBF2FC',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <FolderOpen size={14} strokeWidth={2.2} />
+                    <span>Buka Folder Proyek</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleOpenModsFolder}
+                    style={{
+                      flex: 1,
+                      minWidth: '190px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '7px',
+                      padding: '8px 12px',
+                      borderRadius: '11px',
+                      border: '1.5px solid #072D59',
+                      background: '#FD6E8E',
+                      color: '#072D59',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      cursor: 'pointer'
+                    }}
+                  >
+                    <Box size={14} strokeWidth={2.2} />
+                    <span>Buka Folder Mod Blender (.glb)</span>
+                  </button>
                 </div>
               </div>
             </div>

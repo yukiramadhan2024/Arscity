@@ -12,6 +12,7 @@ import { springAnimator } from '../core/engine/SpringAnimator';
 import { constructionAnimator } from '../core/ConstructionAnimator';
 import { proceduralAudio } from '../audio/ProceduralAudio';
 import { InteriorInteractiveSystem } from './InteriorInteractiveSystem';
+import { normalizeGeometryForBatch } from '../core/engine/BatchGeometryHelper';
 import { InteriorMeshBuilder } from './InteriorMeshBuilder';
 import type { StairZone } from './PrefabTypes';
 import { MaterialLibrary } from '../materials/MaterialLibrary';
@@ -170,14 +171,27 @@ export class BuildingManager {
     totalBuildings: 0,
   };
 
-  // Chunk-based Partitioning & BatchedMesh Optimization (128m macro-chunks maximize BatchedMesh consolidation!)
-  public static readonly CHUNK_SIZE: number = 128;
+  // Chunk-based Partitioning & BatchedMesh Optimization (512m centered macro-chunks maximize BatchedMesh consolidation!)
+  public static readonly CHUNK_SIZE: number = 512;
   private chunkMap: Map<string, Set<string>> = new Map();
   private dirtyChunks: Set<string> = new Set();
   private batchedMeshChunks: Map<string, THREE.BatchedMesh[]> = new Map();
   private batchedSourceMeshes: Map<string, THREE.Mesh[]> = new Map();
-  private batchBuildingLookup: WeakMap<THREE.BatchedMesh, string[]> = new WeakMap();
+  private batchBuildingLookup: WeakMap<
+    THREE.BatchedMesh,
+    Array<{ bldId: string; layerTag: 'exterior' | 'detail' | 'lot'; isWindowGlass: boolean; doorId?: string }>
+  > = new WeakMap();
+  private batchedDoorSlots: Map<
+    string,
+    Array<{ batched: THREE.BatchedMesh; batchId: number; sourceMesh: THREE.Mesh }>
+  > = new Map();
+  private staticAuxBatches: THREE.BatchedMesh[] = [];
+  private staticAuxBatchedSources: THREE.Mesh[] = [];
+  private batchedGlassMeshCount: number = 0;
+  private batchedNightLitState: boolean = false;
+  private batchedNightHourBucket: number = -1;
   private batched2DVisibilityDirty: boolean = false;
+  private doorActivateHandler: ((doorId: string) => void) | null = null;
   public chunkBatchingEnabled: boolean = true;
 
   public onStatsChanged?: (count: number, totalBuiltAreaM2: number) => void;
@@ -206,11 +220,13 @@ export class BuildingManager {
   public endBatch(notify: boolean = true): void {
     if (this.batchDepth > 0) this.batchDepth--;
     if (this.batchDepth === 0) {
+      if (notify) {
+        this.updateArcadeCanopies();
+      }
       if (this.chunkBatchingEnabled && !this.isXRayModeActive) {
         this.flushDirtyChunkBatches();
       }
       if (notify) {
-        this.updateArcadeCanopies();
         this.notifyStatsChanged();
       }
     }
@@ -229,6 +245,11 @@ export class BuildingManager {
     this.arcadeMasterGroup = new THREE.Group();
     this.arcadeMasterGroup.name = 'ArcadeCanopiesMasterGroup';
     this.masterGroup.add(this.arcadeMasterGroup);
+
+    this.doorActivateHandler = (doorId: string) => {
+      this.unbatchDoorForInteraction(doorId);
+    };
+    InteriorInteractiveSystem.getInstance().onDoorActivate = this.doorActivateHandler;
   }
 
   public setDependencies(roadManager?: any, lotManager?: any): void {
@@ -249,8 +270,9 @@ export class BuildingManager {
   }
 
   public static getChunkKey(pos: THREE.Vector3): string {
-    const cx = Math.floor(pos.x / BuildingManager.CHUNK_SIZE);
-    const cz = Math.floor(pos.z / BuildingManager.CHUNK_SIZE);
+    const half = BuildingManager.CHUNK_SIZE * 0.5;
+    const cx = Math.floor((pos.x + half) / BuildingManager.CHUNK_SIZE);
+    const cz = Math.floor((pos.z + half) / BuildingManager.CHUNK_SIZE);
     return `${cx}_${cz}`;
   }
 
@@ -1148,9 +1170,9 @@ export class BuildingManager {
     const obj = hit.object as any;
     if (obj.isBatchedMesh && typeof (hit as any).batchId === 'number') {
       const lookup = this.batchBuildingLookup.get(obj as THREE.BatchedMesh);
-      const bldId = lookup?.[(hit as any).batchId];
-      if (bldId) {
-        return this.buildingGroups.get(bldId) ?? null;
+      const entry = lookup?.[(hit as any).batchId];
+      if (entry?.bldId) {
+        return this.buildingGroups.get(entry.bldId) ?? null;
       }
     }
     let curr: THREE.Object3D | null = hit.object;
@@ -1164,9 +1186,11 @@ export class BuildingManager {
     batchedChunks: number;
     batchedMeshes: number;
     consolidatedSourceMeshes: number;
+    batchedGlassMeshes: number;
+    batchedAuxMeshes: number;
   } {
     let batchedMeshes = 0;
-    let consolidatedSourceMeshes = 0;
+    let consolidatedSourceMeshes = this.staticAuxBatchedSources.length;
     for (const batches of this.batchedMeshChunks.values()) {
       batchedMeshes += batches.length;
     }
@@ -1177,12 +1201,193 @@ export class BuildingManager {
       batchedChunks: this.batchedMeshChunks.size,
       batchedMeshes,
       consolidatedSourceMeshes,
+      batchedGlassMeshes: this.batchedGlassMeshCount,
+      batchedAuxMeshes: this.staticAuxBatches.length,
     };
+  }
+
+  public restoreAuxStaticBatches(): void {
+    for (const b of this.staticAuxBatches) {
+      this.masterGroup.remove(b);
+      b.dispose();
+    }
+    this.staticAuxBatches = [];
+    for (const src of this.staticAuxBatchedSources) {
+      src.visible = true;
+      if (src.userData) {
+        delete src.userData._batchedIntoAux;
+      }
+    }
+    this.staticAuxBatchedSources = [];
+  }
+
+  private rebuildAuxStaticBatches(): number {
+    this.restoreAuxStaticBatches();
+    if (!this.chunkBatchingEnabled || this.isXRayModeActive) return 0;
+
+    const auxRoots: THREE.Object3D[] = [];
+    if (this.walkwaysGroup && this.walkwaysGroup.visible && this.walkwaysGroup.children.length > 0) {
+      auxRoots.push(this.walkwaysGroup);
+    }
+    if (this.arcadeMasterGroup && this.arcadeMasterGroup.visible && this.arcadeMasterGroup.children.length > 0) {
+      auxRoots.push(this.arcadeMasterGroup);
+    }
+    if (auxRoots.length === 0) return 0;
+
+    interface AuxBucket {
+      material: THREE.Material;
+      castShadow: boolean;
+      receiveShadow: boolean;
+      isIndexed: boolean;
+      items: Array<{ mesh: THREE.Mesh; vertCount: number; indexCount: number }>;
+      totalVerts: number;
+      totalIndices: number;
+    }
+    const buckets = new Map<string, AuxBucket>();
+
+    for (const root of auxRoots) {
+      root.updateMatrixWorld(true);
+      root.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (
+          !mesh.isMesh ||
+          !mesh.visible ||
+          (mesh as THREE.InstancedMesh).isInstancedMesh ||
+          (mesh as any).isBatchedMesh ||
+          Array.isArray(mesh.material) ||
+          !mesh.material ||
+          !mesh.geometry
+        ) {
+          return;
+        }
+        const posAttr = mesh.geometry.getAttribute('position');
+        if (!posAttr || posAttr.count <= 0) return;
+        const isIndexed = mesh.geometry.index !== null;
+        const attrSig = Object.keys(mesh.geometry.attributes)
+          .sort()
+          .map((k) => {
+            const a = mesh.geometry.getAttribute(k) as THREE.BufferAttribute;
+            return `${k}:${a.itemSize}:${a.normalized ? 1 : 0}`;
+          })
+          .join(',');
+        const key = `${mesh.material.uuid}|${mesh.castShadow ? 'C1' : 'C0'}|${mesh.receiveShadow ? 'R1' : 'R0'}|${isIndexed ? 'I' : 'N'}|${attrSig}`;
+        let b = buckets.get(key);
+        if (!b) {
+          b = {
+            material: mesh.material,
+            castShadow: mesh.castShadow,
+            receiveShadow: mesh.receiveShadow,
+            isIndexed,
+            items: [],
+            totalVerts: 0,
+            totalIndices: 0,
+          };
+          buckets.set(key, b);
+        }
+        const idxCount = isIndexed && mesh.geometry.index ? mesh.geometry.index.count : 0;
+        b.items.push({ mesh, vertCount: posAttr.count, indexCount: idxCount });
+        b.totalVerts += posAttr.count;
+        b.totalIndices += idxCount;
+      });
+    }
+
+    const candSet = new Set<THREE.Mesh>();
+    for (const b of buckets.values()) {
+      if (b.items.length >= 2) {
+        for (const it of b.items) candSet.add(it.mesh);
+      }
+    }
+    for (const b of buckets.values()) {
+      if (b.items.length < 2) continue;
+      for (let i = b.items.length - 1; i >= 0; i--) {
+        const it = b.items[i];
+        if (it.mesh.children.length === 0) continue;
+        let hasUnbatchedChild = false;
+        it.mesh.traverse((d) => {
+          if (d === it.mesh || hasUnbatchedChild) return;
+          if ((d as THREE.Mesh).isMesh && d.visible && !candSet.has(d as THREE.Mesh)) {
+            hasUnbatchedChild = true;
+          }
+        });
+        if (hasUnbatchedChild) {
+          candSet.delete(it.mesh);
+          b.totalVerts -= it.vertCount;
+          b.totalIndices -= it.indexCount;
+          b.items.splice(i, 1);
+        }
+      }
+    }
+
+    let created = 0;
+    for (const b of buckets.values()) {
+      if (b.items.length < 2 || b.totalVerts <= 0) continue;
+      try {
+        const batched = new THREE.BatchedMesh(
+          b.items.length,
+          b.totalVerts,
+          b.isIndexed ? b.totalIndices : Math.max(b.totalVerts, 1),
+          b.material
+        );
+        batched.name = `BatchedBuildingAux_${created}`;
+        batched.castShadow = b.castShadow;
+        batched.receiveShadow = b.receiveShadow;
+        batched.frustumCulled = true;
+        batched.matrixAutoUpdate = false;
+        batched.updateMatrix();
+        batched.userData.isAuxBatchedMesh = true;
+        for (const it of b.items) {
+          const bid = batched.addGeometry(it.mesh.geometry);
+          batched.setMatrixAt(bid, it.mesh.matrixWorld);
+          batched.setVisibleAt(bid, true);
+          it.mesh.visible = false;
+          it.mesh.userData._batchedIntoAux = true;
+          this.staticAuxBatchedSources.push(it.mesh);
+        }
+        batched.computeBoundingBox();
+        batched.computeBoundingSphere();
+        this.masterGroup.add(batched);
+        this.staticAuxBatches.push(batched);
+        created++;
+      } catch {
+        for (const it of b.items) {
+          it.mesh.visible = true;
+          if (it.mesh.userData) delete it.mesh.userData._batchedIntoAux;
+        }
+      }
+    }
+    return created;
+  }
+
+  /**
+   * Unbatches a closed door's BatchedMesh slots in O(1) the instant a player or NPC opens it,
+   * restoring the live hinged DoorPivotGroup child meshes seamlessly.
+   */
+  public unbatchDoorForInteraction(doorId: string): boolean {
+    const slots = this.batchedDoorSlots.get(doorId);
+    if (!slots || slots.length === 0) return false;
+    for (let i = 0; i < slots.length; i++) {
+      const s = slots[i];
+      try {
+        s.batched.setVisibleAt(s.batchId, false);
+      } catch {}
+      s.sourceMesh.visible = true;
+      if (s.sourceMesh.userData) {
+        delete s.sourceMesh.userData._batchedIntoChunk;
+      }
+    }
+    this.batchedDoorSlots.delete(doorId);
+    return true;
   }
 
   public restoreChunkSourceMeshes(chunkKey: string): void {
     const oldBatches = this.batchedMeshChunks.get(chunkKey);
     if (oldBatches) {
+      const oldBatchSet = new Set(oldBatches);
+      for (const [dId, slots] of Array.from(this.batchedDoorSlots.entries())) {
+        if (slots.some((s) => oldBatchSet.has(s.batched))) {
+          this.batchedDoorSlots.delete(dId);
+        }
+      }
       for (const b of oldBatches) {
         this.masterGroup.remove(b);
         b.dispose();
@@ -1199,12 +1404,20 @@ export class BuildingManager {
       }
       this.batchedSourceMeshes.delete(chunkKey);
     }
+    let glassCount = 0;
+    for (const sList of this.batchedSourceMeshes.values()) {
+      for (let i = 0; i < sList.length; i++) {
+        if (sList[i].userData?.isWindowGlass) glassCount++;
+      }
+    }
+    this.batchedGlassMeshCount = glassCount;
   }
 
   public setChunkBatchingEnabled(enabled: boolean): void {
     if (this.chunkBatchingEnabled === enabled) return;
     this.chunkBatchingEnabled = enabled;
     if (!enabled) {
+      this.restoreAuxStaticBatches();
       for (const cKey of Array.from(this.batchedMeshChunks.keys())) {
         this.restoreChunkSourceMeshes(cKey);
         this.markChunkDirty(cKey);
@@ -1216,6 +1429,9 @@ export class BuildingManager {
 
   public flushDirtyChunkBatches(): { chunksBatched: number; batchesCreated: number; meshesConsolidated: number } {
     if (this.dirtyChunks.size === 0) {
+      if (this.chunkBatchingEnabled && !this.isXRayModeActive && this.staticAuxBatches.length === 0) {
+        this.rebuildAuxStaticBatches();
+      }
       return { chunksBatched: 0, batchesCreated: 0, meshesConsolidated: 0 };
     }
     let chunksBatched = 0;
@@ -1227,14 +1443,16 @@ export class BuildingManager {
       batchesCreated += res.batchesCreated;
       meshesConsolidated += res.meshesConsolidated;
     }
+    this.rebuildAuxStaticBatches();
     return { chunksBatched, batchesCreated, meshesConsolidated };
   }
 
   /**
-   * Evaluates dynamic batching for static chunks using THREE.BatchedMesh.
-   * Consolidates opaque ExteriorShell, DetailPropsGroup, and LotGroundContextGroup meshes sharing the
-   * exact same material, shadow casting, & attribute layout per 128x128m chunk into zero-downgrade
-   * THREE.BatchedMesh draw calls while preserving raycast resolution, 2D floor/viewport visibility & X-Ray/Selection unbatching.
+   * Evaluates dynamic mega-batching for static 256x256m macro-chunks using THREE.BatchedMesh.
+   * Consolidates BOTH opaque sub-meshes (ExteriorShell, DetailPropsGroup, LotGroundContextGroup, ContactAOSkirts)
+   * AND static window glass panes (preserving day/night 2700K-3200K lighting & X-Ray unbatching cleanly!)
+   * across layers sharing the exact same material, shadow casting, & attribute layout so total draw calls
+   * stay ultra-low (< 700 in Malioboro 3D) while preserving raycast resolution & 2D per-floor/viewport culling.
    */
   public evaluateChunkBatching(targetChunkKey?: string): {
     chunksBatched: number;
@@ -1243,11 +1461,18 @@ export class BuildingManager {
   } {
     const chunksToEvaluate = targetChunkKey ? [targetChunkKey] : Array.from(this.chunkMap.keys());
     if (!this.chunkBatchingEnabled || this.isXRayModeActive) {
+      this.restoreAuxStaticBatches();
       for (const cKey of chunksToEvaluate) {
         this.restoreChunkSourceMeshes(cKey);
       }
       return { chunksBatched: 0, batchesCreated: 0, meshesConsolidated: 0 };
     }
+
+    const matLib = MaterialLibrary.getInstance();
+    const isNightLitNow = matLib.getNightGlowFactor() > 0.01;
+    const hourBucketNow = isNightLitNow ? Math.floor((((this.currentNightHour % 24) + 24) % 24)) : -1;
+    this.batchedNightLitState = isNightLitNow;
+    this.batchedNightHourBucket = hourBucketNow;
 
     let chunksBatched = 0;
     let totalBatchesCreated = 0;
@@ -1273,13 +1498,36 @@ export class BuildingManager {
         if (!grp || !grp.visible || grp.scale.y < 0.99 || constructionAnimator.isActivelyStepping(grp)) {
           continue;
         }
+        const bld = this.buildings.get(id);
+        if (isNightLitNow) {
+          let glassMeshes: THREE.Mesh[] | undefined = grp.userData.windowGlassMeshes;
+          if (!glassMeshes) {
+            this.applyBuildingZoneVisibility(grp, 0, null, false, matLib.kacaDekat, matLib.kacaJauh);
+            glassMeshes = grp.userData.windowGlassMeshes;
+          }
+          if (glassMeshes && glassMeshes.length > 0) {
+            const occupancy = bld
+              ? getZoneNightWindowOccupancy(
+                  bld.category,
+                  bld.presetKey,
+                  bld.name,
+                  bld.floorCount || 1,
+                  this.currentNightHour
+                )
+              : undefined;
+            this.applyWindowGlassMaterialSet(glassMeshes, String(id), matLib.kacaDekat, true, matLib, occupancy);
+          }
+        }
+
         const ext = grp.userData?.exteriorShell || grp.getObjectByName('ExteriorShell');
         const details = grp.userData?.detailPropsGroup || grp.getObjectByName('DetailPropsGroup');
         const lotContext = grp.userData?.lotGroundContext || grp.getObjectByName('LotGroundContextGroup');
+        const doors = grp.userData?.interactiveDoorsGroup || grp.getObjectByName('InteractiveDoorsGroup');
         const layers: Array<{ layerTag: 'exterior' | 'detail' | 'lot'; root: THREE.Object3D; castShadow: boolean }> = [];
         if (ext && ext.visible) layers.push({ layerTag: 'exterior', root: ext, castShadow: true });
         if (details && details.visible) layers.push({ layerTag: 'detail', root: details, castShadow: false });
         if (lotContext && lotContext.visible) layers.push({ layerTag: 'lot', root: lotContext, castShadow: false });
+        if (doors && doors.visible) layers.push({ layerTag: 'exterior', root: doors, castShadow: true });
         if (layers.length > 0) {
           eligible.push({ id, grp, layers });
         }
@@ -1290,13 +1538,19 @@ export class BuildingManager {
       }
 
       interface BatchBucket {
-        layerTag: 'exterior' | 'detail' | 'lot';
         castShadow: boolean;
+        receiveShadow: boolean;
+        isWindowGlass: boolean;
         material: THREE.Material;
-        isIndexed: boolean;
-        items: Array<{ bldId: string; mesh: THREE.Mesh; vertCount: number; indexCount: number }>;
-        totalVerts: number;
-        totalIndices: number;
+        needUv: boolean;
+        needColor: boolean;
+        items: Array<{
+          bldId: string;
+          layerTag: 'exterior' | 'detail' | 'lot';
+          isWindowGlass: boolean;
+          doorId?: string;
+          mesh: THREE.Mesh;
+        }>;
       }
       const buckets = new Map<string, BatchBucket>();
 
@@ -1315,54 +1569,89 @@ export class BuildingManager {
             if (!mesh.visible || Array.isArray(mesh.material) || !mesh.material || !mesh.geometry) {
               return;
             }
-            if (
-              mesh.material.transparent ||
-              mesh.userData?.isWindowGlass ||
-              mesh.userData?.isAnimated ||
-              mesh.userData?.skipBatching ||
-              mesh.userData?.isGhost ||
-              mesh.userData?.isContactAOSkirt
-            ) {
+            if (mesh.userData?.skipBatching || mesh.userData?.isGhost) {
               return;
             }
+
+            // Allow CLOSED interactive doors into the static chunk batch (O(1) unbatch on interaction!)
+            // while skipping actively open/swinging doors or other dynamic/animated meshes.
+            let closedDoorId: string | undefined;
+            if (mesh.userData?.isInteractiveDoor) {
+              const doorId = String(mesh.userData.doorId || '');
+              const pivot = mesh.parent;
+              const isClosed =
+                doorId.length > 0 &&
+                !pivot?.userData?.isOpen &&
+                Math.abs(Number(pivot?.userData?.currentAngle ?? 0)) < 0.005 &&
+                Math.abs(Number(pivot?.userData?.targetAngle ?? 0)) < 0.005;
+              if (!isClosed) return;
+              closedDoorId = doorId;
+            } else if (mesh.userData?.isAnimated || mesh.userData?.isDynamic) {
+              return;
+            }
+
+            let p: THREE.Object3D | null = mesh.parent;
+            while (p && p !== root) {
+              if (!p.visible) return;
+              if (p.name === 'InteractiveDoorsGroup') {
+                p = p.parent;
+                continue;
+              }
+              if (p.userData?.isInteractiveDoor) {
+                if (!closedDoorId) {
+                  const pDoorId = String(p.userData.doorId || '');
+                  const pClosed =
+                    pDoorId.length > 0 &&
+                    !p.userData.isOpen &&
+                    Math.abs(Number(p.userData.currentAngle ?? 0)) < 0.005 &&
+                    Math.abs(Number(p.userData.targetAngle ?? 0)) < 0.005;
+                  if (!pClosed) return;
+                  closedDoorId = pDoorId;
+                }
+              } else if (p.userData?.isAnimated || p.userData?.isDynamic) {
+                return;
+              }
+              p = p.parent;
+            }
+
             const geom = mesh.geometry;
             const posAttr = geom.getAttribute('position');
             if (!posAttr || posAttr.count <= 0) return;
 
-            const attrSignature = Object.keys(geom.attributes)
-              .sort()
-              .map((k) => {
-                const a = geom.getAttribute(k) as THREE.BufferAttribute;
-                return `${k}:${a.itemSize}:${a.normalized ? 1 : 0}`;
-              })
-              .join(',');
-            const isIndexed = geom.index !== null;
-            const meshCastShadow = castShadow && mesh.castShadow;
-            const bucketKey = `${layerTag}|${meshCastShadow ? 'S1' : 'S0'}|${mesh.material.uuid}|${isIndexed ? 'I' : 'N'}|${attrSignature}`;
+            const isGlass = Boolean(mesh.userData?.isWindowGlass);
+            const isTransparentOrSkirt = Boolean(mesh.material.transparent || isGlass || mesh.userData?.isContactAOSkirt);
+            const meshCastShadow = !isTransparentOrSkirt && castShadow && mesh.castShadow;
+            // Consolidate identical opaque building materials into 1 batch per material across exterior/detail/lot layers
+            const meshReceiveShadow = isTransparentOrSkirt ? (!isGlass && mesh.receiveShadow) : true;
+            const bucketKey = isTransparentOrSkirt
+              ? `T|${meshReceiveShadow ? 'R1' : 'R0'}|${isGlass ? 'G1' : 'G0'}|${mesh.material.uuid}`
+              : `O|${mesh.material.uuid}`;
 
             let bucket = buckets.get(bucketKey);
             if (!bucket) {
               bucket = {
-                layerTag,
                 castShadow: meshCastShadow,
+                receiveShadow: meshReceiveShadow,
+                isWindowGlass: isGlass,
                 material: mesh.material,
-                isIndexed,
+                needUv: false,
+                needColor: false,
                 items: [],
-                totalVerts: 0,
-                totalIndices: 0,
               };
               buckets.set(bucketKey, bucket);
+            } else if (meshCastShadow) {
+              bucket.castShadow = true;
             }
 
-            const idxCount = isIndexed && geom.index ? geom.index.count : 0;
+            if (geom.getAttribute('uv')) bucket.needUv = true;
+            if (geom.getAttribute('color')) bucket.needColor = true;
             bucket.items.push({
               bldId: id,
+              layerTag,
+              isWindowGlass: isGlass,
+              doorId: closedDoorId,
               mesh,
-              vertCount: posAttr.count,
-              indexCount: idxCount,
             });
-            bucket.totalVerts += posAttr.count;
-            bucket.totalIndices += idxCount;
           });
         }
       }
@@ -1371,42 +1660,88 @@ export class BuildingManager {
       const chunkSources: THREE.Mesh[] = [];
 
       for (const bucket of buckets.values()) {
-        if (bucket.items.length < 2 || bucket.totalVerts <= 0) {
+        if (bucket.items.length < 2) {
           continue;
         }
+        const normGeos: THREE.BufferGeometry[] = [];
+        const tempGeosToDispose: THREE.BufferGeometry[] = [];
+        let totalVerts = 0;
+        let totalIndices = 0;
+
+        for (const item of bucket.items) {
+          const ng = normalizeGeometryForBatch(item.mesh.geometry, {
+            includeUv: bucket.needUv,
+            includeColor: bucket.needColor,
+          });
+          normGeos.push(ng);
+          if (ng !== item.mesh.geometry) {
+            tempGeosToDispose.push(ng);
+          }
+          totalVerts += ng.getAttribute('position').count;
+          totalIndices += ng.index ? ng.index.count : ng.getAttribute('position').count;
+        }
+
+        if (totalVerts <= 0) {
+          for (const tg of tempGeosToDispose) tg.dispose();
+          continue;
+        }
+
         try {
-          const maxIndexAlloc = bucket.isIndexed
-            ? bucket.totalIndices
-            : Math.max(bucket.totalVerts, 1);
           const batched = new THREE.BatchedMesh(
             bucket.items.length,
-            bucket.totalVerts,
-            maxIndexAlloc,
+            totalVerts,
+            Math.max(totalIndices, 1),
             bucket.material
           );
-          batched.name = `Batched_${bucket.layerTag}_Chunk_${cKey}`;
+          batched.name = bucket.isWindowGlass
+            ? `Batched_glass_Chunk_${cKey}`
+            : `Batched_mega_Chunk_${cKey}`;
           batched.castShadow = bucket.castShadow;
-          batched.receiveShadow = true;
+          batched.receiveShadow = bucket.receiveShadow;
           batched.frustumCulled = true;
+          batched.matrixAutoUpdate = false;
+          batched.updateMatrix();
 
-          const bldIdsByBatch: string[] = [];
-          for (const item of bucket.items) {
-            const batchId = batched.addGeometry(item.mesh.geometry);
+          const slotLookup: Array<{
+            bldId: string;
+            layerTag: 'exterior' | 'detail' | 'lot';
+            isWindowGlass: boolean;
+            doorId?: string;
+          }> = [];
+          for (let idx = 0; idx < bucket.items.length; idx++) {
+            const item = bucket.items[idx];
+            const batchId = batched.addGeometry(normGeos[idx]);
             batched.setMatrixAt(batchId, item.mesh.matrixWorld);
             batched.setVisibleAt(batchId, true);
-            bldIdsByBatch[batchId] = item.bldId;
+            slotLookup[batchId] = {
+              bldId: item.bldId,
+              layerTag: item.layerTag,
+              isWindowGlass: item.isWindowGlass,
+              doorId: item.doorId,
+            };
+            if (item.doorId) {
+              let dSlots = this.batchedDoorSlots.get(item.doorId);
+              if (!dSlots) {
+                dSlots = [];
+                this.batchedDoorSlots.set(item.doorId, dSlots);
+              }
+              dSlots.push({ batched, batchId, sourceMesh: item.mesh });
+            }
             item.mesh.visible = false;
             item.mesh.userData._batchedIntoChunk = cKey;
             chunkSources.push(item.mesh);
             totalMeshesConsolidated++;
+            if (item.isWindowGlass) {
+              this.batchedGlassMeshCount++;
+            }
           }
 
           batched.computeBoundingBox();
           batched.computeBoundingSphere();
           batched.userData.chunkKey = cKey;
-          batched.userData.batchLayer = bucket.layerTag;
+          batched.userData.isWindowGlassBatch = bucket.isWindowGlass;
           batched.userData.isChunkBatchedMesh = true;
-          this.batchBuildingLookup.set(batched, bldIdsByBatch);
+          this.batchBuildingLookup.set(batched, slotLookup);
           this.masterGroup.add(batched);
           chunkBatches.push(batched);
           totalBatchesCreated++;
@@ -1416,6 +1751,8 @@ export class BuildingManager {
             if (item.mesh.userData) delete item.mesh.userData._batchedIntoChunk;
           }
           console.warn('[BuildingManager] Skipping incompatible chunk batch:', err);
+        } finally {
+          for (const tg of tempGeosToDispose) tg.dispose();
         }
       }
 
@@ -1424,6 +1761,10 @@ export class BuildingManager {
         this.batchedSourceMeshes.set(cKey, chunkSources);
         chunksBatched++;
       }
+    }
+
+    if (!targetChunkKey) {
+      this.rebuildAuxStaticBatches();
     }
 
     this.masterGroup.userData._cachedBoundingSphere = undefined;
@@ -1787,6 +2128,9 @@ export class BuildingManager {
   }
 
   public updateEntranceWalkway(buildingId: string): THREE.Mesh | null {
+    if (this.staticAuxBatches.length > 0) {
+      this.restoreAuxStaticBatches();
+    }
     if (!this.walkwaysGroup) {
       this.walkwaysGroup = new THREE.Group();
       this.walkwaysGroup.name = 'WalkwaysMasterGroup';
@@ -1952,6 +2296,9 @@ export class BuildingManager {
   }
 
   public updateArcadeCanopies(): void {
+    if (this.staticAuxBatches.length > 0) {
+      this.restoreAuxStaticBatches();
+    }
     if (!this.arcadeMasterGroup) {
       this.arcadeMasterGroup = new THREE.Group();
       this.arcadeMasterGroup.name = 'ArcadeCanopiesMasterGroup';
@@ -2099,6 +2446,7 @@ export class BuildingManager {
   }
 
   public clearAll(): void {
+    this.restoreAuxStaticBatches();
     if (this.walkwaysGroup) {
       while (this.walkwaysGroup.children.length > 0) {
         const child = this.walkwaysGroup.children[0] as THREE.Mesh;
@@ -2397,11 +2745,15 @@ export class BuildingManager {
     const coneH = Math.min(9.5, wallH * 0.88);
     const coneR = Math.min(2.6, Math.max(1.1, Math.min(halfW, halfL) * 0.34));
 
-    const fixtureMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.7,
-      metalness: 0.35,
-    });
+    const fixtureMat = MaterialLibrary.getInstance().getPooledStandardMaterial(
+      'facade_uplight_fixture_v10',
+      () =>
+        new THREE.MeshStandardMaterial({
+          color: 0x1e293b,
+          roughness: 0.7,
+          metalness: 0.35,
+        })
+    );
     const washMat = new THREE.MeshBasicMaterial({
       color: 0xffd599, // Warm architectural 2700K facade graze (zero neon)
       transparent: true,
@@ -2583,6 +2935,16 @@ export class BuildingManager {
       }
     }
     this.activeFacadeUplightCount = uplightCount;
+
+    const hourBucket = isNightLit ? Math.floor((((scheduleHour % 24) + 24) % 24)) : -1;
+    if (
+      this.chunkBatchingEnabled &&
+      !this.isXRayModeActive &&
+      this.batchedMeshChunks.size > 0 &&
+      (isNightLit !== this.batchedNightLitState || hourBucket !== this.batchedNightHourBucket)
+    ) {
+      this.evaluateChunkBatching();
+    }
   }
 
   /**
@@ -2939,18 +3301,22 @@ export class BuildingManager {
         for (const batched of batches) {
           const lookup = this.batchBuildingLookup.get(batched);
           if (!lookup) continue;
-          const bLayer = batched.userData?.batchLayer as 'exterior' | 'detail' | 'lot' | undefined;
           for (let bi = 0; bi < lookup.length; bi++) {
-            const bldId = lookup[bi];
+            const entry = lookup[bi];
+            if (entry.doorId && !this.batchedDoorSlots.has(entry.doorId)) {
+              batched.setVisibleAt(bi, false);
+              continue;
+            }
             if (!is2D) {
               batched.setVisibleAt(bi, true);
               continue;
             }
-            const bld = this.buildings.get(bldId);
+            const bld = this.buildings.get(entry.bldId);
             if (!bld) {
               batched.setVisibleAt(bi, false);
               continue;
             }
+            const bLayer = entry.layerTag;
             const totalFloors = Math.max(1, bld.floorCount || 1);
             const hasFloor = safeFloorIdx < totalFloors;
             let inView = true;
@@ -3064,6 +3430,7 @@ export class BuildingManager {
       return;
     }
 
+    this.restoreAuxStaticBatches();
     for (const cKey of Array.from(this.batchedMeshChunks.keys())) {
       this.restoreChunkSourceMeshes(cKey);
       this.markChunkDirty(cKey);
@@ -3132,7 +3499,13 @@ export class BuildingManager {
   }
 
   public dispose(): void {
+    const iis = InteriorInteractiveSystem.getInstance();
+    if (this.doorActivateHandler && iis.onDoorActivate === this.doorActivateHandler) {
+      iis.onDoorActivate = undefined;
+    }
+    this.doorActivateHandler = null;
     this.restoreXRayMaterials();
+    this.restoreAuxStaticBatches();
     for (const m of this.xrayMaterialPool.values()) {
       m.dispose();
     }

@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { RoadGraph } from '../roads/RoadGraph';
 import { ROAD_PROFILES, type RoadNode } from '../roads/RoadTypes';
 import type { Terrain } from '../world/Terrain';
@@ -311,16 +312,28 @@ export function createApillPoleAssembly(
   const armLen = THREE.MathUtils.clamp(options?.armLength ?? 3.1, 2.2, 4.5);
   const headX = armLen * 0.84;
 
-  const steelMat = new THREE.MeshStandardMaterial({
-    color: 0x0a2e5b, // Nusantara Navy structural steel pole
-    roughness: 0.56,
-    metalness: 0.32,
-  });
-  const housingMat = new THREE.MeshStandardMaterial({
-    color: 0x161d28,
-    roughness: 0.72,
-    metalness: 0.18,
-  });
+  // Shared city-wide APILL structural steel & housing materials so ALL traffic-light poles
+  // across the entire map batch into 2 single BatchedMesh draw calls!
+  if (!(createApillPoleAssembly as any)._sharedSteelMat) {
+    const sm = new THREE.MeshStandardMaterial({
+      color: 0x0a2e5b, // Nusantara Navy structural steel pole
+      roughness: 0.56,
+      metalness: 0.32,
+    });
+    sm.userData.isSharedMaterial = true;
+    (createApillPoleAssembly as any)._sharedSteelMat = sm;
+  }
+  if (!(createApillPoleAssembly as any)._sharedHousingMat) {
+    const hm = new THREE.MeshStandardMaterial({
+      color: 0x161d28,
+      roughness: 0.72,
+      metalness: 0.18,
+    });
+    hm.userData.isSharedMaterial = true;
+    (createApillPoleAssembly as any)._sharedHousingMat = hm;
+  }
+  const steelMat: THREE.MeshStandardMaterial = (createApillPoleAssembly as any)._sharedSteelMat;
+  const housingMat: THREE.MeshStandardMaterial = (createApillPoleAssembly as any)._sharedHousingMat;
 
   // Initial state: EW green / NS red — unlit bulbs genuinely OFF (dark lens + 0 emissive)
   const ewStartsLit = axisRole === 'ew';
@@ -349,41 +362,40 @@ export function createApillPoleAssembly(
     roughness: 0.32,
   });
 
-  // Base flange + vertical steel mast (5.35m tall, anchored flush on sidewalk)
-  const flange = new THREE.Mesh(new THREE.CylinderGeometry(0.20, 0.26, 0.16, 10), steelMat);
-  flange.position.set(0, 0.08, 0);
-  group.add(flange);
+  // Merge 5 steel structural parts (flange + mast + knee brace + cantilever arm + hanger) into 1 mesh
+  const flangeGeo = new THREE.CylinderGeometry(0.20, 0.26, 0.16, 10);
+  flangeGeo.translate(0, 0.08, 0);
+  const mastGeo = new THREE.CylinderGeometry(0.085, 0.115, 5.35, 10);
+  mastGeo.translate(0, 2.675, 0);
+  const braceGeo = new THREE.CylinderGeometry(0.032, 0.036, 0.95, 6);
+  braceGeo.rotateZ(-Math.PI * 0.25);
+  braceGeo.translate(0.36, 4.92, 0);
+  const armGeo = new THREE.CylinderGeometry(0.058, 0.075, armLen, 8);
+  armGeo.rotateZ(Math.PI * 0.5);
+  armGeo.translate(armLen * 0.5, 5.26, 0);
+  const hangerGeo = new THREE.CylinderGeometry(0.032, 0.032, 0.28, 6);
+  hangerGeo.translate(headX, 5.12, 0.04);
 
-  const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.115, 5.35, 10), steelMat);
-  mast.position.set(0, 2.675, 0);
-  group.add(mast);
+  const mergedSteelGeo = mergeGeometries([flangeGeo, mastGeo, braceGeo, armGeo, hangerGeo], false);
+  flangeGeo.dispose();
+  mastGeo.dispose();
+  braceGeo.dispose();
+  armGeo.dispose();
+  hangerGeo.dispose();
+  if (mergedSteelGeo) {
+    const steelMesh = new THREE.Mesh(mergedSteelGeo, steelMat);
+    steelMesh.name = `ApillPoleSteel_${axisRole.toUpperCase()}`;
+    group.add(steelMesh);
+  }
 
-  // Diagonal knee brace supporting the cantilever arm
-  const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.036, 0.95, 6), steelMat);
-  brace.rotation.z = -Math.PI * 0.25;
-  brace.position.set(0.36, 4.92, 0);
-  group.add(brace);
-
-  // Single sleek cantilever arm extending cleanly over the approaching travel lane
-  const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.075, armLen, 8), steelMat);
-  arm.rotation.z = Math.PI * 0.5;
-  arm.position.set(armLen * 0.5, 5.26, 0);
-  group.add(arm);
-
-  // Vertical hanger bracket connecting cantilever arm to ONE single signal housing
-  const hanger = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.28, 6), steelMat);
-  hanger.position.set(headX, 5.12, 0.04);
-  group.add(hanger);
-
-  // ONE single 3-lens vertical APILL signal housing (ZERO duplicate stacked heads!)
-  const signalBox = new THREE.Mesh(new THREE.BoxGeometry(0.36, 1.06, 0.28), housingMat);
-  signalBox.position.set(headX, 4.62, 0.08);
-  signalBox.name = `ApillHousing_${axisRole.toUpperCase()}`;
-  group.add(signalBox);
+  // Merge signal housing + 3 curved visors + pedestrian box into 1 dark housing mesh
+  const signalBoxGeo = new THREE.BoxGeometry(0.36, 1.06, 0.28);
+  signalBoxGeo.translate(headX, 4.62, 0.08);
+  const pedBoxGeo = new THREE.BoxGeometry(0.24, 0.36, 0.20);
+  pedBoxGeo.translate(0, 2.45, 0.16);
+  const housingGeos: THREE.BufferGeometry[] = [signalBoxGeo, pedBoxGeo];
 
   const bulbGeo = new THREE.SphereGeometry(0.105, 10, 8);
-  const visorGeo = new THREE.CylinderGeometry(0.125, 0.125, 0.16, 8, 1, true, -Math.PI * 0.5, Math.PI);
-  visorGeo.rotateX(Math.PI * 0.5);
   const tag = axisRole.toUpperCase();
   const bulbPrefix = options?.useOverheadBulbNames ? `ApillBulb_${tag}_Overhead` : `ApillBulb_${tag}`;
 
@@ -397,21 +409,27 @@ export function createApillPoleAssembly(
     const bulb = new THREE.Mesh(bulbGeo, spec.mat);
     bulb.name = `${bulbPrefix}_${spec.suffix}`;
     bulb.position.set(headX, spec.y, 0.21);
+    bulb.userData.isApillBulb = true;
     group.add(bulb);
 
-    const visor = new THREE.Mesh(visorGeo, housingMat);
-    visor.position.set(headX, spec.y + 0.015, 0.25);
-    group.add(visor);
+    const visorGeo = new THREE.CylinderGeometry(0.125, 0.125, 0.16, 8, 1, true, -Math.PI * 0.5, Math.PI);
+    visorGeo.rotateX(Math.PI * 0.5);
+    visorGeo.translate(headX, spec.y + 0.015, 0.25);
+    housingGeos.push(visorGeo);
   }
 
-  // Compact pedestrian crossing indicator on vertical mast at 2.45m height
-  const pedBox = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.36, 0.20), housingMat);
-  pedBox.position.set(0, 2.45, 0.16);
-  group.add(pedBox);
+  const mergedHousingGeo = mergeGeometries(housingGeos, false);
+  for (const hg of housingGeos) hg.dispose();
+  if (mergedHousingGeo) {
+    const housingMesh = new THREE.Mesh(mergedHousingGeo, housingMat);
+    housingMesh.name = `ApillHousing_${axisRole.toUpperCase()}`;
+    group.add(housingMesh);
+  }
 
   const pedLamp = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.18, 0.04), pedWalkMat);
   pedLamp.name = `ApillPedLamp_${tag}`;
   pedLamp.position.set(0, 2.45, 0.27);
+  pedLamp.userData.isApillBulb = true;
   group.add(pedLamp);
 
   group.userData = {
@@ -507,8 +525,10 @@ export class TrafficSignalSystem {
           const m = obj as THREE.Mesh;
           m.geometry?.dispose();
           if (Array.isArray(m.material)) {
-            m.material.forEach((mm) => mm.dispose());
-          } else if (m.material) {
+            m.material.forEach((mm) => {
+              if (mm && !mm.userData?.isSharedMaterial) mm.dispose();
+            });
+          } else if (m.material && !m.material.userData?.isSharedMaterial) {
             m.material.dispose();
           }
         }

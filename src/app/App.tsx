@@ -10,6 +10,7 @@ import { WorldPreloadOverlay } from '../ui/components/WorldPreloadOverlay';
 import { SnackbarHost } from '../ui/components/SnackbarHost';
 import { saveActiveCity } from '../io/LocalStorageManager';
 import { useSnackbarStore } from '../ui/state/useSnackbarStore';
+import { getDesktopBridge } from '../core/desktop/DesktopBridge';
 
 const FirstPersonHUD = lazy(() =>
   import('../ui/components/FirstPersonHUD').then((m) => ({ default: m.FirstPersonHUD }))
@@ -138,6 +139,14 @@ export const App: React.FC = () => {
         return;
       }
 
+      if (e.key === 'F11') {
+        e.preventDefault();
+        if (!e.repeat) {
+          void useUIStore.getState().toggleBorderlessFullscreen();
+        }
+        return;
+      }
+
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) {
@@ -220,8 +229,35 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', handleKeyDown);
 
+    // Sync fullscreen state across Electron Desktop IPC and Web Fullscreen API
+    const desktop = getDesktopBridge();
+    let unsubscribeDesktopFs: (() => void) | null = null;
+    if (desktop) {
+      desktop.getFullscreen().then((fs) => {
+        useUIStore.setState({ isBorderlessFullscreen: Boolean(fs) });
+      }).catch(() => {});
+      desktop.getFpsCap().then((cap) => {
+        useUIStore.getState().setFpsCap(cap);
+      }).catch(() => {});
+      unsubscribeDesktopFs = desktop.onFullscreenChanged((isFs) => {
+        useUIStore.setState({ isBorderlessFullscreen: Boolean(isFs) });
+      });
+    }
+    const handleWebFullscreenChange = () => {
+      if (!desktop && typeof document !== 'undefined') {
+        useUIStore.setState({ isBorderlessFullscreen: Boolean(document.fullscreenElement) });
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('fullscreenchange', handleWebFullscreenChange);
+    }
+
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      if (unsubscribeDesktopFs) unsubscribeDesktopFs();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('fullscreenchange', handleWebFullscreenChange);
+      }
       engine.dispose();
       setEngine(null);
     };

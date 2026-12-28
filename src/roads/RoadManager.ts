@@ -7,6 +7,7 @@ import { Terrain } from '../world/Terrain';
 import { InstancedWorldBatcher } from '../world/InstancedWorldBatcher';
 import { constructionAnimator } from '../core/ConstructionAnimator';
 import { WasmCoreBridge, WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import { normalizeGeometryForBatch } from '../core/engine/BatchGeometryHelper';
 import type { LandscapeManager } from '../world/LandscapeManager';
 import type { LotManager } from '../zones/LotManager';
 import type { BuildingManager } from '../buildings/BuildingManager';
@@ -47,6 +48,16 @@ export class RoadManager {
 
   private edgeGroups: Map<string, THREE.Group> = new Map();
   private intersectionMeshes: Map<string, THREE.Mesh> = new Map();
+  private static readonly EMPTY_BATCH_GEOMETRY = new THREE.BufferGeometry();
+  public roadBatchingEnabled: boolean = true;
+  private staticRoadBatches: THREE.BatchedMesh[] = [];
+  private staticRoadBatchedSources: THREE.Mesh[] = [];
+  private staticRoadGeoSwappedParents: THREE.Mesh[] = [];
+  private batchRoadSlotLookup: WeakMap<
+    THREE.BatchedMesh,
+    Array<{ kind: 'edge' | 'node'; id: string; sourceMesh: THREE.Mesh }>
+  > = new WeakMap();
+  private roadBatchDirty: boolean = false;
 
   public selectedEdgeId: string | null = null;
   public selectedNodeId: string | null = null;
@@ -187,6 +198,9 @@ export class RoadManager {
       }
       if (needGraphChanged && notify && this.onGraphChanged) {
         this.onGraphChanged(this.graph.getTotalLengthKm());
+      }
+      if (this.roadBatchingEnabled && (this.roadBatchDirty || this.staticRoadBatches.length === 0)) {
+        this.rebuildStaticRoadBatches();
       }
     }
   }
@@ -393,6 +407,9 @@ export class RoadManager {
       if (!isFullyElevatedFlyover) {
         this.enforceRoadClearance();
       }
+      if (this.batchDepth === 0 && this.roadBatchingEnabled) {
+        this.rebuildStaticRoadBatches();
+      }
 
       return edge;
     }
@@ -477,6 +494,9 @@ export class RoadManager {
     if (!isFullyElevatedFlyover) {
       this.enforceRoadClearance();
     }
+    if (this.batchDepth === 0 && this.roadBatchingEnabled) {
+      this.rebuildStaticRoadBatches();
+    }
 
     return primaryEdge;
   }
@@ -488,6 +508,7 @@ export class RoadManager {
   public removeRoad(edgeId: string): boolean {
     const edge = this.graph.edges.get(edgeId);
     if (!edge) return false;
+    this.restoreStaticRoadSourceMeshes();
 
     const startNodeId = edge.startNodeId;
     const endNodeId = edge.endNodeId;
@@ -516,6 +537,9 @@ export class RoadManager {
     this.resnapPropsOrDefer();
 
     this.notifyGraphChangedOrDefer();
+    if (this.batchDepth === 0 && this.roadBatchingEnabled) {
+      this.rebuildStaticRoadBatches();
+    }
 
     return true;
   }
@@ -538,6 +562,11 @@ export class RoadManager {
   public rebuildEdgeMesh(edgeId: string): void {
     const edge = this.graph.edges.get(edgeId);
     if (!edge) return;
+
+    if (this.staticRoadBatches.length > 0) {
+      this.restoreStaticRoadSourceMeshes();
+    }
+    this.roadBatchDirty = true;
 
     // Remove existing if any & purge old instanced props for this edge
     this.propBatcher.removeByPrefix(`${edgeId}:`);
@@ -592,6 +621,11 @@ export class RoadManager {
 
   public rebuildNodeIntersections(nodeId: string): void {
     const node = this.graph.nodes.get(nodeId);
+
+    if (this.staticRoadBatches.length > 0) {
+      this.restoreStaticRoadSourceMeshes();
+    }
+    this.roadBatchDirty = true;
 
     // Remove existing intersection mesh if present
     const existingMesh = this.intersectionMeshes.get(nodeId);
@@ -745,6 +779,9 @@ export class RoadManager {
     this.notifyGraphChangedOrDefer();
 
     this.enforceRoadClearance();
+    if (this.batchDepth === 0 && this.roadBatchingEnabled) {
+      this.rebuildStaticRoadBatches();
+    }
 
     return edge;
   }
@@ -1298,6 +1335,7 @@ export class RoadManager {
   }
 
   public selectEdge(edgeId: string | null): void {
+    const prevSelected = this.selectedEdgeId;
     // Un-highlight previous
     if (this.selectedEdgeId && this.edgeGroups.has(this.selectedEdgeId)) {
       const g = this.edgeGroups.get(this.selectedEdgeId)!;
@@ -1314,13 +1352,342 @@ export class RoadManager {
       const g = this.edgeGroups.get(edgeId)!;
       g.position.y = 0.08; // Slight lift to indicate selection
     }
+
+    if (prevSelected !== edgeId && this.roadBatchingEnabled && this.batchDepth === 0) {
+      this.rebuildStaticRoadBatches();
+    }
   }
 
   public selectNode(nodeId: string | null): void {
+    const prevNode = this.selectedNodeId;
     if (nodeId && this.selectedEdgeId) {
       this.selectEdge(null);
     }
     this.selectedNodeId = nodeId && this.graph.nodes.has(nodeId) ? nodeId : null;
+    if (prevNode !== this.selectedNodeId && this.roadBatchingEnabled && this.batchDepth === 0) {
+      this.rebuildStaticRoadBatches();
+    }
+  }
+
+  public resolveRoadHit(
+    hit: THREE.Intersection | null | undefined
+  ): { kind: 'edge' | 'node'; id: string; object: THREE.Object3D } | null {
+    if (!hit || !hit.object) return null;
+    const obj = hit.object as any;
+    if (obj.isBatchedMesh && typeof (hit as any).batchId === 'number') {
+      const lookup = this.batchRoadSlotLookup.get(obj as THREE.BatchedMesh);
+      const entry = lookup?.[(hit as any).batchId];
+      if (entry) {
+        const targetObj =
+          entry.kind === 'edge'
+            ? this.edgeGroups.get(entry.id)
+            : this.intersectionMeshes.get(entry.id);
+        return { kind: entry.kind, id: entry.id, object: targetObj || entry.sourceMesh };
+      }
+    }
+    let curr: THREE.Object3D | null = hit.object;
+    while (curr && curr !== this.masterGroup) {
+      if (curr.userData?.nodeId) {
+        return { kind: 'node', id: String(curr.userData.nodeId), object: curr };
+      }
+      if (curr.userData?.edgeId) {
+        return { kind: 'edge', id: String(curr.userData.edgeId), object: curr };
+      }
+      curr = curr.parent;
+    }
+    return null;
+  }
+
+  public restoreStaticRoadSourceMeshes(): void {
+    for (const b of this.staticRoadBatches) {
+      this.masterGroup.remove(b);
+      b.dispose();
+    }
+    this.staticRoadBatches = [];
+    for (const parentMesh of this.staticRoadGeoSwappedParents) {
+      if (parentMesh.userData?._batchedOrigDrawRange && parentMesh.geometry) {
+        const dr = parentMesh.userData._batchedOrigDrawRange as { start: number; count: number };
+        parentMesh.geometry.setDrawRange(dr.start, dr.count);
+        delete parentMesh.userData._batchedOrigDrawRange;
+      }
+      if (parentMesh.userData) {
+        delete parentMesh.userData._batchedIntoRoadMesh;
+      }
+    }
+    this.staticRoadGeoSwappedParents = [];
+    for (const src of this.staticRoadBatchedSources) {
+      src.visible = true;
+      if (src.userData) {
+        delete src.userData._batchedIntoRoadMesh;
+      }
+    }
+    this.staticRoadBatchedSources = [];
+  }
+
+  public setRoadBatchingEnabled(enabled: boolean): void {
+    if (this.roadBatchingEnabled === enabled) return;
+    this.roadBatchingEnabled = enabled;
+    if (!enabled) {
+      this.restoreStaticRoadSourceMeshes();
+    } else if (this.batchDepth === 0) {
+      this.rebuildStaticRoadBatches();
+    }
+  }
+
+  public flushStaticRoadBatches(): { batchesCreated: number; meshesConsolidated: number } {
+    if (!this.roadBatchingEnabled) return { batchesCreated: 0, meshesConsolidated: 0 };
+    if (!this.roadBatchDirty && this.staticRoadBatches.length > 0) {
+      return {
+        batchesCreated: this.staticRoadBatches.length,
+        meshesConsolidated: this.staticRoadBatchedSources.length,
+      };
+    }
+    return this.rebuildStaticRoadBatches();
+  }
+
+  public getStaticRoadBatchStats(): {
+    batchedMeshes: number;
+    consolidatedSourceMeshes: number;
+    visibleRoadDrawCalls: number;
+  } {
+    let visibleRoadDrawCalls = this.staticRoadBatches.length;
+    const countUnbatched = (root: THREE.Object3D) => {
+      if (!root.visible) return;
+      root.traverse((obj) => {
+        if (!obj.visible) return;
+        if (
+          obj.name === 'SubsurfaceDrainage' ||
+          obj.userData?.isSubsurfaceDrainage ||
+          obj.userData?.isApillBulb ||
+          obj.userData?._batchedOrigDrawRange
+        ) {
+          return;
+        }
+        const m = obj as THREE.Mesh;
+        if (m.isMesh && !(m as THREE.InstancedMesh).isInstancedMesh && !(m as any).isBatchedMesh) {
+          let p: THREE.Object3D | null = m.parent;
+          let hiddenAncestor = false;
+          while (p && p !== root) {
+            if (!p.visible) {
+              hiddenAncestor = true;
+              break;
+            }
+            p = p.parent;
+          }
+          if (!hiddenAncestor) visibleRoadDrawCalls++;
+        }
+      });
+    };
+    for (const g of this.edgeGroups.values()) countUnbatched(g);
+    for (const m of this.intersectionMeshes.values()) countUnbatched(m);
+    return {
+      batchedMeshes: this.staticRoadBatches.length,
+      consolidatedSourceMeshes:
+        this.staticRoadBatchedSources.length + this.staticRoadGeoSwappedParents.length,
+      visibleRoadDrawCalls,
+    };
+  }
+
+  /**
+   * Arscity v10.0 Gate 2: Static Road Network Mega-Batching.
+   * Consolidates static per-edge & intersection road sub-meshes sharing identical materials
+   * (asphalt, sidewalk, curb, retaining skirt, markings, zebra, tactile strip, medians, APILL poles/housings)
+   * into THREE.BatchedMesh buffers so RoadsMasterGroup static road draw calls drop from ~427 to < 25
+   * while preserving interactive road editing, hillside grading, selection, APILL signals, and 2D Denah.
+   */
+  public rebuildStaticRoadBatches(): { batchesCreated: number; meshesConsolidated: number } {
+    this.restoreStaticRoadSourceMeshes();
+    this.roadBatchDirty = false;
+    if (!this.roadBatchingEnabled) {
+      return { batchesCreated: 0, meshesConsolidated: 0 };
+    }
+
+    interface RoadBatchItem {
+      kind: 'edge' | 'node';
+      id: string;
+      mesh: THREE.Mesh;
+    }
+    interface RoadBatchBucket {
+      material: THREE.Material;
+      castShadow: boolean;
+      receiveShadow: boolean;
+      needUv: boolean;
+      needColor: boolean;
+      items: RoadBatchItem[];
+    }
+
+    const buckets = new Map<string, RoadBatchBucket>();
+
+    const isInsideExcludedSubtree = (obj: THREE.Object3D, stopAt: THREE.Object3D | null): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur && cur !== stopAt) {
+        if (
+          !cur.visible ||
+          cur.name === 'SubsurfaceDrainage' ||
+          cur.name === 'TrafficSignalsMasterGroup' ||
+          cur.name === 'RoadInstancedProps' ||
+          cur.userData?.isSubsurfaceDrainage ||
+          cur.userData?.isApillBulb ||
+          cur.userData?.isAnimated ||
+          cur.userData?.skipBatching ||
+          cur.userData?.isTrafficSignal
+        ) {
+          return true;
+        }
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const collectMesh = (kind: 'edge' | 'node', id: string, root: THREE.Object3D) => {
+      root.updateMatrixWorld(true);
+      root.traverse((child) => {
+        const mesh = child as THREE.Mesh;
+        if (
+          !mesh.isMesh ||
+          (mesh as THREE.InstancedMesh).isInstancedMesh ||
+          (mesh as any).isBatchedMesh
+        ) {
+          return;
+        }
+        if (isInsideExcludedSubtree(mesh, root.parent)) return;
+        if (Array.isArray(mesh.material) || !mesh.material || !mesh.geometry) return;
+
+        const geom = mesh.geometry;
+        const posAttr = geom.getAttribute('position');
+        if (!posAttr || posAttr.count <= 0) return;
+
+        // Consolidate identical static road materials into 1 batch per material (promoting castShadow when needed)
+        // so RoadsMasterGroup stays strictly < 25 draw calls even on large metropolitan grids!
+        const bucketKey = mesh.material.uuid;
+
+        let bucket = buckets.get(bucketKey);
+        if (!bucket) {
+          bucket = {
+            material: mesh.material,
+            castShadow: mesh.castShadow,
+            receiveShadow: true,
+            needUv: false,
+            needColor: false,
+            items: [],
+          };
+          buckets.set(bucketKey, bucket);
+        } else if (mesh.castShadow) {
+          bucket.castShadow = true;
+        }
+
+        if (geom.getAttribute('uv')) bucket.needUv = true;
+        if (geom.getAttribute('color')) bucket.needColor = true;
+        bucket.items.push({ kind, id, mesh });
+      });
+    };
+
+    for (const [edgeId, group] of this.edgeGroups.entries()) {
+      if (edgeId === this.selectedEdgeId) continue;
+      if (!group.visible || constructionAnimator.isActivelyStepping(group)) continue;
+      collectMesh('edge', edgeId, group);
+    }
+
+    for (const [nodeId, intMesh] of this.intersectionMeshes.entries()) {
+      if (nodeId === this.selectedNodeId) continue;
+      if (!intMesh.visible) continue;
+      collectMesh('node', nodeId, intMesh);
+    }
+
+    let batchesCreated = 0;
+    let meshesConsolidated = 0;
+    let bucketIdx = 0;
+
+    for (const bucket of buckets.values()) {
+      if (bucket.items.length < 2) continue;
+
+      const normGeos: THREE.BufferGeometry[] = [];
+      const tempGeosToDispose: THREE.BufferGeometry[] = [];
+      let totalVerts = 0;
+      let totalIndices = 0;
+
+      for (const item of bucket.items) {
+        const ng = normalizeGeometryForBatch(item.mesh.geometry, {
+          includeUv: bucket.needUv,
+          includeColor: bucket.needColor,
+        });
+        normGeos.push(ng);
+        if (ng !== item.mesh.geometry) {
+          tempGeosToDispose.push(ng);
+        }
+        totalVerts += ng.getAttribute('position').count;
+        totalIndices += ng.index ? ng.index.count : ng.getAttribute('position').count;
+      }
+
+      if (totalVerts <= 0) {
+        for (const tg of tempGeosToDispose) tg.dispose();
+        continue;
+      }
+
+      try {
+        const batched = new THREE.BatchedMesh(
+          bucket.items.length,
+          totalVerts,
+          Math.max(totalIndices, 1),
+          bucket.material
+        );
+        batched.name = `BatchedRoadStatic_${bucketIdx++}`;
+        batched.castShadow = bucket.castShadow;
+        batched.receiveShadow = bucket.receiveShadow;
+        batched.frustumCulled = true;
+        batched.matrixAutoUpdate = false;
+        batched.updateMatrix();
+        batched.userData.isStaticRoadBatchedMesh = true;
+
+        const slotMeta: Array<{ kind: 'edge' | 'node'; id: string; sourceMesh: THREE.Mesh }> = [];
+        for (let idx = 0; idx < bucket.items.length; idx++) {
+          const item = bucket.items[idx];
+          const batchId = batched.addGeometry(normGeos[idx]);
+          batched.setMatrixAt(batchId, item.mesh.matrixWorld);
+          batched.setVisibleAt(batchId, true);
+          slotMeta[batchId] = { kind: item.kind, id: item.id, sourceMesh: item.mesh };
+          item.mesh.userData._batchedIntoRoadMesh = true;
+
+          // If a batched mesh carries visible child objects (e.g. IntersectionMesh carrying Zebra/ApillSignalRig),
+          // suppress parent rendering via drawRange(0, 0) so children keep rendering AND real geometry attributes remain intact!
+          if (item.mesh.children.length > 0) {
+            item.mesh.userData._batchedOrigDrawRange = {
+              start: item.mesh.geometry.drawRange.start,
+              count: item.mesh.geometry.drawRange.count,
+            };
+            item.mesh.geometry.setDrawRange(0, 0);
+            this.staticRoadGeoSwappedParents.push(item.mesh);
+          } else {
+            item.mesh.visible = false;
+            this.staticRoadBatchedSources.push(item.mesh);
+          }
+          meshesConsolidated++;
+        }
+
+        batched.computeBoundingBox();
+        batched.computeBoundingSphere();
+        this.batchRoadSlotLookup.set(batched, slotMeta);
+        this.masterGroup.add(batched);
+        this.staticRoadBatches.push(batched);
+        batchesCreated++;
+      } catch (err) {
+        for (const item of bucket.items) {
+          if (item.mesh.userData?._batchedOrigDrawRange && item.mesh.geometry) {
+            const dr = item.mesh.userData._batchedOrigDrawRange as { start: number; count: number };
+            item.mesh.geometry.setDrawRange(dr.start, dr.count);
+            delete item.mesh.userData._batchedOrigDrawRange;
+          }
+          item.mesh.visible = true;
+          if (item.mesh.userData) delete item.mesh.userData._batchedIntoRoadMesh;
+        }
+        console.warn('[RoadManager] Skipping incompatible road batch:', err);
+      } finally {
+        for (const tg of tempGeosToDispose) tg.dispose();
+      }
+    }
+
+    this.masterGroup.userData._cachedBoundingSphere = undefined;
+    return { batchesCreated, meshesConsolidated };
   }
 
   public getSelectedNode(): RoadNode | null {
@@ -1702,6 +2069,7 @@ export class RoadManager {
   }
 
   public rebuildAll(): void {
+    this.restoreStaticRoadSourceMeshes();
     this.gradeTerrainForAllRoads();
     for (const edgeId of this.graph.edges.keys()) {
       this.rebuildEdgeMesh(edgeId);
@@ -1710,9 +2078,13 @@ export class RoadManager {
       this.rebuildNodeIntersections(nodeId);
     }
     this.resnapPropsOrDefer();
+    if (this.roadBatchingEnabled) {
+      this.rebuildStaticRoadBatches();
+    }
   }
 
   public clearAll(): void {
+    this.restoreStaticRoadSourceMeshes();
     this.selectEdge(null);
     this.selectedNodeId = null;
     this.propBatcher.clearAll();
@@ -1740,6 +2112,7 @@ export class RoadManager {
   }
 
   public dispose(): void {
+    this.restoreStaticRoadSourceMeshes();
     this.propBatcher.dispose();
     for (const group of this.edgeGroups.values()) {
       constructionAnimator.cancelAnimation(group);

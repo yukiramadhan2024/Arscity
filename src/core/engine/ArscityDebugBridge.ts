@@ -219,6 +219,30 @@ export interface ArscityDebugBridge {
     citizenFollowTripKey: string | null;
     facadeRenovationBuildingId: string | null;
   };
+  getV100AuditTelemetry(): {
+    drawCalls: number;
+    triangles: number;
+    programs: number;
+    last2DSwitchMs: number;
+    fpsCap: number;
+    roadBatchStats: {
+      batchedMeshes: number;
+      consolidatedSourceMeshes: number;
+      visibleRoadDrawCalls: number;
+    };
+    buildingBatchStats: {
+      batchedChunks: number;
+      batchedMeshes: number;
+      consolidatedSourceMeshes: number;
+      batchedGlassMeshes: number;
+      batchedAuxMeshes: number;
+    };
+    sceneGroupBreakdown: Array<{ name: string; visibleMeshes: number }>;
+    planarReflection: ReturnType<import('./PlanarReflectionPass').PlanarReflectionPass['getDiagnostics']>;
+    dualCascadeShadows: ReturnType<import('./LightingSystem').LightingSystem['getDualCascadeShadowState']>;
+    archvizPost: ReturnType<import('./PostProcessingManager').PostProcessingManager['getArchvizPostState']>;
+    gpuDiagnostics: ReturnType<Engine['getGpuInfo']>;
+  };
 }
 
 export function createArscityDebugBridge(engine: Engine): ArscityDebugBridge {
@@ -1110,6 +1134,59 @@ export function createArscityDebugBridge(engine: Engine): ArscityDebugBridge {
         },
         citizenFollowTripKey: engine.firstPersonController.citizenFollowTripKey,
         facadeRenovationBuildingId: useUIStore.getState().facadeRenovationBuildingId,
+      };
+    },
+
+    getV100AuditTelemetry() {
+      const perf = engine.getPerformanceStats();
+      const groupCounts = new Map<string, number>();
+      for (const topChild of engine.scene.children) {
+        if (!topChild.visible) continue;
+        const label = topChild.name || topChild.type;
+        let visMeshes = 0;
+        topChild.traverse((obj) => {
+          if (!obj.visible) return;
+          // Ensure ancestor visibility up to topChild
+          let p: THREE.Object3D | null = obj.parent;
+          while (p && p !== topChild) {
+            if (!p.visible) return;
+            p = p.parent;
+          }
+          const m = obj as THREE.Mesh;
+          if (m.isMesh || (obj as THREE.Points).isPoints || (obj as THREE.Line).isLine) {
+            if ((m as THREE.InstancedMesh).isInstancedMesh && (m as THREE.InstancedMesh).count === 0) {
+              return;
+            }
+            if (m.isMesh && !(m as any).isBatchedMesh) {
+              const posAttr = m.geometry?.getAttribute?.('position');
+              if (!posAttr || posAttr.count === 0) return;
+              if (m.geometry?.drawRange && m.geometry.drawRange.count === 0) return;
+            }
+            visMeshes++;
+          }
+        });
+        if (visMeshes > 0) {
+          groupCounts.set(label, (groupCounts.get(label) || 0) + visMeshes);
+        }
+      }
+      const sceneGroupBreakdown = Array.from(groupCounts.entries())
+        .map(([name, visibleMeshes]) => ({ name, visibleMeshes }))
+        .sort((a, b) => b.visibleMeshes - a.visibleMeshes)
+        .slice(0, 14);
+
+      return {
+        drawCalls: perf.drawCalls,
+        triangles: perf.triangles,
+        programs: perf.programs,
+        last2DSwitchMs: engine.last2DSwitchMs,
+        fpsCap: engine.getFpsCap(),
+        roadBatchStats: engine.roadManager.getStaticRoadBatchStats(),
+        buildingBatchStats: engine.buildingManager.getBatchedDrawCallStats(),
+        sceneGroupBreakdown,
+        planarReflection: engine.planarReflectionPass.getDiagnostics(),
+        dualCascadeShadows: engine.lightingSystem.getDualCascadeShadowState(),
+        archvizPost: engine.postProcessingManager.getArchvizPostState(),
+        gpuDiagnostics: engine.getGpuInfo(),
       };
     },
   };

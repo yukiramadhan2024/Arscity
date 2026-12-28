@@ -62,7 +62,23 @@ export class MaterialLibrary {
   };
   private readonly waterUniforms = {
     uWaterTime: { value: 0.0 },
+    uPlanarReflectionTex: { value: null as THREE.Texture | null },
+    uPlanarReflectionMatrix: { value: new THREE.Matrix4() },
+    uPlanarReflectionStrength: { value: 0.0 },
+    uPlanarNightFactor: { value: 0.0 },
   };
+  private readonly glassArchUniforms = {
+    uGlassNightFactor: { value: 0.0 },
+    uGlassSkyTint: { value: new THREE.Color(0xcce6fa) },
+    uGlassHorizonTint: { value: new THREE.Color(0xedf6fc) },
+  };
+  private readonly fallbackPlanarTex: THREE.DataTexture = (() => {
+    const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  })();
 
   public static readonly PHYSICAL_UV_SCALES: Record<string, number> = {
     asphalt: 4.0,
@@ -543,6 +559,170 @@ export class MaterialLibrary {
   }
 
   /**
+   * Binds real-time PlanarReflectionPass output texture & projection matrix to all
+   * ocean, caldera-lake, and river water materials (zero shader recompiles).
+   */
+  public setPlanarReflection(
+    texture: THREE.Texture | null,
+    matrix: THREE.Matrix4,
+    strength: number,
+    nightFactor: number = this.nightGlowFactor
+  ): void {
+    this.waterUniforms.uPlanarReflectionTex.value = texture || this.fallbackPlanarTex;
+    this.waterUniforms.uPlanarReflectionMatrix.value.copy(matrix);
+    this.waterUniforms.uPlanarReflectionStrength.value = THREE.MathUtils.clamp(strength, 0, 1);
+    this.waterUniforms.uPlanarNightFactor.value = THREE.MathUtils.clamp(nightFactor, 0, 1);
+  }
+
+  public getPlanarReflectionStrength(): number {
+    return this.waterUniforms.uPlanarReflectionStrength.value;
+  }
+
+  /**
+   * Attaches the v10.0 real-time Planar Mirror Water shader to any MeshStandardMaterial
+   * (ocean, caldera lake, river, reflecting pool) and overrides `.clone()` so cloned
+   * water materials in Terrain / RiverManager automatically preserve planar reflections.
+   */
+  public applyPlanarWaterShader(mat: THREE.MeshStandardMaterial): THREE.MeshStandardMaterial {
+    mat.userData = { ...(mat.userData || {}), hasPlanarReflectionWaterV10: true };
+    mat.customProgramCacheKey = () => 'arscity_archviz_water_planar_v10';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWaterTime = this.waterUniforms.uWaterTime;
+      shader.uniforms.uPlanarReflectionTex = this.waterUniforms.uPlanarReflectionTex;
+      shader.uniforms.uPlanarReflectionMatrix = this.waterUniforms.uPlanarReflectionMatrix;
+      shader.uniforms.uPlanarReflectionStrength = this.waterUniforms.uPlanarReflectionStrength;
+      shader.uniforms.uPlanarNightFactor = this.waterUniforms.uPlanarNightFactor;
+
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <common>',
+        `#include <common>
+        uniform mat4 uPlanarReflectionMatrix;
+        varying vec3 vWaterWorldPos;
+        varying vec4 vPlanarClip;`
+      );
+      shader.vertexShader = shader.vertexShader.replace(
+        '#include <worldpos_vertex>',
+        `#include <worldpos_vertex>
+        vec4 waterWorldV4 = modelMatrix * vec4(transformed, 1.0);
+        vWaterWorldPos = waterWorldV4.xyz;
+        vPlanarClip = uPlanarReflectionMatrix * waterWorldV4;`
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <common>',
+        `#include <common>
+        varying vec3 vWaterWorldPos;
+        varying vec4 vPlanarClip;
+        uniform float uWaterTime;
+        uniform sampler2D uPlanarReflectionTex;
+        uniform float uPlanarReflectionStrength;
+        uniform float uPlanarNightFactor;`
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <normal_fragment_maps>',
+        `vec2 vWaterWavePerturb = vec2(0.0);
+        #ifdef USE_NORMALMAP_OBJECTSPACE
+          normal = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
+          #ifdef FLIP_SIDED
+            normal = - normal;
+          #endif
+          #ifdef DOUBLE_SIDED
+            normal = normal * faceDirection;
+          #endif
+          normal = normalize( normalMatrix * normal );
+        #elif defined( USE_NORMALMAP_TANGENTSPACE )
+          vec2 wUv1 = vWaterWorldPos.xz * 0.11 + vec2(uWaterTime * 0.032, uWaterTime * 0.018);
+          vec2 wUv2 = vWaterWorldPos.xz * 0.045 - vec2(uWaterTime * 0.015, uWaterTime * 0.026);
+          vec3 nA = texture2D( normalMap, wUv1 ).xyz * 2.0 - 1.0;
+          vec3 nB = texture2D( normalMap, wUv2 ).xyz * 2.0 - 1.0;
+          vWaterWavePerturb = (nA.xy * 0.55 + nB.xy * 0.45) * normalScale;
+          vec3 mapN = normalize(vec3(nA.xy * 0.55 + nB.xy * 0.45, max(0.2, (nA.z + nB.z) * 0.5)));
+          mapN.xy *= normalScale;
+          normal = normalize( tbn * mapN );
+        #endif`
+      );
+      shader.fragmentShader = shader.fragmentShader.replace(
+        '#include <opaque_fragment>',
+        `if (uPlanarReflectionStrength > 0.001 && vPlanarClip.w > 0.001) {
+          vec3 wToCam = cameraPosition - vWaterWorldPos;
+          float wDist = length(wToCam);
+          vec3 wViewDir = wToCam / max(wDist, 0.0001);
+          float distAtten = clamp(wDist / 90.0, 0.0, 1.0);
+          vec2 distortUV = vWaterWavePerturb * mix(0.018, 0.006, distAtten);
+          vec2 rawReflUV = vPlanarClip.xy / vPlanarClip.w;
+          vec2 reflUV = clamp(rawReflUV + distortUV, vec2(0.002), vec2(0.998));
+          vec3 planarRgb = texture2D(uPlanarReflectionTex, reflUV).rgb;
+          vec3 wNormal = normalize(vec3(vWaterWavePerturb.x * 0.22, 1.0, vWaterWavePerturb.y * 0.22));
+          float wNdotV = max(dot(wNormal, wViewDir), 0.0);
+          float schlickFresnel = clamp(0.26 + 0.74 * pow(1.0 - wNdotV, 2.4), 0.26, 0.96);
+          float edgeFade = smoothstep(0.0, 0.03, rawReflUV.x) * smoothstep(1.0, 0.97, rawReflUV.x)
+                         * smoothstep(0.0, 0.03, rawReflUV.y) * smoothstep(1.0, 0.97, rawReflUV.y);
+          float reflWeight = clamp(schlickFresnel * uPlanarReflectionStrength * edgeFade * mix(0.88, 0.96, uPlanarNightFactor), 0.0, 0.94);
+          vec3 deepTint = mix(vec3(0.04, 0.17, 0.24), vec3(0.01, 0.024, 0.056), uPlanarNightFactor);
+          vec3 baseWaterCol = mix(deepTint, outgoingLight, 0.55);
+          outgoingLight = mix(baseWaterCol, planarRgb * mix(0.96, 1.15, uPlanarNightFactor), reflWeight);
+          diffuseColor.a = clamp(mix(diffuseColor.a, 0.98, reflWeight * 0.80), 0.80, 0.99);
+        }
+        #include <opaque_fragment>`
+      );
+    };
+    const self = this;
+    mat.clone = function clonePlanarWater(): any {
+      const cloned = THREE.MeshStandardMaterial.prototype.clone.call(this) as THREE.MeshStandardMaterial;
+      return self.applyPlanarWaterShader(cloned);
+    };
+    return mat;
+  }
+
+  /**
+   * Updates atmospheric reflection tint for architectural glazing (daylight blue, golden-hour amber, night slate).
+   */
+  public setArchitecturalGlassSkyTint(skyColor: THREE.Color, horizonColor: THREE.Color, nightFactor: number): void {
+    this.glassArchUniforms.uGlassSkyTint.value.copy(skyColor);
+    this.glassArchUniforms.uGlassHorizonTint.value.copy(horizonColor);
+    this.glassArchUniforms.uGlassNightFactor.value = THREE.MathUtils.clamp(nightFactor, 0, 1);
+  }
+
+  /**
+   * Enhances architectural glass (`kacaDekat`, `kacaJauh`, `curtain_wall_glass`, `glass_facade`)
+   * with calibrated Schlick Fresnel depth & subtle sky-horizon reflection sheen (zero neon glow,
+   * zero pebbly normal maps, preserving roughness=0.12 / metalness=0.05 / clearcoat=0).
+   */
+  private applyArchitecturalGlassFresnel(mat: THREE.MeshPhysicalMaterial, cacheTag: string = 'std'): void {
+    if (mat.userData?.hasArchGlassFresnelV10) return;
+    mat.userData.hasArchGlassFresnelV10 = true;
+    mat.customProgramCacheKey = () => `arscity_archviz_glass_fresnel_v10_${cacheTag}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uGlassNightFactor = this.glassArchUniforms.uGlassNightFactor;
+      shader.uniforms.uGlassSkyTint = this.glassArchUniforms.uGlassSkyTint;
+      shader.uniforms.uGlassHorizonTint = this.glassArchUniforms.uGlassHorizonTint;
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+          uniform float uGlassNightFactor;
+          uniform vec3 uGlassSkyTint;
+          uniform vec3 uGlassHorizonTint;`
+        )
+        .replace(
+          '#include <opaque_fragment>',
+          `{
+            vec3 gN = normalize(normal);
+            vec3 gV = normalize(vViewPosition);
+            float gNdotV = clamp(abs(dot(gN, gV)), 0.0, 1.0);
+            float gFresnel = pow(1.0 - gNdotV, 3.4);
+            // Architectural dark interior depth straight-on + crisp sky-horizon Fresnel sheen at oblique angles
+            vec3 depthTint = mix(vec3(0.08, 0.14, 0.22), vec3(0.03, 0.06, 0.11), uGlassNightFactor);
+            vec3 reflSky = mix(uGlassHorizonTint, uGlassSkyTint, 0.55) * mix(0.68, 0.22, uGlassNightFactor);
+            outgoingLight = mix(outgoingLight * mix(0.84, 1.0, gFresnel) + depthTint * (1.0 - gFresnel) * 0.14, outgoingLight + reflSky * 0.42, gFresnel * (1.0 - uGlassNightFactor * 0.55));
+            diffuseColor.a = clamp(diffuseColor.a + gFresnel * mix(0.32, 0.12, uGlassNightFactor), diffuseColor.a, 0.94);
+          }
+          #include <opaque_fragment>`
+        );
+    };
+  }
+
+  /**
    * Injects unified Photorealistic ArchViz PBR surface enhancements:
    * - Anti-tiling world-space macro variation (destroys visible square repeat grids on wide facades & roads)
    * - Safe calibrated dry roughnessMap floor (real micro-grain without white specular glitter)
@@ -691,20 +871,21 @@ export class MaterialLibrary {
 
   private constructor() {
     this.globalEnvMap = ProceduralTextureGen.getEnvMapTexture('day', 256, 128);
+    this.waterUniforms.uPlanarReflectionTex.value = this.fallbackPlanarTex;
 
     this.kacaDekat = new THREE.MeshPhysicalMaterial({
       name: 'kacaDekat',
-      color: new THREE.Color(0xdbeafe),
+      color: new THREE.Color(0xcde2f7),
       transparent: true,
       opacity: 0.34,
       roughness: 0.12,
       metalness: 0.05,
-      transmission: 0.58,
+      transmission: 0,
       ior: 1.52,
-      reflectivity: 0.65,
+      reflectivity: 0.88,
       clearcoat: 0.0,
       envMap: this.globalEnvMap,
-      envMapIntensity: 0.62,
+      envMapIntensity: 0.78,
       normalMap: null,
       bumpMap: null,
       roughnessMap: null,
@@ -718,20 +899,21 @@ export class MaterialLibrary {
     });
     this.kacaDekat.userData.isSharedMaterial = true;
     this.kacaDekat.userData.allowEnvMap = true;
+    this.applyArchitecturalGlassFresnel(this.kacaDekat, 'dekat');
 
     this.kacaJauh = new THREE.MeshPhysicalMaterial({
       name: 'kacaJauh',
-      color: new THREE.Color(0x94a3b8),
+      color: new THREE.Color(0x7d97b2),
       transparent: true,
       opacity: 0.88,
       roughness: 0.12,
       metalness: 0.05,
-      transmission: 0.10,
+      transmission: 0,
       ior: 1.52,
-      reflectivity: 0.65,
+      reflectivity: 0.86,
       clearcoat: 0.0,
       envMap: this.globalEnvMap,
-      envMapIntensity: 0.62,
+      envMapIntensity: 0.86,
       normalMap: null,
       bumpMap: null,
       roughnessMap: null,
@@ -745,6 +927,7 @@ export class MaterialLibrary {
     });
     this.kacaJauh.userData.isSharedMaterial = true;
     this.kacaJauh.userData.allowEnvMap = true;
+    this.applyArchitecturalGlassFresnel(this.kacaJauh, 'jauh');
 
     // Distant First-Person (> 110m) solid opaque glass to prevent depth-sorting flicker & transparent overdraw
     this.kacaJauhOpaque = new THREE.MeshPhysicalMaterial({
@@ -754,10 +937,10 @@ export class MaterialLibrary {
       opacity: 1.0,
       roughness: 0.12,
       metalness: 0.05,
-      reflectivity: 0.65,
+      reflectivity: 0.82,
       clearcoat: 0.0,
       envMap: this.globalEnvMap,
-      envMapIntensity: 0.62,
+      envMapIntensity: 0.82,
       normalMap: null,
       bumpMap: null,
       roughnessMap: null,
@@ -778,28 +961,34 @@ export class MaterialLibrary {
     if (this.globalEnvMap === activeEnv) return;
     this.globalEnvMap = activeEnv;
 
-    this.kacaDekat.envMap = activeEnv;
-    this.kacaDekat.needsUpdate = true;
-    this.kacaJauh.envMap = activeEnv;
-    this.kacaJauh.needsUpdate = true;
-    this.kacaJauhOpaque.envMap = activeEnv;
-    this.kacaJauhOpaque.needsUpdate = true;
+    const assignEnv = (mat: THREE.Material & { envMap?: THREE.Texture | null }, nextEnv: THREE.Texture | null) => {
+      const prevEnv = mat.envMap ?? null;
+      if (prevEnv === nextEnv) return;
+      mat.envMap = nextEnv;
+      // Only recompile shader program when envMap presence or mapping type actually changes
+      // (swapping day/sunset/night PMREM cubemaps updates the sampler uniform without invalidating 2D/3D programs!)
+      if ((prevEnv === null) !== (nextEnv === null) || (prevEnv && nextEnv && prevEnv.mapping !== nextEnv.mapping)) {
+        mat.needsUpdate = true;
+      }
+    };
+
+    assignEnv(this.kacaDekat, activeEnv);
+    assignEnv(this.kacaJauh, activeEnv);
+    assignEnv(this.kacaJauhOpaque, activeEnv);
 
     for (const mat of this.materialCache.values()) {
       if (mat.userData.allowEnvMap === true || mat.userData.isPorousMatte === true) {
-        mat.envMap = activeEnv;
+        assignEnv(mat, activeEnv);
         if (mat.userData.baseEnvMapIntensity !== undefined) {
           mat.envMapIntensity = mat.userData.baseEnvMapIntensity;
         }
       } else {
-        mat.envMap = null;
+        assignEnv(mat, null);
       }
-      mat.needsUpdate = true;
     }
 
     for (const mat of this.externalEnvMapMaterials) {
-      mat.envMap = activeEnv;
-      mat.needsUpdate = true;
+      assignEnv(mat, activeEnv);
     }
   }
 
@@ -807,9 +996,12 @@ export class MaterialLibrary {
     if (!mat) return;
     this.externalEnvMapMaterials.add(mat);
     const activeEnv = this.getGlobalEnvMap();
-    if (mat.envMap !== activeEnv) {
+    const prevEnv = mat.envMap ?? null;
+    if (prevEnv !== activeEnv) {
       mat.envMap = activeEnv;
-      mat.needsUpdate = true;
+      if ((prevEnv === null) !== (activeEnv === null) || (prevEnv && activeEnv && prevEnv.mapping !== activeEnv.mapping)) {
+        mat.needsUpdate = true;
+      }
     }
   }
 
@@ -1760,7 +1952,7 @@ export class MaterialLibrary {
         baseWater.metalness = options.metalness ?? 0.06;
         baseWater.transparent = true;
         baseWater.opacity = options.opacity ?? 0.88;
-        return baseWater;
+        return this.applyPlanarWaterShader(baseWater);
       }
 
       // 8. Paving Block Trotoar & Pedestrian 2K PBR
@@ -1967,7 +2159,7 @@ export class MaterialLibrary {
         return mat;
       }
 
-      // 13. Air Genangan / Sungai / Laut (Animated Dual-Layer Fresnel Sky Reflection Water)
+      // 13. Air Genangan / Sungai / Laut (Animated Dual-Layer Fresnel + Real-Time Planar Mirror Reflection Water)
       case 'water':
       case 'air': {
         const fallbackNormal = ProceduralTextureGen.getWaterNormalPackage(512).normalMap;
@@ -1989,48 +2181,7 @@ export class MaterialLibrary {
         });
         mat.userData.allowEnvMap = true;
         mat.userData.baseEnvMapIntensity = 0.88;
-        mat.customProgramCacheKey = () => 'arscity_archviz_water_v6';
-        mat.onBeforeCompile = (shader) => {
-          shader.uniforms.uWaterTime = this.waterUniforms.uWaterTime;
-          shader.vertexShader = shader.vertexShader.replace(
-            '#include <common>',
-            `#include <common>
-            varying vec3 vWaterWorldPos;`
-          );
-          shader.vertexShader = shader.vertexShader.replace(
-            '#include <worldpos_vertex>',
-            `#include <worldpos_vertex>
-            vWaterWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
-          );
-          shader.fragmentShader = shader.fragmentShader.replace(
-            '#include <common>',
-            `#include <common>
-            varying vec3 vWaterWorldPos;
-            uniform float uWaterTime;`
-          );
-          shader.fragmentShader = shader.fragmentShader.replace(
-            '#include <normal_fragment_maps>',
-            `#ifdef USE_NORMALMAP_OBJECTSPACE
-              normal = texture2D( normalMap, vNormalMapUv ).xyz * 2.0 - 1.0;
-              #ifdef FLIP_SIDED
-                normal = - normal;
-              #endif
-              #ifdef DOUBLE_SIDED
-                normal = normal * faceDirection;
-              #endif
-              normal = normalize( normalMatrix * normal );
-            #elif defined( USE_NORMALMAP_TANGENTSPACE )
-              vec2 wUv1 = vWaterWorldPos.xz * 0.11 + vec2(uWaterTime * 0.032, uWaterTime * 0.018);
-              vec2 wUv2 = vWaterWorldPos.xz * 0.045 - vec2(uWaterTime * 0.015, uWaterTime * 0.026);
-              vec3 nA = texture2D( normalMap, wUv1 ).xyz * 2.0 - 1.0;
-              vec3 nB = texture2D( normalMap, wUv2 ).xyz * 2.0 - 1.0;
-              vec3 mapN = normalize(vec3(nA.xy * 0.55 + nB.xy * 0.45, max(0.2, (nA.z + nB.z) * 0.5)));
-              mapN.xy *= normalScale;
-              normal = normalize( tbn * mapN );
-            #endif`
-          );
-        };
-        return mat;
+        return this.applyPlanarWaterShader(mat);
       }
 
       case 'kacaDekat':
@@ -2070,7 +2221,7 @@ export class MaterialLibrary {
           opacity: options.opacity ?? (isNight ? THREE.MathUtils.lerp(0.24, nightOpacity, this.nightGlowFactor) : 0.24),
           transmission: 0,
           ior: 1.52,
-          reflectivity: 0.65,
+          reflectivity: 0.86,
           clearcoat: 0.0,
           side: THREE.DoubleSide,
           envMap: this.globalEnvMap,
@@ -2091,6 +2242,9 @@ export class MaterialLibrary {
           polygonOffsetUnits: -2,
         });
         mat.userData.allowEnvMap = true;
+        if (type === 'curtain_wall_glass' || type === 'glass_facade' || type === 'architectural_glass' || type === 'storefront_glass') {
+          this.applyArchitecturalGlassFresnel(mat, 'curtain');
+        }
         return mat;
       }
 
@@ -2106,12 +2260,12 @@ export class MaterialLibrary {
           metalness: 0.05,
           transparent: true,
           opacity: options.opacity ?? 0.42,
-          transmission: 0.55,
+          transmission: 0,
           ior: 1.52,
-          reflectivity: 0.65,
+          reflectivity: 0.86,
           clearcoat: 0.0,
           envMap: this.globalEnvMap,
-          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.62, 0.24, this.nightGlowFactor) : 0.62,
+          envMapIntensity: isNight ? THREE.MathUtils.lerp(0.76, 0.26, this.nightGlowFactor) : 0.76,
           normalMap: null,
           bumpMap: null,
           roughnessMap: null,
@@ -2124,6 +2278,7 @@ export class MaterialLibrary {
           polygonOffsetUnits: -2,
         });
         mat.userData.allowEnvMap = true;
+        this.applyArchitecturalGlassFresnel(mat, 'ultra');
         return mat;
       }
 
@@ -2967,6 +3122,8 @@ export class MaterialLibrary {
         key.startsWith('trotoar') ||
         key.startsWith('sidewalk');
 
+      const prevHasEnvMap = mat.envMap !== null;
+
       if (clamped <= 0.0005) {
         // Restore calibrated ArchViz porous matte properties when dry (keep real roughnessMap & soft HDRI skylight)
         mat.roughness = baseRough;
@@ -2983,8 +3140,8 @@ export class MaterialLibrary {
         mat.roughness = THREE.MathUtils.lerp(baseRough, 0.28, clamped);
         mat.metalness = 0.0;
         mat.envMap = this.globalEnvMap;
-        // Enhance wet night streetlight reflections while remaining calm and glitter-free in daytime rain
-        const targetEnvIntensity = 0.64 + this.nightGlowFactor * 0.36;
+        // Keep wet night asphalt rich & dark (avoid bright daytime RoomEnvironment lightbox glare at night!)
+        const targetEnvIntensity = THREE.MathUtils.lerp(0.62, 0.14, this.nightGlowFactor);
         mat.envMapIntensity = THREE.MathUtils.lerp(mat.userData.baseEnvMapIntensity ?? 0.32, targetEnvIntensity, clamped);
         this.applyRoadSurfaceColorState(key, mat);
       } else {
@@ -2997,7 +3154,10 @@ export class MaterialLibrary {
         mat.color.copy(mat.userData.baseColor).multiplyScalar(darken);
       }
 
-      mat.needsUpdate = true;
+      // Only recompile shader if envMap presence boolean actually changed (prevents 26-shader stall on 2D Denah!)
+      if (prevHasEnvMap !== (mat.envMap !== null)) {
+        mat.needsUpdate = true;
+      }
     }
   }
 
@@ -3054,7 +3214,9 @@ export class MaterialLibrary {
     this.wetPuddleUniforms.uNightStreetlightBoost.value = this.wetnessFactor * clamped;
 
     const glassNightEnvIntensity = THREE.MathUtils.lerp(0.62, 0.24, clamped);
-    this.kacaDekat.envMapIntensity = glassNightEnvIntensity;
+    this.glassArchUniforms.uGlassNightFactor.value = clamped;
+    this.waterUniforms.uPlanarNightFactor.value = clamped;
+    this.kacaDekat.envMapIntensity = THREE.MathUtils.lerp(0.72, 0.28, clamped);
     this.kacaJauh.envMapIntensity = glassNightEnvIntensity;
     this.kacaJauhOpaque.envMapIntensity = glassNightEnvIntensity;
 
@@ -3090,6 +3252,7 @@ export class MaterialLibrary {
       } else if (key.startsWith('glass_lit_soft')) {
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
+          const prevHasEmissiveMap = Boolean((mat as any).emissiveMap);
           if (clamped > 0) {
             (mat as any).emissive.setHex(0xffe8b8);
             (mat as any).emissiveMap = ProceduralTextureGen.getInteriorWindowDepthTexture('3000k', 256);
@@ -3101,11 +3264,14 @@ export class MaterialLibrary {
             (mat as any).emissiveIntensity = 0;
             mat.opacity = 0.24;
           }
-          mat.needsUpdate = true;
+          if (prevHasEmissiveMap !== Boolean((mat as any).emissiveMap)) {
+            mat.needsUpdate = true;
+          }
         }
       } else if (key.startsWith('glass_lit')) {
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
+          const prevHasEmissiveMap = Boolean((mat as any).emissiveMap);
           if (clamped > 0) {
             (mat as any).emissive.setHex(0xffd28e);
             (mat as any).emissiveMap = ProceduralTextureGen.getInteriorWindowDepthTexture('2700k', 256);
@@ -3117,12 +3283,15 @@ export class MaterialLibrary {
             (mat as any).emissiveIntensity = 0;
             mat.opacity = 0.24;
           }
-          mat.needsUpdate = true;
+          if (prevHasEmissiveMap !== Boolean((mat as any).emissiveMap)) {
+            mat.needsUpdate = true;
+          }
         }
       } else if (isGlassKey) {
         // Fallback architectural/storefront glass uses Soft Warm White 3000K (#FFE8B8 @ 0.45) at night
         mat.envMapIntensity = glassNightEnvIntensity;
         if ('emissive' in mat) {
+          const prevHasEmissiveMap = Boolean((mat as any).emissiveMap);
           if (clamped > 0) {
             (mat as any).emissive.setHex(0xffe8b8);
             (mat as any).emissiveMap = ProceduralTextureGen.getInteriorWindowDepthTexture('3000k', 256);
@@ -3134,7 +3303,9 @@ export class MaterialLibrary {
             (mat as any).emissiveIntensity = 0;
             mat.opacity = 0.45;
           }
-          mat.needsUpdate = true;
+          if (prevHasEmissiveMap !== Boolean((mat as any).emissiveMap)) {
+            mat.needsUpdate = true;
+          }
         }
       }
 

@@ -3,6 +3,7 @@ import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { applyWindShader } from '../materials/WindShader';
+import { getDesktopBridge } from '../core/desktop/DesktopBridge';
 
 export type BlenderAssetCategory =
   | 'vehicles'
@@ -963,8 +964,75 @@ export class BlenderAssetManager {
     };
   }
 
+  /**
+   * Hydrates drop-in `.glb` overrides directly from native Windows `Documents/Arscity/Mods/`
+   * when running inside Arscity Desktop App (zero-op in standard Web browsers).
+   */
+  public async hydrateFromDesktopModsFolder(): Promise<number> {
+    const desktop = getDesktopBridge();
+    if (!desktop) return 0;
+
+    let loaded = 0;
+    try {
+      const entries = await desktop.listModGlbs();
+      if (!Array.isArray(entries) || entries.length === 0) return 0;
+
+      for (const entry of entries) {
+        let resolvedCategory: BlenderAssetCategory | null = null;
+        if (ALL_BLENDER_CATEGORIES.includes(entry.category as BlenderAssetCategory)) {
+          resolvedCategory = entry.category as BlenderAssetCategory;
+        } else {
+          // Match bare Mods/<key>.glb against known manifest slot keys
+          for (const cat of ALL_BLENDER_CATEGORIES) {
+            if (this.getManifestEntry(cat, entry.key)) {
+              resolvedCategory = cat;
+              break;
+            }
+          }
+        }
+        if (!resolvedCategory) continue;
+
+        const buffer = await desktop.readModGlb(entry.relativePath);
+        if (!buffer || buffer.byteLength === 0) continue;
+
+        try {
+          const loader = this.getOrCreateLoader();
+          const gltf = await loader.parseAsync(buffer.slice(0), '');
+          const manifestEntry = this.getManifestEntry(resolvedCategory, entry.key);
+          this.normalizeLoadedAsset(gltf.scene, {
+            isFoliage: Boolean(manifestEntry?.isFoliage || resolvedCategory === 'trees'),
+            isVehicle: resolvedCategory === 'vehicles',
+            maxAnisotropy: this.rendererMaxAnisotropy,
+          });
+          const cKey = this.slotCacheKey(resolvedCategory, entry.key);
+          this.loadedCache.set(cKey, gltf);
+          this.metadataCache.set(
+            cKey,
+            measureSceneStats(
+              gltf.scene,
+              gltf.animations ?? [],
+              `Mods/${entry.relativePath}`,
+              buffer.byteLength,
+              'manifest'
+            )
+          );
+          this.missedKeys.delete(cKey);
+          loaded++;
+        } catch {
+          // Skip invalid or corrupt mod .glb silently
+        }
+      }
+      if (loaded > 0) {
+        this.notifyReloadListeners();
+      }
+    } catch {
+      return loaded;
+    }
+    return loaded;
+  }
+
   public async reloadAll(): Promise<BlenderAssetStatusSummary> {
-    // Keep IndexedDB-hydrated overrides while re-checking manifest slots
+    // Keep IndexedDB-hydrated overrides while re-checking manifest & Desktop Mods folder slots
     for (const [cKey, meta] of Array.from(this.metadataCache.entries())) {
       if (meta.source === 'manifest') {
         this.loadedCache.delete(cKey);
@@ -974,6 +1042,7 @@ export class BlenderAssetManager {
     this.missedKeys.clear();
     this.manifestLoaded = false;
     await this.loadManifest();
+    await this.hydrateFromDesktopModsFolder();
     this.notifyReloadListeners();
     return this.getStatusSummary();
   }

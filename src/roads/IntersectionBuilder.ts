@@ -3,6 +3,7 @@ import earcut from 'earcut';
 import { RoadGraph } from './RoadGraph';
 import { RoadNode, ROAD_PROFILES, RoadType } from './RoadTypes';
 import { RoadMaterialHelper } from './RoadMaterialHelper';
+import { MaterialLibrary } from '../materials/MaterialLibrary';
 import type { Terrain } from '../world/Terrain';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge } from '../wasm/WasmGeometryBridge';
@@ -41,12 +42,19 @@ export class IntersectionBuilder {
 
   private static getEmbankmentMaterial(): THREE.MeshStandardMaterial {
     if (!this.embankmentMaterial) {
-      this.embankmentMaterial = new THREE.MeshStandardMaterial({
-        color: 0x64748b,
-        roughness: 0.92,
-        metalness: 0.0,
-        side: THREE.DoubleSide,
-      });
+      this.embankmentMaterial = MaterialLibrary.getInstance().getPooledStandardMaterial(
+        'road_embankment_shared_v10',
+        () => {
+          const m = new THREE.MeshStandardMaterial({
+            color: 0x64748b,
+            roughness: 0.92,
+            metalness: 0.0,
+            side: THREE.DoubleSide,
+          });
+          m.userData.isSharedMaterial = true;
+          return m;
+        }
+      );
       this.embankmentMaterial.userData.isSharedMaterial = true;
     }
     return this.embankmentMaterial;
@@ -54,33 +62,40 @@ export class IntersectionBuilder {
 
   private static getCulDeSacMaterials() {
     if (!this.culDeSacCurbMaterial) {
-      this.culDeSacCurbMaterial = new THREE.MeshStandardMaterial({
-        color: 0x9e9e9e,
-        roughness: 0.85,
-        metalness: 0.05,
-        side: THREE.DoubleSide,
-      });
+      this.culDeSacCurbMaterial = MaterialLibrary.getInstance().getPooledStandardMaterial(
+        'road_curb_shared_v10',
+        () => {
+          const m = new THREE.MeshStandardMaterial({
+            color: 0x94a3b8,
+            roughness: 0.90,
+            metalness: 0.0,
+            side: THREE.DoubleSide,
+          });
+          m.userData.isSharedMaterial = true;
+          return m;
+        }
+      );
       this.culDeSacCurbMaterial.userData.isSharedMaterial = true;
     }
     if (!this.culDeSacSidewalkMaterial) {
-      this.culDeSacSidewalkMaterial = new THREE.MeshStandardMaterial({
-        color: 0x475569,
+      this.culDeSacSidewalkMaterial = MaterialLibrary.getInstance().getMaterial('paving', {
         roughness: 0.90,
         metalness: 0.0,
-        side: THREE.DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
+        color: 0xd8d5ce,
       });
+      this.culDeSacSidewalkMaterial.side = THREE.DoubleSide;
+      this.culDeSacSidewalkMaterial.polygonOffset = true;
+      this.culDeSacSidewalkMaterial.polygonOffsetFactor = -1;
+      this.culDeSacSidewalkMaterial.polygonOffsetUnits = -1;
       this.culDeSacSidewalkMaterial.userData.isSharedMaterial = true;
     }
     if (!this.culDeSacGrassMaterial) {
-      this.culDeSacGrassMaterial = new THREE.MeshStandardMaterial({
+      this.culDeSacGrassMaterial = MaterialLibrary.getInstance().getMaterial('boulevard_median_grass', {
+        roughness: 0.92,
+        metalness: 0.0,
         color: 0x5aa449,
-        roughness: 0.9,
-        metalness: 0.02,
-        side: THREE.DoubleSide,
       });
+      this.culDeSacGrassMaterial.side = THREE.DoubleSide;
       this.culDeSacGrassMaterial.userData.isSharedMaterial = true;
     }
     if (!this.culDeSacTrunkMaterial) {

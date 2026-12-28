@@ -8,6 +8,7 @@ import type { LotManager } from '../zones/LotManager';
 import type { Terrain } from '../world/Terrain';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { InteriorInteractiveSystem } from '../buildings/InteriorInteractiveSystem';
+import { normalizeGeometryForBatch } from '../core/engine/BatchGeometryHelper';
 
 export const HALTE_BENCH_SLOT_OFFSETS_X = [-0.82, 0.0, 0.82] as const;
 export const HALTE_BENCH_LOCAL_Z = -0.32;
@@ -219,6 +220,7 @@ export class TransitWalkabilitySystem {
   public readonly rootGroup: THREE.Group;
   public readonly corridorRibbonGroup: THREE.Group;
   public readonly sheltersGroup: THREE.Group;
+  public readonly batchedSheltersGroup: THREE.Group;
   private isVisible: boolean = false;
   private sheltersAlwaysVisible: boolean = false;
   private manualStops: TransitStopInfo[] = [];
@@ -253,6 +255,11 @@ export class TransitWalkabilitySystem {
     this.sheltersGroup.visible = false;
     this.rootGroup.add(this.sheltersGroup);
 
+    this.batchedSheltersGroup = new THREE.Group();
+    this.batchedSheltersGroup.name = 'BrtBatchedSheltersGroup';
+    this.batchedSheltersGroup.visible = false;
+    this.rootGroup.add(this.batchedSheltersGroup);
+
     this.scene.add(this.rootGroup);
   }
 
@@ -260,6 +267,7 @@ export class TransitWalkabilitySystem {
     const showShelters = this.isVisible || this.sheltersAlwaysVisible;
     this.corridorRibbonGroup.visible = this.isVisible;
     this.sheltersGroup.visible = showShelters;
+    this.batchedSheltersGroup.visible = showShelters;
     this.rootGroup.visible = this.isVisible || showShelters;
   }
 
@@ -658,6 +666,7 @@ export class TransitWalkabilitySystem {
     this.unregisterHalteSeats();
     this.clearChildGroup(this.corridorRibbonGroup);
     this.clearChildGroup(this.sheltersGroup);
+    this.clearChildGroup(this.batchedSheltersGroup);
   }
 
   /**
@@ -981,7 +990,108 @@ export class TransitWalkabilitySystem {
     }
 
     merged.sort((a, b) => (a.corridorT ?? 0) - (b.corridorT ?? 0));
+    this.batchSharedShelterMeshes();
     return merged;
+  }
+
+  private batchSharedShelterMeshes(): void {
+    if (this.sheltersGroup.children.length < 2) return;
+    this.sheltersGroup.updateMatrixWorld(true);
+
+    interface HalteBucket {
+      material: THREE.Material;
+      castShadow: boolean;
+      receiveShadow: boolean;
+      needUv: boolean;
+      needColor: boolean;
+      items: THREE.Mesh[];
+    }
+    const buckets = new Map<string, HalteBucket>();
+    this.sheltersGroup.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (
+        !m.isMesh ||
+        (m as THREE.InstancedMesh).isInstancedMesh ||
+        (m as any).isBatchedMesh ||
+        !m.visible ||
+        Array.isArray(m.material) ||
+        !m.material ||
+        !m.material.userData?.isSharedHalteMat ||
+        !m.geometry
+      ) {
+        return;
+      }
+      const posAttr = m.geometry.getAttribute('position');
+      if (!posAttr || posAttr.count <= 0) return;
+
+      const key = `${m.material.uuid}|${m.castShadow ? 'C1' : 'C0'}`;
+      let b = buckets.get(key);
+      if (!b) {
+        b = {
+          material: m.material,
+          castShadow: m.castShadow,
+          receiveShadow: m.receiveShadow,
+          needUv: false,
+          needColor: false,
+          items: [],
+        };
+        buckets.set(key, b);
+      }
+      if (m.geometry.getAttribute('uv')) b.needUv = true;
+      if (m.geometry.getAttribute('color')) b.needColor = true;
+      b.items.push(m);
+    });
+
+    let bIdx = 0;
+    for (const b of buckets.values()) {
+      if (b.items.length < 2) continue;
+      const normGeos: THREE.BufferGeometry[] = [];
+      const tempDispose: THREE.BufferGeometry[] = [];
+      let totalVerts = 0;
+      let totalIndices = 0;
+      for (const m of b.items) {
+        const ng = normalizeGeometryForBatch(m.geometry, {
+          includeUv: b.needUv,
+          includeColor: b.needColor,
+        });
+        normGeos.push(ng);
+        if (ng !== m.geometry) tempDispose.push(ng);
+        totalVerts += ng.getAttribute('position').count;
+        totalIndices += ng.index ? ng.index.count : ng.getAttribute('position').count;
+      }
+      if (totalVerts <= 0) {
+        for (const g of tempDispose) g.dispose();
+        continue;
+      }
+      try {
+        const batched = new THREE.BatchedMesh(
+          b.items.length,
+          totalVerts,
+          Math.max(totalIndices, 1),
+          b.material
+        );
+        batched.name = `BatchedHalteStatic_${bIdx++}`;
+        batched.castShadow = b.castShadow;
+        batched.receiveShadow = b.receiveShadow;
+        batched.frustumCulled = true;
+        batched.matrixAutoUpdate = false;
+        batched.updateMatrix();
+        for (let i = 0; i < b.items.length; i++) {
+          const m = b.items[i];
+          const bid = batched.addGeometry(normGeos[i]);
+          batched.setMatrixAt(bid, m.matrixWorld);
+          batched.setVisibleAt(bid, true);
+          m.visible = false;
+        }
+        batched.computeBoundingBox();
+        batched.computeBoundingSphere();
+        this.batchedSheltersGroup.add(batched);
+      } catch {
+        for (const m of b.items) m.visible = true;
+      } finally {
+        for (const g of tempDispose) g.dispose();
+      }
+    }
   }
 
   public rebuildTransitNetwork(

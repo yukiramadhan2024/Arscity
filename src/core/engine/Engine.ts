@@ -1,6 +1,13 @@
 import * as THREE from 'three';
 import { CameraController } from './CameraController';
-import { LightingSystem, GeographicAtmospherePreset, type CloudDensityMode } from './LightingSystem';
+import {
+  LightingSystem,
+  GeographicAtmospherePreset,
+  type CloudDensityMode,
+  computeTrueSolarDirection,
+} from './LightingSystem';
+import { PlanarReflectionPass } from './PlanarReflectionPass';
+import { type FpsCapOption, normalizeFpsCapOption } from '../desktop/DesktopBridge';
 import { Terrain, GeographicPresetMode } from '../../world/Terrain';
 import { GridSystem } from '../../world/GridSystem';
 import { WeatherSystem, WeatherType, type RainBuildingOccluder } from '../../world/WeatherSystem';
@@ -142,7 +149,11 @@ export interface WorldPreloadSummary {
 
 export class Engine {
   public postProcessingManager: PostProcessingManager;
+  public planarReflectionPass: PlanarReflectionPass;
   public currentQuality: GraphicsQuality = 'ultra';
+  public fpsCap: FpsCapOption = 0;
+  private lastRenderedFrameMs: number = 0;
+  private readonly _planarHiddenScratch: THREE.Object3D[] = [];
   private gpuDiagnostics: GpuDiagnostics | null = null;
   public container: HTMLElement;
   public renderer: THREE.WebGLRenderer;
@@ -384,6 +395,7 @@ export class Engine {
 
     // Systems & Diagnostics
     this.postProcessingManager = new PostProcessingManager();
+    this.planarReflectionPass = new PlanarReflectionPass();
     this.gpuDiagnostics = detectGpuDiagnostics(
       this.renderer.getContext(),
       this.renderer.capabilities.getMaxAnisotropy()
@@ -671,12 +683,14 @@ export class Engine {
       this.syncLotParkedVehicles();
     };
 
-    // Non-blocking hydration of permanent IndexedDB Blender .glb overrides + bundled CC0 vehicle fleet
-    blenderAssetManager
-      .hydrateFromIndexedDB()
-      .then(async (count) => {
+    // Non-blocking hydration of permanent IndexedDB + Windows Desktop Mods/ Blender .glb overrides + bundled CC0 vehicle fleet
+    Promise.all([
+      blenderAssetManager.hydrateFromIndexedDB(),
+      blenderAssetManager.hydrateFromDesktopModsFolder(),
+    ])
+      .then(async ([idbCount, modCount]) => {
         if (this.isDisposed) return;
-        if (count > 0) {
+        if (idbCount + modCount > 0) {
           await this.reloadBlenderAssets();
         } else if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof fetch === 'function') {
           await blenderAssetManager.loadManifest();
@@ -970,21 +984,24 @@ export class Engine {
         }
       }
 
-      // 3. Raycast Roads & Intersections / Roundabouts
+      // 3. Raycast Roads & Intersections / Roundabouts (supports both BatchedMesh and unbatched groups)
       const roadHits = this.raycastManager.raycastObjects([this.roadManager.masterGroup]);
       if (roadHits.length > 0) {
-        let curr: THREE.Object3D | null = roadHits[0].object;
-        let edgeId: string | null = null;
-        let hitNodeId: string | null = null;
-        while (curr && curr !== this.roadManager.masterGroup) {
-          if (!hitNodeId && curr.userData && curr.userData.nodeId) {
-            hitNodeId = curr.userData.nodeId;
+        const resolvedRoad = this.roadManager.resolveRoadHit?.(roadHits[0]) ?? null;
+        let edgeId: string | null = resolvedRoad?.kind === 'edge' ? resolvedRoad.id : null;
+        let hitNodeId: string | null = resolvedRoad?.kind === 'node' ? resolvedRoad.id : null;
+        if (!edgeId && !hitNodeId) {
+          let curr: THREE.Object3D | null = roadHits[0].object;
+          while (curr && curr !== this.roadManager.masterGroup) {
+            if (!hitNodeId && curr.userData && curr.userData.nodeId) {
+              hitNodeId = curr.userData.nodeId;
+            }
+            if (!edgeId && curr.userData && curr.userData.edgeId) {
+              edgeId = curr.userData.edgeId;
+              break;
+            }
+            curr = curr.parent;
           }
-          if (!edgeId && curr.userData && curr.userData.edgeId) {
-            edgeId = curr.userData.edgeId;
-            break;
-          }
-          curr = curr.parent;
         }
 
         if (hitNodeId && this.roadManager.canConvertToRoundabout(hitNodeId)) {
@@ -1619,10 +1636,112 @@ export class Engine {
     }
   }
 
+  public setFpsCap(cap: FpsCapOption): void {
+    this.fpsCap = normalizeFpsCapOption(cap);
+    this.lastRenderedFrameMs = 0;
+  }
+
+  public getFpsCap(): FpsCapOption {
+    return this.fpsCap;
+  }
+
+  /**
+   * Resolves whether real-time water / flood surfaces are actively visible in 3D
+   * and returns the optimal mirror plane Y height for PlanarReflectionPass.
+   */
+  public resolveActivePlanarWaterContext(): { hasWater: boolean; waterLevelY: number } {
+    if (this.is2DPlanMode || this.cameraController.isOrthographic) {
+      return { hasWater: false, waterLevelY: -0.45 };
+    }
+
+    const activeCamPos = this.cameraController.activeCamera.position;
+
+    // 1. Active deep reflective flood puddles (highest priority when urban floodwater is present)
+    if (this.floodSimulationSystem?.overlayMesh?.visible) {
+      const tel = this.floodSimulationSystem.getTelemetry();
+      if (tel.floodedAreaM2 >= 2 && tel.maxFloodDepthM >= 0.03) {
+        return {
+          hasWater: true,
+          waterLevelY: this.floodSimulationSystem.getAverageFloodSurfaceY(),
+        };
+      }
+    }
+
+    // 2. Elevated Caldera Lake or Crater Lake basins
+    const lakes = (this.terrain as any)?.lakeBasins as
+      | Array<{ x: number; z: number; radius: number; waterLevelY: number }>
+      | undefined;
+    if (Array.isArray(lakes) && lakes.length > 0) {
+      let bestLake = lakes[0];
+      let bestDistSq = Infinity;
+      for (let i = 0; i < lakes.length; i++) {
+        const lk = lakes[i];
+        const dSq = (lk.x - activeCamPos.x) ** 2 + (lk.z - activeCamPos.z) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestLake = lk;
+        }
+      }
+      return {
+        hasWater: true,
+        waterLevelY: Number.isFinite(bestLake.waterLevelY) ? bestLake.waterLevelY : -0.45,
+      };
+    }
+
+    // 3. Active river network (resolve actual nearest river water elevation for elevated/hillside rivers!)
+    const hasRivers = Boolean(this.riverManager && this.riverManager.segments.size > 0);
+    if (hasRivers && this.riverManager) {
+      let bestDistSq = Infinity;
+      let bestRiverY = this.terrain?.waterMesh ? this.terrain.waterMesh.position.y : -0.45;
+      for (const segGrp of this.riverManager.segmentMeshes.values()) {
+        const rw = segGrp.getObjectByName('RiverWater') as THREE.Mesh | undefined;
+        if (!rw || !rw.geometry) continue;
+        if (!rw.geometry.boundingBox) rw.geometry.computeBoundingBox();
+        const bb = rw.geometry.boundingBox;
+        if (!bb) continue;
+        const cx = (bb.min.x + bb.max.x) * 0.5;
+        const cz = (bb.min.z + bb.max.z) * 0.5;
+        const dSq = (cx - activeCamPos.x) ** 2 + (cz - activeCamPos.z) ** 2;
+        if (dSq < bestDistSq) {
+          bestDistSq = dSq;
+          bestRiverY = bb.max.y;
+        }
+      }
+      return {
+        hasWater: true,
+        waterLevelY: Number.isFinite(bestRiverY) ? bestRiverY : -0.45,
+      };
+    }
+
+    // 4. Coastal/island/archipelago/caldera geography with exposed sea plane
+    const geoPreset = this.terrain?.activeGeographicPreset ?? 'mainland';
+    const hasCoastalSea = geoPreset !== 'mainland' && geoPreset !== 'mountain_valley';
+
+    if (hasCoastalSea) {
+      return {
+        hasWater: true,
+        waterLevelY: this.terrain?.waterMesh ? this.terrain.waterMesh.position.y : -0.45,
+      };
+    }
+
+    return { hasWater: false, waterLevelY: -0.45 };
+  }
+
   private loop = (): void => {
     if (!this.isRunning) return;
 
     this.animationFrameId = requestAnimationFrame(this.loop);
+
+    const now = performance.now();
+
+    // Configurable FPS Cap pacing (60 / 120 / 144 / Unlimited=0) with 0.75ms vsync jitter tolerance
+    if (this.fpsCap > 0) {
+      const minIntervalMs = 1000 / this.fpsCap;
+      if (this.lastRenderedFrameMs > 0 && now - this.lastRenderedFrameMs < minIntervalMs - 0.75) {
+        return;
+      }
+    }
+    this.lastRenderedFrameMs = now;
 
     // Low power mode when secondary canvas is active (e.g. custom building studio)
     if (this.isLowPowerMode && this.frameCount % 4 !== 0) {
@@ -1633,7 +1752,6 @@ export class Engine {
     const rawDelta = this.clock.getDelta();
     const safeDt = Math.min(rawDelta, 0.05);
     const deltaTime = safeDt;
-    const now = performance.now();
 
     // FPS
     this.frameCount++;
@@ -2247,6 +2365,42 @@ export class Engine {
     this.thermalComfortEngine.processAmortizedStep(5);
     this.solarAnalyzer.processAmortizedStep(5);
 
+    // Arscity v10.0 Gate 3: Real-Time Planar Mirror Reflection Pass (High/Ultra, 3D only, auto-skipped when dry/no water!)
+    const waterCtx = this.resolveActivePlanarWaterContext();
+    const nightFacNow = this.lightingSystem?.currentNightGlowFactor ?? 0;
+    if (waterCtx.hasWater && this.planarReflectionPass.isEnabled()) {
+      const hidden = this._planarHiddenScratch;
+      hidden.length = 0;
+      if (this.terrain?.waterMesh) hidden.push(this.terrain.waterMesh);
+      if (this.terrain?.lakeWaterGroup) hidden.push(this.terrain.lakeWaterGroup);
+      if (this.riverManager?.masterGroup) {
+        this.riverManager.masterGroup.traverse((obj) => {
+          if (obj.name === 'RiverWater' || obj.name === 'LakeWaterMesh') {
+            hidden.push(obj);
+          }
+        });
+      }
+      if (this.floodSimulationSystem?.overlayMesh) hidden.push(this.floodSimulationSystem.overlayMesh);
+      if (this.gridSystem?.gridHelper) hidden.push(this.gridSystem.gridHelper);
+
+      const renderedPlanar = this.planarReflectionPass.render({
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.cameraController.activeCamera,
+        waterLevelY: waterCtx.waterLevelY,
+        hiddenObjects: hidden,
+        onSyncSkyDome: (cam) => this.lightingSystem.updateStarDome(cam),
+      });
+      const reflTex = this.planarReflectionPass.getTexture();
+      const reflStrength = renderedPlanar ? this.planarReflectionPass.getActiveStrength() : 0.0;
+      matLib.setPlanarReflection(reflTex, this.planarReflectionPass.textureMatrix, reflStrength, nightFacNow);
+      this.floodSimulationSystem?.setPlanarReflection(reflTex, this.planarReflectionPass.textureMatrix, reflStrength);
+    } else {
+      this.planarReflectionPass.skipFrame(waterCtx.hasWater ? 'disabled_by_quality' : 'no_active_water');
+      matLib.setPlanarReflection(null, this.planarReflectionPass.textureMatrix, 0.0, nightFacNow);
+      this.floodSimulationSystem?.setPlanarReflection(null, this.planarReflectionPass.textureMatrix, 0.0);
+    }
+
     // Render: uses PostProcessingManager if enabled in 3D perspective modes, otherwise direct WebGLRenderer (safe & sharp for Orthographic 2D Plan)
     const prevAutoReset = this.renderer.info.autoReset;
     this.renderer.info.autoReset = false;
@@ -2256,6 +2410,19 @@ export class Engine {
         this.cameraController.camera.position,
         this.cameraController.target
       );
+      const skyUniforms = this.lightingSystem.getSkyDomeUniforms();
+      this.postProcessingManager.updateAtmosphereAndGrading({
+        camera: this.cameraController.activeCamera,
+        sunDirection: computeTrueSolarDirection(this.lightingSystem.currentSolarCoords),
+        sunAltitudeDeg: this.lightingSystem.currentSolarCoords.altitudeDegrees,
+        hour: this.lightingSystem.currentHour,
+        isOvercastOrRain:
+          this.weatherSystem.currentWeather === 'rain' ||
+          this.weatherSystem.currentWeather === 'overcast',
+        nightFactor: nightFacNow,
+        horizonColor: skyUniforms?.uHorizonColor?.value as THREE.Color | undefined,
+        mapSize: this.terrain?.size || 400,
+      });
       this.postProcessingManager.setCamera(this.cameraController.activeCamera);
       this.postProcessingManager.render();
     } else {
@@ -3053,10 +3220,15 @@ export class Engine {
     const config = GRAPHICS_PRESETS[level] || GRAPHICS_PRESETS.medium;
 
     this.lightingSystem.setGraphicsQuality(level);
+    this.lightingSystem.setDualCascadeEnabled(config.dualCascadeShadows);
     this.weatherSystem.setGraphicsQuality(level);
     this.venturiWindCorridorSystem?.setGraphicsQuality(level);
     this.volumetricSunbeamSystem?.setGraphicsQuality(level);
     this.commandManager.setMaxHistory(config.maxUndoHistory);
+
+    const rtW = this.container?.clientWidth || 1024;
+    const rtH = this.container?.clientHeight || 768;
+    this.planarReflectionPass.configure(level, rtW, rtH);
 
     // Dynamic Anisotropic Filtering & Adaptive Texture Resolution Tiering (low=512, medium=1024, high/ultra=2048)
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
@@ -3174,10 +3346,16 @@ export class Engine {
     } catch {}
     await yieldFrame();
 
-    // Stage 2: BatchedMesh Pre-batching & 2D Floor Plan Pre-warm
-    emit(2, 42, 'Batching Geometri & Denah 2D', 'Menggabungkan chunk bangunan & menyiapkan denah arsitektur...');
+    // Stage 2: BatchedMesh Pre-batching (Buildings + Static Road Network) & 2D Floor Plan Pre-warm
+    emit(2, 42, 'Batching Geometri & Denah 2D', 'Menggabungkan chunk bangunan, jalan, & menyiapkan denah arsitektur...');
     let batchedChunks = 0;
     let batchedMeshes = 0;
+    if (this.roadManager) {
+      this.roadManager.flushStaticRoadBatches();
+    }
+    if (this.landscapeManager) {
+      this.landscapeManager.flushStaticLandscapeBatches();
+    }
     if (this.buildingManager) {
       this.buildingManager.flushDirtyChunkBatches();
       const bStats = this.buildingManager.getBatchedDrawCallStats();
@@ -3233,6 +3411,14 @@ export class Engine {
 
         const was2D = this.is2DPlanMode;
         const prevShadowUpdate = this.renderer.shadowMap.needsUpdate;
+        const prevSelectedBldId = this.buildingManager?.selectedBuildingId ?? null;
+        if (prevSelectedBldId && this.buildingManager) {
+          // Temporarily batch the initially-selected landmark too so BOTH USE_BATCHING & unbatched 2D shader variants pre-compile!
+          this.buildingManager.selectBuilding(null);
+          this.buildingManager.flushDirtyChunkBatches();
+          this.renderer.compile(this.scene, this.cameraController.camera);
+        }
+
         this.set2DPlanMode(true);
         if (this.buildingManager) {
           this.buildingManager.updateLOD(
@@ -3262,6 +3448,10 @@ export class Engine {
         this.renderer.shadowMap.needsUpdate = false;
         this.renderer.compile(this.scene, this.cameraController.orthoCamera);
         this.renderer.render(this.scene, this.cameraController.orthoCamera);
+        if (prevSelectedBldId && this.buildingManager) {
+          this.buildingManager.selectBuilding(prevSelectedBldId);
+          this.renderer.compile(this.scene, this.cameraController.orthoCamera);
+        }
         await yieldFrame();
 
         // Restore exact pre-Stage-4 mode cleanly
@@ -3842,6 +4032,7 @@ export class Engine {
     this.renderer.setSize(width, height);
     this.cameraController.handleResize();
     this.postProcessingManager.setSize(width, height);
+    this.planarReflectionPass.setSize(width, height);
   };
 
   /**
@@ -4097,6 +4288,7 @@ export class Engine {
     window.removeEventListener('resize', this.handleResize);
 
     this.postProcessingManager.dispose();
+    this.planarReflectionPass.dispose();
     this.measurementTool.dispose();
     this.demolishTool.dispose();
     this.terraformTool.dispose();

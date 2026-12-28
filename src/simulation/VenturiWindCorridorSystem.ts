@@ -254,46 +254,59 @@ export class VenturiWindCorridorSystem {
     this.strands = [];
   }
 
-  private createStreamlineRibbonGeometry(lengthM: number, waveAmpM: number = 0.14): THREE.BufferGeometry {
-    // Tapered translucent horizontal wind ribbon aligned along +Z (0..lengthM)
-    const segs = 14;
+  private createStreamlineRibbonGeometry(lengthM: number, waveAmpM: number = 0.14, safeHalfGap: number = 0.6): THREE.BufferGeometry {
+    // 3 staggered tapered translucent horizontal wind ribbons merged into 1 single draw call per corridor
+    const segs = 12;
     const widthMax = 0.14;
-    const positions = new Float32Array((segs + 1) * 2 * 3);
-    const colors = new Float32Array((segs + 1) * 2 * 3);
+    const subCount = 3;
+    const vertsPerSub = (segs + 1) * 2;
+    const positions = new Float32Array(subCount * vertsPerSub * 3);
+    const colors = new Float32Array(subCount * vertsPerSub * 3);
     const indices: number[] = [];
 
-    for (let i = 0; i <= segs; i++) {
-      const t = i / segs;
-      const z = (t - 0.5) * lengthM;
-      const envelope = Math.sin(t * Math.PI); // Smooth tapered nose & tail
-      const halfW = widthMax * (0.20 + 0.80 * envelope);
-      const waveX = Math.sin(t * Math.PI * 2.0) * waveAmpM;
-      const waveY = Math.cos(t * Math.PI * 1.5) * 0.12;
+    const laneSpread = Math.min(0.65, safeHalfGap * 0.48);
+    const subOffsets: Array<[number, number, number]> = [
+      [-laneSpread, -0.55, -lengthM * 0.24],
+      [0.0, 0.25, 0.0],
+      [laneSpread, 1.05, lengthM * 0.24],
+    ];
 
-      const idxL = i * 2;
-      const idxR = i * 2 + 1;
+    for (let k = 0; k < subCount; k++) {
+      const [ox, oy, oz] = subOffsets[k];
+      const baseV = k * vertsPerSub;
+      for (let i = 0; i <= segs; i++) {
+        const t = i / segs;
+        const z = (t - 0.5) * lengthM + oz;
+        const envelope = Math.sin(t * Math.PI); // Smooth tapered nose & tail
+        const halfW = widthMax * (0.20 + 0.80 * envelope);
+        const waveX = ox + Math.sin(t * Math.PI * 2.0 + k * 1.4) * waveAmpM;
+        const waveY = oy + Math.cos(t * Math.PI * 1.5 + k * 0.9) * 0.12;
 
-      positions[idxL * 3 + 0] = waveX - halfW;
-      positions[idxL * 3 + 1] = waveY;
-      positions[idxL * 3 + 2] = z;
+        const idxL = baseV + i * 2;
+        const idxR = baseV + i * 2 + 1;
 
-      positions[idxR * 3 + 0] = waveX + halfW;
-      positions[idxR * 3 + 1] = waveY;
-      positions[idxR * 3 + 2] = z;
+        positions[idxL * 3 + 0] = waveX - halfW;
+        positions[idxL * 3 + 1] = waveY;
+        positions[idxL * 3 + 2] = z;
 
-      // Matte Seal Blue / Soft architectural air tint (0 neon glow)
-      const cVal = 0.85 + 0.15 * envelope;
-      colors[idxL * 3 + 0] = 0.83 * cVal;
-      colors[idxL * 3 + 1] = 0.94 * cVal;
-      colors[idxL * 3 + 2] = 0.99 * cVal;
+        positions[idxR * 3 + 0] = waveX + halfW;
+        positions[idxR * 3 + 1] = waveY;
+        positions[idxR * 3 + 2] = z;
 
-      colors[idxR * 3 + 0] = 0.83 * cVal;
-      colors[idxR * 3 + 1] = 0.94 * cVal;
-      colors[idxR * 3 + 2] = 0.99 * cVal;
+        // Matte Seal Blue / Soft architectural air tint (0 neon glow)
+        const cVal = 0.85 + 0.15 * envelope;
+        colors[idxL * 3 + 0] = 0.83 * cVal;
+        colors[idxL * 3 + 1] = 0.94 * cVal;
+        colors[idxL * 3 + 2] = 0.99 * cVal;
 
-      if (i < segs) {
-        indices.push(idxL, idxR, idxL + 2);
-        indices.push(idxR, idxR + 2, idxL + 2);
+        colors[idxR * 3 + 0] = 0.83 * cVal;
+        colors[idxR * 3 + 1] = 0.94 * cVal;
+        colors[idxR * 3 + 2] = 0.99 * cVal;
+
+        if (i < segs) {
+          indices.push(idxL, idxR, idxL + 2);
+          indices.push(idxR, idxR + 2, idxL + 2);
+        }
       }
     }
 
@@ -306,7 +319,7 @@ export class VenturiWindCorridorSystem {
   }
 
   private buildStreamlineMeshes(): void {
-    const strandsPerCorridor = 4;
+    const strandsPerCorridor = 1;
     for (let ci = 0; ci < this.corridors.length; ci++) {
       const c = this.corridors[ci];
       const yaw = Math.atan2(c.axisDir.x, c.axisDir.z);
@@ -314,7 +327,7 @@ export class VenturiWindCorridorSystem {
       const waveAmp = Math.min(0.16, safeHalfGap * 0.35);
       for (let s = 0; s < strandsPerCorridor; s++) {
         const ribbonLen = Math.max(4.2, Math.min(8.2, c.lengthM * 0.36));
-        const geo = this.createStreamlineRibbonGeometry(ribbonLen, waveAmp);
+        const geo = this.createStreamlineRibbonGeometry(ribbonLen, waveAmp, safeHalfGap);
         const mat = new THREE.MeshBasicMaterial({
           color: 0xdbf2fc,
           vertexColors: true,
@@ -331,16 +344,15 @@ export class VenturiWindCorridorSystem {
         mesh.userData.excludeFromGTAO = true;
         this.streamlineGroup.add(mesh);
 
-        const frac = ((s + 0.5) / strandsPerCorridor - 0.5) * 1.45; // -0.54 .. +0.54
-        const laneOffset = THREE.MathUtils.clamp(frac * safeHalfGap, -safeHalfGap * 0.72, safeHalfGap * 0.72);
-        const heightOffset = 1.45 + (s % 4) * 1.15;
+        const laneOffset = 0;
+        const heightOffset = 2.15 + (ci % 3) * 0.55;
 
         this.strands.push({
           corridorIdx: ci,
           laneOffset,
           heightOffset,
-          phase: (s / strandsPerCorridor) + ci * 0.19,
-          speedMul: 0.85 + (s % 3) * 0.22,
+          phase: ci * 0.19,
+          speedMul: 0.92 + (ci % 3) * 0.14,
           mesh,
           baseMaterial: mat,
         });

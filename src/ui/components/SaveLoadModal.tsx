@@ -13,8 +13,10 @@ import {
   Trash2,
   RotateCcw,
   CheckCircle2,
-  HardDrive
+  HardDrive,
+  FolderOpen
 } from 'lucide-react';
+import { getDesktopBridge } from '../../core/desktop/DesktopBridge';
 
 import { useModalA11y } from '../hooks/useModalA11y';
 import { showSnackbar } from '../state/useSnackbarStore';
@@ -27,6 +29,7 @@ interface SaveLoadModalProps {
 export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose }) => {
   const modalRef = useModalA11y(isOpen, onClose);
   const { engine } = useUIStore();
+  const desktopBridge = getDesktopBridge();
   const [slots, setSlots] = useState<SlotMetadata[]>([]);
   const [activeSlotId, setActiveSlotId] = useState<string>('slot_1');
   const [cityNameInput, setCityNameInput] = useState<string>('Kota Tropis Asri');
@@ -411,6 +414,25 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
                 </div>
               </div>
             </div>
+
+            {desktopBridge && (
+              <div
+                className="inset-row inset-row-clickable"
+                onClick={async () => {
+                  proceduralAudio.playClick();
+                  const res = await desktopBridge.openProjectFolder();
+                  showNotification(res.ok ? `Folder dibuka: ${res.path}` : (res.error || 'Gagal membuka folder'));
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                  <FolderOpen size={15} strokeWidth={1.75} style={{ color: 'var(--info-ink)' }} />
+                  <div>
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Buka Folder Proyek (.arscity)</div>
+                    <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>Documents/Arscity/Saves — cadangan disk otomatis aktif</div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       </div>

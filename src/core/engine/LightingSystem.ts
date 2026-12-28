@@ -805,11 +805,102 @@ export class ProceduralEnvMapGenerator {
   }
 }
 
+let _shadowFrustumFeatheringInstalled = false;
+
+/**
+ * Installs smooth shadow frustum edge feathering AND true Dual-Cascade shadow blending
+ * once into Three.js's global `shadowmap_pars_fragment` and `lights_fragment_begin` chunks:
+ * - Inside Cascade 0 (±48m): 100% pure 2048px near-cascade shadow (zero blurry far-cascade bleed!)
+ * - 41m..48m border: seamless crossfade from Cascade 0 to Cascade 1 (zero bright ring!)
+ * - 48m..220m far field: 100% full-contrast Cascade 1 shadow (zero 42% unshadowed washout!)
+ * - Outer 12% of Cascade 1: smooth feathering into distance (zero hard square border!)
+ */
+export function installShadowFrustumFeathering(): boolean {
+  if (_shadowFrustumFeatheringInstalled) return true;
+  const shadowChunk = THREE.ShaderChunk.shadowmap_pars_fragment;
+  if (!shadowChunk) return false;
+
+  if (!shadowChunk.includes('arscityEdgeDist')) {
+    const fnStart = shadowChunk.indexOf('float getShadow(');
+    const anchor = 'return shadow;\n\t}';
+    const anchorIdx = fnStart >= 0 ? shadowChunk.indexOf(anchor, fnStart) : -1;
+    if (fnStart === -1 || anchorIdx === -1) return false;
+
+    const origGetShadow = shadowChunk.slice(fnStart, anchorIdx + anchor.length);
+    const rawGetShadow = origGetShadow.replace('float getShadow(', 'float getShadowRaw(');
+    const featheredGetShadow = `
+	float getShadow( sampler2D shadowMap, vec2 shadowMapSize, float shadowBias, float shadowRadius, vec4 shadowCoord ) {
+		float shadow = getShadowRaw( shadowMap, shadowMapSize, shadowBias, shadowRadius, shadowCoord );
+		vec3 sc = shadowCoord.xyz / shadowCoord.w;
+		bool frustumTest = sc.x >= 0.0 && sc.x <= 1.0 && sc.y >= 0.0 && sc.y <= 1.0 && ( sc.z + shadowBias ) <= 1.0;
+		if ( frustumTest ) {
+			float arscityEdgeDist = min( min( sc.x, 1.0 - sc.x ), min( sc.y, 1.0 - sc.y ) );
+			shadow = mix( 1.0, shadow, smoothstep( 0.0, 0.12, arscityEdgeDist ) );
+		}
+		return shadow;
+	}`;
+    THREE.ShaderChunk.shadowmap_pars_fragment =
+      shadowChunk.slice(0, fnStart) +
+      rawGetShadow +
+      featheredGetShadow +
+      shadowChunk.slice(anchorIdx + anchor.length);
+  }
+
+  const lightsChunk = THREE.ShaderChunk.lights_fragment_begin;
+  if (lightsChunk && !lightsChunk.includes('arscityDualCascadeBlend')) {
+    const dirAnchor = `		#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_DIR_LIGHT_SHADOWS )
+		directionalLightShadow = directionalLightShadows[ i ];
+		directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;
+		#endif`;
+    if (lightsChunk.includes(dirAnchor)) {
+      THREE.ShaderChunk.lights_fragment_begin = lightsChunk.replace(
+        dirAnchor,
+        `		#if defined( USE_SHADOWMAP ) && ( UNROLLED_LOOP_INDEX < NUM_DIR_LIGHT_SHADOWS )
+		#if ( NUM_DIR_LIGHT_SHADOWS == 2 ) && ( UNROLLED_LOOP_INDEX == 0 )
+		{
+			// arscityDualCascadeBlend: 100% crisp near cascade inside +-48m, 100% full-contrast far cascade out to +-220m
+			if ( directLight.visible && receiveShadow ) {
+				vec3 c0Coord = vDirectionalShadowCoord[ 0 ].xyz / vDirectionalShadowCoord[ 0 ].w;
+				bool c0In = c0Coord.x >= 0.0 && c0Coord.x <= 1.0 && c0Coord.y >= 0.0 && c0Coord.y <= 1.0 && c0Coord.z <= 1.0;
+				float c0Edge = min( min( c0Coord.x, 1.0 - c0Coord.x ), min( c0Coord.y, 1.0 - c0Coord.y ) );
+				float c0Weight = c0In ? smoothstep( 0.0, 0.14, c0Edge ) : 0.0;
+				float c0Shadow = c0Weight > 0.001
+					? getShadowRaw( directionalShadowMap[ 0 ], directionalLightShadows[ 0 ].shadowMapSize, directionalLightShadows[ 0 ].shadowBias, directionalLightShadows[ 0 ].shadowRadius, vDirectionalShadowCoord[ 0 ] )
+					: 1.0;
+				float c1Shadow = c0Weight < 0.999
+					? getShadow( directionalShadowMap[ 1 ], directionalLightShadows[ 1 ].shadowMapSize, directionalLightShadows[ 1 ].shadowBias, directionalLightShadows[ 1 ].shadowRadius, vDirectionalShadowCoord[ 1 ] )
+					: 1.0;
+				directLight.color *= mix( c1Shadow, c0Shadow, c0Weight );
+			}
+		}
+		#elif ( NUM_DIR_LIGHT_SHADOWS == 2 ) && ( UNROLLED_LOOP_INDEX == 1 )
+		// Cascade 1 shadow map is already blended into Cascade 0 solar irradiance above (0 redundant taps)
+		#else
+		directionalLightShadow = directionalLightShadows[ i ];
+		directLight.color *= ( directLight.visible && receiveShadow ) ? getShadow( directionalShadowMap[ i ], directionalLightShadow.shadowMapSize, directionalLightShadow.shadowBias, directionalLightShadow.shadowRadius, vDirectionalShadowCoord[ i ] ) : 1.0;
+		#endif
+		#endif`
+      );
+    }
+  }
+
+  _shadowFrustumFeatheringInstalled = true;
+  return true;
+}
+
 export class LightingSystem {
   public sunLight: THREE.DirectionalLight;
+  public sunNearCascadeLight: THREE.DirectionalLight;
+  public sunFarCascadeLight: THREE.DirectionalLight;
   public moonLight: THREE.DirectionalLight;
   public ambientLight: THREE.AmbientLight;
   public hemiLight: THREE.HemisphereLight;
+  public dualCascadeEnabled: boolean = false;
+  public lastNearCascadeTexelSize: number = (48 * 2) / 2048;
+  public lastFarCascadeTexelSize: number = (220 * 2) / 2048;
+  public lastNearCascadeTarget: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
+  public lastFarCascadeTarget: THREE.Vector3 = new THREE.Vector3(0, 0, 0);
+  private currentMapSize: number = 400;
   public currentNightGlowFactor: number = 0;
   public currentStreetlightGlowFactor: number = 0;
   public sunHelperMesh: THREE.Mesh;
@@ -848,6 +939,8 @@ export class LightingSystem {
   public static readonly FP_SHADOW_FRUSTUM_RADIUS = 110;
   public static readonly ORBIT_SHADOW_FRUSTUM_RADIUS = 180;
   public static readonly MAX_SHADOW_FRUSTUM_RADIUS = 215;
+  public static readonly NEAR_CASCADE_FRUSTUM_RADIUS = 48;
+  public static readonly FAR_CASCADE_FRUSTUM_RADIUS = 220;
 
   public streetPointLights: THREE.PointLight[] = [];
   public facadeUplights: THREE.PointLight[] = [];
@@ -862,16 +955,20 @@ export class LightingSystem {
   private readonly _tmpInstMat: THREE.Matrix4 = new THREE.Matrix4();
   private readonly _tmpWorldMat: THREE.Matrix4 = new THREE.Matrix4();
   private readonly _tmpBulbPos: THREE.Vector3 = new THREE.Vector3();
+  private readonly _tmpLightRefUp: THREE.Vector3 = new THREE.Vector3();
+  private readonly _tmpLightRight: THREE.Vector3 = new THREE.Vector3();
+  private readonly _tmpLightUp: THREE.Vector3 = new THREE.Vector3();
 
   constructor(scene: THREE.Scene) {
     this.scene = scene;
+    installShadowFrustumFeathering();
 
     // Ambient light for base illumination
     this.ambientLight = new THREE.AmbientLight(0xfff5ea, 0.45);
     scene.add(this.ambientLight);
 
-    // Lumen Global Illumination Bounce: Sky warm blue (#87CEEB) to ground bounce green-terracotta (#4A5D23)
-    this.hemiLight = new THREE.HemisphereLight(0x87ceeb, 0x4a5d23, 1.2);
+    // Archviz Studio Global Bounce: Sky soft cerulean (#AAD4F5) to warm limestone/terracotta ground bounce (#9B8C76)
+    this.hemiLight = new THREE.HemisphereLight(0xaad4f5, 0x9b8c76, 1.18);
     this.hemiLight.position.set(0, 50, 0);
     scene.add(this.hemiLight);
 
@@ -896,6 +993,46 @@ export class LightingSystem {
 
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
+
+    // Arscity v10.0 Gate 4: Dual-Cascade Sun Shadows (Cascade 0 Near +-48m + Cascade 1 Far +-220m)
+    // Activated cleanly on High/Ultra via setDualCascadeEnabled(true) with exact 0.42 / 0.58 solar energy conservation
+    this.sunNearCascadeLight = new THREE.DirectionalLight(0xfff1d6, 0.0);
+    this.sunNearCascadeLight.name = 'SunShadowCascade0_Near48m';
+    this.sunNearCascadeLight.visible = false;
+    this.sunNearCascadeLight.castShadow = false;
+    this.sunNearCascadeLight.shadow.mapSize.width = 2048;
+    this.sunNearCascadeLight.shadow.mapSize.height = 2048;
+    this.sunNearCascadeLight.shadow.camera.near = 1;
+    this.sunNearCascadeLight.shadow.camera.far = 420;
+    const nearR = LightingSystem.NEAR_CASCADE_FRUSTUM_RADIUS;
+    this.sunNearCascadeLight.shadow.camera.left = -nearR;
+    this.sunNearCascadeLight.shadow.camera.right = nearR;
+    this.sunNearCascadeLight.shadow.camera.top = nearR;
+    this.sunNearCascadeLight.shadow.camera.bottom = -nearR;
+    this.sunNearCascadeLight.shadow.bias = -0.00008;
+    this.sunNearCascadeLight.shadow.normalBias = 0.014;
+    this.sunNearCascadeLight.shadow.camera.updateProjectionMatrix();
+    scene.add(this.sunNearCascadeLight);
+    scene.add(this.sunNearCascadeLight.target);
+
+    this.sunFarCascadeLight = new THREE.DirectionalLight(0xfff1d6, 0.0);
+    this.sunFarCascadeLight.name = 'SunShadowCascade1_Far220m';
+    this.sunFarCascadeLight.visible = false;
+    this.sunFarCascadeLight.castShadow = false;
+    this.sunFarCascadeLight.shadow.mapSize.width = 2048;
+    this.sunFarCascadeLight.shadow.mapSize.height = 2048;
+    this.sunFarCascadeLight.shadow.camera.near = 1;
+    this.sunFarCascadeLight.shadow.camera.far = 760;
+    const farR = LightingSystem.FAR_CASCADE_FRUSTUM_RADIUS;
+    this.sunFarCascadeLight.shadow.camera.left = -farR;
+    this.sunFarCascadeLight.shadow.camera.right = farR;
+    this.sunFarCascadeLight.shadow.camera.top = farR;
+    this.sunFarCascadeLight.shadow.camera.bottom = -farR;
+    this.sunFarCascadeLight.shadow.bias = -0.00018;
+    this.sunFarCascadeLight.shadow.normalBias = 0.032;
+    this.sunFarCascadeLight.shadow.camera.updateProjectionMatrix();
+    scene.add(this.sunFarCascadeLight);
+    scene.add(this.sunFarCascadeLight.target);
 
     // Night Moonlight: soft silver-blue directional lighting (#93C5FD, intensity 0.28 - 0.35 at night)
     this.moonLight = new THREE.DirectionalLight(0x93c5fd, 0.0);
@@ -948,6 +1085,7 @@ export class LightingSystem {
     this.skyDome.name = 'AtmosphericSkyDome';
     this.skyDome.renderOrder = -1000;
     this.skyDome.frustumCulled = false;
+    this.skyDome.userData.excludeFromGTAO = true;
     scene.add(this.skyDome);
 
     // Legacy sun helper mesh kept hidden because crisp solar disc now renders in GPU SkyDome at infinity
@@ -1395,6 +1533,11 @@ export class LightingSystem {
 
     // Keep fallback scene.background aligned with atmospheric horizon color
     this.scene.background = palette.horizonColor.clone();
+    MaterialLibrary.getInstance().setArchitecturalGlassSkyTint(
+      palette.midSkyColor,
+      palette.horizonColor,
+      nightFactor
+    );
   }
 
   private updateStarOcclusionOpacity(): void {
@@ -1637,8 +1780,165 @@ export class LightingSystem {
   public markShadowsDirty(): void {
     this.isShadowDirty = true;
     this.sunLight.shadow.needsUpdate = true;
+    if (this.sunNearCascadeLight) this.sunNearCascadeLight.shadow.needsUpdate = true;
+    if (this.sunFarCascadeLight) this.sunFarCascadeLight.shadow.needsUpdate = true;
     if (this.renderer) {
       this.renderer.shadowMap.needsUpdate = true;
+    }
+  }
+
+  public isDualCascadeActive(): boolean {
+    const presetCfg = GRAPHICS_PRESETS[this.currentGraphicsQuality] || GRAPHICS_PRESETS.medium;
+    return (
+      this.dualCascadeEnabled &&
+      presetCfg.dualCascadeShadows &&
+      this.sunLight.intensity > 0.08
+    );
+  }
+
+  public setDualCascadeEnabled(enabled: boolean): void {
+    this.dualCascadeEnabled = Boolean(enabled);
+    this.syncDualCascadeLights(this.lastShadowCenter);
+    this.markShadowsDirty();
+  }
+
+  public getDualCascadeShadowState(): {
+    enabled: boolean;
+    active: boolean;
+    nearRadiusM: number;
+    farRadiusM: number;
+    nearMapSize: number;
+    farMapSize: number;
+    nearTexelSize: number;
+    farTexelSize: number;
+    nearTarget: [number, number, number];
+    farTarget: [number, number, number];
+  } {
+    const active = this.isDualCascadeActive();
+    return {
+      enabled: this.dualCascadeEnabled,
+      active,
+      nearRadiusM: LightingSystem.NEAR_CASCADE_FRUSTUM_RADIUS,
+      farRadiusM: LightingSystem.FAR_CASCADE_FRUSTUM_RADIUS,
+      nearMapSize: this.sunNearCascadeLight.shadow.mapSize.width,
+      farMapSize: this.sunFarCascadeLight.shadow.mapSize.width,
+      nearTexelSize: this.lastNearCascadeTexelSize,
+      farTexelSize: this.lastFarCascadeTexelSize,
+      nearTarget: [
+        this.lastNearCascadeTarget.x,
+        this.lastNearCascadeTarget.y,
+        this.lastNearCascadeTarget.z,
+      ],
+      farTarget: [
+        this.lastFarCascadeTarget.x,
+        this.lastFarCascadeTarget.y,
+        this.lastFarCascadeTarget.z,
+      ],
+    };
+  }
+
+  private syncDualCascadeLights(targetCenter: THREE.Vector3): void {
+    const presetCfg = GRAPHICS_PRESETS[this.currentGraphicsQuality] || GRAPHICS_PRESETS.medium;
+    const baseIntensity = this.sunLight.intensity;
+    const wantDual =
+      this.dualCascadeEnabled &&
+      presetCfg.dualCascadeShadows &&
+      baseIntensity > 0.08;
+
+    const coords = this.currentSolarCoords;
+    const nearR = LightingSystem.NEAR_CASCADE_FRUSTUM_RADIUS;
+    const farR = LightingSystem.FAR_CASCADE_FRUSTUM_RADIUS;
+    const nearMapSize = 2048;
+    const farMapSize = this.currentGraphicsQuality === 'ultra' ? 4096 : 2048;
+
+    if (
+      this.sunFarCascadeLight.shadow.mapSize.width !== farMapSize ||
+      this.sunFarCascadeLight.shadow.mapSize.height !== farMapSize
+    ) {
+      this.sunFarCascadeLight.shadow.mapSize.width = farMapSize;
+      this.sunFarCascadeLight.shadow.mapSize.height = farMapSize;
+      if (this.sunFarCascadeLight.shadow.map) {
+        this.sunFarCascadeLight.shadow.map.dispose();
+        this.sunFarCascadeLight.shadow.map = null as any;
+      }
+    }
+
+    // True light-space orthonormal texel snapping for both Cascade 0 (±48m) and Cascade 1 (±220m)
+    // Snapping along (lightRight, lightUp) eliminates directional shadow edge shimmer during ANY diagonal camera pan!
+    const nearTexel = (nearR * 2) / nearMapSize;
+    const farTexel = (farR * 2) / farMapSize;
+    this.lastNearCascadeTexelSize = nearTexel;
+    this.lastFarCascadeTexelSize = farTexel;
+
+    const lightDir = coords.direction;
+    if (Math.abs(lightDir.y) > 0.96) {
+      this._tmpLightRefUp.set(0, 0, 1);
+    } else {
+      this._tmpLightRefUp.set(0, 1, 0);
+    }
+    this._tmpLightRight.crossVectors(this._tmpLightRefUp, lightDir).normalize();
+    this._tmpLightUp.crossVectors(lightDir, this._tmpLightRight).normalize();
+
+    const snapInLightSpace = (center: THREE.Vector3, texel: number, out: THREE.Vector3) => {
+      const u = center.dot(this._tmpLightRight);
+      const v = center.dot(this._tmpLightUp);
+      const d = center.dot(lightDir);
+      const su = Math.round(u / texel) * texel;
+      const sv = Math.round(v / texel) * texel;
+      out
+        .set(0, 0, 0)
+        .addScaledVector(this._tmpLightRight, su)
+        .addScaledVector(this._tmpLightUp, sv)
+        .addScaledVector(lightDir, d);
+    };
+
+    snapInLightSpace(targetCenter, nearTexel, this.lastNearCascadeTarget);
+    snapInLightSpace(targetCenter, farTexel, this.lastFarCascadeTarget);
+
+    const nearDist = 200;
+    this.sunNearCascadeLight.position.set(
+      this.lastNearCascadeTarget.x + lightDir.x * nearDist,
+      Math.max(2, this.lastNearCascadeTarget.y + lightDir.y * nearDist),
+      this.lastNearCascadeTarget.z + lightDir.z * nearDist
+    );
+    this.sunNearCascadeLight.target.position.copy(this.lastNearCascadeTarget);
+    this.sunNearCascadeLight.target.updateMatrixWorld();
+
+    const farDist = 340;
+    this.sunFarCascadeLight.position.set(
+      this.lastFarCascadeTarget.x + lightDir.x * farDist,
+      Math.max(2, this.lastFarCascadeTarget.y + lightDir.y * farDist),
+      this.lastFarCascadeTarget.z + lightDir.z * farDist
+    );
+    this.sunFarCascadeLight.target.position.copy(this.lastFarCascadeTarget);
+    this.sunFarCascadeLight.target.updateMatrixWorld();
+
+    if (wantDual) {
+      // True Dual-Cascade Shadow Blending: Cascade 0 carries 100% solar irradiance while lights_fragment_begin
+      // seamlessly blends Cascade 0 (±48m razor sharp) -> Cascade 1 (±220m full contrast) with 0% shadow washout!
+      this.sunLight.visible = false;
+      this.sunLight.castShadow = false;
+
+      this.sunNearCascadeLight.color.copy(this.sunLight.color);
+      this.sunNearCascadeLight.intensity = baseIntensity;
+      this.sunNearCascadeLight.visible = true;
+      this.sunNearCascadeLight.castShadow = true;
+
+      this.sunFarCascadeLight.color.copy(this.sunLight.color);
+      this.sunFarCascadeLight.intensity = 0.0;
+      this.sunFarCascadeLight.visible = true;
+      this.sunFarCascadeLight.castShadow = true;
+    } else {
+      this.sunLight.visible = true;
+      this.sunLight.castShadow = this.currentGraphicsQuality !== 'low' && baseIntensity > 0.08;
+
+      this.sunNearCascadeLight.visible = false;
+      this.sunNearCascadeLight.castShadow = false;
+      this.sunNearCascadeLight.intensity = 0;
+
+      this.sunFarCascadeLight.visible = false;
+      this.sunFarCascadeLight.castShadow = false;
+      this.sunFarCascadeLight.intensity = 0;
     }
   }
 
@@ -1683,41 +1983,41 @@ export class LightingSystem {
 
     const C_DAWN = {
       sun: new THREE.Color(0xffd5b3), // Gentle warm sunrise gold
-      sunIntensity: 1.10,
+      sunIntensity: 1.12,
       moonIntensity: 0.0,
-      ambient: new THREE.Color(0x757068), // Warm neutral ambient fill lifting shadow sides
-      ambientIntensity: 0.35,
-      hemiSky: new THREE.Color(0x93c5fd), // Soft morning blue sky bounce
-      hemiGround: new THREE.Color(0x645e56), // Soft neutral earth bounce
-      hemiIntensity: 0.85,
+      ambient: new THREE.Color(0x7d746b), // Warm neutral ambient fill lifting shadow sides
+      ambientIntensity: 0.36,
+      hemiSky: new THREE.Color(0xaad2fa), // Soft morning blue sky bounce
+      hemiGround: new THREE.Color(0x9c826b), // Warm morning travertine/terracotta ground-to-soffit bounce
+      hemiIntensity: 0.88,
       fog: new THREE.Color(0xf3e4c3),
-      fogDensity: 0.00070
+      fogDensity: 0.00068
     };
 
     const C_MIDDAY = {
       sun: new THREE.Color(0xfffaec), // Balanced natural sunlight
       sunIntensity: 1.25,             // Calibrated natural tropical sun (1.1 - 1.35)
       moonIntensity: 0.0,
-      ambient: new THREE.Color(0x807d78), // Balanced ambient fill preventing crushed dark facades/NPCs
+      ambient: new THREE.Color(0x847e77), // Balanced ambient fill preventing crushed dark facades/NPCs
       ambientIntensity: 0.38,
-      hemiSky: new THREE.Color(0x9ac4e6), // Natural daylight sky bounce
-      hemiGround: new THREE.Color(0x6d7568), // Soft daylight pavement/foliage bounce
-      hemiIntensity: 1.1,
+      hemiSky: new THREE.Color(0xaad4f5), // Natural daylight sky bounce
+      hemiGround: new THREE.Color(0x9b8c76), // Warm sunlit sandstone/terrace studio bounce for overhangs & soffits
+      hemiIntensity: 1.18,
       fog: new THREE.Color(0xdbeafe),
-      fogDensity: 0.00055
+      fogDensity: 0.00056
     };
 
     const C_SENJA = {
       sun: new THREE.Color(0xf5a265), // Warm low-angle golden sun
       sunIntensity: 1.20,             // Balanced golden hour contrast
       moonIntensity: 0.0,
-      ambient: new THREE.Color(0x726963), // Soft dusk ambient
-      ambientIntensity: 0.32,
-      hemiSky: new THREE.Color(0x94a3b8), // Dusk slate sky bounce (keeps upper roofs cool-balanced, not mud orange)
-      hemiGround: new THREE.Color(0x5b687a), // Soft cool shadow bounce
-      hemiIntensity: 0.72,
+      ambient: new THREE.Color(0x786c63), // Soft dusk ambient
+      ambientIntensity: 0.33,
+      hemiSky: new THREE.Color(0x94a3b8), // Dusk slate-blue sky bounce (keeps upper roofs cool-balanced)
+      hemiGround: new THREE.Color(0xa87c5d), // Rich warm terracotta golden-hour bounce under eaves & colonnades
+      hemiIntensity: 0.86,
       fog: new THREE.Color(0x9d7a72),
-      fogDensity: 0.00058
+      fogDensity: 0.00062
     };
 
     let curSun = new THREE.Color();
@@ -1831,6 +2131,7 @@ export class LightingSystem {
     this.sunLight.color.copy(curSun);
     this.sunLight.intensity = curSunIntensity;
     this.sunLight.castShadow = curSunIntensity > 0.08;
+    this.syncDualCascadeLights(targetCenter);
 
     this.moonLight.color.setHex(0x93c5fd);
     this.moonLight.intensity = curMoonIntensity;
@@ -1845,7 +2146,10 @@ export class LightingSystem {
     this.hemiLight.groundColor.copy(curHemiGround);
     this.hemiLight.intensity = curHemiIntensity;
 
-    this.syncAerialFogWithSkyDome(curFogDensity);
+    // Calibrate aerial perspective fog density subtly for wide 1200m-2000m maps
+    const wideScale = THREE.MathUtils.clamp((this.currentMapSize - 400) / 1600, 0, 1);
+    const calibratedFogDensity = curFogDensity * THREE.MathUtils.lerp(1.0, 0.72, wideScale);
+    this.syncAerialFogWithSkyDome(calibratedFogDensity);
 
     this.updateNightGlowOutputs(hour);
     MaterialLibrary.getInstance().setSunDirection(coords.direction);
@@ -1912,6 +2216,7 @@ export class LightingSystem {
     mapSize: number = 400,
     skipShadowDirty: boolean = false
   ): void {
+    this.currentMapSize = Math.max(400, mapSize);
     if (!this.cameraAnchoredShadowEnabled || this.shadowCameraMode !== mode) {
       this.setCameraAnchoredShadowMode(mode, mapSize);
     }
@@ -1949,6 +2254,7 @@ export class LightingSystem {
       this.sunLight.position.set(sunX, sunY, sunZ);
       this.sunLight.target.position.copy(snappedTarget);
       this.sunLight.target.updateMatrixWorld();
+      this.syncDualCascadeLights(targetCenter);
 
       this.moonLight.position.copy(snappedTarget).addScaledVector(this.moonDirection, 220);
       this.moonLight.target.position.copy(snappedTarget);
@@ -1971,9 +2277,21 @@ export class LightingSystem {
 
     if (preset === 'low') {
       this.sunLight.castShadow = false;
+      this.sunNearCascadeLight.castShadow = false;
+      this.sunNearCascadeLight.visible = false;
+      this.sunFarCascadeLight.castShadow = false;
+      this.sunFarCascadeLight.visible = false;
       if (this.sunLight.shadow.map) {
         this.sunLight.shadow.map.dispose();
         this.sunLight.shadow.map = null as any;
+      }
+      if (this.sunNearCascadeLight.shadow.map) {
+        this.sunNearCascadeLight.shadow.map.dispose();
+        this.sunNearCascadeLight.shadow.map = null as any;
+      }
+      if (this.sunFarCascadeLight.shadow.map) {
+        this.sunFarCascadeLight.shadow.map.dispose();
+        this.sunFarCascadeLight.shadow.map = null as any;
       }
       return;
     }
@@ -2012,10 +2330,17 @@ export class LightingSystem {
       this.sunLight.shadow.map = null as any;
     }
     this.sunLight.shadow.needsUpdate = true;
+    this.syncDualCascadeLights(this.lastShadowCenter);
   }
 
   public setShadowsEnabled(enabled: boolean): void {
-    this.sunLight.castShadow = enabled;
+    if (this.isDualCascadeActive()) {
+      this.sunNearCascadeLight.castShadow = enabled;
+      this.sunFarCascadeLight.castShadow = enabled;
+      this.sunLight.castShadow = false;
+    } else {
+      this.sunLight.castShadow = enabled;
+    }
   }
 
   public activeAtmospherePreset: GeographicAtmospherePreset = 'tropical_sunny';
@@ -2075,6 +2400,7 @@ export class LightingSystem {
     this.scene.background = new THREE.Color(cfg.horizonColor);
     this.sunLight.color.setHex(cfg.sunColor);
     this.sunLight.intensity = cfg.sunIntensity;
+    this.syncDualCascadeLights(targetCenter);
     this.hemiLight.color.setHex(cfg.hemiSkyColor);
     this.hemiLight.groundColor.setHex(cfg.hemiGroundColor);
     this.hemiLight.intensity = cfg.hemiIntensity;
@@ -2132,6 +2458,10 @@ export class LightingSystem {
   public dispose(): void {
     this.scene.remove(this.sunLight);
     this.scene.remove(this.sunLight.target);
+    this.scene.remove(this.sunNearCascadeLight);
+    this.scene.remove(this.sunNearCascadeLight.target);
+    this.scene.remove(this.sunFarCascadeLight);
+    this.scene.remove(this.sunFarCascadeLight.target);
     this.scene.remove(this.moonLight);
     this.scene.remove(this.moonLight.target);
     this.scene.remove(this.sunHelperMesh);
@@ -2145,6 +2475,12 @@ export class LightingSystem {
 
     if (this.sunLight.shadow.map) {
       this.sunLight.shadow.map.dispose();
+    }
+    if (this.sunNearCascadeLight.shadow.map) {
+      this.sunNearCascadeLight.shadow.map.dispose();
+    }
+    if (this.sunFarCascadeLight.shadow.map) {
+      this.sunFarCascadeLight.shadow.map.dispose();
     }
     if (this.envMapRenderTarget) {
       this.envMapRenderTarget.dispose();

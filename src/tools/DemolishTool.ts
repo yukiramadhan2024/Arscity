@@ -37,27 +37,39 @@ export class DemolishTool {
 
   public update(): void {
     // 1. Raycast for potential targets (buildings, roads, landscape, rivers) using spatial/bounding-sphere culling
-    // Check buildings first
+    // Check buildings first (supports both unbatched building groups and Mega-Batched BatchedMesh chunks!)
     const bldHits = this.raycastManager.raycastObjects([this.engine.buildingManager.masterGroup]);
     if (bldHits.length > 0) {
-      let curr: THREE.Object3D | null = bldHits[0].object;
-      let bldId: string | null = null;
-      while (curr && curr !== this.engine.buildingManager.masterGroup) {
-        if (curr.userData && curr.userData.buildingId) {
-          bldId = curr.userData.buildingId;
-          break;
+      const resolvedGrp = this.engine.buildingManager.resolveBuildingGroupFromHit?.(bldHits[0]) ?? null;
+      let bldId: string | null = resolvedGrp?.userData?.buildingId
+        ? String(resolvedGrp.userData.buildingId)
+        : null;
+      let highlightObj: THREE.Object3D = resolvedGrp || bldHits[0].object;
+      if (!bldId) {
+        let curr: THREE.Object3D | null = bldHits[0].object;
+        while (curr && curr !== this.engine.buildingManager.masterGroup) {
+          if (curr.userData && curr.userData.buildingId) {
+            bldId = curr.userData.buildingId;
+            highlightObj = curr;
+            break;
+          }
+          curr = curr.parent;
         }
-        curr = curr.parent;
       }
       if (bldId) {
-        this.setHoveredTarget('building', bldId, curr || bldHits[0].object);
+        this.setHoveredTarget('building', bldId, highlightObj);
         return;
       }
     }
 
-    // Check roads
+    // Check roads (supports both unbatched edge groups and BatchedMesh road batches)
     const roadHits = this.raycastManager.raycastObjects([this.engine.roadManager.masterGroup]);
     if (roadHits.length > 0) {
+      const resolved = this.engine.roadManager.resolveRoadHit?.(roadHits[0]);
+      if (resolved && resolved.kind === 'edge') {
+        this.setHoveredTarget('road', resolved.id, resolved.object);
+        return;
+      }
       let curr: THREE.Object3D | null = roadHits[0].object;
       let edgeId: string | null = null;
       while (curr && curr !== this.engine.roadManager.masterGroup) {

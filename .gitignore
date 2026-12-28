@@ -4,6 +4,7 @@ node_modules/
 # Production build outputs
 dist/
 dist-ssr/
+dist-desktop/
 cpp/build/
 
 # Local caches & logs

@@ -75,7 +75,17 @@ export class FloodSimulationSystem {
       value: Array.from({ length: 8 }, () => new THREE.Vector3(9999, 0, 9999)),
     },
     uLampCount: { value: 0 },
+    uPlanarReflectionTex: { value: null as THREE.Texture | null },
+    uPlanarReflectionMatrix: { value: new THREE.Matrix4() },
+    uPlanarReflectionStrength: { value: 0.0 },
   };
+  private readonly fallbackPlanarTex: THREE.DataTexture = (() => {
+    const tex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, THREE.RGBAFormat);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  })();
 
   // TS fallback grid (when WASM not initialized)
   private tsGround = new Float32Array(TS_CELLS);
@@ -118,12 +128,13 @@ export class FloodSimulationSystem {
     this.floodDataTex.flipY = false;
     this.floodDataTex.generateMipmaps = false;
     this.shaderUniforms.uFloodDataTex.value = this.floodDataTex;
+    this.shaderUniforms.uPlanarReflectionTex.value = this.fallbackPlanarTex;
 
     this.overlayMat = new THREE.MeshStandardMaterial({
       color: 0x091624,
       roughness: 0.08,
       metalness: 0.12,
-      envMapIntensity: 0.22,
+      envMapIntensity: 0.0,
       transparent: true,
       opacity: 0.96,
       depthWrite: false,
@@ -131,7 +142,7 @@ export class FloodSimulationSystem {
       polygonOffsetFactor: -1.5,
       polygonOffsetUnits: -1.5,
     });
-    this.overlayMat.customProgramCacheKey = () => 'arscity_flood_reflective_shallow_v9_3';
+    this.overlayMat.customProgramCacheKey = () => 'arscity_flood_reflective_shallow_v10_0';
     this.overlayMat.onBeforeCompile = (shader) => {
       shader.uniforms.uFloodDataTex = this.shaderUniforms.uFloodDataTex;
       shader.uniforms.uTime = this.shaderUniforms.uTime;
@@ -143,6 +154,9 @@ export class FloodSimulationSystem {
       shader.uniforms.uQualityLevel = this.shaderUniforms.uQualityLevel;
       shader.uniforms.uLampPositions = this.shaderUniforms.uLampPositions;
       shader.uniforms.uLampCount = this.shaderUniforms.uLampCount;
+      shader.uniforms.uPlanarReflectionTex = this.shaderUniforms.uPlanarReflectionTex;
+      shader.uniforms.uPlanarReflectionMatrix = this.shaderUniforms.uPlanarReflectionMatrix;
+      shader.uniforms.uPlanarReflectionStrength = this.shaderUniforms.uPlanarReflectionStrength;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -150,10 +164,12 @@ export class FloodSimulationSystem {
           `#include <common>
 uniform sampler2D uFloodDataTex;
 uniform float uTime;
+uniform mat4 uPlanarReflectionMatrix;
 varying float vFloodDepth;
 varying float vFloodGround;
 varying vec2 vFloodUv;
-varying vec3 vFloodWorldPos;`
+varying vec3 vFloodWorldPos;
+varying vec4 vFloodPlanarClip;`
         )
         .replace(
           '#include <begin_vertex>',
@@ -168,7 +184,9 @@ vFloodDepth = fDepth;
 float waveLift = sin(position.x * 0.65 + uTime * 2.8) * cos(position.z * 0.62 - uTime * 2.2) * 0.006 * smoothstep(0.025, 0.16, fDepth);
 float wetRise = 0.145 + fDepth * 0.48;
 transformed.y = (fGround >= -0.25) ? (fGround + wetRise + waveLift) : (fGround - 0.25);
-vFloodWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+vec4 floodWorldV4 = modelMatrix * vec4(transformed, 1.0);
+vFloodWorldPos = floodWorldV4.xyz;
+vFloodPlanarClip = uPlanarReflectionMatrix * floodWorldV4;`
         );
       shader.fragmentShader = shader.fragmentShader
         .replace(
@@ -184,10 +202,13 @@ uniform float uRainIntensity;
 uniform float uQualityLevel;
 uniform vec3 uLampPositions[8];
 uniform int uLampCount;
+uniform sampler2D uPlanarReflectionTex;
+uniform float uPlanarReflectionStrength;
 varying float vFloodDepth;
 varying float vFloodGround;
 varying vec2 vFloodUv;
 varying vec3 vFloodWorldPos;
+varying vec4 vFloodPlanarClip;
 
 float floodHash21(vec2 p) {
   p = fract(p * vec2(123.34, 456.21));
@@ -260,8 +281,8 @@ float shoreNoise = (floodValueNoise(vFloodWorldPos.xz * 0.22) - 0.5) * 0.042 + (
 float smoothDepth = clamp(sampledFlood.y + shoreNoise * smoothstep(0.0, 0.12, sampledFlood.y), 0.0, 0.45);
 if (smoothDepth < 0.018 || sampledFlood.x < -0.25) discard;
 float fRatio = clamp(smoothDepth / 0.36, 0.0, 1.0);
-vec3 dayWaterBase = mix(vec3(0.07, 0.19, 0.30), vec3(0.03, 0.11, 0.21), fRatio);
-vec3 nightWaterBase = mix(vec3(0.012, 0.025, 0.052), vec3(0.006, 0.014, 0.032), fRatio);
+vec3 dayWaterBase = mix(vec3(0.06, 0.17, 0.28), vec3(0.025, 0.09, 0.19), fRatio);
+vec3 nightWaterBase = mix(vec3(0.005, 0.011, 0.024), vec3(0.003, 0.007, 0.016), fRatio);
 diffuseColor.rgb = mix(dayWaterBase, nightWaterBase, uNightFactor);
 vec3 fViewDir = normalize(cameraPosition - vFloodWorldPos);
 float fNdotV = max(fViewDir.y, 0.0);
@@ -326,12 +347,31 @@ if (uNightFactor > 0.05) {
   nightLampRefl += amberWindowCol * winShimmer * (0.20 + 0.36 * fresnel) * uNightFactor;
 }
 
-// Crisp bright concentric raindrop ring crests
-vec3 ringHighlight = mix(vec3(0.84, 0.94, 1.0), vec3(1.0, 0.80, 0.44), uNightFactor) * clamp(rainInfo.z * 0.78, 0.0, 0.58);
+// Crisp bright concentric raindrop ring crests (calibrated subtle at night so real-time dark mirror stays rich!)
+vec3 ringHighlight = mix(vec3(0.84, 0.94, 1.0), vec3(0.75, 0.68, 0.52), uNightFactor) * clamp(rainInfo.z * mix(0.72, 0.26, uNightFactor), 0.0, mix(0.54, 0.22, uNightFactor));
 
-totalEmissiveRadiance += skyRefl * mix(0.22, 0.72, fresnel) * mix(0.88, 1.12, rfRatio) * (1.0 - uNightFactor * 0.72);
+// Real-Time Planar Mirror Reflection on deep flood puddles (buildings, streetlights, night windows, living clouds)
+vec3 planarFloodMirror = vec3(0.0);
+float planarBlend = 0.0;
+if (uPlanarReflectionStrength > 0.001 && vFloodPlanarClip.w > 0.001) {
+  vec2 rawUV = vFloodPlanarClip.xy / vFloodPlanarClip.w;
+  vec2 rippleDistort = (waterN.xz) * mix(0.018, 0.007, clamp(length(cameraPosition - vFloodWorldPos) / 80.0, 0.0, 1.0));
+  vec2 reflUV = clamp(rawUV + rippleDistort, vec2(0.002), vec2(0.998));
+  float edgeMask = smoothstep(0.0, 0.035, rawUV.x) * smoothstep(1.0, 0.965, rawUV.x)
+                 * smoothstep(0.0, 0.035, rawUV.y) * smoothstep(1.0, 0.965, rawUV.y);
+  planarFloodMirror = texture2D(uPlanarReflectionTex, reflUV).rgb;
+  planarBlend = clamp(uPlanarReflectionStrength * edgeMask * mix(0.62, 0.95, fresnel) * smoothstep(0.022, 0.10, sampledFloodE.y), 0.0, 0.95);
+}
+
+vec3 envRefl = mix(
+  skyRefl * mix(0.22, 0.72, fresnel) * mix(0.88, 1.12, rfRatio) * (1.0 - uNightFactor * 0.72),
+  planarFloodMirror * mix(0.92, 0.92, uNightFactor),
+  planarBlend
+);
+totalEmissiveRadiance += envRefl;
 totalEmissiveRadiance += sunGlintCol * sunSpec * 0.95;
-totalEmissiveRadiance += nightLampRefl;
+// When real-time planar mirror is active at night, keep procedural lamp glow very subtle so real dark sky & window mirror pops!
+totalEmissiveRadiance += min(nightLampRefl, vec3(0.55)) * mix(1.0, 0.12, planarBlend);
 totalEmissiveRadiance += ringHighlight;`
         );
     };
@@ -403,6 +443,37 @@ totalEmissiveRadiance += ringHighlight;`
         lamps[i].copy(env.lampPositions[i]);
       }
     }
+  }
+
+  public setPlanarReflection(
+    texture: THREE.Texture | null,
+    matrix: THREE.Matrix4,
+    strength: number
+  ): void {
+    this.shaderUniforms.uPlanarReflectionTex.value = texture || this.fallbackPlanarTex;
+    this.shaderUniforms.uPlanarReflectionMatrix.value.copy(matrix);
+    this.shaderUniforms.uPlanarReflectionStrength.value = THREE.MathUtils.clamp(strength, 0, 1);
+  }
+
+  public getAverageFloodSurfaceY(): number {
+    let sumY = 0;
+    let count = 0;
+    let maxY = -Infinity;
+    for (let i = 0; i < 64 * 64; i++) {
+      const g = this.floodDataArray[i * 4];
+      const d = this.floodDataArray[i * 4 + 1];
+      if (d > 0.03 && g >= -0.05) {
+        const surfY = g + 0.145 + d * 0.48;
+        sumY += surfY;
+        count++;
+        if (surfY > maxY) maxY = surfY;
+      }
+    }
+    if (count > 0) {
+      // Blend toward upper flood surface so planar clip sits cleanly above asphalt carriageway (y = +0.10m)
+      return Math.max(0.22, (sumY / count) * 0.35 + maxY * 0.65);
+    }
+    return 0.26;
   }
 
   /**
@@ -597,18 +668,37 @@ totalEmissiveRadiance += ringHighlight;`
       ex.flood_configure(this.worldSize);
 
       if (terrain) {
+        const groundView = core.f32View(ex.flood_ground_ptr(), this.gridDim * this.gridDim);
+        const half = this.worldSize * 0.5;
+        const invDenom = 1 / Math.max(1, this.gridDim - 1);
+        const hasDesignFn = typeof (terrain as any).getDesignSurfaceHeightAt === 'function';
         const terrainSyncedToSameCore = (terrain as any).wasmCore === core && terrain.syncHeightsToWasm?.();
         if (terrainSyncedToSameCore) {
           ex.flood_sync_ground_from_terrain();
+          if (hasDesignFn) {
+            for (let r = 0; r < this.gridDim; r++) {
+              const wz = -half + r * invDenom * this.worldSize;
+              for (let c = 0; c < this.gridDim; c++) {
+                const idx = r * this.gridDim + c;
+                if (groundView[idx] < -0.05) {
+                  const wx = -half + c * invDenom * this.worldSize;
+                  const designY = (terrain as any).getDesignSurfaceHeightAt(wx, wz);
+                  // Preserve sub-asphalt roadbed trenches as floodable street elevation (never flood true river/sea beds!)
+                  if (designY >= -0.05) {
+                    groundView[idx] = designY;
+                  }
+                }
+              }
+            }
+          }
         } else {
-          const groundView = core.f32View(ex.flood_ground_ptr(), this.gridDim * this.gridDim);
-          const half = this.worldSize * 0.5;
-          const invDenom = 1 / Math.max(1, this.gridDim - 1);
           for (let r = 0; r < this.gridDim; r++) {
             const wz = -half + r * invDenom * this.worldSize;
             for (let c = 0; c < this.gridDim; c++) {
               const wx = -half + c * invDenom * this.worldSize;
-              groundView[r * this.gridDim + c] = terrain.getHeightAt(wx, wz);
+              const rawY = terrain.getHeightAt(wx, wz);
+              const designY = hasDesignFn ? (terrain as any).getDesignSurfaceHeightAt(wx, wz) : rawY;
+              groundView[r * this.gridDim + c] = designY >= -0.05 ? Math.max(rawY, designY) : rawY;
             }
           }
         }
@@ -674,11 +764,14 @@ totalEmissiveRadiance += ringHighlight;`
     this.tsInfil.fill(0.0025);
     this.tsDrain.fill(0);
     const half = this.worldSize * 0.5;
+    const hasDesignFnTs = Boolean(terrain && typeof (terrain as any).getDesignSurfaceHeightAt === 'function');
     for (let r = 0; r < TS_DIM; r++) {
       const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
       for (let c = 0; c < TS_DIM; c++) {
         const wx = -half + (c / (TS_DIM - 1)) * this.worldSize;
-        this.tsGround[r * TS_DIM + c] = terrain ? terrain.getHeightAt(wx, wz) : 0;
+        const rawY = terrain ? terrain.getHeightAt(wx, wz) : 0;
+        const designY = hasDesignFnTs ? (terrain as any).getDesignSurfaceHeightAt(wx, wz) : rawY;
+        this.tsGround[r * TS_DIM + c] = designY >= -0.05 ? Math.max(rawY, designY) : rawY;
       }
     }
     if (lotManager) {
@@ -953,5 +1046,6 @@ totalEmissiveRadiance += ringHighlight;`
     this.overlayGeo.dispose();
     this.overlayMat.dispose();
     this.floodDataTex.dispose();
+    this.fallbackPlanarTex.dispose();
   }
 }

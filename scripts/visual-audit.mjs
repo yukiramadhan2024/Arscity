@@ -1689,6 +1689,194 @@ async function runGateV91(page, report) {
   console.log('[visual-audit] Gate v91 Telemetry:', JSON.stringify(report.gateV91, null, 2));
 }
 
+async function runGateV100(page, report) {
+  console.log('\n--- Running GATE v100 (Hybrid Desktop + Mega-Batching + Planar Water + Archviz Studio Lighting) Visual Audit ---');
+
+  // 1. Malioboro 3D Mega-Batching (< 700 draw calls) + Dual-Cascade Soft Shadows + Warm Bounce + Instant 2D Check
+  await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setGraphicsQuality('ultra');
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setTimeOfDay(10.5);
+    window.__arscityDebug.setOrbitCamera([44, 24, 48], [0, 2.0, 0]);
+  });
+  await waitFrames(page, 18);
+
+  const latency2D = await page.evaluate(() => {
+    return window.__arscityDebug.measure2DSwitchLatency();
+  });
+  await waitFrames(page, 10);
+  const malioboroTelemetry = await page.evaluate(() => window.__arscityDebug.getV100AuditTelemetry());
+  await snap(page, 'v100_01_malioboro_megabatch_cascades.png');
+
+  // 2. Daytime Real-Time Planar Mirror Water Reflection (Clean Caldera Lake + lakeside architecture, trees, bridge & clouds!)
+  const dayPlanarStats = await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('empty');
+    const eng = window.__arscityDebug.getEngine();
+    eng.floodSimulationSystem?.clearWater();
+    eng.applyGeographicPresetInGame('caldera_lake', false);
+    eng.setGraphicsQuality('ultra');
+    eng.setWeather('clear', true);
+    eng.setCloudDensityMode('cloudy', true);
+    window.__arscityDebug.setTimeOfDay(10.2);
+
+    const lakes = eng.terrain.lakeBasins || [];
+    const lake = lakes[0] || { x: 0, z: 0, radius: 46, waterLevelY: 4.8 };
+    const shoreR = Math.max(36, (lake.radius || 46) + 5);
+    const THREE = window.__ARSCITY_THREE__;
+
+    // Add a scenic elevated lakeside bridge spanning cleanly ABOVE the northern cove water (zero wet road/pedestrians)
+    eng.roadManager.beginBatch();
+    eng.roadManager.addRoad(
+      new THREE.Vector3(lake.x - shoreR * 0.88, 0, lake.z - shoreR * 0.42),
+      new THREE.Vector3(lake.x + shoreR * 0.88, 0, lake.z - shoreR * 0.42),
+      'local',
+      undefined,
+      {
+        skipAnimation: true,
+        disableCulDeSac: true,
+        elevationOffset: 6.0,
+        startElevationOffset: 6.0,
+        endElevationOffset: 6.0,
+      }
+    );
+    eng.roadManager.endBatch(true);
+
+    // Place crisp lakeside buildings + trees along far northern shoreline directly reflected in the mirror plane
+    eng.buildingManager.beginBatch();
+    const presets = ['cafe_joglo_kopi', 'ruko_3fl', 'office_tower', 'house_2fl', 'ruko_3fl'];
+    for (let i = 0; i < presets.length; i++) {
+      const ang = -Math.PI * 0.72 + i * 0.11;
+      const bx = lake.x + Math.cos(ang) * (shoreR + 6);
+      const bz = lake.z + Math.sin(ang) * (shoreR + 6);
+      const by = Math.max(lake.waterLevelY + 0.4, eng.terrain.getHeightAt(bx, bz));
+      eng.buildingManager.addBuilding(
+        {
+          id: `v100_lakeside_bld_${i}`,
+          presetKey: presets[i],
+          name: `Lakeside Villa ${i + 1}`,
+          category: i % 2 === 0 ? 'commercial' : 'residential',
+          position: new THREE.Vector3(bx, by, bz),
+          rotationY: Math.atan2(lake.x - bx, lake.z - bz),
+          width: i === 2 ? 12 : 9,
+          length: i === 2 ? 12 : 10,
+          floorCount: i === 2 ? 4 : i === 1 ? 3 : 2,
+          floorHeight: 3.4,
+          roofType: i === 0 ? 'joglo' : i === 2 ? 'flat' : 'hip',
+          roofOverhang: 0.9,
+          wallMaterial: 'plaster',
+          wallColor: i % 2 === 0 ? '#f8fafc' : '#f5ebe0',
+          roofMaterial: 'clay_tile',
+        },
+        { skipAnimation: true }
+      );
+    }
+    eng.buildingManager.endBatch(true);
+
+    // Place camera low over southern lake water looking north across mirror lake toward bridge, buildings, trees & clouds
+    const camX = lake.x + 8;
+    const camZ = lake.z + Math.min(lake.radius * 0.84, 42);
+    const camY = lake.waterLevelY + 3.6;
+    window.__arscityDebug.setOrbitCamera([camX, camY, camZ], [lake.x, lake.waterLevelY + 2.2, lake.z - shoreR * 0.65]);
+    return { lakeX: lake.x, lakeZ: lake.z, lakeR: lake.radius, waterLevelY: lake.waterLevelY };
+  });
+  await waitFrames(page, 14);
+  const dayPlanarTelemetry = await page.evaluate(() => window.__arscityDebug.getV100AuditTelemetry());
+  await snap(page, 'v100_02_planar_water_reflection_day.png');
+
+  // 3. Nighttime Real-Time Planar Reflections (glowing 2700K windows, streetlights & night clouds on water/flood)
+  await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setGraphicsQuality('ultra');
+    window.__arscityDebug.setWeather('rain', true);
+    window.__arscityDebug.setTimeOfDay(21.25);
+    const eng = window.__arscityDebug.getEngine();
+    // Seed a prominent reflective street puddle along lit Malioboro corridor so buildings, windows & lamps reflect vividly
+    eng.floodSimulationSystem.seedFloodPuddle(0, 0, 32, 0.28);
+    eng.floodSimulationSystem.seedFloodPuddle(0, -28, 28, 0.26);
+    eng.floodSimulationSystem.seedFloodPuddle(0, 28, 26, 0.24);
+    eng.floodSimulationSystem.setOverlayVisible(true);
+    window.__arscityDebug.setOrbitCamera([18, 5.4, 34], [0, 3.6, -14]);
+  });
+  await waitFrames(page, 16);
+  const nightPlanarTelemetry = await page.evaluate(() => window.__arscityDebug.getV100AuditTelemetry());
+  await snap(page, 'v100_03_planar_water_reflection_night.png');
+
+  // 4. Golden-Hour Outdoor Volumetric Sun Shafts + Aerial Perspective on wide skyline + architectural glass reflections
+  await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    window.__arscityDebug.clearSelection();
+    const eng = window.__arscityDebug.getEngine();
+    eng.floodSimulationSystem?.clearWater();
+    eng.onCityPulseChanged?.(null);
+    window.__arscityDebug.setGraphicsQuality('ultra');
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setCloudDensityMode('clear', true);
+    window.__arscityDebug.setTimeOfDay(16.95); // Low golden-hour sun (~16:57 WIB, grazing over rooftops!)
+    const sDir = eng.lightingSystem.getSkyDomeUniforms().uSunDirection.value;
+    // Position camera looking directly across Malioboro rooftops & architectural glass toward the golden-hour sun!
+    const dist = 56;
+    const camPos = [-sDir.x * dist, 13.5, -sDir.z * dist];
+    const target = [sDir.x * 26, 9.0, sDir.z * 26];
+    window.__arscityDebug.setOrbitCamera(camPos, target);
+  });
+  await waitFrames(page, 16);
+  const goldenHourTelemetry = await page.evaluate(() => window.__arscityDebug.getV100AuditTelemetry());
+  await snap(page, 'v100_04_golden_hour_sun_shafts_aerial.png');
+
+  // 5. Settings Modal displaying Live GPU Verification Badge, Runtime Mode, FPS Cap (60/120/144/Unlimited), Fullscreen (F11), & Desktop Controls
+  await page.evaluate(() => {
+    const store = window.__ARSCITY_UI_STORE__.getState();
+    store.setShowSettings(true);
+  });
+  await page.waitForSelector('[data-testid="settings-gpu-verification-badge"]', { timeout: 10000 });
+  await waitFrames(page, 6);
+  // Scroll Settings body so Kualitas Grafis, FPS Cap, Fullscreen F11, GPU Badge, and Desktop Folder buttons are centered cleanly
+  const settingsAudit = await page.evaluate(() => {
+    const body = document.querySelector('.modal-sheet-body');
+    const gpuEl = document.querySelector('[data-testid="settings-gpu-verification-badge"]');
+    if (body && gpuEl) {
+      body.scrollTop = Math.max(0, gpuEl.offsetTop - 255);
+    }
+    return {
+      hasGpuBadge: Boolean(gpuEl),
+      runtimeModeText: document.querySelector('[data-testid="settings-runtime-mode-badge"]')?.textContent?.trim() || '',
+      gpuTierText: document.querySelector('[data-testid="settings-gpu-tier-badge"]')?.textContent?.trim() || '',
+      gpuRendererText: document.querySelector('[data-testid="settings-gpu-renderer-name"]')?.textContent?.trim() || '',
+      hasDesktopStorageRow: Boolean(document.querySelector('[data-testid="settings-desktop-storage-row"]')),
+    };
+  });
+  await waitFrames(page, 8);
+  await snap(page, 'v100_05_settings_gpu_fps_desktop_panel.png');
+
+  await page.evaluate(() => {
+    window.__ARSCITY_UI_STORE__.getState().setShowSettings(false);
+  });
+
+  report.gateV100 = {
+    latency2D,
+    malioboroTelemetry,
+    dayPlanarStats,
+    dayPlanarTelemetry: {
+      planarReflection: dayPlanarTelemetry.planarReflection,
+      drawCalls: dayPlanarTelemetry.drawCalls,
+    },
+    nightPlanarTelemetry: {
+      planarReflection: nightPlanarTelemetry.planarReflection,
+      drawCalls: nightPlanarTelemetry.drawCalls,
+    },
+    goldenHourTelemetry: {
+      archvizPost: goldenHourTelemetry.archvizPost,
+      dualCascadeShadows: goldenHourTelemetry.dualCascadeShadows,
+      drawCalls: goldenHourTelemetry.drawCalls,
+    },
+    settingsAudit,
+  };
+  console.log('[visual-audit] Gate v100 Telemetry:', JSON.stringify(report.gateV100, null, 2));
+}
+
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const executablePath = findLocalBrowserExecutable();
@@ -1765,6 +1953,9 @@ async function main() {
     }
     if (SELECTED_GATE === 'v91' || SELECTED_GATE === 'all') {
       await runGateV91(page, report);
+    }
+    if (SELECTED_GATE === 'v100' || SELECTED_GATE === 'all') {
+      await runGateV100(page, report);
     }
 
     report.consoleErrors = consoleErrors;

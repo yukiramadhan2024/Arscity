@@ -1,4 +1,5 @@
 import { CitySaveData } from './CitySerializer';
+import { getDesktopBridge } from '../core/desktop/DesktopBridge';
 
 export interface StorageSlotInfo {
   slotId: string;
@@ -446,6 +447,12 @@ export class IndexedDBStorage {
       try {
         const data = saveFn();
         const res = await this.saveSlot('autosave', data);
+        const desktop = getDesktopBridge();
+        if (desktop && res.success) {
+          try {
+            await desktop.saveNativeCity('autosave', data.cityTitle || 'Simpan Otomatis', JSON.stringify(data));
+          } catch {}
+        }
         if (onComplete) onComplete(res);
       } catch (err: any) {
         if (onComplete) {
@@ -455,8 +462,36 @@ export class IndexedDBStorage {
     }, delayMs);
   }
 
+  private static async mergeDesktopNativeMaps(list: SavedMapMeta[]): Promise<SavedMapMeta[]> {
+    const desktop = getDesktopBridge();
+    if (!desktop) return list;
+    try {
+      const nativeSaves = await desktop.listNativeSaves();
+      if (!Array.isArray(nativeSaves) || nativeSaves.length === 0) return list;
+      const byId = new Map<string, SavedMapMeta>();
+      for (const m of list) byId.set(m.id, m);
+      for (const ns of nativeSaves) {
+        const existing = byId.get(ns.id);
+        if (!existing || ns.updatedAt > existing.updatedAt) {
+          byId.set(ns.id, {
+            id: ns.id,
+            name: ns.name || ns.id,
+            updatedAt: ns.updatedAt,
+            buildingCount: ns.buildingCount,
+            roadCount: ns.roadCount,
+            lotCount: ns.lotCount,
+            isPresetFork: ns.id.includes('malioboro'),
+          });
+        }
+      }
+      return Array.from(byId.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+    } catch {
+      return list;
+    }
+  }
+
   /**
-   * List all saved maps with metadata across IndexedDB and fallback storage
+   * List all saved maps with metadata across IndexedDB, fallback storage, and Desktop native Documents/Arscity/Saves/*.arscity
    */
   public static async listSavedMaps(): Promise<SavedMapMeta[]> {
     const worker = this.getWorker();
@@ -484,7 +519,7 @@ export class IndexedDBStorage {
           if (duplicateIdsToDelete.length > 0) {
             Promise.all(duplicateIdsToDelete.map((dupId) => this.deleteMapById(dupId))).catch(() => {});
           }
-          return deduplicated;
+          return await this.mergeDesktopNativeMaps(deduplicated);
         }
       } catch (workerErr) {
         console.warn('[IndexedDBStorage] Worker list maps failed, fallback to main thread:', workerErr);
@@ -583,11 +618,22 @@ export class IndexedDBStorage {
       Promise.all(duplicateIdsToDelete.map((dupId) => this.deleteMapById(dupId))).catch(() => {});
     }
 
-    return deduplicated;
+    return await this.mergeDesktopNativeMaps(deduplicated);
   }
 
   public static async loadMapById(id: string): Promise<CitySaveData | null> {
-    return this.loadSlot(id);
+    const fromIdb = await this.loadSlot(id);
+    if (fromIdb) return fromIdb;
+    const desktop = getDesktopBridge();
+    if (desktop) {
+      try {
+        const nativeRes = await desktop.loadNativeCity(id);
+        if (nativeRes.success && nativeRes.data) {
+          return JSON.parse(nativeRes.data) as CitySaveData;
+        }
+      } catch {}
+    }
+    return null;
   }
 
   public static async saveMapById(
@@ -603,7 +649,13 @@ export class IndexedDBStorage {
 
   public static async deleteMapById(id: string): Promise<void> {
     this.removeKnownMapId(id);
-    return this.deleteSlot(id);
+    await this.deleteSlot(id);
+    const desktop = getDesktopBridge();
+    if (desktop) {
+      try {
+        await desktop.deleteNativeCity(id);
+      } catch {}
+    }
   }
 
   public static async createNewEmptyMap(name: string = 'Kota Baru'): Promise<{ id: string; state: CitySaveData }> {
