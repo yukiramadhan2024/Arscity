@@ -886,7 +886,6 @@ export class IntersectionBuilder {
 
     // 3. Elevated Viaduct Support Pier if elevated, or retaining embankment skirt on ground slopes
     if (elevOffset >= 2.5) {
-      const groundY = terrain ? terrain.getHeightAt(cx, cz) : 0;
       const slabH = 0.65;
       const slabGeo = new THREE.CylinderGeometry(outerR + 0.25, outerR - 0.15, slabH, 32);
       const slabMesh = new THREE.Mesh(slabGeo, mats.curb);
@@ -897,15 +896,18 @@ export class IntersectionBuilder {
       freezeMesh(slabMesh);
       mesh.add(slabMesh);
 
-      const pierH = Math.max(1.2, asphaltY - slabH - groundY + 0.5);
-      const pierGeo = new THREE.CylinderGeometry(1.4, 1.75, pierH, 16);
-      const pierMesh = new THREE.Mesh(pierGeo, mats.curb);
-      pierMesh.name = `RoundaboutViaductPier_${node.id}`;
-      pierMesh.position.set(cx, groundY - 0.5 + pierH * 0.5, cz);
-      pierMesh.castShadow = true;
-      pierMesh.receiveShadow = true;
-      freezeMesh(pierMesh);
-      mesh.add(pierMesh);
+      this.attachElevatedJunctionPierOrStraddle(
+        mesh,
+        node,
+        graph,
+        terrain,
+        asphaltY - slabH,
+        outerR + 1.5,
+        1.4,
+        'RoundaboutViaductPier',
+        [],
+        mats.curb
+      );
     } else if (terrain) {
       const skirtPositions: number[] = [];
       const skirtIndices: number[] = [];
@@ -1231,9 +1233,8 @@ export class IntersectionBuilder {
 
     const nodeElevOffset = node.elevationOffset ?? 0;
 
-    // Elevated flyover junction: viaduct soffit + central pier instead of ground retaining skirt
+    // Elevated flyover junction: viaduct soffit + straddle-bent / clear pier instead of ground retaining skirt
     if (nodeElevOffset >= 2.5) {
-      const groundY = terrain ? terrain.getHeightAt(node.position.x, node.position.z) : 0;
       const mats = this.getCulDeSacMaterials();
       const slabH = 0.65;
       const slabGeo = new THREE.CylinderGeometry(radius * 1.05, radius * 0.92, slabH, 20);
@@ -1247,17 +1248,19 @@ export class IntersectionBuilder {
       slabMesh.updateMatrixWorld(true);
       mesh.add(slabMesh);
 
-      const pierH = Math.max(1.0, intersectionAsphaltY - slabH - groundY + 0.5);
-      const pierGeo = new THREE.CylinderGeometry(0.95, 1.2, pierH, 14);
-      const pierMesh = new THREE.Mesh(pierGeo, mats.curb);
-      pierMesh.name = `FlyoverIntersectionPier_${node.id}`;
-      pierMesh.position.set(node.position.x, groundY - 0.5 + pierH * 0.5, node.position.z);
-      pierMesh.castShadow = true;
-      pierMesh.receiveShadow = true;
-      pierMesh.matrixAutoUpdate = false;
-      pierMesh.updateMatrix();
-      pierMesh.updateMatrixWorld(true);
-      mesh.add(pierMesh);
+      const candidateNormals = edgeData.map((ed) => ({ x: -ed.dir.z, z: ed.dir.x }));
+      this.attachElevatedJunctionPierOrStraddle(
+        mesh,
+        node,
+        graph,
+        terrain,
+        intersectionAsphaltY - slabH,
+        radius + 1.5,
+        0.95,
+        'FlyoverIntersectionPier',
+        candidateNormals,
+        mats.curb
+      );
     } else if (terrain) {
       const skirtPositions: number[] = [];
       const skirtIndices: number[] = [];
@@ -1435,8 +1438,9 @@ export class IntersectionBuilder {
       }
     }
 
-    // Add crisp white zebra crosswalk markings on multi-way vehicular intersections (>= 3 branches)
-    if (edgeData.length >= 3) {
+    // Add crisp white zebra crosswalk markings on multi-way ground vehicular intersections (>= 3 branches)
+    // Elevated junctions skip zebra crosswalks & ground APILL signals
+    if (edgeData.length >= 3 && nodeElevOffset < 2.5) {
       this.addZebraCrosswalks(mesh, node, edgeData, radius, terrain, intersectionAsphaltY);
       // Automatic 3-color APILL traffic-light poles at arterial/collector 3-way & 4-way intersections
       if (isEligibleApillIntersection(node, graph)) {
@@ -1452,6 +1456,236 @@ export class IntersectionBuilder {
     return mesh;
   }
 
+  public static isPierFootprintOnLowerRoad(
+    graph: RoadGraph,
+    x: number,
+    z: number,
+    radius: number,
+    currentElevAt: number,
+    excludeEdgeId?: string
+  ): boolean {
+    for (const n of graph.nodes.values()) {
+      const nElev = n.elevationOffset ?? 0;
+      if (nElev >= currentElevAt - 2.5) continue;
+      if (!graph.isJunctionNode(n.id) && !n.isRoundabout) continue;
+      let lowerCorridorHalfW = 4.0;
+      if (n.isRoundabout && n.connectedEdgeIds.length >= 3) {
+        const rb = this.getRoundaboutMetrics(n, graph);
+        lowerCorridorHalfW = rb.outerSidewalkRadius;
+      } else {
+        let maxCorridor = 4.0;
+        for (const eid of n.connectedEdgeIds) {
+          const e = graph.edges.get(eid);
+          if (!e) continue;
+          const p = { ...ROAD_PROFILES[e.type], ...e.customProfile };
+          maxCorridor = Math.max(maxCorridor, (p.width || 8.0) * 0.5 + (p.sidewalkWidth || 0));
+        }
+        lowerCorridorHalfW = maxCorridor * 1.25;
+      }
+      if (Math.hypot(x - n.position.x, z - n.position.z) <= lowerCorridorHalfW + radius + 0.65) {
+        return true;
+      }
+    }
+
+    for (const edge of graph.edges.values()) {
+      if (excludeEdgeId && edge.id === excludeEdgeId) continue;
+      if (!edge.controlPoints || edge.controlPoints.length < 2) continue;
+      const p = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+      const lowerCorridorHalfW = (p.width || 8.0) * 0.5 + (p.sidewalkWidth || 0);
+      const steps = Math.max(12, Math.min(60, Math.ceil((edge.length || 10) * 1.5)));
+      let pA = graph.sampleBezier(edge.controlPoints, 0);
+      for (let s = 1; s <= steps; s++) {
+        const pB = graph.sampleBezier(edge.controlPoints, s / steps);
+        const dx = pB.x - pA.x;
+        const dz = pB.z - pA.z;
+        const lenSq = dx * dx + dz * dz;
+        if (lenSq > 1e-6) {
+          const u = THREE.MathUtils.clamp(((x - pA.x) * dx + (z - pA.z) * dz) / lenSq, 0, 1);
+          const globalT = (s - 1 + u) / steps;
+          const edgeElevAt = graph.getEdgeElevationOffsetAt(edge, globalT);
+          if (edgeElevAt < currentElevAt - 2.5) {
+            const dist = Math.hypot(x - (pA.x + u * dx), z - (pA.z + u * dz));
+            if (dist <= lowerCorridorHalfW + radius + 0.65) {
+              return true;
+            }
+          }
+        }
+        pA = pB;
+      }
+    }
+    return false;
+  }
+
+  private static attachElevatedJunctionPierOrStraddle(
+    parentMesh: THREE.Mesh,
+    node: RoadNode,
+    graph: RoadGraph,
+    terrain: Terrain | undefined,
+    slabBottomY: number,
+    minHalfSpan: number,
+    pierRadius: number,
+    pierNamePrefix: string,
+    candidateDirs: Array<{ x: number; z: number }>,
+    mat: THREE.Material
+  ): void {
+    const cx = node.position.x;
+    const cz = node.position.z;
+    const nodeElevOffset = node.elevationOffset ?? 0;
+    const getGroundAt = (wx: number, wz: number): number => (terrain ? terrain.getHeightAt(wx, wz) : 0);
+    const freezeObj = (o: THREE.Object3D) => {
+      o.matrixAutoUpdate = false;
+      o.updateMatrix();
+      o.updateMatrixWorld(true);
+    };
+
+    const hitsLower = this.isPierFootprintOnLowerRoad(graph, cx, cz, pierRadius, nodeElevOffset);
+    if (!hitsLower) {
+      const footY = getGroundAt(cx, cz) - 0.5;
+      const pierH = Math.max(1.0, slabBottomY - footY);
+      const pierGeo = new THREE.CylinderGeometry(pierRadius, pierRadius * 1.22, pierH, 14);
+      const pierMesh = new THREE.Mesh(pierGeo, mat);
+      pierMesh.name = `${pierNamePrefix}_${node.id}`;
+      pierMesh.position.set(cx, footY + pierH * 0.5, cz);
+      pierMesh.castShadow = true;
+      pierMesh.receiveShadow = true;
+      freezeObj(pierMesh);
+      parentMesh.add(pierMesh);
+      parentMesh.userData.flyoverPiers = [
+        { x: cx, z: cz, radius: pierRadius, isStraddleBent: false },
+      ];
+      return;
+    }
+
+    const legRadius = Math.max(0.65, pierRadius * 0.82);
+    const axes: Array<{ x: number; z: number }> = [...candidateDirs];
+    for (let deg = 0; deg < 180; deg += 15) {
+      const rad = (deg * Math.PI) / 180;
+      axes.push({ x: Math.cos(rad), z: Math.sin(rad) });
+    }
+
+    let bestCx = cx;
+    let bestCz = cz;
+    let bestAxis = axes[0];
+    let bestLeftSpan = Math.min(28.0, Math.max(minHalfSpan, 9.0));
+    let bestRightSpan = bestLeftSpan;
+    let foundClear = false;
+    const startSpan = Math.max(minHalfSpan, 7.5);
+    const maxCenterOff = Math.min(4.5, Math.max(2.0, minHalfSpan * 0.42));
+    const centerOffsets: Array<[number, number]> = [
+      [0, 0],
+      [0, -maxCenterOff],
+      [0, maxCenterOff],
+      [-maxCenterOff, 0],
+      [maxCenterOff, 0],
+    ];
+
+    for (const [ox, oz] of centerOffsets) {
+      if (foundClear) break;
+      const tcx = cx + ox;
+      const tcz = cz + oz;
+      for (let span = startSpan; span <= 28.0 && !foundClear; span += 1.0) {
+        for (const ax of axes) {
+          const len = Math.hypot(ax.x, ax.z) || 1;
+          const nx = ax.x / len;
+          const nz = ax.z / len;
+          const xL = tcx - nx * span;
+          const zL = tcz - nz * span;
+          const xR = tcx + nx * span;
+          const zR = tcz + nz * span;
+          if (
+            !this.isPierFootprintOnLowerRoad(graph, xL, zL, legRadius + 0.55, nodeElevOffset) &&
+            !this.isPierFootprintOnLowerRoad(graph, xR, zR, legRadius + 0.55, nodeElevOffset)
+          ) {
+            bestCx = tcx;
+            bestCz = tcz;
+            bestAxis = { x: nx, z: nz };
+            bestLeftSpan = span;
+            bestRightSpan = span;
+            foundClear = true;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!foundClear) {
+      for (const [ox, oz] of centerOffsets) {
+        if (foundClear) break;
+        const tcx = cx + ox;
+        const tcz = cz + oz;
+        for (const ax of axes) {
+          const len = Math.hypot(ax.x, ax.z) || 1;
+          const nx = ax.x / len;
+          const nz = ax.z / len;
+          let foundL = -1;
+          let foundR = -1;
+          for (let span = startSpan; span <= 28.0; span += 1.0) {
+            if (foundL < 0 && !this.isPierFootprintOnLowerRoad(graph, tcx - nx * span, tcz - nz * span, legRadius + 0.55, nodeElevOffset)) {
+              foundL = span;
+            }
+            if (foundR < 0 && !this.isPierFootprintOnLowerRoad(graph, tcx + nx * span, tcz + nz * span, legRadius + 0.55, nodeElevOffset)) {
+              foundR = span;
+            }
+            if (foundL > 0 && foundR > 0) {
+              bestCx = tcx;
+              bestCz = tcz;
+              bestAxis = { x: nx, z: nz };
+              bestLeftSpan = foundL;
+              bestRightSpan = foundR;
+              foundClear = true;
+              break;
+            }
+          }
+          if (foundClear) break;
+        }
+      }
+    }
+
+    const xL = bestCx - bestAxis.x * bestLeftSpan;
+    const zL = bestCz - bestAxis.z * bestLeftSpan;
+    const xR = bestCx + bestAxis.x * bestRightSpan;
+    const zR = bestCz + bestAxis.z * bestRightSpan;
+
+    const straddleGroup = new THREE.Group();
+    straddleGroup.name = `FlyoverIntersectionStraddleBent_${node.id}`;
+
+    const beamH = 1.05;
+    const beamSpan = bestLeftSpan + bestRightSpan + legRadius * 2.4;
+    const beamShift = (bestRightSpan - bestLeftSpan) * 0.5;
+    const beamMesh = new THREE.Mesh(new THREE.BoxGeometry(1.35, beamH, beamSpan), mat);
+    beamMesh.name = `FlyoverIntersectionStraddleBeam_${node.id}`;
+    beamMesh.position.set(bestCx + bestAxis.x * beamShift, slabBottomY - beamH * 0.5 + 0.05, bestCz + bestAxis.z * beamShift);
+    beamMesh.rotation.y = Math.atan2(bestAxis.x, bestAxis.z);
+    beamMesh.castShadow = true;
+    beamMesh.receiveShadow = true;
+    freezeObj(beamMesh);
+    straddleGroup.add(beamMesh);
+
+    const buildLeg = (lx: number, lz: number, suffix: 'L' | 'R') => {
+      const footY = getGroundAt(lx, lz) - 0.5;
+      const legH = Math.max(0.8, slabBottomY - beamH * 0.3 - footY);
+      const legMesh = new THREE.Mesh(
+        new THREE.CylinderGeometry(legRadius, legRadius * 1.18, legH, 10),
+        mat
+      );
+      legMesh.name = `${pierNamePrefix}_${node.id}_${suffix}`;
+      legMesh.position.set(lx, footY + legH * 0.5, lz);
+      legMesh.castShadow = true;
+      legMesh.receiveShadow = true;
+      freezeObj(legMesh);
+      straddleGroup.add(legMesh);
+    };
+    buildLeg(xL, zL, 'L');
+    buildLeg(xR, zR, 'R');
+
+    freezeObj(straddleGroup);
+    parentMesh.add(straddleGroup);
+    parentMesh.userData.flyoverPiers = [
+      { x: xL, z: zL, radius: legRadius, isStraddleBent: true },
+      { x: xR, z: zR, radius: legRadius, isStraddleBent: true },
+    ];
+  }
+
   /**
    * Generates realistic zebra crossing stripes across intersecting road branches.
    */
@@ -1463,6 +1697,7 @@ export class IntersectionBuilder {
     terrain?: Terrain,
     intersectionAsphaltY?: number
   ): void {
+    if ((node.elevationOffset ?? 0) >= 2.5) return;
     const zebraPositions: number[] = [];
     const zebraIndices: number[] = [];
     let vertIdx = 0;

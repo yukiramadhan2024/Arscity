@@ -60,12 +60,7 @@ export class RoadGeometryBuilder {
         roughness: 0.42,
         metalness: 0.35,
       });
-      const beacon = new THREE.MeshStandardMaterial({
-        color: 0xfc8296,
-        emissive: new THREE.Color(0xfc8296),
-        emissiveIntensity: 0.85,
-        roughness: 0.35,
-      });
+      const beacon = RoadPropPlacer.getPylonBeaconMaterial();
       archRib.userData.isSharedMaterial = true;
       pylonAccent.userData.isSharedMaterial = true;
       cable.userData.isSharedMaterial = true;
@@ -345,6 +340,115 @@ export class RoadGeometryBuilder {
       rampBlendFactor,
       hasBridge
     };
+  }
+
+  public static checkPierFootprintOnLowerRoad(
+    roadManager: RoadManager | undefined,
+    graph: RoadGraph,
+    x: number,
+    z: number,
+    radius: number,
+    currentElevAt: number,
+    excludeEdgeId?: string
+  ): boolean {
+    if (roadManager && typeof (roadManager as any).isPierFootprintOnLowerRoad === 'function') {
+      return (roadManager as any).isPierFootprintOnLowerRoad(x, z, radius, currentElevAt, excludeEdgeId);
+    }
+    return IntersectionBuilder.isPierFootprintOnLowerRoad(graph, x, z, radius, currentElevAt, excludeEdgeId);
+  }
+
+  public static collectConnectedElevatedChain(
+    seedEdge: RoadEdge,
+    graph: RoadGraph
+  ): {
+    edges: Array<{ edge: RoadEdge; reversed: boolean }>;
+    totalLength: number;
+    hostEdgeId: string;
+  } {
+    const getEdgeElevPair = (e: RoadEdge): [number, number] => {
+      const sn = graph.nodes.get(e.startNodeId);
+      const en = graph.nodes.get(e.endNodeId);
+      return [
+        e.startElevationOffset ?? sn?.elevationOffset ?? e.elevationOffset ?? 0,
+        e.endElevationOffset ?? en?.elevationOffset ?? e.elevationOffset ?? 0,
+      ];
+    };
+    const isElevatedChainSegment = (e: RoadEdge, baseTier?: number): boolean => {
+      const [e0, e1] = getEdgeElevPair(e);
+      if (Math.min(e0, e1) < 4.0) return false;
+      if (Math.abs(e0 - e1) > 1.5) return false;
+      if (baseTier !== undefined) {
+        if (Math.abs(e0 - baseTier) > 1.5 || Math.abs(e1 - baseTier) > 1.5) return false;
+      }
+      return true;
+    };
+
+    if (!isElevatedChainSegment(seedEdge)) {
+      return {
+        edges: [{ edge: seedEdge, reversed: false }],
+        totalLength: seedEdge.length || 0,
+        hostEdgeId: seedEdge.id,
+      };
+    }
+
+    const [seedE0, seedE1] = getEdgeElevPair(seedEdge);
+    const baseTier = (seedE0 + seedE1) * 0.5;
+    const visited = new Set<string>([seedEdge.id]);
+    const forwardList: Array<{ edge: RoadEdge; reversed: boolean }> = [];
+    const backwardList: Array<{ edge: RoadEdge; reversed: boolean }> = [];
+
+    // Walk forward from seedEdge.endNodeId
+    let currNodeId = seedEdge.endNodeId;
+    while (currNodeId) {
+      const node = graph.nodes.get(currNodeId);
+      if (!node || node.connectedEdgeIds.length !== 2 || node.isRoundabout || graph.isJunctionNode(node.id)) break;
+      const nodeElev = node.elevationOffset ?? 0;
+      if (nodeElev < 4.0 || Math.abs(nodeElev - baseTier) > 1.5) break;
+      const nextId = node.connectedEdgeIds.find((id) => !visited.has(id));
+      if (!nextId) break;
+      const nextEdge = graph.edges.get(nextId);
+      if (!nextEdge || !isElevatedChainSegment(nextEdge, baseTier)) break;
+      visited.add(nextId);
+      const reversed = nextEdge.endNodeId === currNodeId;
+      forwardList.push({ edge: nextEdge, reversed });
+      currNodeId = reversed ? nextEdge.startNodeId : nextEdge.endNodeId;
+    }
+
+    // Walk backward from seedEdge.startNodeId
+    currNodeId = seedEdge.startNodeId;
+    while (currNodeId) {
+      const node = graph.nodes.get(currNodeId);
+      if (!node || node.connectedEdgeIds.length !== 2 || node.isRoundabout || graph.isJunctionNode(node.id)) break;
+      const nodeElev = node.elevationOffset ?? 0;
+      if (nodeElev < 4.0 || Math.abs(nodeElev - baseTier) > 1.5) break;
+      const prevId = node.connectedEdgeIds.find((id) => !visited.has(id));
+      if (!prevId) break;
+      const prevEdge = graph.edges.get(prevId);
+      if (!prevEdge || !isElevatedChainSegment(prevEdge, baseTier)) break;
+      visited.add(prevId);
+      const reversed = prevEdge.startNodeId === currNodeId;
+      backwardList.unshift({ edge: prevEdge, reversed });
+      currNodeId = reversed ? prevEdge.endNodeId : prevEdge.startNodeId;
+    }
+
+    const edges = [...backwardList, { edge: seedEdge, reversed: false }, ...forwardList];
+    let totalLength = 0;
+    let bestHost = edges[0].edge;
+    let bestScore = -1;
+    const midIdx = (edges.length - 1) * 0.5;
+    for (let i = 0; i < edges.length; i++) {
+      const e = edges[i].edge;
+      const len = e.length || 0;
+      totalLength += len;
+      const centerBias = 1.0 - Math.abs(i - midIdx) * 0.001;
+      const score = len * centerBias;
+      if (score > bestScore) {
+        bestScore = score;
+        bestHost = e;
+      }
+    }
+
+    return { edges, totalLength, hostEdgeId: bestHost.id };
   }
 
   /**
@@ -2102,7 +2206,7 @@ export class RoadGeometryBuilder {
       group.userData.maxBridgeSpanM = Math.round(maxBridgeSpanM);
     }
 
-    // 5e. Multi-Level Flyover Viaduct Superstructure (+6m Elevated Deck, Hammerhead Concrete Piers & Safety Guardrails)
+    // 5e. Multi-Level Flyover Viaduct Superstructure (Beveled Box-Girder, Jersey Parapets, Straddle-Bent Piers & Auto Cable-Stayed >70m)
     if (isElevatedEdge) {
       const viaductHalfW = halfWidth + (profile.sidewalkWidth > 0 ? profile.sidewalkWidth : 0.28);
       const concreteMat = this.curbMaterial!;
@@ -2117,15 +2221,105 @@ export class RoadGeometryBuilder {
       }
       const railMetalMat = this.flyoverRailMaterial;
 
-      // 5e-1. Box-Girder Concrete Viaduct Deck Underside
+      const appendBoxSegmentLocal = (
+        posArr: number[],
+        uvArr: number[],
+        idxArr: number[],
+        vOffset: number,
+        ax: number, ay: number, az: number,
+        bx: number, by: number, bz: number,
+        nx: number, nz: number,
+        halfThick: number,
+        halfHeight: number
+      ): number => {
+        const hX = nx * halfThick;
+        const hZ = nz * halfThick;
+        const pts = [
+          [ax - hX, ay + halfHeight, az - hZ],
+          [ax + hX, ay + halfHeight, az + hZ],
+          [ax - hX, ay - halfHeight, az - hZ],
+          [ax + hX, ay - halfHeight, az + hZ],
+          [bx - hX, by + halfHeight, bz - hZ],
+          [bx + hX, by + halfHeight, bz + hZ],
+          [bx - hX, by - halfHeight, bz - hZ],
+          [bx + hX, by - halfHeight, bz + hZ],
+        ];
+        const segLen = Math.hypot(bx - ax, bz - az) || 1;
+        for (let k = 0; k < 8; k++) {
+          posArr.push(pts[k][0], pts[k][1], pts[k][2]);
+          uvArr.push(k >= 4 ? segLen : 0, (k % 2) * 0.2);
+        }
+        const b = vOffset;
+        idxArr.push(b + 0, b + 1, b + 4, b + 1, b + 5, b + 4);
+        idxArr.push(b + 1, b + 3, b + 5, b + 3, b + 7, b + 5);
+        idxArr.push(b + 2, b + 0, b + 6, b + 0, b + 4, b + 6);
+        idxArr.push(b + 3, b + 2, b + 7, b + 2, b + 6, b + 7);
+        return vOffset + 8;
+      };
+
+      const appendVerticalPostLocal = (
+        posArr: number[],
+        uvArr: number[],
+        idxArr: number[],
+        vOffset: number,
+        px: number, yBot: number, yTop: number, pz: number,
+        halfS: number
+      ): number => {
+        const pts = [
+          [px - halfS, yBot, pz - halfS],
+          [px + halfS, yBot, pz - halfS],
+          [px + halfS, yBot, pz + halfS],
+          [px - halfS, yBot, pz + halfS],
+          [px - halfS, yTop, pz - halfS],
+          [px + halfS, yTop, pz - halfS],
+          [px + halfS, yTop, pz + halfS],
+          [px - halfS, yTop, pz + halfS],
+        ];
+        for (let k = 0; k < 8; k++) {
+          posArr.push(pts[k][0], pts[k][1], pts[k][2]);
+          uvArr.push((k % 2) * 0.1, k >= 4 ? 0.7 : 0);
+        }
+        const b = vOffset;
+        idxArr.push(b + 0, b + 1, b + 5, b + 0, b + 5, b + 4);
+        idxArr.push(b + 1, b + 2, b + 6, b + 1, b + 6, b + 5);
+        idxArr.push(b + 2, b + 3, b + 7, b + 2, b + 7, b + 6);
+        idxArr.push(b + 3, b + 0, b + 4, b + 3, b + 4, b + 7);
+        idxArr.push(b + 4, b + 5, b + 6, b + 4, b + 6, b + 7);
+        return vOffset + 8;
+      };
+
+      // 5e-1. Multi-step Beveled Concrete Box-Girder Viaduct Deck (fascia lip + angled soffit haunch + end-cap diaphragms)
       const deckPos: number[] = [];
       const deckUvs: number[] = [];
       const deckIdx: number[] = [];
       let dvCount = 0;
       let spanOpen = false;
+      const spineHalfW = viaductHalfW * 0.62;
+
+      const pushBoxEndCap = (baseIdx: number, isStartCap: boolean): void => {
+        if (isStartCap) {
+          deckIdx.push(
+            baseIdx + 0, baseIdx + 1, baseIdx + 5,
+            baseIdx + 1, baseIdx + 4, baseIdx + 5,
+            baseIdx + 1, baseIdx + 2, baseIdx + 4,
+            baseIdx + 2, baseIdx + 3, baseIdx + 4
+          );
+        } else {
+          deckIdx.push(
+            baseIdx + 0, baseIdx + 5, baseIdx + 1,
+            baseIdx + 1, baseIdx + 5, baseIdx + 4,
+            baseIdx + 1, baseIdx + 4, baseIdx + 2,
+            baseIdx + 2, baseIdx + 4, baseIdx + 3
+          );
+        }
+      };
+
       for (let i = 0; i <= segments; i++) {
         const clearance = roadBaseY[i] - rawGroundY[i];
         if (clearance < 0.35) {
+          if (spanOpen && dvCount >= 6) {
+            pushBoxEndCap(dvCount - 6, false);
+          }
           spanOpen = false;
           continue;
         }
@@ -2133,38 +2327,50 @@ export class RoadGeometryBuilder {
         const norm = normals[i];
         const dist = distances[i];
         const deckTopY = roadBaseY[i] - 0.02;
-        const deckDepth = THREE.MathUtils.clamp(clearance * 0.35, 0.32, 0.78);
+        const deckDepth = THREE.MathUtils.clamp(clearance * 0.32, 0.42, 0.95);
+        const fasciaLip = Math.min(0.22, deckDepth * 0.45);
+        const lipY = deckTopY - fasciaLip;
         const deckBotY = deckTopY - deckDepth;
 
         const lTop = pt.clone().addScaledVector(norm, -viaductHalfW);
-        const rTop = pt.clone().addScaledVector(norm, viaductHalfW);
-        const lBot = pt.clone().addScaledVector(norm, -(viaductHalfW * 0.82));
-        const rBot = pt.clone().addScaledVector(norm, viaductHalfW * 0.82);
+        const lLip = lTop;
+        const lSpine = pt.clone().addScaledVector(norm, -spineHalfW);
+        const rSpine = pt.clone().addScaledVector(norm, spineHalfW);
+        const rLip = pt.clone().addScaledVector(norm, viaductHalfW);
+        const rTop = rLip;
 
-        deckPos.push(lTop.x, deckTopY, lTop.z);
-        deckPos.push(rTop.x, deckTopY, rTop.z);
-        deckPos.push(lBot.x, deckBotY, lBot.z);
-        deckPos.push(rBot.x, deckBotY, rBot.z);
-        deckUvs.push(0, dist * 0.25, 1, dist * 0.25, 0.1, dist * 0.25, 0.9, dist * 0.25);
+        deckPos.push(
+          lTop.x, deckTopY, lTop.z,
+          lLip.x, lipY, lLip.z,
+          lSpine.x, deckBotY, lSpine.z,
+          rSpine.x, deckBotY, rSpine.z,
+          rLip.x, lipY, rLip.z,
+          rTop.x, deckTopY, rTop.z
+        );
+        const vCoord = dist * 0.25;
+        deckUvs.push(
+          0.0, vCoord,
+          0.06, vCoord,
+          0.22, vCoord,
+          0.78, vCoord,
+          0.94, vCoord,
+          1.0, vCoord
+        );
 
-        if (spanOpen && dvCount >= 4) {
-          const pLT = dvCount - 4;
-          const pRT = dvCount - 3;
-          const pLB = dvCount - 2;
-          const pRB = dvCount - 1;
-          const cLT = dvCount;
-          const cRT = dvCount + 1;
-          const cLB = dvCount + 2;
-          const cRB = dvCount + 3;
-          // Soffit bottom
-          deckIdx.push(pLB, cLB, pRB, pRB, cLB, cRB);
-          // Left tapered fascia
-          deckIdx.push(pLT, pLB, cLT, pLB, cLB, cLT);
-          // Right tapered fascia
-          deckIdx.push(pRT, cRT, pRB, pRB, cRT, cRB);
+        if (!spanOpen) {
+          pushBoxEndCap(dvCount, true);
+        } else if (dvCount >= 6) {
+          const pv = dvCount - 6;
+          const cv = dvCount;
+          for (let k = 0; k < 5; k++) {
+            deckIdx.push(pv + k, cv + k, pv + k + 1, pv + k + 1, cv + k, cv + k + 1);
+          }
         }
         spanOpen = true;
-        dvCount += 4;
+        dvCount += 6;
+      }
+      if (spanOpen && dvCount >= 6) {
+        pushBoxEndCap(dvCount - 6, false);
       }
 
       if (deckPos.length > 0) {
@@ -2180,72 +2386,151 @@ export class RoadGeometryBuilder {
         group.add(deckMesh);
       }
 
-      // 5e-2. Safety Guardrails (Jersey Barrier Parapet + Navy Steel Top Rail) on Left & Right Edges
+      // 5e-2. Solid Concrete Jersey Parapets (0.68m, beveled inner batter, full UVs) & Steel Guardrail Posts + Dual Rails (+1.06m & +0.86m)
       for (const side of [-1, 1] as const) {
         const barPos: number[] = [];
+        const barUvs: number[] = [];
         const barIdx: number[] = [];
-        const railPos: number[] = [];
-        const railIdx: number[] = [];
         let bv = 0;
-        let rv = 0;
         let gOpen = false;
-        const parapetH = 0.62;
-        const parapetThick = 0.26;
-        const topRailH = 1.04;
+
+        const metalPos: number[] = [];
+        const metalUvs: number[] = [];
+        const metalIdx: number[] = [];
+        let mv = 0;
+
+        const parapetH = 0.68;
+        const parapetBaseThick = 0.26;
+        const parapetKneeThick = 0.22;
+        const parapetTopThick = 0.16;
+        const parapetKneeH = 0.20;
+        const topRailH = 1.06;
+        const midRailH = 0.86;
+
+        let prevRailSample: { center: THREE.Vector3; norm: THREE.Vector3; baseY: number } | null = null;
+        let lastPostDist = -999;
+
+        const pushParapetCap = (baseIdx: number, isStartCap: boolean): void => {
+          // 5 vertices: 0=inBot, 1=inKnee, 2=inTop, 3=outTop, 4=outBot
+          const flip = (side === -1) !== isStartCap;
+          if (!flip) {
+            barIdx.push(
+              baseIdx + 0, baseIdx + 1, baseIdx + 4,
+              baseIdx + 1, baseIdx + 2, baseIdx + 3,
+              baseIdx + 1, baseIdx + 3, baseIdx + 4
+            );
+          } else {
+            barIdx.push(
+              baseIdx + 0, baseIdx + 4, baseIdx + 1,
+              baseIdx + 1, baseIdx + 3, baseIdx + 2,
+              baseIdx + 1, baseIdx + 4, baseIdx + 3
+            );
+          }
+        };
 
         for (let i = 0; i <= segments; i++) {
           const d = distances[i];
           const clearance = roadBaseY[i] - rawGroundY[i];
           if (clearance < 0.28 || d < swTrimStart || d > swTrimEnd) {
+            if (gOpen && bv >= 5) {
+              pushParapetCap(bv - 5, false);
+            }
             gOpen = false;
+            prevRailSample = null;
             continue;
           }
           const pt = points[i];
           const norm = normals[i];
           const baseY = roadBaseY[i] + (profile.sidewalkWidth > 0 ? curbStep : 0.02);
           const outerOff = side * viaductHalfW;
-          const innerOff = outerOff - side * parapetThick;
 
-          const pIn = pt.clone().addScaledVector(norm, innerOff);
+          const pInBot = pt.clone().addScaledVector(norm, outerOff - side * parapetBaseThick);
+          const pInKnee = pt.clone().addScaledVector(norm, outerOff - side * parapetKneeThick);
+          const pInTop = pt.clone().addScaledVector(norm, outerOff - side * parapetTopThick);
           const pOut = pt.clone().addScaledVector(norm, outerOff);
+
           barPos.push(
-            pIn.x, baseY + parapetH, pIn.z,
+            pInBot.x, baseY, pInBot.z,
+            pInKnee.x, baseY + parapetKneeH, pInKnee.z,
+            pInTop.x, baseY + parapetH, pInTop.z,
             pOut.x, baseY + parapetH, pOut.z,
-            pIn.x, baseY, pIn.z,
             pOut.x, baseY, pOut.z
           );
-          if (gOpen && bv >= 4) {
-            const p0 = bv - 4, p1 = bv - 3, p2 = bv - 2, p3 = bv - 1;
-            const c0 = bv, c1 = bv + 1, c2 = bv + 2, c3 = bv + 3;
-            barIdx.push(p0, p1, c0, p1, c1, c0);
-            barIdx.push(p1, p3, c1, p3, c3, c1);
-            barIdx.push(p2, p0, c2, p0, c0, c2);
-          }
-          bv += 4;
-
-          // Continuous steel safety rail at +1.04m
-          const rIn = pt.clone().addScaledVector(norm, outerOff - side * 0.16);
-          const rOut = pt.clone().addScaledVector(norm, outerOff - side * 0.08);
-          railPos.push(
-            rIn.x, baseY + topRailH, rIn.z,
-            rOut.x, baseY + topRailH, rOut.z,
-            rIn.x, baseY + topRailH - 0.08, rIn.z,
-            rOut.x, baseY + topRailH - 0.08, rOut.z
+          const uDist = d * 0.5;
+          barUvs.push(
+            uDist, 0.0,
+            uDist, parapetKneeH,
+            uDist, parapetH,
+            uDist, parapetH + 0.16,
+            uDist, parapetH + 0.84
           );
-          if (gOpen && rv >= 4) {
-            const p0 = rv - 4, p1 = rv - 3, p2 = rv - 2, p3 = rv - 1;
-            const c0 = rv, c1 = rv + 1, c2 = rv + 2, c3 = rv + 3;
-            railIdx.push(p0, p1, c0, p1, c1, c0);
-            railIdx.push(p1, p3, c1, p3, c3, c1);
-            railIdx.push(p2, p0, c2, p0, c0, c2);
+
+          if (!gOpen) {
+            pushParapetCap(bv, true);
+          } else if (bv >= 5) {
+            const pv = bv - 5;
+            const cv = bv;
+            for (let k = 0; k < 4; k++) {
+              if (side === 1) {
+                barIdx.push(pv + k, cv + k, pv + k + 1, pv + k + 1, cv + k, cv + k + 1);
+              } else {
+                barIdx.push(pv + k, pv + k + 1, cv + k, pv + k + 1, cv + k + 1, cv + k);
+              }
+            }
           }
-          rv += 4;
+          bv += 5;
           gOpen = true;
+
+          // Steel posts (~2.4m interval) + top (+1.06m) & mid (+0.86m) safety rails seated atop Jersey parapet
+          const railCenter = pt.clone().addScaledVector(norm, outerOff - side * (parapetTopThick * 0.5));
+          if (d - lastPostDist >= 2.4 || !prevRailSample) {
+            mv = appendVerticalPostLocal(
+              metalPos,
+              metalUvs,
+              metalIdx,
+              mv,
+              railCenter.x,
+              baseY + parapetH,
+              baseY + topRailH + 0.02,
+              railCenter.z,
+              0.032
+            );
+            lastPostDist = d;
+          }
+          if (prevRailSample) {
+            mv = appendBoxSegmentLocal(
+              metalPos,
+              metalUvs,
+              metalIdx,
+              mv,
+              prevRailSample.center.x, prevRailSample.baseY + topRailH, prevRailSample.center.z,
+              railCenter.x, baseY + topRailH, railCenter.z,
+              norm.x, norm.z,
+              0.036,
+              0.028
+            );
+            mv = appendBoxSegmentLocal(
+              metalPos,
+              metalUvs,
+              metalIdx,
+              mv,
+              prevRailSample.center.x, prevRailSample.baseY + midRailH, prevRailSample.center.z,
+              railCenter.x, baseY + midRailH, railCenter.z,
+              norm.x, norm.z,
+              0.024,
+              0.020
+            );
+          }
+          prevRailSample = { center: railCenter, norm: norm.clone(), baseY };
+        }
+        if (gOpen && bv >= 5) {
+          pushParapetCap(bv - 5, false);
         }
 
         if (barPos.length > 0) {
           const bGeo = new THREE.BufferGeometry();
           bGeo.setAttribute('position', new THREE.Float32BufferAttribute(barPos, 3));
+          bGeo.setAttribute('uv', new THREE.Float32BufferAttribute(barUvs, 2));
           bGeo.setIndex(barIdx);
           bGeo.computeVertexNormals();
           const bMesh = new THREE.Mesh(bGeo, concreteMat);
@@ -2254,10 +2539,11 @@ export class RoadGeometryBuilder {
           bMesh.receiveShadow = true;
           group.add(bMesh);
         }
-        if (railPos.length > 0) {
+        if (metalPos.length > 0) {
           const rGeo = new THREE.BufferGeometry();
-          rGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPos, 3));
-          rGeo.setIndex(railIdx);
+          rGeo.setAttribute('position', new THREE.Float32BufferAttribute(metalPos, 3));
+          rGeo.setAttribute('uv', new THREE.Float32BufferAttribute(metalUvs, 2));
+          rGeo.setIndex(metalIdx);
           rGeo.computeVertexNormals();
           const rMesh = new THREE.Mesh(rGeo, railMetalMat);
           rMesh.name = side === -1 ? 'FlyoverGuardrailSteel_Left' : 'FlyoverGuardrailSteel_Right';
@@ -2266,7 +2552,483 @@ export class RoadGeometryBuilder {
         }
       }
 
-      // 5e-3. Concrete Viaduct Support Piers with Hammerhead Caps spaced every ~16m
+      // Helper for exact terrain-grounded footing Y (never centerline rawGroundY)
+      const getTerrainFootY = (wx: number, wz: number): number =>
+        (terrain ? terrain.getHeightAt(wx, wz) : 0) - 0.65;
+
+      const isLowerRoadBlocked = (wx: number, wz: number, rad: number, elevVal: number): boolean =>
+        RoadGeometryBuilder.checkPierFootprintOnLowerRoad(
+          roadManager,
+          graph,
+          wx,
+          wz,
+          rad,
+          elevVal,
+          edge.id
+        );
+
+      const flyoverPiers: Array<{ x: number; z: number; radius: number; isStraddleBent: boolean }> = [];
+      const minValidPierDist = Math.max(4.0, swTrimStart + 2.0);
+      const maxValidPierDist = totalArcLen - Math.max(4.0, endSwRadius > 0 ? endSwRadius + 2.0 : 4.0);
+
+      // Helper to resolve a clear Straddle-Bent Portal span (leftSpan, rightSpan) along deck normal & ±4m station shift
+      const findClearPortalStation = (
+        baseDist: number,
+        legRadius: number,
+        minSpan: number,
+        allowStationShift: boolean
+      ): {
+        dist: number;
+        samp: ReturnType<typeof sampleAtDistance>;
+        elevAt: number;
+        deckBotY: number;
+        leftSpan: number;
+        rightSpan: number;
+      } | null => {
+        const shifts = allowStationShift ? [0, 2.0, -2.0, 4.0, -4.0, 6.0, -6.0, 8.0, -8.0, 10.0, -10.0] : [0];
+        for (const shift of shifts) {
+          const candDist = baseDist + shift;
+          if (candDist < minValidPierDist || candDist > maxValidPierDist) continue;
+          const s = sampleAtDistance(candDist);
+          const u = candDist / totalArcLen;
+          const smoothU = u * u * (3 - 2 * u);
+          const elevAt = startElevOffset + (endElevOffset - startElevOffset) * smoothU;
+          const idxNear = Math.min(segments, Math.max(0, Math.round(u * segments)));
+          const localClearance = Math.max(elevAt, s.gy - rawGroundY[idxNear]);
+          if (localClearance < 1.55) continue;
+          const deckDepth = THREE.MathUtils.clamp(localClearance * 0.32, 0.42, 0.95);
+          const deckBotY = s.gy - deckDepth;
+
+          // First try symmetric expansion up to 28m
+          for (let span = minSpan; span <= 28.0; span += 1.0) {
+            const xL = s.pt.x - s.norm.x * span;
+            const zL = s.pt.z - s.norm.z * span;
+            const xR = s.pt.x + s.norm.x * span;
+            const zR = s.pt.z + s.norm.z * span;
+            if (
+              !isLowerRoadBlocked(xL, zL, legRadius + 0.55, elevAt) &&
+              !isLowerRoadBlocked(xR, zR, legRadius + 0.55, elevAt)
+            ) {
+              return { dist: candDist, samp: s, elevAt, deckBotY, leftSpan: span, rightSpan: span };
+            }
+          }
+          // Fallback: independent left & right span expansion up to 28m
+          let foundL = -1;
+          let foundR = -1;
+          for (let span = minSpan; span <= 28.0; span += 1.0) {
+            if (foundL < 0) {
+              const xL = s.pt.x - s.norm.x * span;
+              const zL = s.pt.z - s.norm.z * span;
+              if (!isLowerRoadBlocked(xL, zL, legRadius + 0.55, elevAt)) foundL = span;
+            }
+            if (foundR < 0) {
+              const xR = s.pt.x + s.norm.x * span;
+              const zR = s.pt.z + s.norm.z * span;
+              if (!isLowerRoadBlocked(xR, zR, legRadius + 0.55, elevAt)) foundR = span;
+            }
+            if (foundL > 0 && foundR > 0) {
+              return { dist: candDist, samp: s, elevAt, deckBotY, leftSpan: foundL, rightSpan: foundR };
+            }
+          }
+        }
+        return null;
+      };
+
+      // 5e-4. Auto Cable-Stayed Superstructure (> 70m Continuous Elevated Span or Degree-2 Elevated Chain)
+      let bestSpanStartIdx = -1;
+      let bestSpanEndIdx = -1;
+      let singleEdgeElevSpanM = 0;
+      let runS = -1;
+      for (let i = 0; i <= segments; i++) {
+        const u = distances[i] / totalArcLen;
+        const smoothU = u * u * (3 - 2 * u);
+        const elevAt = startElevOffset + (endElevOffset - startElevOffset) * smoothU;
+        const clearance = roadBaseY[i] - rawGroundY[i];
+        const isHigh = i < segments ? (clearance >= 2.5 || elevAt >= 3.0) : false;
+        if (isHigh && runS < 0) {
+          runS = i;
+        } else if ((!isHigh || i === segments) && runS >= 0) {
+          const runE = Math.min(segments, i);
+          const len = Math.max(0, (distances[runE] ?? 0) - (distances[runS] ?? 0));
+          if (len > singleEdgeElevSpanM) {
+            singleEdgeElevSpanM = len;
+            bestSpanStartIdx = runS;
+            bestSpanEndIdx = runE;
+          }
+          runS = -1;
+        }
+      }
+
+      const chainInfo = RoadGeometryBuilder.collectConnectedElevatedChain(edge, graph);
+      const isMultiEdgeChain = chainInfo.edges.length > 1 && chainInfo.totalLength > 70.0;
+      const shouldHostCableStayed = isMultiEdgeChain
+        ? chainInfo.hostEdgeId === edge.id
+        : singleEdgeElevSpanM > 70.0;
+
+      const pylonHostDistsOnThisEdge: number[] = [];
+      let cableCount = 0;
+      let pylonCount = 0;
+
+      if (shouldHostCableStayed) {
+        const lsMats = this.getLongSpanBridgeMaterials();
+        const beaconMat = RoadPropPlacer.getPylonBeaconMaterial();
+        const spanLen = isMultiEdgeChain ? chainInfo.totalLength : singleEdgeElevSpanM;
+        const singleSpanStartD = bestSpanStartIdx >= 0 ? distances[bestSpanStartIdx] : 0;
+        const singleSpanEndD = bestSpanEndIdx >= 0 ? distances[bestSpanEndIdx] : totalArcLen;
+
+        const sampleCableSpan = (
+          uNorm: number
+        ): {
+          pt: THREE.Vector3;
+          norm: THREE.Vector3;
+          tan: THREE.Vector3;
+          deckY: number;
+          elevAt: number;
+          onCurrentEdge: boolean;
+          localDistOnCurrentEdge: number;
+        } => {
+          const cu = THREE.MathUtils.clamp(uNorm, 0, 1);
+          if (!isMultiEdgeChain) {
+            const dTarget = THREE.MathUtils.lerp(singleSpanStartD, singleSpanEndD, cu);
+            const s = sampleAtDistance(dTarget);
+            const uEdge = dTarget / totalArcLen;
+            const smoothU = uEdge * uEdge * (3 - 2 * uEdge);
+            return {
+              pt: s.pt,
+              norm: s.norm,
+              tan: s.tan,
+              deckY: s.gy,
+              elevAt: startElevOffset + (endElevOffset - startElevOffset) * smoothU,
+              onCurrentEdge: true,
+              localDistOnCurrentEdge: dTarget,
+            };
+          }
+
+          const targetChainDist = cu * chainInfo.totalLength;
+          let acc = 0;
+          for (let ci = 0; ci < chainInfo.edges.length; ci++) {
+            const item = chainInfo.edges[ci];
+            const eLen = Math.max(0.1, item.edge.length || 1);
+            if (targetChainDist <= acc + eLen || ci === chainInfo.edges.length - 1) {
+              const localFrac = THREE.MathUtils.clamp((targetChainDist - acc) / eLen, 0, 1);
+              const tEdge = item.reversed ? 1.0 - localFrac : localFrac;
+              const pt = graph.sampleBezier(item.edge.controlPoints, tEdge);
+              const tA = THREE.MathUtils.clamp(tEdge - 0.005, 0, 1);
+              const tB = THREE.MathUtils.clamp(tEdge + 0.005, 0, 1);
+              const pA = graph.sampleBezier(item.edge.controlPoints, tA);
+              const pB = graph.sampleBezier(item.edge.controlPoints, tB);
+              const tan = new THREE.Vector3().subVectors(pB, pA);
+              tan.y = 0;
+              if (item.reversed) tan.negate();
+              if (tan.lengthSq() < 1e-6) tan.set(0, 0, 1);
+              else tan.normalize();
+              const norm = new THREE.Vector3(-tan.z, 0, tan.x).normalize();
+              const deckY = RoadGeometryBuilder.sampleEdgeElevationY(item.edge, graph, tEdge, terrain);
+              const elevAt = graph.getEdgeElevationOffsetAt(item.edge, tEdge);
+              return {
+                pt,
+                norm,
+                tan,
+                deckY,
+                elevAt,
+                onCurrentEdge: item.edge.id === edge.id,
+                localDistOnCurrentEdge: tEdge * totalArcLen,
+              };
+            }
+            acc += eLen;
+          }
+          const fallback = sampleAtDistance(totalArcLen * 0.5);
+          return {
+            pt: fallback.pt,
+            norm: fallback.norm,
+            tan: fallback.tan,
+            deckY: fallback.gy,
+            elevAt: edge.elevationOffset ?? 6.5,
+            onCurrentEdge: true,
+            localDistOnCurrentEdge: totalArcLen * 0.5,
+          };
+        };
+
+        const isCenterOverLowerJunction = (wx: number, wz: number, curElev: number): boolean => {
+          for (const n of graph.nodes.values()) {
+            const nElev = n.elevationOffset ?? 0;
+            if (nElev >= curElev - 2.5) continue;
+            if (!graph.isJunctionNode(n.id) && !n.isRoundabout) continue;
+            let jR = 6.0;
+            if (n.isRoundabout && n.connectedEdgeIds.length >= 3) {
+              jR = IntersectionBuilder.getRoundaboutMetrics(n, graph).outerSidewalkRadius;
+            } else {
+              for (const eid of n.connectedEdgeIds) {
+                const e = graph.edges.get(eid);
+                if (!e) continue;
+                const p = { ...ROAD_PROFILES[e.type], ...e.customProfile };
+                jR = Math.max(jR, ((p.width || 8) * 0.5 + (p.sidewalkWidth || 0)) * 1.25);
+              }
+            }
+            if (Math.hypot(wx - n.position.x, wz - n.position.z) <= jR + 2.5) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        const towerOffset = viaductHalfW + 0.45;
+        const baseLegRadius = 0.78;
+        const resolvePylonBaseAtU = (uTower: number) => {
+          const samp = sampleCableSpan(uTower);
+          if (isCenterOverLowerJunction(samp.pt.x, samp.pt.z, samp.elevAt)) {
+            return null;
+          }
+          const xL = samp.pt.x - samp.norm.x * towerOffset;
+          const zL = samp.pt.z - samp.norm.z * towerOffset;
+          const xR = samp.pt.x + samp.norm.x * towerOffset;
+          const zR = samp.pt.z + samp.norm.z * towerOffset;
+          const hitsL = isLowerRoadBlocked(xL, zL, baseLegRadius + 0.5, samp.elevAt);
+          const hitsR = isLowerRoadBlocked(xR, zR, baseLegRadius + 0.5, samp.elevAt);
+          if (!hitsL && !hitsR) {
+            return { uTower, samp, needsStraddle: false, leftSpan: towerOffset, rightSpan: towerOffset };
+          }
+          // Try expanding straddle portal base perpendicular to the deck (handles parallel lower roads directly beneath deck)
+          const minS = Math.max(towerOffset + 1.2, 8.0);
+          for (let sp = minS; sp <= 28.0; sp += 1.0) {
+            const sxL = samp.pt.x - samp.norm.x * sp;
+            const szL = samp.pt.z - samp.norm.z * sp;
+            const sxR = samp.pt.x + samp.norm.x * sp;
+            const szR = samp.pt.z + samp.norm.z * sp;
+            if (
+              !isLowerRoadBlocked(sxL, szL, baseLegRadius + 0.55, samp.elevAt) &&
+              !isLowerRoadBlocked(sxR, szR, baseLegRadius + 0.55, samp.elevAt)
+            ) {
+              return { uTower, samp, needsStraddle: true, leftSpan: sp, rightSpan: sp };
+            }
+          }
+          return null;
+        };
+
+        const candidateTowerSets: number[][] =
+          spanLen <= 115.0
+            ? [[0.5], [0.35], [0.65], [0.28, 0.72], [0.25, 0.75]]
+            : [[0.28, 0.72], [0.25, 0.75], [0.22, 0.78]];
+
+        let resolvedTowers: Array<NonNullable<ReturnType<typeof resolvePylonBaseAtU>>> = [];
+        for (const uList of candidateTowerSets) {
+          const attempt: Array<NonNullable<ReturnType<typeof resolvePylonBaseAtU>>> = [];
+          let allOk = true;
+          for (const uT of uList) {
+            const res = resolvePylonBaseAtU(uT);
+            if (!res) {
+              allOk = false;
+              break;
+            }
+            attempt.push(res);
+          }
+          if (allOk && attempt.length > 0) {
+            resolvedTowers = attempt;
+            break;
+          }
+        }
+        // Final fallback if extreme intersection geometry blocked every candidate
+        if (resolvedTowers.length === 0) {
+          const fallbackUs = spanLen <= 115.0 ? [0.25, 0.75] : [0.28, 0.72];
+          resolvedTowers = fallbackUs.map((uT) => {
+            const samp = sampleCableSpan(uT);
+            return { uTower: uT, samp, needsStraddle: true, leftSpan: 24.0, rightSpan: 24.0 };
+          });
+        }
+
+        const csGroup = new THREE.Group();
+        csGroup.name = 'FlyoverCableStayedGroup';
+        const pylonH = THREE.MathUtils.clamp(spanLen * 0.28, 18.0, 32.0);
+        const cableOffsets =
+          resolvedTowers.length === 1
+            ? [-0.34, -0.26, -0.18, -0.11, 0.11, 0.18, 0.26, 0.34]
+            : [-0.22, -0.16, -0.10, -0.05, 0.05, 0.10, 0.16, 0.22];
+
+        for (let ti = 0; ti < resolvedTowers.length; ti++) {
+          const tw = resolvedTowers[ti];
+          const sampT = tw.samp;
+          if (sampT.onCurrentEdge) {
+            pylonHostDistsOnThisEdge.push(sampT.localDistOnCurrentEdge);
+          }
+
+          const deckY = sampT.deckY;
+          const pLeftDeck = sampT.pt.clone().addScaledVector(sampT.norm, -towerOffset);
+          const pRightDeck = sampT.pt.clone().addScaledVector(sampT.norm, towerOffset);
+          const crossSpan = pLeftDeck.distanceTo(pRightDeck);
+          const yawAngle = Math.atan2(-(pRightDeck.z - pLeftDeck.z), pRightDeck.x - pLeftDeck.x);
+          const towerYaw = Math.atan2(sampT.norm.x, sampT.norm.z);
+
+          // A-frame inward lean at pylon crown for crisp architectural silhouette
+          const topCrownOffset = Math.max(2.2, towerOffset * 0.76);
+          const pLeftCrown = sampT.pt.clone().addScaledVector(sampT.norm, -topCrownOffset);
+          const pRightCrown = sampT.pt.clone().addScaledVector(sampT.norm, topCrownOffset);
+
+          // Supporting substructure under deck: Straddle-Bent Portal Base or direct grounded pylon legs
+          const deckThickness = 0.85;
+          if (tw.needsStraddle) {
+            const pBaseGroup = new THREE.Group();
+            pBaseGroup.name = `FlyoverPylonStraddleBase_${ti}`;
+            const xBL = sampT.pt.x - sampT.norm.x * tw.leftSpan;
+            const zBL = sampT.pt.z - sampT.norm.z * tw.leftSpan;
+            const xBR = sampT.pt.x + sampT.norm.x * tw.rightSpan;
+            const zBR = sampT.pt.z + sampT.norm.z * tw.rightSpan;
+            const beamH = 1.25;
+            const beamLen = tw.leftSpan + tw.rightSpan + baseLegRadius * 2.4;
+            const beamShift = (tw.rightSpan - tw.leftSpan) * 0.5;
+            const pBeam = new THREE.Mesh(new THREE.BoxGeometry(1.65, beamH, beamLen), concreteMat);
+            pBeam.name = `FlyoverPylonStraddleBeam_${ti}`;
+            pBeam.position.set(
+              sampT.pt.x + sampT.norm.x * beamShift,
+              deckY - deckThickness - beamH * 0.5,
+              sampT.pt.z + sampT.norm.z * beamShift
+            );
+            pBeam.rotation.y = towerYaw;
+            pBeam.castShadow = true;
+            pBeam.receiveShadow = true;
+            pBaseGroup.add(pBeam);
+
+            for (const [lx, lz, sTag] of [
+              [xBL, zBL, 'L'],
+              [xBR, zBR, 'R'],
+            ] as const) {
+              const fy = getTerrainFootY(lx, lz);
+              const lH = Math.max(1.0, deckY - deckThickness - beamH * 0.25 - fy);
+              const lMesh = new THREE.Mesh(
+                new THREE.CylinderGeometry(baseLegRadius, baseLegRadius * 1.18, lH, 10),
+                concreteMat
+              );
+              lMesh.name = `FlyoverPylonStraddleLeg_${ti}_${sTag}`;
+              lMesh.position.set(lx, fy + lH * 0.5, lz);
+              lMesh.castShadow = true;
+              lMesh.receiveShadow = true;
+              pBaseGroup.add(lMesh);
+              flyoverPiers.push({ x: lx, z: lz, radius: baseLegRadius, isStraddleBent: true });
+            }
+            csGroup.add(pBaseGroup);
+          } else {
+            for (const [lx, lz, sTag] of [
+              [pLeftDeck.x, pLeftDeck.z, 'L'],
+              [pRightDeck.x, pRightDeck.z, 'R'],
+            ] as const) {
+              const fy = getTerrainFootY(lx, lz);
+              const lH = Math.max(1.0, deckY - deckThickness * 0.5 - fy);
+              const lMesh = new THREE.Mesh(
+                new THREE.CylinderGeometry(baseLegRadius, baseLegRadius * 1.18, lH, 10),
+                concreteMat
+              );
+              lMesh.name = `FlyoverPylonFoundationLeg_${ti}_${sTag}`;
+              lMesh.position.set(lx, fy + lH * 0.5, lz);
+              lMesh.castShadow = true;
+              lMesh.receiveShadow = true;
+              csGroup.add(lMesh);
+              flyoverPiers.push({ x: lx, z: lz, radius: baseLegRadius, isStraddleBent: false });
+            }
+          }
+
+          // Upper A-frame / H-frame concrete pylon tower columns + architectural crossbeams + night peak beacons
+          const legSpecs: Array<{
+            base: THREE.Vector3;
+            crown: THREE.Vector3;
+            tag: 'L' | 'R';
+            bIdx: number;
+          }> = [
+            { base: pLeftDeck, crown: pLeftCrown, tag: 'L', bIdx: 0 },
+            { base: pRightDeck, crown: pRightCrown, tag: 'R', bIdx: 1 },
+          ];
+          for (const spec of legSpecs) {
+            const pBot = new THREE.Vector3(spec.base.x, deckY - 0.5, spec.base.z);
+            const pTop = new THREE.Vector3(spec.crown.x, deckY + pylonH, spec.crown.z);
+            const colLen = pBot.distanceTo(pTop);
+            const towerMesh = new THREE.Mesh(new THREE.BoxGeometry(1.15, colLen, 1.45), concreteMat);
+            towerMesh.name = `FlyoverPylonTower_${ti}_${spec.tag}`;
+            towerMesh.position.copy(pBot).add(pTop).multiplyScalar(0.5);
+            const upDir = new THREE.Vector3().subVectors(pTop, pBot).normalize();
+            const qTilt = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), upDir);
+            const qYaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), yawAngle);
+            towerMesh.quaternion.multiplyQuaternions(qTilt, qYaw);
+            towerMesh.castShadow = true;
+            towerMesh.receiveShadow = true;
+            csGroup.add(towerMesh);
+
+            // Nusantara Navy architectural steel crown collar
+            const crownCollar = new THREE.Mesh(new THREE.BoxGeometry(1.28, 1.6, 1.58), lsMats.pylonAccent);
+            crownCollar.name = `FlyoverPylonCap_${ti}_${spec.tag}`;
+            crownCollar.position.set(spec.crown.x, deckY + pylonH - 0.6, spec.crown.z);
+            crownCollar.rotation.y = yawAngle;
+            csGroup.add(crownCollar);
+
+            // Night Aviation Peak Light (Crimson-Pink/Amber #fc8296 driven by RoadPropPlacer.setNightGlow)
+            const beacon = new THREE.Mesh(new THREE.SphereGeometry(0.38, 10, 8), beaconMat);
+            beacon.name = `FlyoverPylonBeacon_${ti}_${spec.bIdx}`;
+            beacon.position.set(spec.crown.x, deckY + pylonH + 0.55, spec.crown.z);
+            beacon.userData.skipBatching = true;
+            beacon.userData.isFlyoverBeacon = true;
+            csGroup.add(beacon);
+          }
+
+          // Upper & mid transverse cross-struts spanning the A-frame tower
+          for (const [cbIdx, yFrac] of [
+            [0, 0.58],
+            [1, 0.88],
+          ] as const) {
+            const beamWidth = THREE.MathUtils.lerp(crossSpan, topCrownOffset * 2.0, yFrac) + 0.5;
+            const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(beamWidth, 0.95, 0.95), lsMats.archRib);
+            crossBeam.name = `FlyoverPylonCrossbeam_${ti}_${cbIdx}`;
+            crossBeam.position.set(sampT.pt.x, deckY + pylonH * yFrac, sampT.pt.z);
+            crossBeam.rotation.y = yawAngle;
+            crossBeam.castShadow = true;
+            csGroup.add(crossBeam);
+          }
+
+          // Symmetric Steel Stay Cables fanning from upper pylon anchor heads to left & right parapet deck anchorages
+          for (let ci = 0; ci < cableOffsets.length; ci++) {
+            const uAnchor = THREE.MathUtils.clamp(tw.uTower + cableOffsets[ci], 0.03, 0.97);
+            if (Math.abs(uAnchor - tw.uTower) < 0.025) continue;
+            const sampA = sampleCableSpan(uAnchor);
+            const anchorDeckY = sampA.deckY + 0.55;
+            const topFrac = 0.91 - (ci % 4) * 0.055;
+
+            for (const side of [-1, 1] as const) {
+              const crownHeadX = THREE.MathUtils.lerp(
+                side === -1 ? pLeftDeck.x : pRightDeck.x,
+                side === -1 ? pLeftCrown.x : pRightCrown.x,
+                topFrac
+              );
+              const crownHeadZ = THREE.MathUtils.lerp(
+                side === -1 ? pLeftDeck.z : pRightDeck.z,
+                side === -1 ? pLeftCrown.z : pRightCrown.z,
+                topFrac
+              );
+              const topPt = new THREE.Vector3(crownHeadX, deckY + pylonH * topFrac, crownHeadZ);
+              const botPt = sampA.pt.clone().addScaledVector(sampA.norm, side * (viaductHalfW - 0.12));
+              botPt.y = anchorDeckY;
+              const cLen = topPt.distanceTo(botPt);
+              if (cLen < 1.5) continue;
+
+              const cGeo = new THREE.CylinderGeometry(0.06, 0.06, cLen, 6);
+              const cMesh = new THREE.Mesh(cGeo, lsMats.cable);
+              cMesh.name = `FlyoverStayCable_${ti}_${ci}_${side === -1 ? 'L' : 'R'}`;
+              cMesh.position.copy(topPt).add(botPt).multiplyScalar(0.5);
+              const cDir = new THREE.Vector3().subVectors(botPt, topPt).normalize();
+              cMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), cDir);
+              cMesh.castShadow = true;
+              csGroup.add(cMesh);
+              cableCount++;
+            }
+          }
+          pylonCount++;
+        }
+
+        group.add(csGroup);
+        group.userData.hasCableStayed = true;
+        group.userData.cableStayedSpanM = Math.round(spanLen);
+        group.userData.cableStayedPylonCount = pylonCount;
+        group.userData.cableStayedCableCount = cableCount;
+      } else {
+        group.userData.hasCableStayed = false;
+      }
+
+      // 5e-3. Concrete Viaduct Support Piers (Terrain-Grounded Hammerhead Piers + Automatic Straddle-Bent Portal Piers)
       const pierSpacingM = 16.0;
       let lastPierDist = -pierSpacingM * 0.5;
       let flyPierIdx = 0;
@@ -2274,48 +3036,133 @@ export class RoadGeometryBuilder {
         const d = distances[i];
         const clearance = roadBaseY[i] - rawGroundY[i];
         if (clearance < 1.55) continue;
-        if (d < Math.max(4.0, swTrimStart + 2.0) || d > totalArcLen - Math.max(4.0, swTrimEnd > 0 ? totalArcLen - swTrimEnd + 2.0 : 4.0)) {
-          continue;
-        }
+        if (d < minValidPierDist || d > maxValidPierDist) continue;
         if (d - lastPierDist < pierSpacingM && i !== Math.floor(segments / 2)) continue;
         if (d - lastPierDist < 8.0) continue;
+        if (pylonHostDistsOnThisEdge.some((pd) => Math.abs(d - pd) < 6.0)) continue;
 
         lastPierDist = d;
         const pt = points[i];
         const norm = normals[i];
-        const deckBotY = roadBaseY[i] - THREE.MathUtils.clamp(clearance * 0.35, 0.32, 0.78);
-        const footY = rawGroundY[i] - 0.65;
-        const capH = 0.65;
-        const shaftH = Math.max(0.8, deckBotY - capH - footY);
+        const u = d / totalArcLen;
+        const smoothU = u * u * (3 - 2 * u);
+        const currentElevAt = startElevOffset + (endElevOffset - startElevOffset) * smoothU;
+        const deckDepth = THREE.MathUtils.clamp(clearance * 0.32, 0.42, 0.95);
+        const deckBotY = roadBaseY[i] - deckDepth;
         const yawAngle = Math.atan2(norm.x, norm.z);
 
-        // Hammerhead concrete pier cap spanning 78% of viaduct width
-        const capWidth = Math.max(2.6, viaductHalfW * 1.56);
-        const capMesh = new THREE.Mesh(new THREE.BoxGeometry(1.15, capH, capWidth), concreteMat);
-        capMesh.name = `FlyoverPierCap_${flyPierIdx}`;
-        capMesh.position.set(pt.x, deckBotY - capH * 0.5, pt.z);
-        capMesh.rotation.y = yawAngle;
-        capMesh.castShadow = true;
-        capMesh.receiveShadow = true;
-        group.add(capMesh);
-
-        // Twin columns for wide arterial flyovers, single heavy octagonal pier column for standard roads
         const colOffsets = viaductHalfW >= 8.0 ? [-viaductHalfW * 0.42, viaductHalfW * 0.42] : [0];
-        for (const colOff of colOffsets) {
-          const colPos = pt.clone().addScaledVector(norm, colOff);
-          const colRadius = viaductHalfW >= 8.0 ? 0.62 : Math.min(0.85, Math.max(0.48, viaductHalfW * 0.14));
-          const pierMesh = new THREE.Mesh(
-            new THREE.CylinderGeometry(colRadius, colRadius * 1.15, shaftH, 8),
+        const colRadius = viaductHalfW >= 8.0 ? 0.62 : Math.min(0.85, Math.max(0.48, viaductHalfW * 0.14));
+
+        const hitsLowerRoad = colOffsets.some((colOff) => {
+          const cx = pt.x + norm.x * colOff;
+          const cz = pt.z + norm.z * colOff;
+          return isLowerRoadBlocked(cx, cz, colRadius, currentElevAt);
+        });
+
+        if (!hitsLowerRoad) {
+          // Standard Hammerhead Pier Cap + Terrain-Grounded Columns
+          const capH = 0.65;
+          const capWidth = Math.max(2.6, viaductHalfW * 1.56);
+          const capMesh = new THREE.Mesh(new THREE.BoxGeometry(1.15, capH, capWidth), concreteMat);
+          capMesh.name = `FlyoverPierCap_${flyPierIdx}`;
+          capMesh.position.set(pt.x, deckBotY - capH * 0.5, pt.z);
+          capMesh.rotation.y = yawAngle;
+          capMesh.castShadow = true;
+          capMesh.receiveShadow = true;
+          group.add(capMesh);
+
+          for (const colOff of colOffsets) {
+            const colPos = pt.clone().addScaledVector(norm, colOff);
+            const footY = getTerrainFootY(colPos.x, colPos.z);
+            const shaftH = Math.max(0.8, deckBotY - capH - footY);
+            const pierMesh = new THREE.Mesh(
+              new THREE.CylinderGeometry(colRadius, colRadius * 1.15, shaftH, 8),
+              concreteMat
+            );
+            pierMesh.name = `FlyoverPier_${flyPierIdx++}`;
+            pierMesh.position.set(colPos.x, footY + shaftH * 0.5, colPos.z);
+            pierMesh.castShadow = true;
+            pierMesh.receiveShadow = true;
+            group.add(pierMesh);
+            flyoverPiers.push({ x: colPos.x, z: colPos.z, radius: colRadius, isStraddleBent: false });
+          }
+        } else {
+          // Automatic Straddle-Bent Portal Pier clearing the lower roadway completely
+          const legRadius = Math.min(0.82, Math.max(0.52, viaductHalfW * 0.13));
+          const minPortalSpan = Math.max(viaductHalfW + 1.2, 6.5);
+          const resolved = findClearPortalStation(d, legRadius, minPortalSpan, true);
+          if (!resolved) {
+            // Span crosses an orthogonal wide arterial where no leg within ±10m/28m clears lower asphalt;
+            // bridge cleanly from adjacent clear piers rather than placing a pier in lower asphalt.
+            continue;
+          }
+
+          const sPt = resolved.samp.pt;
+          const sNorm = resolved.samp.norm;
+          const sDeckBotY = resolved.deckBotY;
+          const lSpan = resolved.leftSpan;
+          const rSpan = resolved.rightSpan;
+          const sYaw = Math.atan2(sNorm.x, sNorm.z);
+
+          const xL = sPt.x - sNorm.x * lSpan;
+          const zL = sPt.z - sNorm.z * lSpan;
+          const xR = sPt.x + sNorm.x * rSpan;
+          const zR = sPt.z + sNorm.z * rSpan;
+
+          const straddleGroup = new THREE.Group();
+          straddleGroup.name = `FlyoverStraddleBent_${flyPierIdx}`;
+
+          const spanLenTotal = lSpan + rSpan + legRadius * 2.2;
+          const beamH = Math.max(0.85, Math.min(1.35, spanLenTotal * 0.045));
+          const beamCenterShift = (rSpan - lSpan) * 0.5;
+          const beamMesh = new THREE.Mesh(
+            new THREE.BoxGeometry(1.30, beamH, spanLenTotal),
             concreteMat
           );
-          pierMesh.name = `FlyoverPier_${flyPierIdx++}`;
-          pierMesh.position.set(colPos.x, footY + shaftH * 0.5, colPos.z);
-          pierMesh.castShadow = true;
-          pierMesh.receiveShadow = true;
-          group.add(pierMesh);
+          beamMesh.name = `FlyoverStraddleBeam_${flyPierIdx}`;
+          beamMesh.position.set(
+            sPt.x + sNorm.x * beamCenterShift,
+            sDeckBotY - beamH * 0.5,
+            sPt.z + sNorm.z * beamCenterShift
+          );
+          beamMesh.rotation.y = sYaw;
+          beamMesh.castShadow = true;
+          beamMesh.receiveShadow = true;
+          straddleGroup.add(beamMesh);
+
+          const footYL = getTerrainFootY(xL, zL);
+          const legHL = Math.max(0.8, sDeckBotY - beamH * 0.25 - footYL);
+          const legMeshL = new THREE.Mesh(
+            new THREE.CylinderGeometry(legRadius, legRadius * 1.15, legHL, 10),
+            concreteMat
+          );
+          legMeshL.name = `FlyoverStraddleLeg_${flyPierIdx}_L`;
+          legMeshL.position.set(xL, footYL + legHL * 0.5, zL);
+          legMeshL.castShadow = true;
+          legMeshL.receiveShadow = true;
+          straddleGroup.add(legMeshL);
+
+          const footYR = getTerrainFootY(xR, zR);
+          const legHR = Math.max(0.8, sDeckBotY - beamH * 0.25 - footYR);
+          const legMeshR = new THREE.Mesh(
+            new THREE.CylinderGeometry(legRadius, legRadius * 1.15, legHR, 10),
+            concreteMat
+          );
+          legMeshR.name = `FlyoverStraddleLeg_${flyPierIdx}_R`;
+          legMeshR.position.set(xR, footYR + legHR * 0.5, zR);
+          legMeshR.castShadow = true;
+          legMeshR.receiveShadow = true;
+          straddleGroup.add(legMeshR);
+
+          group.add(straddleGroup);
+          flyoverPiers.push({ x: xL, z: zL, radius: legRadius, isStraddleBent: true });
+          flyoverPiers.push({ x: xR, z: zR, radius: legRadius, isStraddleBent: true });
+          flyPierIdx++;
         }
       }
       group.userData.flyoverPierCount = flyPierIdx;
+      group.userData.flyoverPiers = flyoverPiers;
     }
 
     // Subsurface Drainage Group (Clean lightweight group with 0 heavy polygons)

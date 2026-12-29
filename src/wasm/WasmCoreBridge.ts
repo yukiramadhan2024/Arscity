@@ -86,6 +86,8 @@ export interface ArscityWasmExports {
     p2x: number, p2y: number, p2z: number,
     p3x: number, p3y: number, p3z: number
   ): number;
+  traffic_set_node_elevation?(nodeIdx: number, elevationOffset: number, isRoundabout: number): void;
+  traffic_set_edge_elevation?(edgeIdx: number, startElevationOffset: number, endElevationOffset: number): void;
   traffic_rebuild_agents(targetCount: number, useTerrain: number): number;
   traffic_step(dt: number, useTerrain: number, buildBeams: number): void;
   traffic_write_matrices(buildBeams: number): void;

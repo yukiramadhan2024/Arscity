@@ -701,16 +701,9 @@ export class AmbientTrafficSystem {
     if (!this.graph) return false;
     if (this.hasActiveLevelCrossingsQuery && this.hasActiveLevelCrossingsQuery()) return true;
     for (const node of this.graph.nodes.values()) {
-      if (node.isRoundabout || (node.elevationOffset ?? 0) > 0.1) return true;
+      if (node.isRoundabout) return true;
     }
     for (const edge of this.graph.edges.values()) {
-      if (
-        (edge.elevationOffset ?? 0) > 0.1 ||
-        (edge.startElevationOffset ?? 0) > 0.1 ||
-        (edge.endElevationOffset ?? 0) > 0.1
-      ) {
-        return true;
-      }
       // Route custom non-standard median profiles (e.g. collector/local with customProfile.hasMedian=true,
       // arterial with hasMedian=false, or non-default medianWidth) through full TS physics while keeping ABI 560 intact!
       if (edge.type === 'arterial' || edge.type === 'collector' || edge.type === 'local' || edge.type === 'alley') {
@@ -728,7 +721,8 @@ export class AmbientTrafficSystem {
   private syncGraphToWasmAndRebuild(targetCount: number): boolean {
     const core = this.wasmCore;
     if (!core || !this.graph) return false;
-    // Preserve WASM ABI 560 unchanged while routing multi-level (+6m flyover/ramps) and circular roundabouts via full TS physics
+    // Multi-level flyovers & ramps sync directly into C++20/WASM TrafficKernel;
+    // reserve TS fallback for roundabouts, custom non-standard medians, or active surface rail crossings.
     if (this.graphHasMultiLevelOrRoundabout()) {
       this.wasmSynced = false;
       return false;
@@ -740,7 +734,10 @@ export class AmbientTrafficSystem {
     let numericNodeId = 1;
     for (const node of this.graph.nodes.values()) {
       const idx = ex.traffic_add_node(numericNodeId++, node.position.x, node.position.y, node.position.z);
-      if (idx >= 0) nodeIdxMap.set(node.id, idx);
+      if (idx >= 0) {
+        nodeIdxMap.set(node.id, idx);
+        ex.traffic_set_node_elevation?.(idx, node.elevationOffset ?? 0, node.isRoundabout ? 1 : 0);
+      }
     }
 
     let numericEdgeId = 1;
@@ -769,6 +766,11 @@ export class AmbientTrafficSystem {
       );
       if (addedIdx >= 0) {
         this.wasmEdgeIds[addedIdx] = edge.id;
+        const startNode = this.graph.nodes.get(edge.startNodeId);
+        const endNode = this.graph.nodes.get(edge.endNodeId);
+        const sElev = edge.startElevationOffset ?? startNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+        const eElev = edge.endElevationOffset ?? endNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+        ex.traffic_set_edge_elevation?.(addedIdx, sElev, eElev);
       }
     }
 
@@ -919,7 +921,16 @@ export class AmbientTrafficSystem {
     if (canSnapExactGround) {
       for (let i = 0; i < count; i++) {
         const a = this.agents[i];
-        a.position.y = snapAsphaltY(a.position.x, a.position.z, a.position.y);
+        const edge = this.graph?.edges.get(a.edgeId);
+        const isElevated = Boolean(
+          edge &&
+            ((edge.elevationOffset ?? 0) > 0.1 ||
+              (edge.startElevationOffset ?? 0) > 0.1 ||
+              (edge.endElevationOffset ?? 0) > 0.1)
+        );
+        if (!isElevated) {
+          a.position.y = snapAsphaltY(a.position.x, a.position.z, a.position.y);
+        }
       }
     }
 
@@ -928,7 +939,12 @@ export class AmbientTrafficSystem {
       if (!canSnapExactGround) return;
       for (let s = 0; s < instanceCount; s++) {
         const base = s * 16;
-        arr[base + 13] = snapAsphaltY(arr[base + 12], arr[base + 14], arr[base + 13]);
+        const mx = arr[base + 12];
+        const my = arr[base + 13];
+        const mz = arr[base + 14];
+        const terrainY = (this.terrain as Terrain).getHeightAt(mx, mz);
+        if (my > terrainY + 0.55) continue;
+        arr[base + 13] = snapAsphaltY(mx, mz, my);
       }
     };
 
@@ -1480,11 +1496,15 @@ export class AmbientTrafficSystem {
     return base;
   }
 
-  private distToNearestJunction(x: number, z: number): number {
+  private distToNearestJunction(x: number, z: number, y?: number): number {
     if (!this.graph) return 999;
     let minSq = Infinity;
     for (const node of this.graph.nodes.values()) {
       if (node.connectedEdgeIds.length >= 2) {
+        if (y !== undefined) {
+          const nodeY = node.position.y + (node.elevationOffset ?? 0);
+          if (Math.abs(y - nodeY) > 3.5) continue;
+        }
         const dx = x - node.position.x;
         const dz = z - node.position.z;
         const dSq = dx * dx + dz * dz;
@@ -1508,6 +1528,7 @@ export class AmbientTrafficSystem {
     for (let i = 0; i < this.agents.length; i++) {
       const other = this.agents[i];
       if (other.id === excludeAgentId) continue;
+      if (Math.abs(other.position.y - pos.y) > 3.5) continue;
       if (other.position.distanceToSquared(pos) < minSq) {
         return false;
       }
@@ -1516,6 +1537,8 @@ export class AmbientTrafficSystem {
       const nodeSq = nodeClearanceM * nodeClearanceM;
       for (const node of this.graph.nodes.values()) {
         if (node.connectedEdgeIds.length >= 2) {
+          const nodeY = node.position.y + (node.elevationOffset ?? 0);
+          if (Math.abs(pos.y - nodeY) > 3.5) continue;
           const dx = pos.x - node.position.x;
           const dz = pos.z - node.position.z;
           if (dx * dx + dz * dz < nodeSq) {
@@ -1927,7 +1950,7 @@ export class AmbientTrafficSystem {
     const checkOther = (other: VehicleAgentState) => {
       if (other.id === agent.id) return;
       // Grade-separated flyover vs ground road vehicles do not collide vertically
-      if (Math.abs(other.position.y - agent.position.y) >= 2.8) return;
+      if (Math.abs(other.position.y - agent.position.y) > 3.5) return;
 
       this._tmpDelta.subVectors(other.position, agent.position);
       const dist = this._tmpDelta.length();
@@ -1946,7 +1969,7 @@ export class AmbientTrafficSystem {
 
       // On wide roads with separated curb scooter sub-lanes away from junctions, allow side-by-side passing
       if (mixedScooterCar && !agent.turningInCulDeSac && !other.turningInCulDeSac) {
-        const nearJunction = this.distToNearestJunction(agent.position.x, agent.position.z) <= 12.0;
+        const nearJunction = this.distToNearestJunction(agent.position.x, agent.position.z, agent.position.y) <= 12.0;
         if (!nearJunction) {
           const latDist = Math.abs(
             this._tmpDelta.x * -this._tmpFwd.z + this._tmpDelta.z * this._tmpFwd.x
@@ -1991,7 +2014,7 @@ export class AmbientTrafficSystem {
       if (hardHold) break;
     }
 
-    if (!hardHold && this.playerVehicleObstacle) {
+    if (!hardHold && this.playerVehicleObstacle && Math.abs(this.playerVehicleObstacle.position.y - agent.position.y) <= 3.5) {
       const obs = this.playerVehicleObstacle;
       const specA = VEHICLE_ARCHETYPE_SPECS[agent.kind];
       const halfLenA = specA.length * 0.5;
@@ -2047,12 +2070,12 @@ export class AmbientTrafficSystem {
     const fx = Math.sin(agent.headingYaw);
     const fz = Math.cos(agent.headingYaw);
 
-    const nearJunction = this.distToNearestJunction(candidatePos.x, candidatePos.z) <= 12.0;
+    const nearJunction = this.distToNearestJunction(candidatePos.x, candidatePos.z, candidatePos.y) <= 12.0;
     const checkList = (list: VehicleAgentState[]): boolean => {
       for (let j = 0; j < list.length; j++) {
         const other = list[j];
         if (other.id === agent.id) continue;
-        if (Math.abs(other.position.y - candidatePos.y) >= 2.8) continue;
+        if (Math.abs(other.position.y - candidatePos.y) > 3.5) continue;
         const mixedScooterCar = isScooterArchetype(agent.kind) !== isScooterArchetype(other.kind);
         if (mixedScooterCar && !nearJunction && !agent.turningInCulDeSac && !other.turningInCulDeSac) {
           const dx = other.position.x - candidatePos.x;
@@ -2076,7 +2099,7 @@ export class AmbientTrafficSystem {
     };
 
     if (checkList(this.agents)) return true;
-    if (this.playerVehicleObstacle) {
+    if (this.playerVehicleObstacle && Math.abs(this.playerVehicleObstacle.position.y - candidatePos.y) <= 3.5) {
       const obs = this.playerVehicleObstacle;
       const halfLenA = VEHICLE_ARCHETYPE_SPECS[agent.kind].length * 0.5;
       const playerBarrier = Math.max(3.6, halfLenA + obs.halfLength + 0.8);
@@ -2309,8 +2332,9 @@ export class AmbientTrafficSystem {
       const distToEnd = (a.direction === 1 ? 1 - a.t : a.t) * edge.length;
 
       const arrivalIsRoundabout = Boolean(arrivalNode?.isRoundabout && arrivalNode.connectedEdgeIds.length >= 3);
+      const arrivalNodeY = arrivalNode ? arrivalNode.position.y + (arrivalNode.elevationOffset ?? 0) : a.position.y;
 
-      if (arrivalNode && !arrivalIsRoundabout) {
+      if (arrivalNode && !arrivalIsRoundabout && Math.abs(a.position.y - arrivalNodeY) <= 3.5) {
         const distToNode = Math.hypot(
           a.position.x - arrivalNode.position.x,
           a.position.z - arrivalNode.position.z
@@ -2321,7 +2345,7 @@ export class AmbientTrafficSystem {
         if (distToNode <= stopLine + 6.0) {
           const currentOwner = this.intersectionLocks.get(arrivalNodeId);
           let signalHold = false;
-          if (this.signalsEnabled && currentOwner !== a.id && distToNode >= stopLine - 0.5) {
+          if (this.signalsEnabled && currentOwner !== a.id && distToNode >= stopLine - 0.5 && (arrivalNode.elevationOffset ?? 0) < 2.5) {
             const fwdX = Math.sin(a.headingYaw);
             const fwdZ = Math.cos(a.headingYaw);
             if (this.trafficSignalSystem) {
@@ -2330,7 +2354,8 @@ export class AmbientTrafficSystem {
                 a.position.z,
                 fwdX,
                 fwdZ,
-                stopLine
+                stopLine,
+                a.position.y
               );
             } else if (arrivalNode.connectedEdgeIds.length >= 3) {
               const approachIsEW = Math.abs(fwdX) >= Math.abs(fwdZ);
@@ -2345,6 +2370,7 @@ export class AmbientTrafficSystem {
             for (let j = 0; j < this.agents.length; j++) {
               const other = this.agents[j];
               if (other.id === a.id) continue;
+              if (Math.abs(other.position.y - a.position.y) > 3.5) continue;
               const dOther = Math.hypot(
                 other.position.x - arrivalNode.position.x,
                 other.position.z - arrivalNode.position.z
@@ -2410,9 +2436,9 @@ export class AmbientTrafficSystem {
         }
       }
 
-      // 2c. Living World: Yield smoothly to pedestrians crossing near intersections
+      // 2c. Living World: Yield smoothly to pedestrians crossing near ground/hillside intersections (skip on elevated flyovers)
       a.isYieldingToPedestrian = false;
-      if (this.pedestrianYieldSource && this.pedestrianYieldSource.agents.length > 0 && arrivalNode) {
+      if (this.pedestrianYieldSource && this.pedestrianYieldSource.agents.length > 0 && arrivalNode && (arrivalNode.elevationOffset ?? 0) < 2.5) {
         const distNodeCheck = Math.hypot(
           a.position.x - arrivalNode.position.x,
           a.position.z - arrivalNode.position.z
@@ -2423,6 +2449,7 @@ export class AmbientTrafficSystem {
           const peds = this.pedestrianYieldSource.agents;
           for (let pi = 0; pi < peds.length; pi++) {
             const ped = peds[pi];
+            if (Math.abs(ped.position.y - a.position.y) > 3.5) continue;
             const pdx = ped.position.x - a.position.x;
             const pdz = ped.position.z - a.position.z;
             const pd = Math.hypot(pdx, pdz);
@@ -2786,6 +2813,7 @@ export class AmbientTrafficSystem {
       headingYaw: number,
       pitch: number
     ): void => {
+      if (Math.abs(pos.y - (worldPos.y - 1.5)) > 2.8) return;
       const dx = pos.x - worldPos.x;
       const dy = pos.y - worldPos.y;
       const dz = pos.z - worldPos.z;
@@ -3062,7 +3090,7 @@ export class AmbientTrafficSystem {
     if (this.enabled) {
       for (let i = 0; i < this.agents.length; i++) {
         const p = this.agents[i].position;
-        if (Math.abs(p.y - worldPos.y) > 2.6) continue;
+        if (Math.abs(p.y - worldPos.y) > 3.5) continue;
         const dx = worldPos.x - p.x;
         const dz = worldPos.z - p.z;
         const dSq = dx * dx + dz * dz;
@@ -3075,7 +3103,7 @@ export class AmbientTrafficSystem {
     }
     for (let i = 0; i < this.parkedVehicles.length; i++) {
       const p = this.parkedVehicles[i].position;
-      if (Math.abs(p.y - worldPos.y) > 2.6) continue;
+      if (Math.abs(p.y - worldPos.y) > 3.5) continue;
       const dx = worldPos.x - p.x;
       const dz = worldPos.z - p.z;
       const dSq = dx * dx + dz * dz;
@@ -3087,7 +3115,7 @@ export class AmbientTrafficSystem {
     }
     for (let i = 0; i < this.lotParkedVehicles.length; i++) {
       const p = this.lotParkedVehicles[i].position;
-      if (Math.abs(p.y - worldPos.y) > 2.6) continue;
+      if (Math.abs(p.y - worldPos.y) > 3.5) continue;
       const dx = worldPos.x - p.x;
       const dz = worldPos.z - p.z;
       const dSq = dx * dx + dz * dz;

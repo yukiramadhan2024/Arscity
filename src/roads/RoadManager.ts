@@ -270,18 +270,12 @@ export class RoadManager {
     const split = this.graph.splitEdgeAtPoint(edgeId, splitPoint);
     if (!split) return null;
 
-    // Rebuild meshes for new sub-edges
-    if (split.edge1) {
-      this.rebuildEdgeMesh(split.edge1.id);
+    // Rebuild intersections and connected edges (including elevated chains) for endpoints and the split node
+    this.rebuildNodeAndConnectedEdges(startNodeId);
+    this.rebuildNodeAndConnectedEdges(endNodeId);
+    if (split.node.id !== startNodeId && split.node.id !== endNodeId) {
+      this.rebuildNodeIntersections(split.node.id);
     }
-    if (split.edge2) {
-      this.rebuildEdgeMesh(split.edge2.id);
-    }
-
-    // Rebuild intersections for endpoints and the junction node
-    this.rebuildNodeIntersections(startNodeId);
-    this.rebuildNodeIntersections(endNodeId);
-    this.rebuildNodeIntersections(split.node.id);
 
     return split;
   }
@@ -461,13 +455,27 @@ export class RoadManager {
         if (typeof options?.culDeSacOuterRadius === 'number') {
           subEdge.culDeSacOuterRadius = options.culDeSacOuterRadius;
         }
+        const nAElev = nA.elevationOffset ?? 0;
+        const nBElev = nB.elevationOffset ?? 0;
+        const subMaxElev = Math.max(nAElev, nBElev);
+        if (subMaxElev > 0 || nAElev > 0 || nBElev > 0) {
+          subEdge.startElevationOffset = nAElev;
+          subEdge.endElevationOffset = nBElev;
+          subEdge.elevationOffset = subMaxElev;
+          subEdge.isFlyover = subMaxElev >= 3.0;
+          subEdge.isRamp = Math.abs(nAElev - nBElev) > 0.5;
+        }
         createdSubEdges.push(subEdge);
         if (!primaryEdge) primaryEdge = subEdge;
       }
     }
 
     for (const subEdge of createdSubEdges) {
-      this.gradeTerrainForRoad(subEdge);
+      const sE = subEdge.startElevationOffset ?? 0;
+      const eE = subEdge.endElevationOffset ?? 0;
+      if (!(sE >= 2.5 && eE >= 2.5)) {
+        this.gradeTerrainForRoad(subEdge);
+      }
       for (const nid of this.collectImpactedNodesForEdge(subEdge)) {
         affectedNodeIds.add(nid);
       }
@@ -545,7 +553,66 @@ export class RoadManager {
   }
 
   /**
-   * Rebuilds both the intersection mesh and ALL connected edges at a node,
+   * Collects all contiguous degree-2 smooth-continuation elevated edges at matching
+   * elevation tier (elev >= 3.0m, without crossing junction nodes or roundabouts),
+   * ordered along the chain from start to end.
+   */
+  public collectConnectedElevatedChainEdges(edgeId: string): RoadEdge[] {
+    const startEdge = this.graph.edges.get(edgeId);
+    if (!startEdge) return [];
+
+    const e0 = this.graph.getEdgeElevationOffsetAt(startEdge, 0);
+    const e1 = this.graph.getEdgeElevationOffsetAt(startEdge, 1);
+    if (e0 < 3.0 || e1 < 3.0 || Math.abs(e0 - e1) > 1.5) {
+      return [];
+    }
+    const baseElev = (e0 + e1) * 0.5;
+    const visited = new Set<string>([edgeId]);
+
+    const walkDirection = (initialNodeId: string): RoadEdge[] => {
+      const collected: RoadEdge[] = [];
+      let currEdge = startEdge;
+      let currNodeId = initialNodeId;
+
+      while (true) {
+        const node = this.graph.nodes.get(currNodeId);
+        if (!node || node.connectedEdgeIds.length !== 2 || node.isRoundabout || this.graph.isJunctionNode(node.id)) {
+          break;
+        }
+        const nodeElev = node.elevationOffset ?? 0;
+        if (nodeElev < 3.0 || Math.abs(nodeElev - baseElev) > 1.5) {
+          break;
+        }
+
+        const nextEdgeId = node.connectedEdgeIds[0] === currEdge.id ? node.connectedEdgeIds[1] : node.connectedEdgeIds[0];
+        if (!nextEdgeId || visited.has(nextEdgeId)) break;
+
+        const nextEdge = this.graph.edges.get(nextEdgeId);
+        if (!nextEdge) break;
+
+        const ne0 = this.graph.getEdgeElevationOffsetAt(nextEdge, 0);
+        const ne1 = this.graph.getEdgeElevationOffsetAt(nextEdge, 1);
+        if (ne0 < 3.0 || ne1 < 3.0 || Math.abs(ne0 - baseElev) > 1.5 || Math.abs(ne1 - baseElev) > 1.5) {
+          break;
+        }
+
+        visited.add(nextEdgeId);
+        collected.push(nextEdge);
+        currNodeId = nextEdge.startNodeId === currNodeId ? nextEdge.endNodeId : nextEdge.startNodeId;
+        currEdge = nextEdge;
+      }
+
+      return collected;
+    };
+
+    const backward = walkDirection(startEdge.startNodeId);
+    const forward = walkDirection(startEdge.endNodeId);
+    return [...backward.reverse(), startEdge, ...forward];
+  }
+
+  /**
+   * Rebuilds both the intersection mesh and ALL connected edges at a node
+   * (plus any contiguous elevated chain edges so multi-segment Cable-Stayed spans stay in sync),
    * guaranteeing that edge trimming radii and sidewalks update in sync when branches are added or removed.
    */
   public rebuildNodeAndConnectedEdges(nodeId: string): void {
@@ -554,7 +621,15 @@ export class RoadManager {
 
     this.rebuildNodeIntersections(nodeId);
 
-    for (const edgeId of [...node.connectedEdgeIds]) {
+    const edgesToRebuild = new Set<string>(node.connectedEdgeIds);
+    for (const edgeId of node.connectedEdgeIds) {
+      const chain = this.collectConnectedElevatedChainEdges(edgeId);
+      for (const chainEdge of chain) {
+        edgesToRebuild.add(chainEdge.id);
+      }
+    }
+
+    for (const edgeId of edgesToRebuild) {
       this.rebuildEdgeMesh(edgeId);
     }
   }
@@ -786,122 +861,27 @@ export class RoadManager {
     return edge;
   }
 
-  /**
-   * Finds the closest point on the Bezier curves of all RoadEdges.
-   * Returns distance to centerline, closest 2D point (x, z), outward perpendicular normal,
-   * asphalt half-width, and corridor half-width (asphalt + sidewalk).
-   */
-  public getNearestRoadSample(point: THREE.Vector2, excludeEdgeId?: string): RoadSample | null {
-    const core = this.resolveWasmCore();
-    if (
-      core &&
-      typeof core.exports.road_spatial_query_nearest === 'function' &&
-      this.syncRoadSpatialToWasm(core)
-    ) {
-      const ex = core.exports;
-      const excludeSlot = excludeEdgeId ? (this._wasmSlotByEdgeId.get(excludeEdgeId) ?? -1) : -1;
-      const slot = ex.road_spatial_query_nearest(point.x, point.y, excludeSlot, 0.0);
-      if (slot < 0) return null;
-      const edge = this._wasmEdgeBySlot[slot];
-      if (!edge) return null;
-      return {
-        distance: ex.road_spatial_out_dist(),
-        closestPoint: new THREE.Vector2(ex.road_spatial_out_proj_x(), ex.road_spatial_out_proj_z()),
-        normal: new THREE.Vector2(ex.road_spatial_out_norm_x(), ex.road_spatial_out_norm_z()),
-        asphaltHalfWidth: ex.road_spatial_out_asphalt_hw(),
-        corridorHalfWidth: ex.road_spatial_out_corridor_hw(),
-        edge,
-        t: ex.road_spatial_out_t(),
-      };
-    }
-
-    let bestSample: RoadSample | null = null;
-    let minDistance = Infinity;
-
-    for (const edge of this.graph.edges.values()) {
-      if (excludeEdgeId && edge.id === excludeEdgeId) continue;
-      if (!edge.controlPoints || edge.controlPoints.length < 2) continue;
-
-      const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
-      const asphaltHalfWidth = (profile.width || 8.0) * 0.5;
-      const sidewalkWidth = profile.sidewalkWidth ?? 0;
-      const corridorHalfWidth = asphaltHalfWidth + sidewalkWidth;
-
-      const numSamples = Math.max(12, Math.min(60, Math.ceil(edge.length * 1.5)));
-      let prevPt = this.graph.sampleBezier(edge.controlPoints, 0);
-
-      for (let i = 1; i <= numSamples; i++) {
-        const tCurr = i / numSamples;
-        const currPt = this.graph.sampleBezier(edge.controlPoints, tCurr);
-
-        const dx = currPt.x - prevPt.x;
-        const dz = currPt.z - prevPt.z;
-        const segLenSq = dx * dx + dz * dz;
-
-        if (segLenSq > 1e-6) {
-          let u = ((point.x - prevPt.x) * dx + (point.y - prevPt.z) * dz) / segLenSq;
-          u = Math.max(0, Math.min(1, u));
-
-          const projX = prevPt.x + u * dx;
-          const projZ = prevPt.z + u * dz;
-          const dist = Math.hypot(point.x - projX, point.y - projZ);
-
-          if (dist < minDistance) {
-            minDistance = dist;
-            const segLen = Math.sqrt(segLenSq);
-            const tanX = dx / segLen;
-            const tanZ = dz / segLen;
-
-            const normal = new THREE.Vector2();
-            if (dist > 1e-4) {
-              normal.set((point.x - projX) / dist, (point.y - projZ) / dist);
-            } else {
-              // Exact centerline hit: default to lateral normal perpendicular to tangent
-              normal.set(-tanZ, tanX).normalize();
-            }
-
-            bestSample = {
-              distance: dist,
-              closestPoint: new THREE.Vector2(projX, projZ),
-              normal,
-              asphaltHalfWidth,
-              corridorHalfWidth,
-              edge,
-              t: ((i - 1) + u) / numSamples,
-            };
-          }
-        }
-        prevPt = currPt;
-      }
-    }
-
-    return bestSample;
-  }
-
-  /**
-   * Resolves the built 3D road carriageway & sidewalk top elevation near (x, z),
-   * accounting for built roadBaseY profiles (even over -0.36m recessed subgrade trenches),
-   * junction circles, and cul-de-sac turnaround bulbs.
-   */
-  public getRoadSurfaceInfoAt(x: number, z: number, excludeEdgeId?: string): RoadSurfaceInfo | null {
-    const sample = this.getNearestRoadSample(new THREE.Vector2(x, z), excludeEdgeId);
-    if (!sample) return null;
-
-    const profile = { ...ROAD_PROFILES[sample.edge.type], ...sample.edge.customProfile };
-    const sidewalkWidth = profile.sidewalkWidth ?? 0;
+  private resolveEdgeSurfaceYAndCurb(
+    edge: RoadEdge,
+    t: number,
+    projX: number,
+    projZ: number
+  ): { asphaltY: number; curbStep: number } {
+    const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
     const defaultCurbStep = Math.max(0.10, (profile.curbHeight || 0.16) - 0.06);
 
-    let curbStep = defaultCurbStep;
-    let asphaltY: number | null = null;
-
-    const edgeGroup = this.edgeGroups.get(sample.edge.id);
+    const edgeGroup = this.edgeGroups.get(edge.id);
     const elevProfile = edgeGroup?.userData?.roadElevationProfile as
       | { distances: number[]; roadBaseY: number[]; totalArcLen: number; curbStep: number }
       | undefined;
 
-    if (elevProfile && elevProfile.distances.length >= 2 && elevProfile.roadBaseY.length === elevProfile.distances.length) {
-      curbStep = elevProfile.curbStep ?? defaultCurbStep;
-      const targetDist = THREE.MathUtils.clamp(sample.t, 0, 1) * elevProfile.totalArcLen;
+    if (
+      elevProfile &&
+      elevProfile.distances.length >= 2 &&
+      elevProfile.roadBaseY.length === elevProfile.distances.length
+    ) {
+      const curbStep = elevProfile.curbStep ?? defaultCurbStep;
+      const targetDist = THREE.MathUtils.clamp(t, 0, 1) * elevProfile.totalArcLen;
       const dists = elevProfile.distances;
       const ys = elevProfile.roadBaseY;
       let lo = 0;
@@ -914,20 +894,276 @@ export class RoadManager {
       const d0 = dists[lo];
       const d1 = dists[lo + 1];
       const frac = d1 > d0 + 1e-6 ? THREE.MathUtils.clamp((targetDist - d0) / (d1 - d0), 0, 1) : 0;
-      asphaltY = THREE.MathUtils.lerp(ys[lo], ys[lo + 1], frac);
+      return {
+        asphaltY: THREE.MathUtils.lerp(ys[lo], ys[lo + 1], frac),
+        curbStep,
+      };
     }
 
-    if (asphaltY === null) {
-      const designY = this.terrain
-        ? (typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
-            ? (this.terrain as any).getDesignSurfaceHeightAt(sample.closestPoint.x, sample.closestPoint.y)
-            : this.terrain.getHeightAt(sample.closestPoint.x, sample.closestPoint.y))
-        : 0;
-      const physY = this.terrain
-        ? this.terrain.getHeightAt(sample.closestPoint.x, sample.closestPoint.y)
-        : 0;
-      asphaltY = Math.max(designY, physY) + 0.10;
+    const getGround = (wx: number, wz: number): number => {
+      if (!this.terrain) return 0;
+      const phys = this.terrain.getHeightAt(wx, wz);
+      const design =
+        typeof (this.terrain as any).getDesignSurfaceHeightAt === 'function'
+          ? (this.terrain as any).getDesignSurfaceHeightAt(wx, wz)
+          : phys;
+      return Math.max(design, phys);
+    };
+
+    const clampedT = THREE.MathUtils.clamp(t, 0, 1);
+    const startNode = this.graph.nodes.get(edge.startNodeId);
+    const endNode = this.graph.nodes.get(edge.endNodeId);
+    const startElev = edge.startElevationOffset ?? startNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const endElev = edge.endElevationOffset ?? endNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const localGround = getGround(projX, projZ);
+
+    if (startElev <= 0.1 && endElev <= 0.1) {
+      return {
+        asphaltY: localGround < -0.20 ? 0.38 : localGround + 0.10,
+        curbStep: defaultCurbStep,
+      };
     }
+
+    const p0 = this.graph.sampleBezier(edge.controlPoints, 0);
+    const p1 = this.graph.sampleBezier(edge.controlPoints, 1);
+    const g0 = Math.max(-0.15, getGround(p0.x, p0.z));
+    const g1 = Math.max(-0.15, getGround(p1.x, p1.z));
+    const smoothU = clampedT * clampedT * (3 - 2 * clampedT);
+    const startDeckY = g0 + startElev + 0.10;
+    const endDeckY = g1 + endElev + 0.10;
+    const interpY = THREE.MathUtils.lerp(startDeckY, endDeckY, smoothU);
+    const elevAt = startElev + (endElev - startElev) * smoothU;
+    return {
+      asphaltY: Math.max(interpY, localGround + Math.max(0.10, elevAt * 0.85)),
+      curbStep: defaultCurbStep,
+    };
+  }
+
+  private isSampleBeyondDeadEnd(edge: RoadEdge, t: number, x: number, z: number): boolean {
+    if (t <= 0.01) {
+      const sNode = this.graph.nodes.get(edge.startNodeId);
+      if (sNode && sNode.connectedEdgeIds.length <= 1) {
+        const p1 = this.graph.sampleBezier(edge.controlPoints, 0);
+        const p2 = this.graph.sampleBezier(edge.controlPoints, 0.05);
+        const dirX = p2.x - p1.x;
+        const dirZ = p2.z - p1.z;
+        if ((x - p1.x) * dirX + (z - p1.z) * dirZ < 0) {
+          return true;
+        }
+      }
+    } else if (t >= 0.99) {
+      const eNode = this.graph.nodes.get(edge.endNodeId);
+      if (eNode && eNode.connectedEdgeIds.length <= 1) {
+        const p1 = this.graph.sampleBezier(edge.controlPoints, 0.95);
+        const p2 = this.graph.sampleBezier(edge.controlPoints, 1.0);
+        const dirX = p2.x - p1.x;
+        const dirZ = p2.z - p1.z;
+        if ((x - p2.x) * dirX + (z - p2.z) * dirZ > 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  private sampleSingleEdge(point: THREE.Vector2, edge: RoadEdge): RoadSample | null {
+    if (!edge.controlPoints || edge.controlPoints.length < 2) return null;
+
+    const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+    const asphaltHalfWidth = (profile.width || 8.0) * 0.5;
+    const sidewalkWidth = profile.sidewalkWidth ?? 0;
+    const corridorHalfWidth = asphaltHalfWidth + sidewalkWidth;
+
+    const numSamples = Math.max(12, Math.min(60, Math.ceil(edge.length * 1.5)));
+    let prevPt = this.graph.sampleBezier(edge.controlPoints, 0);
+
+    let bestSample: RoadSample | null = null;
+    let minDistance = Infinity;
+
+    for (let i = 1; i <= numSamples; i++) {
+      const tCurr = i / numSamples;
+      const currPt = this.graph.sampleBezier(edge.controlPoints, tCurr);
+
+      const dx = currPt.x - prevPt.x;
+      const dz = currPt.z - prevPt.z;
+      const segLenSq = dx * dx + dz * dz;
+
+      if (segLenSq > 1e-6) {
+        let u = ((point.x - prevPt.x) * dx + (point.y - prevPt.z) * dz) / segLenSq;
+        u = Math.max(0, Math.min(1, u));
+
+        const projX = prevPt.x + u * dx;
+        const projZ = prevPt.z + u * dz;
+        const dist = Math.hypot(point.x - projX, point.y - projZ);
+
+        if (dist < minDistance) {
+          minDistance = dist;
+          const segLen = Math.sqrt(segLenSq);
+          const tanX = dx / segLen;
+          const tanZ = dz / segLen;
+
+          const normal = new THREE.Vector2();
+          if (dist > 1e-4) {
+            normal.set((point.x - projX) / dist, (point.y - projZ) / dist);
+          } else {
+            normal.set(-tanZ, tanX).normalize();
+          }
+
+          bestSample = {
+            distance: dist,
+            closestPoint: new THREE.Vector2(projX, projZ),
+            normal,
+            asphaltHalfWidth,
+            corridorHalfWidth,
+            edge,
+            t: ((i - 1) + u) / numSamples,
+          };
+        }
+      }
+      prevPt = currPt;
+    }
+
+    return bestSample;
+  }
+
+  /**
+   * Finds the closest point on the Bezier curves of all RoadEdges.
+   * When `referenceY !== undefined`, bypasses the 2D-only WASM fast-path and evaluates
+   * candidate road edges in 3D to disambiguate stacked flyovers, ramps, and ground roads.
+   */
+  public getNearestRoadSample(
+    point: THREE.Vector2,
+    excludeEdgeId?: string,
+    referenceY?: number
+  ): RoadSample | null {
+    if (referenceY === undefined) {
+      const core = this.resolveWasmCore();
+      if (
+        core &&
+        typeof core.exports.road_spatial_query_nearest === 'function' &&
+        this.syncRoadSpatialToWasm(core)
+      ) {
+        const ex = core.exports;
+        const excludeSlot = excludeEdgeId ? (this._wasmSlotByEdgeId.get(excludeEdgeId) ?? -1) : -1;
+        const slot = ex.road_spatial_query_nearest(point.x, point.y, excludeSlot, 0.0);
+        if (slot < 0) return null;
+        const edge = this._wasmEdgeBySlot[slot];
+        if (!edge) return null;
+        return {
+          distance: ex.road_spatial_out_dist(),
+          closestPoint: new THREE.Vector2(ex.road_spatial_out_proj_x(), ex.road_spatial_out_proj_z()),
+          normal: new THREE.Vector2(ex.road_spatial_out_norm_x(), ex.road_spatial_out_norm_z()),
+          asphaltHalfWidth: ex.road_spatial_out_asphalt_hw(),
+          corridorHalfWidth: ex.road_spatial_out_corridor_hw(),
+          edge,
+          t: ex.road_spatial_out_t(),
+        };
+      }
+
+      let bestSample: RoadSample | null = null;
+      let minDistance = Infinity;
+
+      for (const edge of this.graph.edges.values()) {
+        if (excludeEdgeId && edge.id === excludeEdgeId) continue;
+        const cand = this.sampleSingleEdge(point, edge);
+        if (cand && cand.distance < minDistance) {
+          minDistance = cand.distance;
+          bestSample = cand;
+        }
+      }
+
+      return bestSample;
+    }
+
+    // 3D Multi-Layer Disambiguation Path (referenceY !== undefined)
+    type Candidate3D = {
+      sample: RoadSample;
+      deltaY: number;
+      inDriveCorridor: boolean;
+      inMarginCorridor: boolean;
+      sameTier: boolean;
+    };
+    const candidates: Candidate3D[] = [];
+
+    for (const edge of this.graph.edges.values()) {
+      if (excludeEdgeId && edge.id === excludeEdgeId) continue;
+      const sample = this.sampleSingleEdge(point, edge);
+      if (!sample) continue;
+      const { asphaltY } = this.resolveEdgeSurfaceYAndCurb(
+        edge,
+        sample.t,
+        sample.closestPoint.x,
+        sample.closestPoint.y
+      );
+      const deltaY = Math.abs(asphaltY - referenceY);
+      const inDriveCorridor = sample.distance <= sample.corridorHalfWidth + 0.85;
+      const inMarginCorridor = sample.distance <= sample.corridorHalfWidth + 2.5;
+      const sameTier = deltaY <= 2.6;
+      candidates.push({ sample, deltaY, inDriveCorridor, inMarginCorridor, sameTier });
+    }
+
+    if (candidates.length === 0) return null;
+
+    const sortSameTier = (a: Candidate3D, b: Candidate3D): number => {
+      // Only let deltaY override horizontal closeness when separating distinct vertical layers (> 2.0m)
+      if (Math.abs(a.deltaY - b.deltaY) > 2.0) return a.deltaY - b.deltaY;
+      if (Math.abs(a.sample.distance - b.sample.distance) > 1e-3) {
+        return a.sample.distance - b.sample.distance;
+      }
+      return a.deltaY - b.deltaY;
+    };
+
+    // 1. Strictly prefer candidates inside the driveable corridor AND within vertical tier (<= 2.6m)
+    const driveSameTier = candidates.filter((c) => c.inDriveCorridor && c.sameTier);
+    if (driveSameTier.length > 0) {
+      driveSameTier.sort(sortSameTier);
+      return driveSameTier[0].sample;
+    }
+
+    // 2. Next prefer margin-only corridor candidates within vertical tier (<= 2.6m)
+    const marginSameTier = candidates.filter((c) => c.inMarginCorridor && c.sameTier);
+    if (marginSameTier.length > 0) {
+      marginSameTier.sort(sortSameTier);
+      return marginSameTier[0].sample;
+    }
+
+    // 3. Otherwise prefer candidates within vertical tier (<= 2.6m) by horizontal distance
+    const sameTier = candidates.filter((c) => c.sameTier);
+    if (sameTier.length > 0) {
+      sameTier.sort((a, b) => {
+        if (Math.abs(a.sample.distance - b.sample.distance) > 1e-3) {
+          return a.sample.distance - b.sample.distance;
+        }
+        return a.deltaY - b.deltaY;
+      });
+      return sameTier[0].sample;
+    }
+
+    // 4. Fallback: minimize |surfaceY - referenceY|, tie-breaker smaller horizontal centerline distance
+    candidates.sort((a, b) => {
+      if (Math.abs(a.deltaY - b.deltaY) > 1e-3) return a.deltaY - b.deltaY;
+      return a.sample.distance - b.sample.distance;
+    });
+    return candidates[0].sample;
+  }
+
+  private buildSurfaceInfoFromSample(
+    x: number,
+    z: number,
+    sample: RoadSample,
+    referenceY?: number
+  ): RoadSurfaceInfo {
+    const profile = { ...ROAD_PROFILES[sample.edge.type], ...sample.edge.customProfile };
+    const sidewalkWidth = profile.sidewalkWidth ?? 0;
+    const resolved = this.resolveEdgeSurfaceYAndCurb(
+      sample.edge,
+      sample.t,
+      sample.closestPoint.x,
+      sample.closestPoint.y
+    );
+    let asphaltY = resolved.asphaltY;
+    const curbStep = resolved.curbStep;
+    const tierRefY = referenceY !== undefined ? referenceY : asphaltY;
 
     let inJunction = false;
     let inCulDeSacAsphalt = false;
@@ -948,9 +1184,18 @@ export class RoadManager {
           maxSidewalkW = Math.max(maxSidewalkW, p.sidewalkWidth ?? 0);
         }
         const jRadius = maxAsphaltHalfW * 1.25;
-        if (distNode <= jRadius + maxSidewalkW + 0.35) {
+        const apronWidth = Math.max(0.35, maxSidewalkW + 0.35);
+        if (distNode <= jRadius + apronWidth) {
           const jY = IntersectionBuilder.getJunctionAsphaltY(node, this.graph, this.terrain);
-          asphaltY = Math.max(asphaltY, jY);
+          if (Math.abs(jY - tierRefY) > 2.6) continue;
+          if (distNode <= jRadius) {
+            asphaltY = Math.max(asphaltY, jY);
+          } else {
+            const u = THREE.MathUtils.clamp((jRadius + apronWidth - distNode) / apronWidth, 0, 1);
+            const smooth = u * u * (3 - 2 * u);
+            const blendedJY = THREE.MathUtils.lerp(asphaltY, Math.max(asphaltY, jY), smooth);
+            asphaltY = Math.max(asphaltY, blendedJY);
+          }
           if (distNode < jRadius - 0.1) {
             inJunction = true;
             nodePushCenter = new THREE.Vector2(node.position.x, node.position.z);
@@ -963,6 +1208,8 @@ export class RoadManager {
       ) {
         const edge = this.graph.edges.get(node.connectedEdgeIds[0]);
         if (edge) {
+          const nodeY = IntersectionBuilder.getJunctionAsphaltY(node, this.graph, this.terrain);
+          if (Math.abs(nodeY - tierRefY) > 2.6) continue;
           const p = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
           const metrics = IntersectionBuilder.getCulDeSacMetrics(edge.type, p.width, p.sidewalkWidth);
           if (distNode <= metrics.outerRadius + 0.35) {
@@ -995,17 +1242,73 @@ export class RoadManager {
   }
 
   /**
+   * Resolves the built 3D road carriageway & sidewalk top elevation near (x, z),
+   * accounting for built roadBaseY profiles, multi-layer flyovers/ramps via optional `referenceY`,
+   * junction circles, and cul-de-sac turnaround bulbs.
+   */
+  public getRoadSurfaceInfoAt(
+    x: number,
+    z: number,
+    excludeEdgeId?: string,
+    referenceY?: number
+  ): RoadSurfaceInfo | null {
+    const sample = this.getNearestRoadSample(new THREE.Vector2(x, z), excludeEdgeId, referenceY);
+    if (!sample) return null;
+    return this.buildSurfaceInfoFromSample(x, z, sample, referenceY);
+  }
+
+  /**
+   * Returns all vertically stacked road surface layers at (x, z), sorted ascending by `asphaltY`.
+   */
+  public getAllRoadSurfaceInfosAt(
+    x: number,
+    z: number,
+    excludeEdgeId?: string
+  ): RoadSurfaceInfo[] {
+    const pt = new THREE.Vector2(x, z);
+    const layerInfos: RoadSurfaceInfo[] = [];
+
+    for (const edge of this.graph.edges.values()) {
+      if (excludeEdgeId && edge.id === excludeEdgeId) continue;
+      const sample = this.sampleSingleEdge(pt, edge);
+      if (!sample) continue;
+      if (sample.distance > sample.corridorHalfWidth + 1.5) continue;
+      if (this.isSampleBeyondDeadEnd(edge, sample.t, x, z)) continue;
+
+      const info = this.buildSurfaceInfoFromSample(x, z, sample, undefined);
+      const existingIdx = layerInfos.findIndex((other) => Math.abs(other.asphaltY - info.asphaltY) <= 1.0);
+      if (existingIdx >= 0) {
+        if (info.sample.distance < layerInfos[existingIdx].sample.distance) {
+          layerInfos[existingIdx] = info;
+        }
+      } else {
+        layerInfos.push(info);
+      }
+    }
+
+    layerInfos.sort((a, b) => a.asphaltY - b.asphaltY);
+    return layerInfos;
+  }
+
+  /**
    * Returns true if point (x, z) falls within the asphalt carriageway of any road
    * or within an intersection polygon/zone, accounting for safetyMargin.
+   * When `referenceElevation !== undefined`, skips junction nodes and road edges
+   * whose elevation at (x, z) differs by > 2.5m.
    */
   public isPointOnRoadAsphalt(
     x: number,
     z: number,
     safetyMargin = 0.6,
-    excludeEdgeId?: string
+    excludeEdgeId?: string,
+    referenceElevation?: number
   ): boolean {
     // 1. Check intersections (junction nodes with valency >= 2)
     for (const node of this.graph.nodes.values()) {
+      if (referenceElevation !== undefined) {
+        const nodeElev = node.elevationOffset ?? 0;
+        if (Math.abs(nodeElev - referenceElevation) > 2.5) continue;
+      }
       if (this.graph.isJunctionNode(node.id)) {
         let maxAsphaltHalfW = 0;
         let connectedCount = 0;
@@ -1032,39 +1335,239 @@ export class RoadManager {
     }
 
     // 2. Check linear road edge carriageway
-    const sample = this.getNearestRoadSample(new THREE.Vector2(x, z), excludeEdgeId);
-    if (sample) {
-      let isBeyondDeadEnd = false;
-      if (sample.t <= 0.01) {
-        const sNode = this.graph.nodes.get(sample.edge.startNodeId);
-        if (sNode && sNode.connectedEdgeIds.length <= 1) {
-          const p1 = this.graph.sampleBezier(sample.edge.controlPoints, 0);
-          const p2 = this.graph.sampleBezier(sample.edge.controlPoints, 0.05);
-          const dirX = p2.x - p1.x;
-          const dirZ = p2.z - p1.z;
-          if ((x - p1.x) * dirX + (z - p1.z) * dirZ < 0) {
-            isBeyondDeadEnd = true;
+    if (referenceElevation !== undefined) {
+      // Bypass 2D-only WASM fast-path and evaluate edges at compatible elevation
+      for (const edge of this.graph.edges.values()) {
+        if (excludeEdgeId && edge.id === excludeEdgeId) continue;
+        if (!edge.controlPoints || edge.controlPoints.length < 2) continue;
+
+        const profile = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+        const asphaltHalfWidth = (profile.width || 8.0) * 0.5;
+        const numSamples = Math.max(12, Math.min(60, Math.ceil(edge.length * 1.5)));
+        let prevPt = this.graph.sampleBezier(edge.controlPoints, 0);
+
+        for (let i = 1; i <= numSamples; i++) {
+          const currPt = this.graph.sampleBezier(edge.controlPoints, i / numSamples);
+          const dx = currPt.x - prevPt.x;
+          const dz = currPt.z - prevPt.z;
+          const segLenSq = dx * dx + dz * dz;
+          if (segLenSq > 1e-6) {
+            let u = ((x - prevPt.x) * dx + (z - prevPt.z) * dz) / segLenSq;
+            u = Math.max(0, Math.min(1, u));
+            const globalT = ((i - 1) + u) / numSamples;
+            const edgeElevAt = this.graph.getEdgeElevationOffsetAt(edge, globalT);
+            if (Math.abs(edgeElevAt - referenceElevation) <= 2.5) {
+              const projX = prevPt.x + u * dx;
+              const projZ = prevPt.z + u * dz;
+              const dist = Math.hypot(x - projX, z - projZ);
+              if (
+                dist < asphaltHalfWidth + safetyMargin &&
+                !this.isSampleBeyondDeadEnd(edge, globalT, x, z)
+              ) {
+                return true;
+              }
+            }
           }
-        }
-      } else if (sample.t >= 0.99) {
-        const eNode = this.graph.nodes.get(sample.edge.endNodeId);
-        if (eNode && eNode.connectedEdgeIds.length <= 1) {
-          const p1 = this.graph.sampleBezier(sample.edge.controlPoints, 0.95);
-          const p2 = this.graph.sampleBezier(sample.edge.controlPoints, 1.0);
-          const dirX = p2.x - p1.x;
-          const dirZ = p2.z - p1.z;
-          if ((x - p2.x) * dirX + (z - p2.z) * dirZ > 0) {
-            isBeyondDeadEnd = true;
-          }
+          prevPt = currPt;
         }
       }
+      return false;
+    }
 
+    const sample = this.getNearestRoadSample(new THREE.Vector2(x, z), excludeEdgeId);
+    if (sample) {
+      const isBeyondDeadEnd = this.isSampleBeyondDeadEnd(sample.edge, sample.t, x, z);
       if (!isBeyondDeadEnd && sample.distance < (sample.asphaltHalfWidth + safetyMargin)) {
         return true;
       }
     }
 
     return false;
+  }
+
+  /**
+   * Returns true if a pier footing centered at (x, z) with given radius overlaps any lower
+   * roadway, junction, or roundabout whose elevation at (x, z) is < currentElevAt - 2.5m.
+   */
+  public isPierFootprintOnLowerRoad(
+    x: number,
+    z: number,
+    radius: number,
+    currentElevAt: number,
+    excludeEdgeId?: string
+  ): boolean {
+    // 1. Check lower junction / roundabout / cul-de-sac nodes
+    for (const node of this.graph.nodes.values()) {
+      const nodeElev = node.elevationOffset ?? 0;
+      if (nodeElev >= currentElevAt - 2.5) continue;
+
+      if (excludeEdgeId && node.connectedEdgeIds.length > 0 && node.connectedEdgeIds.every((eid) => eid === excludeEdgeId)) {
+        continue;
+      }
+
+      const dist = Math.hypot(x - node.position.x, z - node.position.z);
+      if (node.isRoundabout) {
+        const rbMetrics = IntersectionBuilder.getRoundaboutMetrics(node, this.graph);
+        if (dist <= rbMetrics.outerSidewalkRadius + radius + 0.65) {
+          return true;
+        }
+      } else if (this.graph.isJunctionNode(node.id)) {
+        let maxCorridorHalfW = 0;
+        for (const eid of node.connectedEdgeIds) {
+          if (excludeEdgeId && eid === excludeEdgeId) continue;
+          const e = this.graph.edges.get(eid);
+          if (!e) continue;
+          const prof = { ...ROAD_PROFILES[e.type], ...e.customProfile };
+          const corridor = (prof.width || 8.0) * 0.5 + (prof.sidewalkWidth ?? 0);
+          maxCorridorHalfW = Math.max(maxCorridorHalfW, corridor);
+        }
+        if (maxCorridorHalfW > 0) {
+          const jRadius = maxCorridorHalfW * 1.25;
+          if (dist <= jRadius + radius + 0.65) {
+            return true;
+          }
+        }
+      } else if (
+        node.connectedEdgeIds.length === 1 &&
+        IntersectionBuilder.canBuildCulDeSac(node, this.graph, this.terrain)
+      ) {
+        const edge = this.graph.edges.get(node.connectedEdgeIds[0]);
+        if (edge && edge.id !== excludeEdgeId) {
+          const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+          const metrics = IntersectionBuilder.getCulDeSacMetrics(
+            edge.type,
+            prof.width,
+            prof.sidewalkWidth,
+            node.culDeSacOuterRadius ?? edge.culDeSacOuterRadius
+          );
+          if (dist <= metrics.outerRadius + radius + 0.65) {
+            return true;
+          }
+        }
+      }
+    }
+
+    // 2. Check lower road edges
+    for (const edge of this.graph.edges.values()) {
+      if (excludeEdgeId && edge.id === excludeEdgeId) continue;
+      if (!edge.controlPoints || edge.controlPoints.length < 2) continue;
+
+      const prof = { ...ROAD_PROFILES[edge.type], ...edge.customProfile };
+      const lowerCorridorHalfW = (prof.width || 8.0) * 0.5 + (prof.sidewalkWidth ?? 0);
+      const numSamples = Math.max(12, Math.min(60, Math.ceil(edge.length * 1.5)));
+      let prevPt = this.graph.sampleBezier(edge.controlPoints, 0);
+
+      for (let i = 1; i <= numSamples; i++) {
+        const currPt = this.graph.sampleBezier(edge.controlPoints, i / numSamples);
+        const dx = currPt.x - prevPt.x;
+        const dz = currPt.z - prevPt.z;
+        const segLenSq = dx * dx + dz * dz;
+        if (segLenSq > 1e-6) {
+          let u = ((x - prevPt.x) * dx + (z - prevPt.z) * dz) / segLenSq;
+          u = Math.max(0, Math.min(1, u));
+          const globalT = ((i - 1) + u) / numSamples;
+          const lowerElevAt = this.graph.getEdgeElevationOffsetAt(edge, globalT);
+          if (lowerElevAt < currentElevAt - 2.5) {
+            const projX = prevPt.x + u * dx;
+            const projZ = prevPt.z + u * dz;
+            const dist = Math.hypot(x - projX, z - projZ);
+            if (
+              dist <= lowerCorridorHalfW + radius + 0.65 &&
+              !this.isSampleBeyondDeadEnd(edge, globalT, x, z)
+            ) {
+              return true;
+            }
+          }
+        }
+        prevPt = currPt;
+      }
+    }
+
+    return false;
+  }
+
+  /**
+   * Resolves elastic solid concrete parapet collision on elevated flyover & ramp decks (elevOffset >= 0.8m).
+   * Parapets stay continuous across smooth degree-2 joints and only open inside true elevated junctions.
+   */
+  public resolveElevatedParapetCollision(
+    x: number,
+    z: number,
+    y: number,
+    halfWidth: number
+  ): {
+    collided: boolean;
+    clampedX: number;
+    clampedZ: number;
+    normalX: number;
+    normalZ: number;
+    edgeId: string;
+  } | null {
+    const info = this.getRoadSurfaceInfoAt(x, z, undefined, y);
+    if (!info) return null;
+
+    const elevOffset = this.graph.getEdgeElevationOffsetAt(info.sample.edge, info.sample.t);
+    if (elevOffset < 0.8) return null;
+    if (Math.abs(info.asphaltY - y) > 2.6) return null;
+    if (info.inJunction) return null;
+
+    const sw = info.sidewalkWidth > 0 ? info.sidewalkWidth : 0;
+    const maxCorridorCheck = info.sample.asphaltHalfWidth + sw + 3.0;
+    if (info.sample.distance > maxCorridorCheck) return null;
+    if (this.isSampleBeyondDeadEnd(info.sample.edge, info.sample.t, x, z)) return null;
+
+    // Only open parapet envelopes inside true elevated junctions / roundabouts (never degree-2 joints)
+    for (const node of this.graph.nodes.values()) {
+      if (!this.graph.isJunctionNode(node.id) && !node.isRoundabout) continue;
+      const nodeY = IntersectionBuilder.getJunctionAsphaltY(node, this.graph, this.terrain);
+      if (Math.abs(nodeY - y) > 2.5) continue;
+
+      let junctionOpenRadius = 4.0 * 1.25;
+      if (node.isRoundabout) {
+        junctionOpenRadius = IntersectionBuilder.getRoundaboutMetrics(node, this.graph).outerSidewalkRadius + 0.35;
+      } else {
+        let maxAsphaltHalfW = 4.0;
+        let maxSidewalkW = 0;
+        for (const eid of node.connectedEdgeIds) {
+          const e = this.graph.edges.get(eid);
+          if (!e) continue;
+          const p = { ...ROAD_PROFILES[e.type], ...e.customProfile };
+          maxAsphaltHalfW = Math.max(maxAsphaltHalfW, (p.width || 8.0) * 0.5);
+          maxSidewalkW = Math.max(maxSidewalkW, p.sidewalkWidth ?? 0);
+        }
+        junctionOpenRadius = maxAsphaltHalfW * 1.25 + maxSidewalkW + 0.35;
+      }
+
+      if (Math.hypot(x - node.position.x, z - node.position.z) <= junctionOpenRadius) {
+        return null;
+      }
+    }
+
+    const limit = Math.max(0.35, info.sample.asphaltHalfWidth + sw - 0.26 - halfWidth);
+    const outX = info.sample.normal.x;
+    const outZ = info.sample.normal.y;
+
+    if (info.sample.distance <= limit) {
+      return {
+        collided: false,
+        clampedX: x,
+        clampedZ: z,
+        normalX: -outX,
+        normalZ: -outZ,
+        edgeId: info.sample.edge.id,
+      };
+    }
+
+    const clampedX = info.sample.closestPoint.x + outX * limit;
+    const clampedZ = info.sample.closestPoint.y + outZ * limit;
+    return {
+      collided: true,
+      clampedX,
+      clampedZ,
+      normalX: -outX,
+      normalZ: -outZ,
+      edgeId: info.sample.edge.id,
+    };
   }
 
   /**

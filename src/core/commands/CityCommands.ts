@@ -207,6 +207,11 @@ export class AddRoadCommand implements ICommand {
   private endPos: THREE.Vector3;
   private type: RoadType;
   private controlPoints?: THREE.Vector3[];
+  private elevationOptions?: {
+    elevationOffset?: number;
+    startElevationOffset?: number;
+    endElevationOffset?: number;
+  };
   private createdEdgeId: string | null = null;
   private hasExecuted: boolean = false;
 
@@ -215,13 +220,19 @@ export class AddRoadCommand implements ICommand {
     startPos: THREE.Vector3,
     endPos: THREE.Vector3,
     type: RoadType,
-    controlPoints?: THREE.Vector3[]
+    controlPoints?: THREE.Vector3[],
+    elevationOptions?: {
+      elevationOffset?: number;
+      startElevationOffset?: number;
+      endElevationOffset?: number;
+    }
   ) {
     this.engine = engine;
     this.startPos = startPos.clone();
     this.endPos = endPos.clone();
     this.type = type;
     this.controlPoints = controlPoints?.map((p) => p.clone());
+    this.elevationOptions = elevationOptions ? { ...elevationOptions } : undefined;
     this.description = `Tambah Jalan ${type}`;
   }
 
@@ -230,7 +241,8 @@ export class AddRoadCommand implements ICommand {
       this.startPos,
       this.endPos,
       this.type,
-      this.controlPoints
+      this.controlPoints,
+      this.elevationOptions
     );
     if (edge) {
       this.createdEdgeId = edge.id;
@@ -281,6 +293,11 @@ export class RemoveRoadCommand implements ICommand {
   private savedType?: RoadType;
   private savedControlPoints?: THREE.Vector3[];
   private savedCustomProfile?: Partial<RoadProfile>;
+  private savedElevationOptions?: {
+    elevationOffset?: number;
+    startElevationOffset?: number;
+    endElevationOffset?: number;
+  };
   private hasExecuted: boolean = false;
 
   constructor(engine: Engine, edgeId: string) {
@@ -298,6 +315,16 @@ export class RemoveRoadCommand implements ICommand {
         this.savedType = edge.type;
         this.savedControlPoints = edge.controlPoints?.map((p) => p.clone());
         this.savedCustomProfile = edge.customProfile ? { ...edge.customProfile } : undefined;
+        const startElev = edge.startElevationOffset ?? sNode.elevationOffset ?? edge.elevationOffset ?? 0;
+        const endElev = edge.endElevationOffset ?? eNode.elevationOffset ?? edge.elevationOffset ?? 0;
+        const maxElev = edge.elevationOffset ?? Math.max(startElev, endElev);
+        if (maxElev > 0 || startElev > 0 || endElev > 0) {
+          this.savedElevationOptions = {
+            elevationOffset: maxElev,
+            startElevationOffset: startElev,
+            endElevationOffset: endElev,
+          };
+        }
       }
     }
   }
@@ -325,7 +352,8 @@ export class RemoveRoadCommand implements ICommand {
         this.savedStartPos,
         this.savedEndPos,
         this.savedType,
-        this.savedControlPoints
+        this.savedControlPoints,
+        this.savedElevationOptions
       );
       if (restored) {
         this.edgeId = restored.id;

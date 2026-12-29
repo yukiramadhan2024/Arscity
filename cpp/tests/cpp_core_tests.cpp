@@ -855,6 +855,133 @@ void testV80ApillSignalsAbi560() noexcept {
     }
 }
 
+void testV120ElevatedTraffic3D() noexcept {
+    // 1. C1 smoothstep ramp elevation (0m -> +6.5m) & axle-aligned pitch
+    gTraffic.resetRoadNetwork();
+    const int32_t nGround0 = gTraffic.addNode(1, -60.0f, 0.0f, 0.0f);
+    const int32_t nFly65   = gTraffic.addNode(2,   0.0f, 0.0f, 0.0f);
+    const int32_t nFly125  = gTraffic.addNode(3,  60.0f, 0.0f, 0.0f);
+    gTraffic.setNodeElevation(nGround0, 0.0f, 0);
+    gTraffic.setNodeElevation(nFly65, 6.5f, 0);
+    gTraffic.setNodeElevation(nFly125, 12.5f, 0);
+
+    const int32_t eRamp1 = gTraffic.addEdge(
+        1, nGround0, nFly65, 1, 10.0f, 60.0f,
+        {-60,0,0}, {-40,0,0}, {-20,0,0}, {0,0,0}
+    );
+    const int32_t eRamp2 = gTraffic.addEdge(
+        2, nFly65, nFly125, 1, 10.0f, 60.0f,
+        {0,0,0}, {20,0,0}, {40,0,0}, {60,0,0}
+    );
+    gTraffic.setEdgeElevation(eRamp1, 0.0f, 6.5f);
+    gTraffic.setEdgeElevation(eRamp2, 6.5f, 12.5f);
+
+    const int32_t rampSpawn = gTraffic.rebuildAgents(4, nullptr);
+    check(rampSpawn >= 2, "v12.0 TrafficKernel spawns vehicles on 3D smoothstep ramps");
+    if (rampSpawn > 0) {
+        // Place agent 0 at midpoint t=0.5 of eRamp1 (0 -> +6.5m): smooth(0.5)=0.5 => Y = 3.35m
+        gTraffic.agentEdgeIdx[0] = eRamp1;
+        gTraffic.agentDir[0] = 1;
+        gTraffic.agentT[0] = 0.5f;
+        gTraffic.step(0.016f, nullptr, false);
+        const float midY = gTraffic.agentPosY[0];
+        check(midY > 2.8f && midY < 3.9f && absf(gTraffic.agentPitch[0]) > 0.05f,
+              "v12.0 TrafficKernel evaluates C1 smoothstep ramp elevation and positive axle pitch");
+    }
+
+    // 2. 3D Anti-Collision: |yA - yB| > 3.5f passes freely across ground vs +6.5m flyover vs +12.5m flyover
+    gTraffic.resetRoadNetwork();
+    gTraffic.setSignalsEnabled(1);
+    const int32_t nGW = gTraffic.addNode(1, -60.0f, 0.0f, 0.0f);
+    const int32_t nGC = gTraffic.addNode(2,   0.0f, 0.0f, 0.0f);
+    const int32_t nGE = gTraffic.addNode(3,  60.0f, 0.0f, 0.0f);
+    const int32_t nGN = gTraffic.addNode(4,   0.0f, 0.0f, -60.0f);
+    const int32_t nGS = gTraffic.addNode(5,   0.0f, 0.0f,  60.0f);
+    gTraffic.addEdge(1, nGW, nGC, 0, 12.0f, 60.0f, {-60,0,0}, {-40,0,0}, {-20,0,0}, {0,0,0});
+    gTraffic.addEdge(2, nGC, nGE, 0, 12.0f, 60.0f, {0,0,0}, {20,0,0}, {40,0,0}, {60,0,0});
+    gTraffic.addEdge(3, nGN, nGC, 1, 10.0f, 60.0f, {0,0,-60}, {0,0,-40}, {0,0,-20}, {0,0,0});
+    gTraffic.addEdge(4, nGC, nGS, 1, 10.0f, 60.0f, {0,0,0}, {0,0,20}, {0,0,40}, {0,0,60});
+
+    // Elevated flyover directly above (0,0) at +6.5m with 3-way elevated T-junction
+    const int32_t nFW = gTraffic.addNode(6, -60.0f, 0.0f, 0.0f);
+    const int32_t nFC = gTraffic.addNode(7,   0.0f, 0.0f, 0.0f);
+    const int32_t nFE = gTraffic.addNode(8,  60.0f, 0.0f, 0.0f);
+    const int32_t nFN = gTraffic.addNode(9,   0.0f, 0.0f, -60.0f);
+    gTraffic.setNodeElevation(nFW, 6.5f, 0);
+    gTraffic.setNodeElevation(nFC, 6.5f, 0);
+    gTraffic.setNodeElevation(nFE, 6.5f, 0);
+    gTraffic.setNodeElevation(nFN, 6.5f, 0);
+    const int32_t eFW = gTraffic.addEdge(5, nFW, nFC, 1, 10.0f, 60.0f, {-60,0,0}, {-40,0,0}, {-20,0,0}, {0,0,0});
+    const int32_t eFE = gTraffic.addEdge(6, nFC, nFE, 1, 10.0f, 60.0f, {0,0,0}, {20,0,0}, {40,0,0}, {60,0,0});
+    const int32_t eFN = gTraffic.addEdge(7, nFN, nFC, 1, 10.0f, 60.0f, {0,0,-60}, {0,0,-40}, {0,0,-20}, {0,0,0});
+    gTraffic.setEdgeElevation(eFW, 6.5f, 6.5f);
+    gTraffic.setEdgeElevation(eFE, 6.5f, 6.5f);
+    gTraffic.setEdgeElevation(eFN, 6.5f, 6.5f);
+
+    // Roundabout node check at 0m also disables APILL
+    gTraffic.setNodeElevation(nGC, 0.0f, 1);
+    check(!gTraffic.isSignalizedIntersectionNode(nFC) && !gTraffic.isSignalizedIntersectionNode(nGC),
+          "v12.0 TrafficKernel disables APILL signals on elevated junctions and roundabouts");
+    gTraffic.setNodeElevation(nGC, 0.0f, 0);
+    check(gTraffic.isSignalizedIntersectionNode(nGC),
+          "v12.0 TrafficKernel keeps APILL signals enabled on ground 4-way arterial junctions");
+
+    gTraffic.rebuildAgents(2, nullptr);
+    if (gTraffic.agentCount >= 2) {
+        // Agent 0 on ground (Y ~ 0.1) stopped directly under nGC; Agent 1 on flyover (Y ~ 6.6) driving right across (0,0)
+        gTraffic.agentEdgeIdx[0] = 0;
+        gTraffic.agentDir[0] = 1;
+        gTraffic.agentT[0] = 0.92f;
+        gTraffic.agentCurSpeed[0] = 0.0f;
+
+        gTraffic.agentEdgeIdx[1] = eFW;
+        gTraffic.agentDir[1] = 1;
+        gTraffic.agentT[1] = 0.85f;
+        gTraffic.agentCurSpeed[1] = 9.0f;
+
+        // Place ground player obstacle right under the flyover vehicle
+        gTraffic.setPlayerObstacleEx(1, -4.0f, 0.1f, -2.0f, 1.0f, 0.0f, 0.0f, 2.2f, 0.9f);
+        // Set pedestrian yield near (0,0) — elevated flyover must NOT brake for it
+        gTraffic.clearPedestrianYields();
+        gTraffic.addPedestrianYield(-4.0f, -2.0f);
+
+        for (int32_t s = 0; s < 12; ++s) {
+            gTraffic.step(0.05f, nullptr, false);
+        }
+        check(gTraffic.agentCurSpeed[1] > 4.0f && gTraffic.agentPosY[1] > 5.5f &&
+              (gTraffic.agentFlags[1] & arscity::simulation::TRAFFIC_FLAG_YIELDING_PED) == 0,
+              "v12.0 Flyover traffic passes freely above ground vehicles, ground player obstacle, and ground crosswalks");
+        gTraffic.setPlayerObstacle(0, 0.0f, 0.0f, 0.0f);
+        gTraffic.clearPedestrianYields();
+    }
+
+    // 3. Hillside ground road (pos.y == 6.0f, elevationOffset == 0.0f) MUST still yield to pedestrians
+    gTraffic.resetRoadNetwork();
+    const int32_t nHillA = gTraffic.addNode(1, -40.0f, 6.0f, 0.0f);
+    const int32_t nHillB = gTraffic.addNode(2,  40.0f, 6.0f, 0.0f);
+    gTraffic.setNodeElevation(nHillA, 0.0f, 0);
+    gTraffic.setNodeElevation(nHillB, 0.0f, 0);
+    const int32_t eHill = gTraffic.addEdge(1, nHillA, nHillB, 1, 10.0f, 80.0f, {-40,6,0}, {-13,6,0}, {13,6,0}, {40,6,0});
+    gTraffic.setEdgeElevation(eHill, 0.0f, 0.0f);
+    gTraffic.rebuildAgents(1, nullptr);
+    if (gTraffic.agentCount >= 1) {
+        gTraffic.agentEdgeIdx[0] = eHill;
+        gTraffic.agentDir[0] = 1;
+        gTraffic.agentT[0] = 0.92f; // ~6.4m before nHillB (40, 6, 0)
+        gTraffic.agentCurSpeed[0] = 8.0f;
+        gTraffic.step(0.016f, nullptr, false);
+        const float px = gTraffic.agentPosX[0] + sinf_det(gTraffic.agentYaw[0]) * 2.5f;
+        const float pz = gTraffic.agentPosZ[0] + cosf_det(gTraffic.agentYaw[0]) * 2.5f;
+        gTraffic.clearPedestrianYields();
+        gTraffic.addPedestrianYield(px, pz);
+        gTraffic.step(0.05f, nullptr, false);
+        check((gTraffic.agentFlags[0] & arscity::simulation::TRAFFIC_FLAG_YIELDING_PED) != 0 &&
+              gTraffic.agentCurSpeed[0] < 8.0f,
+              "v12.0 Hillside ground roads (pos.y=6m, elevationOffset=0) still yield to crosswalk pedestrians");
+        gTraffic.clearPedestrianYields();
+    }
+}
+
 void runAllTests() noexcept {
     gTestsRun = 0;
     gTestsFailed = 0;
@@ -870,6 +997,7 @@ void runAllTests() noexcept {
     testStage4SerializerLotsAndMeshNormals();
     testV6FloodSignalsAndGathering();
     testV80ApillSignalsAbi560();
+    testV120ElevatedTraffic3D();
     runV6GeometryTransitTests(check);
     runV6Wave2Tests(check);
     runV6Wave3Tests(check);

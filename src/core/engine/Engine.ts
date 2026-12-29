@@ -49,6 +49,7 @@ import { GpuDiagnostics, detectGpuDiagnostics } from './GpuDiagnostics';
 import { PostProcessingManager } from './PostProcessingManager';
 import { CitySerializer, CitySaveData } from '../../io/CitySerializer';
 import { createMalioboroMapData } from '../../world/MalioboroPreset';
+import { createSimpangLayangMapData } from '../../world/SimpangLayangPreset';
 import { createModernGridMapData } from '../../world/ModernGridPreset';
 import { IndexedDBStorage } from '../../io/IndexedDBStorage';
 import {
@@ -3692,14 +3693,22 @@ export class Engine {
   }
 
   /**
-   * High-level map loader: switches between empty new map, Malioboro preset, or saved map
+   * High-level map loader: switches between empty new map, Malioboro preset, Simpang Layang preset, or saved map
    */
   public async loadMap(
-    mapType: 'empty' | 'malioboro' | 'saved',
+    mapType: 'empty' | 'malioboro' | 'simpang_layang' | 'saved',
     mapId?: string,
     customData?: CitySaveData
   ): Promise<boolean> {
-    const resolvedId = mapId || (mapType === 'malioboro' ? 'malioboro_preset' : mapType === 'empty' ? 'empty_map' : 'saved_map');
+    const resolvedId =
+      mapId ||
+      (mapType === 'malioboro'
+        ? 'malioboro_preset'
+        : mapType === 'simpang_layang'
+          ? 'simpang_layang_preset'
+          : mapType === 'empty'
+            ? 'empty_map'
+            : 'saved_map');
     this.activeCityId = resolvedId;
     this.hasUnsavedChanges = false;
 
@@ -3725,6 +3734,20 @@ export class Engine {
         this.cameraController.focusAt(new THREE.Vector3(0, 0, 0), 160);
         this.setTimeOfDay(16.25, 172); // 16:15 WIB golden hour shadows
         this.buildingManager.selectBuilding('bld_joglo_yogyakarta');
+        if (this.onSelectionChanged) this.onSelectionChanged();
+        await this.preloadAndWarmupWorld();
+      }
+      return success;
+    }
+
+    if (mapType === 'simpang_layang') {
+      this.riverManager?.clearAll();
+      this.terrain?.resetFlat();
+      const data = createSimpangLayangMapData();
+      const success = this.loadWorldState(data);
+      if (success) {
+        this.cameraController.focusAt(new THREE.Vector3(0, 6, 0), 175);
+        this.setTimeOfDay(16.25, 172);
         if (this.onSelectionChanged) this.onSelectionChanged();
         await this.preloadAndWarmupWorld();
       }

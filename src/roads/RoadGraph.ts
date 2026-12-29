@@ -270,11 +270,19 @@ export class RoadGraph {
   /**
    * Finds the closest node to a 3D point with its distance.
    */
-  public findNearestNode(point: THREE.Vector3, maxDist: number = Infinity): { node: RoadNode; distance: number } | null {
+  public findNearestNode(
+    point: THREE.Vector3,
+    maxDist: number = Infinity,
+    elevationOffset?: number
+  ): { node: RoadNode; distance: number } | null {
     let closest: RoadNode | null = null;
     let minDist = maxDist;
 
     for (const node of this.nodes.values()) {
+      if (elevationOffset !== undefined) {
+        const nodeElev = node.elevationOffset ?? 0;
+        if (Math.abs(nodeElev - elevationOffset) > 1.5) continue;
+      }
       const dist = new THREE.Vector2(node.position.x - point.x, node.position.z - point.z).length();
       if (dist < minDist) {
         minDist = dist;
@@ -470,7 +478,7 @@ export class RoadGraph {
           const globalT = (s - 1 + t) / steps;
           if (elevationOffset !== undefined) {
             const edgeElevAt = this.getEdgeElevationOffsetAt(edge, globalT);
-            if (Math.abs(edgeElevAt - elevationOffset) > 2.5) {
+            if (Math.abs(edgeElevAt - elevationOffset) > 1.5) {
               pA = pB;
               continue;
             }
@@ -531,11 +539,11 @@ export class RoadGraph {
     const endNode = this.nodes.get(edge.endNodeId);
     if (!startNode || !endNode) return null;
 
-    // If split point is within 2.5m of an existing endpoint node, reuse it without splitting
-    if (startNode.position.distanceTo(splitPoint) <= 2.5) {
+    // If split point is within 2.5m (XZ) of an existing endpoint node, reuse it without splitting
+    if (Math.hypot(startNode.position.x - splitPoint.x, startNode.position.z - splitPoint.z) <= 2.5) {
       return { node: startNode, edge1: edge, edge2: null };
     }
-    if (endNode.position.distanceTo(splitPoint) <= 2.5) {
+    if (Math.hypot(endNode.position.x - splitPoint.x, endNode.position.z - splitPoint.z) <= 2.5) {
       return { node: endNode, edge1: edge, edge2: null };
     }
 
@@ -545,10 +553,15 @@ export class RoadGraph {
     const splitT = edge.controlPoints && edge.controlPoints.length === 4
       ? this.findParameterForPointOnBezier(edge.controlPoints, splitPoint)
       : 0.5;
+    const edgeStartElev = edge.startElevationOffset ?? startNode.elevationOffset ?? edge.elevationOffset ?? 0;
+    const edgeEndElev = edge.endElevationOffset ?? endNode.elevationOffset ?? edge.elevationOffset ?? 0;
     const splitElev = this.getEdgeElevationOffsetAt(edge, splitT);
 
     // Create split node at the intersection point on matching elevation
     const splitNode = this.getOrCreateNode(splitPoint, 1.5, splitElev);
+    if (splitElev > 0 && splitNode.elevationOffset === undefined) {
+      splitNode.elevationOffset = splitElev;
+    }
 
     let cps1: THREE.Vector3[] | undefined;
     let cps2: THREE.Vector3[] | undefined;
@@ -563,16 +576,34 @@ export class RoadGraph {
     // (prevents removeEdge from deleting startNode/endNode as temporary orphans)
     const edge1 = this.addEdge(startNode.id, splitNode.id, roadType, cps1);
     if (edge1) {
+      if (edge.name) edge1.name = edge.name;
       if (customProfile) edge1.customProfile = { ...customProfile };
       if (edge.disableCulDeSac) edge1.disableCulDeSac = true;
       if (typeof edge.culDeSacOuterRadius === 'number') edge1.culDeSacOuterRadius = edge.culDeSacOuterRadius;
+      const maxE1 = Math.max(edgeStartElev, splitElev);
+      if (maxE1 > 0 || edgeStartElev > 0 || splitElev > 0) {
+        edge1.startElevationOffset = edgeStartElev;
+        edge1.endElevationOffset = splitElev;
+        edge1.elevationOffset = maxE1;
+        edge1.isFlyover = maxE1 >= 3.0;
+        edge1.isRamp = Math.abs(edgeStartElev - splitElev) > 0.5;
+      }
     }
 
     const edge2 = this.addEdge(splitNode.id, endNode.id, roadType, cps2);
     if (edge2) {
+      if (edge.name) edge2.name = edge.name;
       if (customProfile) edge2.customProfile = { ...customProfile };
       if (edge.disableCulDeSac) edge2.disableCulDeSac = true;
       if (typeof edge.culDeSacOuterRadius === 'number') edge2.culDeSacOuterRadius = edge.culDeSacOuterRadius;
+      const maxE2 = Math.max(splitElev, edgeEndElev);
+      if (maxE2 > 0 || splitElev > 0 || edgeEndElev > 0) {
+        edge2.startElevationOffset = splitElev;
+        edge2.endElevationOffset = edgeEndElev;
+        edge2.elevationOffset = maxE2;
+        edge2.isFlyover = maxE2 >= 3.0;
+        edge2.isRamp = Math.abs(splitElev - edgeEndElev) > 0.5;
+      }
     }
 
     // Remove the old unsplit edge
@@ -647,11 +678,12 @@ export class RoadGraph {
 
           // Interior intersection excluding exact node endpoints
           if (globalT1 > 0.03 && globalT1 < 0.97 && globalT2 > 0.03 && globalT2 < 0.97) {
-            // Grade-separation check: Flyover (+6m) passing over ground (0m) never creates a planar junction
-            const smooth1 = globalT1 * globalT1 * (3 - 2 * globalT1);
+            // Grade-separation check: Flyovers / ramps whose vertical clearance differs by > 1.5m never create a planar junction
+            const u1 = THREE.MathUtils.clamp(globalT1, 0, 1);
+            const smooth1 = u1 * u1 * (3 - 2 * u1);
             const candElevAt = startElevationOffset + (endElevationOffset - startElevationOffset) * smooth1;
             const edgeElevAt = this.getEdgeElevationOffsetAt(edge, globalT2);
-            if (Math.abs(candElevAt - edgeElevAt) >= 3.0) {
+            if (Math.abs(candElevAt - edgeElevAt) > 1.5) {
               continue;
             }
 

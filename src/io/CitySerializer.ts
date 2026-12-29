@@ -415,7 +415,9 @@ export class CitySerializer {
         y: node.position.y,
         z: node.position.z,
         connectedEdgeIds: [...node.connectedEdgeIds],
-        ...(node.elevationOffset ? { elevationOffset: node.elevationOffset } : {}),
+        ...(typeof node.elevationOffset === 'number' && node.elevationOffset !== 0
+          ? { elevationOffset: node.elevationOffset }
+          : {}),
         ...(node.isRoundabout ? { isRoundabout: true } : {}),
         ...(typeof node.roundaboutRadius === 'number' ? { roundaboutRadius: node.roundaboutRadius } : {}),
       });
@@ -423,6 +425,12 @@ export class CitySerializer {
 
     const edges: SerializedRoadEdge[] = [];
     engine.roadManager.graph.edges.forEach((edge: RoadEdge) => {
+      const startNode = engine.roadManager.graph.nodes.get(edge.startNodeId);
+      const endNode = engine.roadManager.graph.nodes.get(edge.endNodeId);
+      const startElev = edge.startElevationOffset ?? startNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+      const endElev = edge.endElevationOffset ?? endNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+      const maxElev = edge.elevationOffset ?? Math.max(startElev, endElev);
+      const hasElevation = maxElev > 0 || startElev > 0 || endElev > 0 || Boolean(edge.isFlyover) || Boolean(edge.isRamp);
       edges.push({
         id: edge.id,
         startNodeId: edge.startNodeId,
@@ -430,11 +438,15 @@ export class CitySerializer {
         type: edge.type,
         controlPoints: edge.controlPoints.map((cp) => [cp.x, cp.y, cp.z]),
         length: edge.length,
-        ...(edge.elevationOffset ? { elevationOffset: edge.elevationOffset } : {}),
-        ...(edge.startElevationOffset !== undefined ? { startElevationOffset: edge.startElevationOffset } : {}),
-        ...(edge.endElevationOffset !== undefined ? { endElevationOffset: edge.endElevationOffset } : {}),
-        ...(edge.isFlyover ? { isFlyover: true } : {}),
-        ...(edge.isRamp ? { isRamp: true } : {}),
+        ...(hasElevation
+          ? {
+              elevationOffset: maxElev,
+              startElevationOffset: startElev,
+              endElevationOffset: endElev,
+              isFlyover: edge.isFlyover ?? maxElev >= 3.0,
+              isRamp: edge.isRamp ?? Math.abs(startElev - endElev) > 0.5,
+            }
+          : {}),
         customProfile: edge.customProfile
           ? {
               hasTrees: edge.customProfile.hasTrees,
@@ -1014,14 +1026,18 @@ export class CitySerializer {
       engine.roadManager.graph.edges.clear();
 
       // Reconstruct Roads
+      const explicitNodeElevIds = new Set<string>();
       data.roads.nodes.forEach((n) => {
+        const hasExplicitElev = typeof n.elevationOffset === 'number' && Number.isFinite(n.elevationOffset);
+        const nodeElev = hasExplicitElev ? n.elevationOffset! : 0;
+        if (hasExplicitElev && nodeElev !== 0) {
+          explicitNodeElevIds.add(n.id);
+        }
         engine.roadManager.graph.nodes.set(n.id, {
           id: n.id,
           position: new THREE.Vector3(n.x, n.y, n.z),
           connectedEdgeIds: [...n.connectedEdgeIds],
-          ...(typeof n.elevationOffset === 'number' && n.elevationOffset !== 0
-            ? { elevationOffset: n.elevationOffset }
-            : {}),
+          elevationOffset: nodeElev,
           ...(n.isRoundabout ? { isRoundabout: true } : {}),
           ...(typeof n.roundaboutRadius === 'number' ? { roundaboutRadius: n.roundaboutRadius } : {}),
         });
@@ -1034,6 +1050,25 @@ export class CitySerializer {
           const cp2 = new THREE.Vector3().lerpVectors(cps[0], cps[1], 0.67);
           cps = [cps[0], cp1, cp2, cps[1]];
         }
+        const sNode = engine.roadManager.graph.nodes.get(e.startNodeId);
+        const eNode = engine.roadManager.graph.nodes.get(e.endNodeId);
+        const hasEdgeElev = typeof e.elevationOffset === 'number' && Number.isFinite(e.elevationOffset);
+        const fallbackMaxElev = Math.max(sNode?.elevationOffset ?? 0, eNode?.elevationOffset ?? 0);
+        const edgeElev = hasEdgeElev ? e.elevationOffset! : fallbackMaxElev;
+        const startElev =
+          typeof e.startElevationOffset === 'number' && Number.isFinite(e.startElevationOffset)
+            ? e.startElevationOffset
+            : explicitNodeElevIds.has(e.startNodeId)
+              ? (sNode?.elevationOffset ?? 0)
+              : edgeElev;
+        const endElev =
+          typeof e.endElevationOffset === 'number' && Number.isFinite(e.endElevationOffset)
+            ? e.endElevationOffset
+            : explicitNodeElevIds.has(e.endNodeId)
+              ? (eNode?.elevationOffset ?? 0)
+              : edgeElev;
+        const resolvedMaxElev = hasEdgeElev ? edgeElev : Math.max(startElev, endElev);
+
         const edge: RoadEdge = {
           id: e.id,
           startNodeId: e.startNodeId,
@@ -1042,11 +1077,11 @@ export class CitySerializer {
           controlPoints: cps,
           length: e.length,
           customProfile: e.customProfile,
-          ...(typeof e.elevationOffset === 'number' ? { elevationOffset: e.elevationOffset } : {}),
-          ...(typeof e.startElevationOffset === 'number' ? { startElevationOffset: e.startElevationOffset } : {}),
-          ...(typeof e.endElevationOffset === 'number' ? { endElevationOffset: e.endElevationOffset } : {}),
-          ...(e.isFlyover ? { isFlyover: true } : {}),
-          ...(e.isRamp ? { isRamp: true } : {}),
+          elevationOffset: resolvedMaxElev,
+          startElevationOffset: startElev,
+          endElevationOffset: endElev,
+          isFlyover: typeof e.isFlyover === 'boolean' ? e.isFlyover : resolvedMaxElev >= 3.0,
+          isRamp: typeof e.isRamp === 'boolean' ? e.isRamp : Math.abs(startElev - endElev) > 0.5,
         };
         engine.roadManager.graph.edges.set(e.id, edge);
       });

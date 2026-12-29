@@ -116,8 +116,11 @@ describe('Arscity v8.5 Gate 1 — Multi-Level Roads (Flyover +6m, 1-Click Rounda
     const roadTool = new RoadTool(roadManager, mockRaycast, scene);
 
     expect(roadTool.elevationOffset).toBe(0);
-    expect(roadTool.stepElevation(1)).toBe(6);
-    expect(roadTool.elevationOffset).toBe(6);
+    expect(roadTool.stepElevation(1)).toBe(6.5);
+    expect(roadTool.elevationOffset).toBe(6.5);
+    expect(roadTool.stepElevation(1)).toBe(12.5);
+    expect(roadTool.elevationOffset).toBe(12.5);
+    expect(roadTool.stepElevation(-1)).toBe(6.5);
     expect(roadTool.stepElevation(-1)).toBe(0);
     expect(roadTool.elevationOffset).toBe(0);
 
@@ -339,7 +342,10 @@ describe('Arscity v8.5 Gate 1 — Multi-Level Roads (Flyover +6m, 1-Click Rounda
       'utf8'
     );
     expect(pillSrc).toContain('Ubah ke Bundaran');
-    expect(toolbarSrc).toContain('+6m Flyover');
+    expect(toolbarSrc).toContain('ROAD_ELEVATION_LEVELS');
+    expect(toolbarSrc).toContain('road-elev-badge');
+    expect(toolbarSrc).toContain('+6,5m');
+    expect(toolbarSrc).toContain('+12,5m');
     expect(toolbarSrc).toContain('Ubah ke Bundaran');
 
     const emojiRegex = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u;

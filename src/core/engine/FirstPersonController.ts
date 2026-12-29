@@ -2688,16 +2688,23 @@ export class FirstPersonController {
     }
 
     // Raycast walkable road asphalt, sidewalks, intersections, cul-de-sacs, and bridges
-    // Cast from overhead (max(terrainY + 6, 20)) so if feet ever slip underneath a bridge/road deck,
-    // the player is automatically rescued back up onto the top surface.
+    // When walking (!isSpawning):
+    // - On dry ground (currentFeetY >= -0.15), cast from currentFeetY + 0.85m so pedestrians on 0m ground
+    //   under a flyover stay on 0m instead of snapping upward onto the elevated bridge overhead.
+    // - Below water/ground level (currentFeetY < -0.15), allow rescue up to +2.4m onto low river bridges (y <= 1.5m).
     const roadMaster =
       (this.engine as any)?.roadManager?.masterGroup ??
       (this.buildingManager as any)?.roadManager?.masterGroup;
     if (roadMaster && roadMaster.children && roadMaster.children.length > 0) {
-      const roadRayStartY = Math.max(rayCastStartY, terrainY + 6.0, 20.0);
+      const isUnderWaterBed = !isSpawning && currentFeetY < -0.15;
+      const roadRayStartY = isSpawning
+        ? Math.max(rayCastStartY, terrainY + 6.0, 20.0)
+        : Math.max(rayCastStartY, currentFeetY + (isUnderWaterBed ? 2.4 : 0.85));
       this._scratchRayOrigin.set(x, roadRayStartY, z);
       this.downRaycaster.set(this._scratchRayOrigin, this._scratchDownDir);
-      this.downRaycaster.far = Math.max(25.0, roadRayStartY - terrainY + 5.0);
+      this.downRaycaster.far = isSpawning
+        ? Math.max(25.0, roadRayStartY - terrainY + 5.0)
+        : Math.max(5.0, roadRayStartY - terrainY + 2.0);
 
       const nearbyRoads = this.filterNearbyRayTargets(
         roadMaster.children,
@@ -2738,7 +2745,14 @@ export class FirstPersonController {
               .copy(hit.face.normal)
               .applyQuaternion(obj.getWorldQuaternion(this._scratchWorldQuat));
             if (this._scratchWorldNormal.y > 0.6) {
-              const underDeckRescue = !this.insideBuildingId && currentFeetY < hit.point.y - 0.15;
+              const allowRiverBridgeRescue =
+                isUnderWaterBed &&
+                hit.point.y <= 1.5 &&
+                hit.point.y - currentFeetY <= 2.4;
+              const underDeckRescue =
+                !this.insideBuildingId &&
+                currentFeetY < hit.point.y - 0.15 &&
+                (hit.point.y - currentFeetY <= 0.85 || allowRiverBridgeRescue);
               if (isSpawning || hit.point.y <= currentFeetY + 0.55 || underDeckRescue) {
                 if (hit.point.y > highestFloorY) {
                   highestFloorY = hit.point.y;
@@ -4712,7 +4726,8 @@ export class FirstPersonController {
       if (this.enterNearestVehicle(12.0)) {
         return;
       }
-      const groundY = this.calculateGroundHeight(this.position.x, this.position.z, true);
+      const feetY = this.position.y - this.eyeHeight;
+      const groundY = this.sampleDriveGroundY(this.position.x, this.position.z, feetY);
       const carPos = new THREE.Vector3(
         this.position.x,
         Math.max(-0.1, groundY) + 0.04,
@@ -4802,7 +4817,11 @@ export class FirstPersonController {
       spec.position.y + driveSpec.chaseHeight,
       spec.position.z - fwdZ * driveSpec.chaseDist
     );
-    const initGroundUnderCam = this.sampleDriveGroundY(this.drivingCameraPos.x, this.drivingCameraPos.z);
+    const initGroundUnderCam = this.sampleDriveGroundY(
+      this.drivingCameraPos.x,
+      this.drivingCameraPos.z,
+      spec.position.y
+    );
     if (this.drivingCameraPos.y < initGroundUnderCam + 0.85) {
       this.drivingCameraPos.y = initGroundUnderCam + 0.85;
     }
@@ -4863,14 +4882,18 @@ export class FirstPersonController {
       });
 
       // Evaluate 3 safe exit candidates: right (+1.8m driver door), left (+1.8m), rear (-2.6m)
+      // Require candidate surface within +-1.2m of carPos.y so exiting beside a flyover parapet stays on the elevated deck
       const bodySpec = ProceduralVehicleBuilder.getArchetype(carKind).spec;
       const exitPt = computeSafeVehicleExitPoint(
         carPos,
         carYaw,
         bodySpec.width * 0.5,
         bodySpec.length * 0.5,
-        (cx, cz) => !this.isDeepUnbridgedWater(cx, cz) && this.isPointClearOfBuildingWalls(cx, cz, 0.38),
-        (cx, cz) => this.sampleDriveGroundY(cx, cz)
+        (cx, cz) =>
+          !this.isDeepUnbridgedWater(cx, cz) &&
+          this.isPointClearOfBuildingWalls(cx, cz, 0.38) &&
+          Math.abs(this.sampleDriveGroundY(cx, cz, carPos.y) - carPos.y) <= 1.2,
+        (cx, cz) => this.sampleDriveGroundY(cx, cz, carPos.y)
       );
       this.eyeHeight = 1.65;
       this.position.set(exitPt.x, Math.max(-0.1, exitPt.y) + 1.65, exitPt.z);
@@ -5382,19 +5405,27 @@ export class FirstPersonController {
     this.emitState();
   }
 
-  private sampleDriveGroundY(x: number, z: number): number {
-    // Primary: Single Source of Truth analytical surface elevation (NEVER snaps onto poles/trees/arches!)
+  private sampleDriveGroundY(
+    x: number,
+    z: number,
+    referenceY: number = this.activeVehiclePhysics.position.y
+  ): number {
+    // Primary: Single Source of Truth multi-layer analytical surface elevation (NEVER snaps onto poles/trees/arches!)
     const roadMgr =
       (this.engine as any)?.roadManager ??
       (this.buildingManager as any)?.roadManager ??
       null;
     if (roadMgr && typeof roadMgr.getRoadSurfaceInfoAt === 'function') {
-      const info = roadMgr.getRoadSurfaceInfoAt(x, z);
+      const info = roadMgr.getRoadSurfaceInfoAt(x, z, undefined, referenceY);
       if (info && (info.inJunction || info.inCulDeSacAsphalt || info.sample.distance <= info.sample.asphaltHalfWidth + 1.25)) {
-        return info.asphaltY;
+        if (Math.abs(info.asphaltY - referenceY) <= 2.6) {
+          return info.asphaltY;
+        }
       }
       if (info && info.sample.distance <= info.sample.corridorHalfWidth + 0.85) {
-        return info.sidewalkY;
+        if (Math.abs(info.sidewalkY - referenceY) <= 2.6) {
+          return info.sidewalkY;
+        }
       }
     }
     if (this.terrain && typeof this.terrain.getExactGroundSupportY === 'function') {
@@ -5585,11 +5616,15 @@ export class FirstPersonController {
 
     const traffic = this.engine?.ambientTrafficSystem;
     const floodSys = this.engine?.floodSimulationSystem;
+    const roadMgr =
+      (this.engine as any)?.roadManager ??
+      (this.buildingManager as any)?.roadManager ??
+      null;
     this.activeVehiclePhysics.step(
       dt,
       { throttle, brakeReverse, steer, boost, handbrake },
       {
-        sampleGroundY: (x, z) => this.sampleDriveGroundY(x, z),
+        sampleGroundY: (x, z) => this.sampleDriveGroundY(x, z, this.activeVehiclePhysics.position.y),
         canMoveTo: (fx, fz, tx, tz, hw, hl, yaw) =>
           this.canVehicleMoveTo(fx, fz, tx, tz, hw, hl, yaw),
         checkTrafficBump: traffic
@@ -5599,6 +5634,10 @@ export class FirstPersonController {
             }
           : undefined,
         sampleFloodDepth: floodSys ? (x, z) => floodSys.getWaterDepthAt(x, z) : undefined,
+        resolveParapetCollision:
+          roadMgr && typeof roadMgr.resolveElevatedParapetCollision === 'function'
+            ? (x, z, y, hw) => roadMgr.resolveElevatedParapetCollision(x, z, y, hw)
+            : undefined,
       }
     );
 
@@ -5714,7 +5753,11 @@ export class FirstPersonController {
       );
 
       // Camera ground clamp
-      const groundUnderCam = this.sampleDriveGroundY(this._scratchChaseIdeal.x, this._scratchChaseIdeal.z);
+      const groundUnderCam = this.sampleDriveGroundY(
+        this._scratchChaseIdeal.x,
+        this._scratchChaseIdeal.z,
+        carPos.y
+      );
       if (this._scratchChaseIdeal.y < groundUnderCam + 0.85) {
         this._scratchChaseIdeal.y = groundUnderCam + 0.85;
       }
@@ -5890,7 +5933,7 @@ export class FirstPersonController {
       this.ensureDriftPools();
       this.skidmarkPool?.emitForVehicle(
         this.activeVehiclePhysics,
-        (x, z) => this.sampleDriveGroundY(x, z),
+        (x, z) => this.sampleDriveGroundY(x, z, this.activeVehiclePhysics.position.y),
         dt
       );
     }

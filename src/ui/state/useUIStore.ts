@@ -32,6 +32,10 @@ import type { UrbanLifeDensity } from '../../simulation/AmbientTrafficSystem';
 import type { CitizenTripProfile } from '../../simulation/CitizenTripManager';
 import { constructionAnimator } from '../../core/ConstructionAnimator';
 import {
+  normalizeRoadElevationLevel,
+  type RoadElevationLevel,
+} from '../../roads/RoadTypes';
+import {
   type PlayerAvatarConfig,
   type PlayerPerspectiveMode,
   loadSavedPlayerAvatarConfig,
@@ -279,8 +283,8 @@ interface UIState {
   setBrtTransitEnabled: (enabled: boolean) => void;
   isPlacingBrtHalte: boolean;
   setIsPlacingBrtHalte: (active: boolean) => void;
-  roadElevationOffset: 0 | 6;
-  setRoadElevationOffset: (level: 0 | 6) => void;
+  roadElevationOffset: RoadElevationLevel;
+  setRoadElevationOffset: (level: RoadElevationLevel | number) => void;
   isRoundaboutMode: boolean;
   setIsRoundaboutMode: (active: boolean) => void;
   isRailMode: boolean;
@@ -389,7 +393,7 @@ interface UIState {
   setHasUnsavedChanges: (dirty: boolean) => void;
   setSavedMapsList: (list: SavedMapMeta[]) => void;
   refreshSavedMaps: () => Promise<void>;
-  loadMap: (mapType: 'empty' | 'malioboro' | 'saved', mapId?: string, mapName?: string) => Promise<boolean>;
+  loadMap: (mapType: 'empty' | 'malioboro' | 'simpang_layang' | 'saved', mapId?: string, mapName?: string) => Promise<boolean>;
 }
 
 const STORAGE_KEY_SETTINGS = 'arscity_ios27_settings';
@@ -1311,7 +1315,7 @@ export const useUIStore = create<UIState>((set, get) => {
     },
     roadElevationOffset: 0,
     setRoadElevationOffset: (roadElevationOffset) => {
-      const normalized: 0 | 6 = roadElevationOffset >= 3 ? 6 : 0;
+      const normalized = normalizeRoadElevationLevel(roadElevationOffset);
       set({ roadElevationOffset: normalized });
       get().engine?.roadTool?.setElevationOffset?.(normalized);
     },
@@ -1669,11 +1673,13 @@ export const useUIStore = create<UIState>((set, get) => {
         console.warn('[useUIStore] Failed to refresh saved maps list:', err);
       }
     },
-    loadMap: async (mapType: 'empty' | 'malioboro' | 'saved', mapId?: string, mapName?: string): Promise<boolean> => {
+    loadMap: async (mapType: 'empty' | 'malioboro' | 'simpang_layang' | 'saved', mapId?: string, mapName?: string): Promise<boolean> => {
       const store = get();
       const initialLabel =
         mapType === 'malioboro'
           ? 'Menyiapkan Koridor Malioboro & Arsitektur Joglo'
+          : mapType === 'simpang_layang'
+          ? 'Menyiapkan Koridor Simpang Layang Nusantara 3D'
           : mapType === 'empty'
           ? 'Menyiapkan Lahan & Grid Arsitektur 3D'
           : 'Memuat Proyek Kota Tersimpan';
@@ -1694,6 +1700,8 @@ export const useUIStore = create<UIState>((set, get) => {
           mapName ||
           (mapType === 'malioboro'
             ? 'Koridor Malioboro Yogyakarta'
+            : mapType === 'simpang_layang'
+            ? 'Koridor Simpang Layang Nusantara'
             : mapType === 'empty'
             ? 'Map Kosong Baru'
             : 'Peta Tersimpan');
@@ -1701,6 +1709,8 @@ export const useUIStore = create<UIState>((set, get) => {
           mapId ||
           (mapType === 'malioboro'
             ? 'malioboro_preset'
+            : mapType === 'simpang_layang'
+            ? 'simpang_layang_preset'
             : mapType === 'empty'
             ? 'empty_map'
             : 'saved_map');

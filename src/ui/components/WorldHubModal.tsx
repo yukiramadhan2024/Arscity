@@ -171,6 +171,15 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
     });
   };
 
+  const handleLoadSimpangLayang = async () => {
+    await loadMap('simpang_layang', 'simpang_layang_preset', 'Koridor Simpang Layang Nusantara');
+    showSnackbar({
+      variant: 'success',
+      title: 'Simpang Layang Nusantara Dimuat',
+      detail: 'Simpang Susun 3-Lapis 0m / +6,5m / +12,5m'
+    });
+  };
+
   const handleLoadEmptyDirect = async () => {
     await loadMap('empty', 'empty_map', 'Lahan Kosong Standar');
     showSnackbar({
@@ -350,6 +359,11 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
       id: 'preset-malioboro',
       name: 'Koridor Malioboro',
       meta: 'YOGYAKARTA · CAGAR BUDAYA',
+    },
+    {
+      id: 'preset-simpang-layang',
+      name: 'Koridor Simpang Layang Nusantara',
+      meta: '3-LAPIS 0M / +6,5M / +12,5M',
     },
     {
       id: 'preset-empty',
@@ -786,6 +800,66 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
               </button>
             </div>
 
+            <div className="wh-preset-card" data-testid="worldhub-preset-simpang-layang">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 800,
+                      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                      padding: '2px 7px',
+                      borderRadius: '9999px',
+                      background: '#072D59',
+                      color: '#DBF2FC',
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    SIMPANG SUSUN 3D
+                  </span>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 700,
+                      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                      fontVariantNumeric: 'tabular-nums',
+                      color: 'rgba(7, 45, 89, 0.72)',
+                    }}
+                  >
+                    0m / +6,5m / +12,5m
+                  </span>
+                </div>
+                <div style={{ fontSize: '15px', fontWeight: 800, letterSpacing: '-0.02em', color: '#072D59' }}>
+                  Koridor Simpang Layang Nusantara
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'rgba(7, 45, 89, 0.72)', marginTop: '3px', fontWeight: 500 }}>
+                  Bundaran Nusantara, Flyover Lv.1 Portal Straddle-Bent &amp; Cable-Stayed Lv.2
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleLoadSimpangLayang}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '9px 16px',
+                  borderRadius: '12px',
+                  background: '#FD6E8E',
+                  border: '1.5px solid #072D59',
+                  color: '#072D59',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <Play size={12} fill="#072D59" stroke="#072D59" />
+                <span>Buka Simpang Layang</span>
+              </button>
+            </div>
+
             <div className="wh-preset-card">
               <div style={{ minWidth: 0 }}>
                 <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
@@ -854,6 +928,8 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
               onFileSelect={(file) => {
                 if (file.id === 'preset-malioboro') {
                   handleLoadMalioboro();
+                } else if (file.id === 'preset-simpang-layang') {
+                  handleLoadSimpangLayang();
                 } else if (file.id === 'preset-empty') {
                   handleLoadEmptyDirect();
                 }
@@ -863,6 +939,11 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                   label: 'Muat Ulang Koridor Malioboro',
                   onSelect: handleLoadMalioboro,
                   onClick: handleLoadMalioboro,
+                },
+                {
+                  label: 'Muat Koridor Simpang Layang Nusantara',
+                  onSelect: handleLoadSimpangLayang,
+                  onClick: handleLoadSimpangLayang,
                 },
                 {
                   label: 'Buka Kanvas Kosong',

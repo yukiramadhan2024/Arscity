@@ -362,6 +362,16 @@ int32_t traffic_add_edge(
     );
 }
 
+ARSCITY_EXPORT(traffic_set_node_elevation)
+void traffic_set_node_elevation(int32_t nodeIdx, float elevationOffset, int32_t isRoundabout) {
+    gTraffic.setNodeElevation(nodeIdx, elevationOffset, isRoundabout);
+}
+
+ARSCITY_EXPORT(traffic_set_edge_elevation)
+void traffic_set_edge_elevation(int32_t edgeIdx, float startElevationOffset, float endElevationOffset) {
+    gTraffic.setEdgeElevation(edgeIdx, startElevationOffset, endElevationOffset);
+}
+
 ARSCITY_EXPORT(traffic_rebuild_agents)
 int32_t traffic_rebuild_agents(int32_t targetCount, int32_t useTerrain) {
     return gTraffic.rebuildAgents(targetCount, useTerrain ? &gTerrain : nullptr);

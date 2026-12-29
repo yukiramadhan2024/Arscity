@@ -160,6 +160,7 @@ export function evaluatePhaseCodeDetails(phaseCode: ApillPhaseCode): Omit<ApillP
 export function isEligibleApillIntersection(node: RoadNode, graph: RoadGraph): boolean {
   if (!node || node.connectedEdgeIds.length < 3) return false;
   if (node.isRoundabout) return false;
+  if ((node.elevationOffset ?? 0) >= 2.5) return false;
   let vehicularCount = 0;
   let hasArterialOrCollector = false;
   for (const edgeId of node.connectedEdgeIds) {
@@ -669,10 +670,15 @@ export class TrafficSignalSystem {
           );
         }
 
+        const runtimePos = node.position.clone();
+        if (terrain) {
+          runtimePos.y = Math.max(runtimePos.y, terrain.getHeightAt(runtimePos.x, runtimePos.z));
+        }
+
         const runtime: ApillJunctionRuntime = {
           nodeId: node.id,
           nodeIdx,
-          position: node.position.clone(),
+          position: runtimePos,
           degree: node.connectedEdgeIds.length,
           hasArterial,
           phaseOffsetSec,
@@ -802,7 +808,8 @@ export class TrafficSignalSystem {
     z: number,
     dirX: number,
     dirZ: number,
-    stopLineOffsetM: number = 7.5
+    stopLineOffsetM: number = 7.5,
+    referenceY?: number
   ): boolean {
     if (!this.enabled || this.junctions.size === 0) return false;
     const maxCheckDist = stopLineOffsetM + 6.5;
@@ -810,6 +817,9 @@ export class TrafficSignalSystem {
     const approachIsEW = Math.abs(dirX) >= Math.abs(dirZ);
 
     for (const j of this.junctions.values()) {
+      if (referenceY !== undefined && Math.abs(j.position.y - referenceY) > 2.8) {
+        continue;
+      }
       const dx = j.position.x - x;
       const dz = j.position.z - z;
       const dist = Math.hypot(dx, dz);
@@ -836,7 +846,8 @@ export class TrafficSignalSystem {
     z: number,
     walkDirX: number,
     walkDirZ: number,
-    crosswalkRadiusM: number = 11.5
+    crosswalkRadiusM: number = 11.5,
+    referenceY?: number
   ): ApillCrosswalkQueryResult {
     if (!this.enabled || this.junctions.size === 0) {
       return { nearSignalizedCrosswalk: false, allowedToCross: true, nodeId: null, phaseCode: null };
@@ -845,6 +856,9 @@ export class TrafficSignalSystem {
     const walkIsEW = Math.abs(walkDirX) >= Math.abs(walkDirZ);
 
     for (const j of this.junctions.values()) {
+      if (referenceY !== undefined && Math.abs(j.position.y - referenceY) > 2.8) {
+        continue;
+      }
       const dx = x - j.position.x;
       const dz = z - j.position.z;
       const dSq = dx * dx + dz * dz;

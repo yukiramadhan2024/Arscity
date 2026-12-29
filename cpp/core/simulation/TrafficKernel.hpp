@@ -39,6 +39,8 @@ struct TrafficRoadEdge {
     float width = 9.0f;
     float length = 40.0f;
     math::Vec3 cp[4];
+    float startElevationOffset = 0.0f;
+    float endElevationOffset = 0.0f;
 };
 
 struct TrafficRoadNode {
@@ -47,6 +49,8 @@ struct TrafficRoadNode {
     int32_t degree = 0;
     int32_t connectedEdgeIndices[MAX_NODE_DEGREE];
     int32_t lockOwnerAgentIdx = -1;
+    float elevationOffset = 0.0f;
+    uint8_t isRoundabout = 0;
 };
 
 struct VehicleArchetypeDim {
@@ -191,6 +195,8 @@ public:
         const math::Vec3& p2,
         const math::Vec3& p3
     ) noexcept;
+    void setNodeElevation(int32_t nodeIdx, float elevationOffset, int32_t isRoundabout) noexcept;
+    void setEdgeElevation(int32_t edgeIdx, float startElevationOffset, float endElevationOffset) noexcept;
 
     int32_t rebuildAgents(int32_t targetCount, const terrain::TerrainKernel* terrain) noexcept;
     bool removeAgent(int32_t idx) noexcept;
@@ -240,8 +246,9 @@ public:
 
 private:
     float sampleSurfaceY(float x, float z, float fallbackY, const terrain::TerrainKernel* terrain) const noexcept;
+    float sampleEdgeElevationY(const TrafficRoadEdge& edge, float tRaw, const terrain::TerrainKernel* terrain) const noexcept;
     float computeLaneOffset(const TrafficRoadEdge& edge, bool isScooter, float* outBiasLeft = nullptr) const noexcept;
-    float distToNearestJunction(float x, float z) const noexcept;
+    float distToNearestJunction(float x, float y, float z) const noexcept;
     void computeEdgeWorldPos(
         const TrafficRoadEdge& edge,
         float tRaw,
@@ -260,7 +267,9 @@ private:
         float dirZ,
         float fallbackY,
         const terrain::TerrainKernel* terrain,
-        float dt
+        float dt,
+        float explicitFrontY = -1e9f,
+        float explicitRearY = -1e9f
     ) noexcept;
     void placeAgentOnEdge(int32_t idx, const terrain::TerrainKernel* terrain, float dt = 0.0f) noexcept;
     void rebuildSpatialIndex() noexcept;

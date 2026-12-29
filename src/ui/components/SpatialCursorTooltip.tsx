@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useUIStore } from '../state/useUIStore';
-import { Route, Building, LayoutGrid } from 'lucide-react';
+import { Route, Building, LayoutGrid, AlertTriangle } from 'lucide-react';
 import { ROAD_PROFILES, RoadType } from '../../roads/RoadTypes';
 import { PREFAB_CATALOG } from '../../buildings/PrefabTypes';
 import { BuildingCatalogRegistry } from '../../buildings/BuildingCatalogRegistry';
@@ -126,28 +126,98 @@ export const SpatialCursorTooltip: React.FC = () => {
     }
   }
 
-  // 2. Road Tool Drawing: single-line capsule showing length
+  // 2. Road Tool Drawing: single-line capsule showing length, elevation/transition, slope %, and steep ramp warning (< 36m)
   if (activeTool === 'road' && engine.roadTool) {
     const rt = engine.roadTool;
     if (rt.isDrawing && rt.startPoint) {
       const currentPt = engine.raycastManager.snappedPoint;
-      const lengthM = rt.startPoint.distanceTo(currentPt);
-      const isValid = lengthM >= 2.0 && lengthM <= 400.0;
+      const telemetry =
+        typeof rt.getPreviewRampTelemetry === 'function' ? rt.getPreviewRampTelemetry() : null;
+      const fallbackLen = rt.startPoint.distanceTo(currentPt);
+      const lengthM =
+        telemetry && typeof telemetry.lengthM === 'number' && telemetry.lengthM > 0.15
+          ? telemetry.lengthM
+          : fallbackLen;
+      const startElev = telemetry?.startElevM ?? rt.startElevationOffset ?? 0;
+      const endElev = telemetry?.endElevM ?? rt.elevationOffset ?? 0;
+      const deltaElevM = telemetry?.deltaElevM ?? Math.abs(endElev - startElev);
+      const slopePct =
+        telemetry && typeof telemetry.slopePct === 'number' && telemetry.lengthM > 0.15
+          ? telemetry.slopePct
+          : (deltaElevM / Math.max(0.1, lengthM)) * 100;
+      const isRamp = telemetry?.isRamp ?? deltaElevM > 0.5;
+      const isSteepRampWarning =
+        telemetry?.isSteepRampWarning ?? (isRamp && lengthM < 36.0);
+      const isValid = lengthM >= 3.5 && lengthM <= 400.0;
+
+      const fmtElev = (v: number): string => {
+        if (v <= 0.05) return '0m';
+        const rounded = Math.round(v * 10) / 10;
+        const text = Number.isInteger(rounded)
+          ? String(rounded)
+          : rounded.toFixed(1).replace('.', ',');
+        return `+${text}m`;
+      };
+
+      const elevText = isRamp
+        ? `${fmtElev(startElev)} -> ${fmtElev(endElev)}`
+        : fmtElev(endElev);
+
+      const roadCapsuleStyle: React.CSSProperties = isSteepRampWarning
+        ? {
+            ...capsuleStyle,
+            border: '1px solid rgba(252, 211, 77, 0.72)',
+          }
+        : capsuleStyle;
 
       return (
-        <div ref={containerRef} style={capsuleStyle}>
+        <div ref={containerRef} style={roadCapsuleStyle} data-testid="road-cursor-telemetry">
           <span
             style={{
               width: '7px',
               height: '7px',
               borderRadius: '50%',
-              backgroundColor: isValid ? 'var(--good-ink)' : 'var(--bad-ink)',
+              backgroundColor: isValid
+                ? isSteepRampWarning
+                  ? '#FCD34D'
+                  : 'var(--good-ink)'
+                : 'var(--bad-ink)',
               boxShadow: 'none',
-              flexShrink: 0
+              flexShrink: 0,
             }}
           />
-          <Route size={12} strokeWidth={2} style={{ color: isValid ? 'var(--good-ink)' : 'var(--bad-ink)' }} />
-          <span>Panjang: {lengthM.toFixed(1)}m</span>
+          <Route
+            size={12}
+            strokeWidth={2}
+            style={{
+              color: isValid
+                ? isSteepRampWarning
+                  ? '#FCD34D'
+                  : 'var(--good-ink)'
+                : 'var(--bad-ink)',
+              flexShrink: 0,
+            }}
+          />
+          <span className="font-mono tabular-nums">
+            {lengthM.toFixed(1)}m • {elevText} • {slopePct.toFixed(1)}%
+          </span>
+          {isSteepRampWarning && (
+            <span
+              data-testid="road-steep-ramp-warning"
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '4px',
+                color: '#FCD34D',
+                fontWeight: 700,
+                paddingLeft: '4px',
+                borderLeft: '1px solid rgba(252, 211, 77, 0.35)',
+              }}
+            >
+              <AlertTriangle size={12} strokeWidth={2.2} style={{ color: '#FCD34D', flexShrink: 0 }} />
+              <span>Tanjakan curam &lt; 36m</span>
+            </span>
+          )}
         </div>
       );
     }

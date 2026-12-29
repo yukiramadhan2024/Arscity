@@ -652,6 +652,19 @@ export interface VehicleStepEnvironment {
   ) => boolean;
   checkTrafficBump?: (x: number, z: number) => THREE.Vector3 | null;
   sampleFloodDepth?: (x: number, z: number) => number;
+  resolveParapetCollision?: (
+    x: number,
+    z: number,
+    y: number,
+    halfWidth: number
+  ) => {
+    collided: boolean;
+    clampedX: number;
+    clampedZ: number;
+    normalX: number;
+    normalZ: number;
+    edgeId: string;
+  } | null;
 }
 
 export interface SafeExitResult {
@@ -1111,6 +1124,47 @@ export class DrivableVehiclePhysics {
           }
           this.forwardSpeed = THREE.MathUtils.clamp(-this.forwardSpeed * 0.22, -2.5, 2.5);
           this.lateralSpeed *= 0.3;
+        }
+      }
+    }
+
+    // 4b. Elastic Solid Concrete Parapet Collision on Elevated Flyovers & Ramps
+    if (env.resolveParapetCollision) {
+      const pHit = env.resolveParapetCollision(this.position.x, this.position.z, this.position.y, halfW);
+      if (pHit && pHit.collided) {
+        this.position.x = pHit.clampedX;
+        this.position.z = pHit.clampedZ;
+        const nx = pHit.normalX;
+        const nz = pHit.normalZ;
+        const vx = fwdX * this.forwardSpeed + leftX * this.lateralSpeed;
+        const vz = fwdZ * this.forwardSpeed + leftZ * this.lateralSpeed;
+        const vOut = vx * (-nx) + vz * (-nz);
+        if (vOut > 0) {
+          const vTangX = vx + vOut * nx;
+          const vTangZ = vz + vOut * nz;
+          const vNewX = vTangX * 0.88 + nx * (vOut * 0.38);
+          const vNewZ = vTangZ * 0.88 + nz * (vOut * 0.38);
+
+          const tangLen = Math.hypot(vTangX, vTangZ);
+          if (tangLen > 0.25) {
+            const signFwd = this.forwardSpeed >= -0.2 ? 1 : -1;
+            const targetYaw = Math.atan2((vTangX / tangLen) * signFwd, (vTangZ / tangLen) * signFwd);
+            let dYaw = targetYaw - this.headingYaw;
+            while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+            while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+            this.headingYaw += THREE.MathUtils.clamp(dYaw * 0.35, -0.15, 0.15);
+          }
+
+          const newFwdX = Math.sin(this.headingYaw);
+          const newFwdZ = Math.cos(this.headingYaw);
+          const newLeftX = Math.cos(this.headingYaw);
+          const newLeftZ = -Math.sin(this.headingYaw);
+          this.forwardSpeed = vNewX * newFwdX + vNewZ * newFwdZ;
+          this.lateralSpeed = vNewX * newLeftX + vNewZ * newLeftZ;
+
+          this.addCameraTrauma(THREE.MathUtils.clamp(vOut / 18.0, 0.16, 0.42));
+          const latImpactSide = Math.sign(nx * leftX + nz * leftZ) || 1;
+          this.suspensionRollVel += latImpactSide * THREE.MathUtils.clamp(vOut * 0.32, 0.4, 2.4);
         }
       }
     }

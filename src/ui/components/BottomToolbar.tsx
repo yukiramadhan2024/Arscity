@@ -23,6 +23,7 @@ import {
   Hotel,
   PenTool,
   Minus,
+  Plus,
   Spline,
   Sparkles,
   Droplets,
@@ -56,7 +57,7 @@ import {
 import { ProceduralTextureGen } from '../../materials/ProceduralTextureGen';
 import { BuildingCatalogRegistry, BuildingCategory, BuildingCatalogItem } from '../../buildings/BuildingCatalogRegistry';
 import { BuildingThumbnailRenderer } from '../../buildings/BuildingThumbnailRenderer';
-import { ROAD_PROFILES, RoadType } from '../../roads/RoadTypes';
+import { ROAD_PROFILES, ROAD_ELEVATION_LEVELS, RoadType } from '../../roads/RoadTypes';
 import {
   ZONE_RULES,
   ZoneType,
@@ -913,60 +914,139 @@ export const BottomToolbar: React.FC = React.memo(() => {
 
             <div style={{ width: '1px', height: '20px', background: 'var(--hairline)' }} />
 
-            {/* Multi-Level Road Elevation (0m Ground / +6m Flyover — PgUp/PgDn) & 1-Click Roundabout */}
+            {/* Multi-Level Road Elevation (0m Tanah / +6,5m Layang Lv.1 / +12,5m Layang Lv.2 — PgUp/PgDn) & 1-Click Roundabout */}
+            {(() => {
+              const levels = ROAD_ELEVATION_LEVELS as readonly number[];
+              const currentIdx = Math.max(0, levels.indexOf(roadElevationOffset));
+              const canStepDown = currentIdx > 0;
+              const canStepUp = currentIdx < levels.length - 1;
+              const isElevated = roadElevationOffset >= 3.25;
+              const elevValueLabel =
+                roadElevationOffset >= 9.5
+                  ? '+12,5m'
+                  : roadElevationOffset >= 3.25
+                    ? '+6,5m'
+                    : '0m';
+              const elevTierLabel =
+                roadElevationOffset >= 9.5
+                  ? 'Layang Lv.2'
+                  : roadElevationOffset >= 3.25
+                    ? 'Layang Lv.1'
+                    : 'Tanah';
+
+              const stepElevation = (delta: 1 | -1) => {
+                if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
+                if (isRoundaboutMode) setIsRoundaboutMode(false);
+                if (isRailMode) setIsRailMode(false);
+                if (engine?.roadTool && typeof engine.roadTool.stepElevation === 'function') {
+                  const next = engine.roadTool.stepElevation(delta);
+                  setRoadElevationOffset(next);
+                  return;
+                }
+                const nextIdx = Math.max(0, Math.min(levels.length - 1, currentIdx + delta));
+                setRoadElevationOffset(levels[nextIdx]);
+              };
+
+              const cycleElevation = () => {
+                if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
+                if (isRoundaboutMode) setIsRoundaboutMode(false);
+                if (isRailMode) setIsRailMode(false);
+                const nextIdx = (currentIdx + 1) % levels.length;
+                const nextVal = levels[nextIdx];
+                if (engine?.roadTool && typeof engine.roadTool.setElevationOffset === 'function') {
+                  engine.roadTool.setElevationOffset(nextVal as any);
+                }
+                setRoadElevationOffset(nextVal);
+              };
+
+              return (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
+                  <motion.button
+                    type="button"
+                    data-testid="road-elev-down"
+                    whileTap={canStepDown ? { scale: 0.92 } : undefined}
+                    disabled={!canStepDown}
+                    onPointerDown={() => {
+                      if (canStepDown) proceduralAudio.playTaptic('selection');
+                    }}
+                    onClick={() => stepElevation(-1)}
+                    aria-label="Turunkan Elevasi Jalan (PageDown)"
+                    title="Turunkan Elevasi Jalan (PageDown)"
+                    className="arscity-hud-btn"
+                    style={{
+                      width: '24px',
+                      height: '24px',
+                      padding: 0,
+                      borderRadius: '9999px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      opacity: canStepDown ? 1 : 0.38,
+                      cursor: canStepDown ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    <Minus size={12} strokeWidth={2.4} />
+                  </motion.button>
+
+                  <motion.button
+                    type="button"
+                    data-testid="road-elev-badge"
+                    whileTap={{ scale: 0.96 }}
+                    onPointerDown={() => proceduralAudio.playTaptic('selection')}
+                    onClick={cycleElevation}
+                    title="Level Elevasi Jalan: Tanah (0m) / Layang Lv.1 (+6,5m) / Layang Lv.2 (+12,5m) — [PageUp]/[PageDown]"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
+                      padding: '4px 10px',
+                      borderRadius: '9999px',
+                      border: isElevated ? '1.5px solid #072D59' : '1px solid var(--border)',
+                      background: isElevated ? 'var(--accent)' : 'var(--surface-raised)',
+                      color: isElevated ? 'var(--on-accent)' : 'var(--label)',
+                      fontSize: '10.5px',
+                      fontWeight: isElevated ? 800 : 600,
+                      cursor: 'pointer',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    <Layers size={12} />
+                    <span className="font-mono tabular-nums" style={{ fontWeight: 800 }}>
+                      {elevValueLabel}
+                    </span>
+                    <span style={{ opacity: isElevated ? 0.92 : 0.8 }}>{elevTierLabel}</span>
+                  </motion.button>
+
+                  <motion.button
+                    type="button"
+                    data-testid="road-elev-up"
+                    whileTap={canStepUp ? { scale: 0.92 } : undefined}
+                    disabled={!canStepUp}
+                    onPointerDown={() => {
+                      if (canStepUp) proceduralAudio.playTaptic('selection');
+                    }}
+                    onClick={() => stepElevation(1)}
+                    aria-label="Naikkan Elevasi Jalan (PageUp)"
+                    title="Naikkan Elevasi Jalan (PageUp)"
+                    className="arscity-hud-btn"
+                    style={{
+                      width: '24px',
+                      height: '24px',
+                      padding: 0,
+                      borderRadius: '9999px',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      opacity: canStepUp ? 1 : 0.38,
+                      cursor: canStepUp ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    <Plus size={12} strokeWidth={2.4} />
+                  </motion.button>
+                </div>
+              );
+            })()}
             <div style={{ display: 'flex', alignItems: 'center', gap: '4px', flexShrink: 0 }}>
-              <motion.button
-                whileTap={{ scale: 0.95 }}
-                onPointerDown={() => proceduralAudio.playTaptic('selection')}
-                onClick={() => {
-                  if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
-                  if (isRoundaboutMode) setIsRoundaboutMode(false);
-                  if (isRailMode) setIsRailMode(false);
-                  setRoadElevationOffset(0);
-                }}
-                title="Level Permukaan Tanah 0m (PageDown)"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '3px',
-                  padding: '4px 8px',
-                  borderRadius: '9999px',
-                  fontSize: '10.5px',
-                  fontWeight: roadElevationOffset === 0 ? 800 : 600,
-                  whiteSpace: 'nowrap'
-                }}
-                className={`arscity-hud-btn font-mono tabular-nums${roadElevationOffset === 0 ? ' active' : ''}`}
-              >
-                <span>0m</span>
-              </motion.button>
-              <motion.button
-                whileTap={{ scale: 0.95 }}
-                onPointerDown={() => proceduralAudio.playTaptic('selection')}
-                onClick={() => {
-                  if (isPlacingBrtHalte) setIsPlacingBrtHalte(false);
-                  if (isRoundaboutMode) setIsRoundaboutMode(false);
-                  if (isRailMode) setIsRailMode(false);
-                  setRoadElevationOffset(6);
-                }}
-                title="Jalan Layang Flyover +6m dengan pilar beton & ramp otomatis (PageUp)"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '4px',
-                  padding: '4px 9px',
-                  borderRadius: '9999px',
-                  border: roadElevationOffset === 6 ? '1.5px solid #072D59' : '1px solid var(--border)',
-                  background: roadElevationOffset === 6 ? 'var(--accent)' : 'var(--surface-raised)',
-                  color: roadElevationOffset === 6 ? 'var(--on-accent)' : 'var(--label)',
-                  fontSize: '10.5px',
-                  fontWeight: roadElevationOffset === 6 ? 800 : 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap'
-                }}
-              >
-                <Layers size={12} />
-                <span className="font-mono tabular-nums">+6m Flyover</span>
-              </motion.button>
               <motion.button
                 whileTap={{ scale: 0.95 }}
                 onPointerDown={() => proceduralAudio.playTaptic('selection')}

@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { RoadManager } from '../roads/RoadManager';
-import { RoadType, ROAD_PROFILES, type RoadElevationLevel } from '../roads/RoadTypes';
+import {
+  RoadType,
+  ROAD_PROFILES,
+  ROAD_ELEVATION_LEVELS,
+  normalizeRoadElevationLevel,
+  type RoadElevationLevel,
+} from '../roads/RoadTypes';
 import { RaycastManager } from '../core/engine/RaycastManager';
 import { proceduralAudio } from '../audio/ProceduralAudio';
 import { RoadMaterialHelper } from '../roads/RoadMaterialHelper';
@@ -118,23 +124,92 @@ export class RoadTool {
     this.updateGuideStyles();
   }
 
-  public setElevationOffset(level: RoadElevationLevel): void {
-    const normalized: RoadElevationLevel = level >= 3 ? 6 : 0;
+  public setElevationOffset(level: RoadElevationLevel | number): void {
+    const normalized = normalizeRoadElevationLevel(level);
     if (this.elevationOffset === normalized) return;
     this.elevationOffset = normalized;
     proceduralAudio.playSnapTick();
     try {
       const st = useUIStore.getState();
-      if (st.roadElevationOffset !== normalized) {
-        useUIStore.setState({ roadElevationOffset: normalized });
+      if ((st.roadElevationOffset as number) !== normalized) {
+        useUIStore.setState({ roadElevationOffset: normalized as any });
       }
     } catch {}
   }
 
   public stepElevation(delta: 1 | -1): RoadElevationLevel {
-    const next: RoadElevationLevel = delta > 0 ? 6 : 0;
+    const currentNormalized = normalizeRoadElevationLevel(this.elevationOffset);
+    const idx = ROAD_ELEVATION_LEVELS.indexOf(currentNormalized);
+    const nextIdx = Math.max(0, Math.min(ROAD_ELEVATION_LEVELS.length - 1, idx + delta));
+    const next = ROAD_ELEVATION_LEVELS[nextIdx];
     this.setElevationOffset(next);
     return next;
+  }
+
+  public calculatePreviewLength(
+    p0: THREE.Vector3,
+    p1: THREE.Vector3,
+    p2: THREE.Vector3,
+    p3: THREE.Vector3,
+    samples: number = 24
+  ): number {
+    let totalLen = 0;
+    let prevX = p0.x;
+    let prevZ = p0.z;
+    for (let i = 1; i <= samples; i++) {
+      const t = i / samples;
+      const u = 1 - t;
+      const uu = u * u;
+      const tt = t * t;
+      const uuu = uu * u;
+      const ttt = tt * t;
+      const x = uuu * p0.x + 3 * uu * t * p1.x + 3 * u * tt * p2.x + ttt * p3.x;
+      const z = uuu * p0.z + 3 * uu * t * p1.z + 3 * u * tt * p2.z + ttt * p3.z;
+      totalLen += Math.hypot(x - prevX, z - prevZ);
+      prevX = x;
+      prevZ = z;
+    }
+    return totalLen;
+  }
+
+  public getPreviewRampTelemetry(): {
+    isRamp: boolean;
+    startElevM: number;
+    endElevM: number;
+    deltaElevM: number;
+    lengthM: number;
+    slopePct: number;
+    isSteepRampWarning: boolean;
+  } | null {
+    if (!this.isDrawing || !this.startPoint) return null;
+
+    const hoverRaw = this.raycastManager.snappedPoint.clone();
+    hoverRaw.y = 0;
+    const resolved = this.resolveSnappedEndpoint(hoverRaw);
+    const p0 = this.startPoint;
+    const p3 = resolved.point;
+    const aligned = this.buildAlignedControlPoints(p0, p3, resolved.outgoingTangent);
+    const p1 = aligned ? aligned[1] : new THREE.Vector3().lerpVectors(p0, p3, 0.33);
+    const p2 = aligned ? aligned[2] : new THREE.Vector3().lerpVectors(p0, p3, 0.67);
+
+    const lengthM = this.calculatePreviewLength(p0, p1, p2, p3);
+    const startElevM = this.startElevationOffset;
+    const endElevM = resolved.snappedNodeElevation ?? this.elevationOffset;
+    const deltaElevM = Math.abs(endElevM - startElevM);
+    const horizLenM = Math.max(0.1, lengthM);
+    const slopePct = (deltaElevM / horizLenM) * 100;
+    const isRamp = deltaElevM > 0.5;
+    const isSteepRampWarning = isRamp && horizLenM < 36.0;
+
+    return {
+      isRamp,
+      startElevM,
+      endElevM,
+      deltaElevM,
+      lengthM,
+      slopePct,
+      isSteepRampWarning,
+    };
   }
 
   private updateGuideStyles(): void {
@@ -349,7 +424,7 @@ export class RoadTool {
     if (bestSameElevNode) {
       const locked = bestSameElevNode.position.clone();
       locked.y = 0;
-      const nElev: RoadElevationLevel = (bestSameElevNode.node.elevationOffset ?? 0) >= 3 ? 6 : 0;
+      const nElev = normalizeRoadElevationLevel(bestSameElevNode.node.elevationOffset ?? 0);
       return {
         point: locked,
         snappedNodeId: bestSameElevNode.node.id,
@@ -635,10 +710,15 @@ export class RoadTool {
     }
 
     const currentEnd = resolved.point;
-    const dist = this.startPoint.distanceTo(currentEnd);
+    const p0 = this.startPoint;
+    const p3 = currentEnd;
+    const aligned = this.buildAlignedControlPoints(p0, p3, resolved.outgoingTangent);
+    const p1 = aligned ? aligned[1] : new THREE.Vector3().lerpVectors(p0, p3, 0.33);
+    const p2 = aligned ? aligned[2] : new THREE.Vector3().lerpVectors(p0, p3, 0.67);
+    const dist = this.calculatePreviewLength(p0, p1, p2, p3);
     this.currentRoadLength = dist;
 
-    // Minimum road length is 3.5m
+    // Minimum road length is 3.5m (steep ramp warning never blocks placement)
     this.isValidPlacement = dist >= 3.5;
 
     if (this.onLengthUpdate) {
@@ -661,11 +741,6 @@ export class RoadTool {
     const leftPts: THREE.Vector3[] = [];
     const rightPts: THREE.Vector3[] = [];
 
-    const p0 = this.startPoint;
-    const p3 = currentEnd;
-    const aligned = this.buildAlignedControlPoints(p0, p3, resolved.outgoingTangent);
-    const p1 = aligned ? aligned[1] : new THREE.Vector3().lerpVectors(p0, p3, 0.33);
-    const p2 = aligned ? aligned[2] : new THREE.Vector3().lerpVectors(p0, p3, 0.67);
     const previewStartElev = this.startElevationOffset;
     const previewEndElev = resolved.snappedNodeElevation ?? this.elevationOffset;
     const isElevatedPreview = previewStartElev > 0.1 || previewEndElev > 0.1;

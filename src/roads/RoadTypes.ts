@@ -118,8 +118,14 @@ export const ROAD_PROFILES: Record<RoadType, RoadProfile> = {
   }
 };
 
-export type RoadElevationLevel = 0 | 6;
-export const ROAD_ELEVATION_LEVELS: readonly RoadElevationLevel[] = [0, 6] as const;
+export type RoadElevationLevel = 0 | 6.5 | 12.5;
+export const ROAD_ELEVATION_LEVELS: readonly RoadElevationLevel[] = [0, 6.5, 12.5] as const;
+
+export function normalizeRoadElevationLevel(value: number): RoadElevationLevel {
+  if (value >= 9.5) return 12.5;
+  if (value >= 3.25) return 6.5;
+  return 0;
+}
 
 export interface RoadNode {
   id: string;
@@ -127,7 +133,7 @@ export interface RoadNode {
   connectedEdgeIds: string[];
   disableCulDeSac?: boolean;
   culDeSacOuterRadius?: number;
-  elevationOffset?: number;       // Vertical road level offset above ground: 0m (ground) or +6m (flyover)
+  elevationOffset?: number;       // Vertical road level offset above ground: 0m (ground), +6.5m (Lv.1), +12.5m (Lv.2), or legacy +6m
   isRoundabout?: boolean;         // Landscaped circular roundabout (auto-disables APILL red lights)
   roundaboutRadius?: number;      // Optional custom outer roundabout asphalt radius in meters
 }
@@ -144,9 +150,9 @@ export interface RoadEdge {
   isBridge?: boolean;
   isFlyover?: boolean;
   isRamp?: boolean;
-  elevationOffset?: number;       // Max vertical elevation level offset (0m or 6m)
-  startElevationOffset?: number;  // Elevation offset at startNodeId (0m or 6m)
-  endElevationOffset?: number;    // Elevation offset at endNodeId (0m or 6m)
+  elevationOffset?: number;       // Max vertical elevation level offset (0m, +6.5m, +12.5m, or legacy +6m)
+  startElevationOffset?: number;  // Elevation offset at startNodeId
+  endElevationOffset?: number;    // Elevation offset at endNodeId
   disableCulDeSac?: boolean;
   culDeSacOuterRadius?: number;
 }

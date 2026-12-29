@@ -21,7 +21,7 @@ import type { GraphicsQuality } from './GraphicsPresets';
 
 export interface ArscityDebugBridge {
   getEngine(): Engine;
-  loadMap(preset: 'malioboro' | 'empty' | 'saved'): Promise<{ buildings: number; roads: number; stops: number }>;
+  loadMap(preset: 'malioboro' | 'simpang_layang' | 'empty' | 'saved'): Promise<{ buildings: number; roads: number; stops: number }>;
   clearSelection(): void;
   setTrafficEnabled(enabled: boolean): void;
   setTimeOfDay(hour: number, dayOfYear?: number): void;
@@ -276,7 +276,7 @@ export function createArscityDebugBridge(engine: Engine): ArscityDebugBridge {
   return {
     getEngine: () => engine,
 
-    async loadMap(preset: 'malioboro' | 'empty' | 'saved') {
+    async loadMap(preset: 'malioboro' | 'simpang_layang' | 'empty' | 'saved') {
       useUIStore.setState({ isLoggedIn: true, currentScreen: 'game', isMapHubOpen: false });
       await engine.loadMap(preset);
       engine.setTimeOfDay(10.5, 172);

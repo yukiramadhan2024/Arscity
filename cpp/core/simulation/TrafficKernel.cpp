@@ -96,6 +96,8 @@ int32_t TrafficKernel::addNode(int32_t id, float x, float y, float z) noexcept {
     n.pos = {x, y, z};
     n.degree = 0;
     n.lockOwnerAgentIdx = -1;
+    n.elevationOffset = 0.0f;
+    n.isRoundabout = 0;
     return idx;
 }
 
@@ -125,6 +127,8 @@ int32_t TrafficKernel::addEdge(
     e.cp[1] = p1;
     e.cp[2] = p2;
     e.cp[3] = p3;
+    e.startElevationOffset = 0.0f;
+    e.endElevationOffset = 0.0f;
 
     if (startNodeIdx >= 0 && startNodeIdx < nodeCount && nodes[startNodeIdx].degree < MAX_NODE_DEGREE) {
         nodes[startNodeIdx].connectedEdgeIndices[nodes[startNodeIdx].degree++] = idx;
@@ -133,6 +137,52 @@ int32_t TrafficKernel::addEdge(
         nodes[endNodeIdx].connectedEdgeIndices[nodes[endNodeIdx].degree++] = idx;
     }
     return idx;
+}
+
+void TrafficKernel::setNodeElevation(int32_t nodeIdx, float elevationOffset, int32_t isRoundabout) noexcept {
+    if (nodeIdx < 0 || nodeIdx >= nodeCount) return;
+    nodes[nodeIdx].elevationOffset = elevationOffset > 0.0f ? elevationOffset : 0.0f;
+    nodes[nodeIdx].isRoundabout = isRoundabout ? 1 : 0;
+}
+
+void TrafficKernel::setEdgeElevation(int32_t edgeIdx, float startElevationOffset, float endElevationOffset) noexcept {
+    if (edgeIdx < 0 || edgeIdx >= edgeCount) return;
+    edges[edgeIdx].startElevationOffset = startElevationOffset > 0.0f ? startElevationOffset : 0.0f;
+    edges[edgeIdx].endElevationOffset = endElevationOffset > 0.0f ? endElevationOffset : 0.0f;
+}
+
+float TrafficKernel::sampleEdgeElevationY(const TrafficRoadEdge& edge, float tRaw, const terrain::TerrainKernel* terrain) const noexcept {
+    const float t = clampf(tRaw, 0.0f, 1.0f);
+    float startElev = edge.startElevationOffset;
+    float endElev = edge.endElevationOffset;
+    if (startElev <= 0.0f && edge.startNodeIdx >= 0 && edge.startNodeIdx < nodeCount) {
+        startElev = nodes[edge.startNodeIdx].elevationOffset;
+    }
+    if (endElev <= 0.0f && edge.endNodeIdx >= 0 && edge.endNodeIdx < nodeCount) {
+        endElev = nodes[edge.endNodeIdx].elevationOffset;
+    }
+
+    auto getGround = [&](float wx, float wz) noexcept -> float {
+        if (!terrain || !terrain->hasHeightfield) return 0.0f;
+        return terrain->getMaxDesignOrPhysHeightAt(wx, wz);
+    };
+
+    const Vec3 pt = sampleCubicBezier(edge.cp[0], edge.cp[1], edge.cp[2], edge.cp[3], t);
+    const float localGround = getGround(pt.x, pt.z);
+
+    if (startElev <= 0.1f && endElev <= 0.1f) {
+        if (localGround < -0.20f) return 0.38f;
+        return localGround + 0.10f;
+    }
+
+    const float g0 = maxf(-0.15f, getGround(edge.cp[0].x, edge.cp[0].z));
+    const float g1 = maxf(-0.15f, getGround(edge.cp[3].x, edge.cp[3].z));
+    const float smoothU = t * t * (3.0f - 2.0f * t);
+    const float startDeckY = g0 + startElev + 0.10f;
+    const float endDeckY = g1 + endElev + 0.10f;
+    const float interpY = lerpf(startDeckY, endDeckY, smoothU);
+    const float elevAt = startElev + (endElev - startElev) * smoothU;
+    return maxf(interpY, localGround + maxf(0.10f, elevAt * 0.85f));
 }
 
 float TrafficKernel::sampleSurfaceY(float x, float z, float fallbackY, const terrain::TerrainKernel* terrain) const noexcept {
@@ -164,10 +214,12 @@ float TrafficKernel::computeLaneOffset(const TrafficRoadEdge& edge, bool isScoot
     return base;
 }
 
-float TrafficKernel::distToNearestJunction(float x, float z) const noexcept {
+float TrafficKernel::distToNearestJunction(float x, float y, float z) const noexcept {
     float minSq = 1e12f;
     for (int32_t n = 0; n < nodeCount; ++n) {
         if (nodes[n].degree >= 2) {
+            const float nodeY = nodes[n].pos.y + nodes[n].elevationOffset;
+            if (absf(y - nodeY) > 3.5f) continue;
             const float dx = x - nodes[n].pos.x;
             const float dz = z - nodes[n].pos.z;
             const float dSq = dx * dx + dz * dz;
@@ -207,7 +259,12 @@ void TrafficKernel::computeEdgeWorldPos(
     computeLeftHandNormal(outDirX, outDirZ, lx, lz);
     const float wx = pCenter.x + lx * laneOff;
     const float wz = pCenter.z + lz * laneOff;
-    const float wy = sampleSurfaceY(wx, wz, pCenter.y, terrain);
+    const bool hasElev = (edge.startElevationOffset > 0.1f || edge.endElevationOffset > 0.1f) ||
+        (edge.startNodeIdx >= 0 && edge.startNodeIdx < nodeCount && nodes[edge.startNodeIdx].elevationOffset > 0.1f) ||
+        (edge.endNodeIdx >= 0 && edge.endNodeIdx < nodeCount && nodes[edge.endNodeIdx].elevationOffset > 0.1f);
+    const float wy = hasElev
+        ? sampleEdgeElevationY(edge, t, terrain)
+        : sampleSurfaceY(wx, wz, pCenter.y, terrain);
     outPos = {wx, wy, wz};
 }
 
@@ -219,7 +276,9 @@ void TrafficKernel::applyAxleAlignedPose(
     float dirZ,
     float fallbackY,
     const terrain::TerrainKernel* terrain,
-    float dt
+    float dt,
+    float explicitFrontY,
+    float explicitRearY
 ) noexcept {
     const int32_t kind = maxi(0, mini(VEHICLE_ARCHETYPE_COUNT - 1, agentKind[idx]));
     const float halfWb = ARCHETYPE_DIMS[kind].wheelbase * 0.5f;
@@ -229,8 +288,8 @@ void TrafficKernel::applyAxleAlignedPose(
     const float rx = cx - dirX * halfWb;
     const float rz = cz - dirZ * halfWb;
 
-    const float yFront = sampleSurfaceY(fx, fz, fallbackY, terrain);
-    const float yRear  = sampleSurfaceY(rx, rz, fallbackY, terrain);
+    const float yFront = (explicitFrontY > -1e8f) ? explicitFrontY : sampleSurfaceY(fx, fz, fallbackY, terrain);
+    const float yRear  = (explicitRearY > -1e8f) ? explicitRearY : sampleSurfaceY(rx, rz, fallbackY, terrain);
     const float wy = (yFront + yRear) * 0.5f;
 
     const Vec3 fwd3D = Vec3(fx - rx, yFront - yRear, fz - rz).normalized({dirX, 0.0f, dirZ});
@@ -276,7 +335,21 @@ void TrafficKernel::placeAgentOnEdge(int32_t idx, const terrain::TerrainKernel* 
     Vec3 pos;
     float dirX = 0.0f, dirZ = 1.0f;
     computeEdgeWorldPos(edge, agentT[idx], agentDir[idx], agentLaneOffset[idx], terrain, pos, dirX, dirZ);
-    applyAxleAlignedPose(idx, pos.x, pos.z, dirX, dirZ, pos.y - 0.06f, terrain, dt);
+    const bool hasElev = (edge.startElevationOffset > 0.1f || edge.endElevationOffset > 0.1f) ||
+        (edge.startNodeIdx >= 0 && edge.startNodeIdx < nodeCount && nodes[edge.startNodeIdx].elevationOffset > 0.1f) ||
+        (edge.endNodeIdx >= 0 && edge.endNodeIdx < nodeCount && nodes[edge.endNodeIdx].elevationOffset > 0.1f);
+    if (hasElev) {
+        const int32_t kind = maxi(0, mini(VEHICLE_ARCHETYPE_COUNT - 1, agentKind[idx]));
+        const float halfWbT = (ARCHETYPE_DIMS[kind].wheelbase * 0.5f) / maxf(edge.length, 2.0f);
+        const float dirF = static_cast<float>(agentDir[idx]);
+        const float tFront = clampf(agentT[idx] + halfWbT * dirF, 0.0f, 1.0f);
+        const float tRear  = clampf(agentT[idx] - halfWbT * dirF, 0.0f, 1.0f);
+        const float yFront = sampleEdgeElevationY(edge, tFront, terrain);
+        const float yRear  = sampleEdgeElevationY(edge, tRear, terrain);
+        applyAxleAlignedPose(idx, pos.x, pos.z, dirX, dirZ, (yFront + yRear) * 0.5f, terrain, dt, yFront, yRear);
+    } else {
+        applyAxleAlignedPose(idx, pos.x, pos.z, dirX, dirZ, pos.y - 0.06f, terrain, dt);
+    }
 }
 
 void TrafficKernel::rebuildSpatialIndex() noexcept {
@@ -307,6 +380,7 @@ bool TrafficKernel::isPositionClear(const Vec3& pos, float minClearM, int32_t ex
     bool clear = true;
     spatialGrid.queryRadius(pos.x, pos.z, minClearM + 1.0f, [&](int32_t otherIdx) -> bool {
         if (otherIdx == excludeIdx) return true;
+        if (absf(agentPosY[otherIdx] - pos.y) > 3.5f) return true;
         const Vec3 oPos{agentPosX[otherIdx], agentPosY[otherIdx], agentPosZ[otherIdx]};
         if (Vec3::distSq(pos, oPos) < minSq) {
             clear = false;
@@ -320,6 +394,8 @@ bool TrafficKernel::isPositionClear(const Vec3& pos, float minClearM, int32_t ex
         const float nSq = nodeClearM * nodeClearM;
         for (int32_t n = 0; n < nodeCount; ++n) {
             if (nodes[n].degree >= 2) {
+                const float nodeY = nodes[n].pos.y + nodes[n].elevationOffset;
+                if (absf(pos.y - nodeY) > 3.5f) continue;
                 const float dx = pos.x - nodes[n].pos.x;
                 const float dz = pos.z - nodes[n].pos.z;
                 if (dx * dx + dz * dz < nSq) return false;
@@ -333,11 +409,12 @@ bool TrafficKernel::wouldMoveClipAny(int32_t idx, const Vec3& candPos) const noe
     const Vec3 curPos{agentPosX[idx], agentPosY[idx], agentPosZ[idx]};
     const float fx = sinf_det(agentYaw[idx]);
     const float fz = cosf_det(agentYaw[idx]);
-    const bool nearJunction = distToNearestJunction(candPos.x, candPos.z) <= INTERSECTION_PASS_EXCLUSION_M;
+    const bool nearJunction = distToNearestJunction(candPos.x, candPos.y, candPos.z) <= INTERSECTION_PASS_EXCLUSION_M;
     bool clips = false;
 
     spatialGrid.queryRadius(candPos.x, candPos.z, COMMIT_BARRIER_M + 2.5f, [&](int32_t otherIdx) -> bool {
         if (otherIdx == idx) return true;
+        if (absf(agentPosY[otherIdx] - candPos.y) > 3.5f) return true;
         const float dx = agentPosX[otherIdx] - candPos.x;
         const float dz = agentPosZ[otherIdx] - candPos.z;
         if (canSidePass(idx, otherIdx, dx, dz, fx, fz, nearJunction)) {
@@ -361,7 +438,7 @@ bool TrafficKernel::wouldMoveClipAny(int32_t idx, const Vec3& candPos) const noe
         return true;
     });
 
-    if (!clips && hasPlayerObstacle != 0) {
+    if (!clips && hasPlayerObstacle != 0 && absf(playerObsY - candPos.y) <= 3.5f) {
         const Vec3 pPos{playerObsX, playerObsY, playerObsZ};
         const float dx = playerObsX - candPos.x;
         const float dz = playerObsZ - candPos.z;
@@ -646,8 +723,9 @@ bool TrafficKernel::relocateDeadlocked(int32_t idx, const terrain::TerrainKernel
 
 bool TrafficKernel::isSignalizedIntersectionNode(int32_t nodeIdx) const noexcept {
     if (nodeIdx < 0 || nodeIdx >= nodeCount) return false;
-    if (nodeSignalOverrideActive[nodeIdx] != 0) return true;
     const TrafficRoadNode& node = nodes[nodeIdx];
+    if (node.elevationOffset >= 2.5f || node.isRoundabout != 0) return false;
+    if (nodeSignalOverrideActive[nodeIdx] != 0) return true;
     if (node.degree < 3) return false;
     for (int32_t c = 0; c < node.degree; ++c) {
         const int32_t eIdx = node.connectedEdgeIndices[c];
@@ -738,11 +816,12 @@ void TrafficKernel::step(
         float speedLimit = agentMaxSpeed[i] * scheduleSpeedScale * wetMult;
         bool hardHold = false;
         bool braking = false;
-        const bool nearJunction = distToNearestJunction(posA.x, posA.z) <= INTERSECTION_PASS_EXCLUSION_M;
+        const bool nearJunction = distToNearestJunction(posA.x, posA.y, posA.z) <= INTERSECTION_PASS_EXCLUSION_M;
 
         // O(1) SpatialHash Unified Global 3D Anti-Collision (Cars <-> Cars, Scooters <-> Scooters, Cars <-> Scooters)
         spatialGrid.queryRadius(posA.x, posA.z, CONE_DETECT_M + 3.0f, [&](int32_t j) -> bool {
             if (j == i) return true;
+            if (absf(agentPosY[j] - posA.y) > 3.5f) return true;
             const Vec3 delta{agentPosX[j] - posA.x, agentPosY[j] - posA.y, agentPosZ[j] - posA.z};
             if (canSidePass(i, j, delta.x, delta.z, fwdA.x, fwdA.z, nearJunction)) {
                 return true;
@@ -783,7 +862,7 @@ void TrafficKernel::step(
         });
 
         // Unified player vehicle obstacle priority braking (applies to BOTH cars & scooters)
-        if (hasPlayerObstacle != 0 && !hardHold) {
+        if (hasPlayerObstacle != 0 && !hardHold && absf(playerObsY - posA.y) <= 3.5f) {
             const Vec3 pDelta{playerObsX - posA.x, playerObsY - posA.y, playerObsZ - posA.z};
             const float safeStopDist = agentHalfLength[i] + playerObsHalfLen + 2.2f;
             const float detectDist = safeStopDist + 3.5f;
@@ -881,9 +960,10 @@ void TrafficKernel::step(
 
         if (arrivalNodeIdx >= 0 && arrivalNodeIdx < nodeCount) {
             TrafficRoadNode& node = nodes[arrivalNodeIdx];
+            const float nodeY = node.pos.y + node.elevationOffset;
             const float distToNode = hypot2f(posA.x - node.pos.x, posA.z - node.pos.z);
 
-            if (distToNode <= STOP_LINE_OFFSET_M + 6.0f) {
+            if (absf(posA.y - nodeY) <= 3.5f && distToNode <= STOP_LINE_OFFSET_M + 6.0f) {
                 const int32_t curOwner = node.lockOwnerAgentIdx;
                 bool signalHold = false;
                 const bool hasSignalControl = signalsEnabled != 0 && isSignalizedIntersectionNode(arrivalNodeIdx);
@@ -906,7 +986,7 @@ void TrafficKernel::step(
                 bool otherInside = false;
                 if (curOwner != i && !signalHold) {
                     spatialGrid.queryRadius(node.pos.x, node.pos.z, INTERSECTION_LOCK_RADIUS_M, [&](int32_t j) -> bool {
-                        if (j != i) {
+                        if (j != i && absf(agentPosY[j] - posA.y) <= 3.5f) {
                             otherInside = true;
                             return false;
                         }
@@ -951,8 +1031,8 @@ void TrafficKernel::step(
             }
         }
 
-        // 2c. Pedestrian crosswalk yield near intersections
-        if (pedYieldCount > 0 && arrivalNodeIdx >= 0 && arrivalNodeIdx < nodeCount) {
+        // 2c. Pedestrian crosswalk yield near ground/hillside intersections (skipped on elevated flyovers)
+        if (pedYieldCount > 0 && arrivalNodeIdx >= 0 && arrivalNodeIdx < nodeCount && nodes[arrivalNodeIdx].elevationOffset < 2.5f) {
             const float dNodeCheck = hypot2f(posA.x - nodes[arrivalNodeIdx].pos.x, posA.z - nodes[arrivalNodeIdx].pos.z);
             if (dNodeCheck <= 9.0f && dNodeCheck > 2.5f) {
                 for (int32_t pi = 0; pi < pedYieldCount; ++pi) {

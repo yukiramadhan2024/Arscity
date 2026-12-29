@@ -4,7 +4,7 @@ import { applyWindShader, applyFoliageSubsurfaceShader } from '../materials/Wind
 import { MaterialLibrary } from '../materials/MaterialLibrary';
 import { ProceduralTextureGen } from '../materials/ProceduralTextureGen';
 import { AestheticLandscapeBuilder } from '../world/AestheticLandscapeBuilder';
-import type { RoadEdge, RoadProfile } from './RoadTypes';
+import { ROAD_PROFILES, type RoadEdge, type RoadProfile } from './RoadTypes';
 import type { RoadGraph } from './RoadGraph';
 import type { RoadManager } from './RoadManager';
 import type { Terrain } from '../world/Terrain';
@@ -39,6 +39,7 @@ export class RoadPropPlacer {
   private static lightPoleGeom: THREE.BufferGeometry | null = null;
   private static lightPoleMat: THREE.MeshStandardMaterial | null = null;
   private static lampGlowMat: THREE.MeshStandardMaterial | null = null;
+  private static pylonBeaconMat: THREE.MeshStandardMaterial | null = null;
   private static bulbGeom: THREE.BufferGeometry | null = null;
   private static opticalHaloGeom: THREE.BufferGeometry | null = null;
   private static opticalHaloMat: THREE.MeshBasicMaterial | null = null;
@@ -236,7 +237,25 @@ export class RoadPropPlacer {
     const sidewalkStep =
       ctx.sidewalkStepAboveAsphalt ?? Math.max(0.10, (profile.curbHeight || 0.16) - 0.06);
 
-    const sampleAtT = (t: number): { norm: THREE.Vector3; gy: number; isBridge: boolean } => {
+    const startNode = graph.nodes.get(edge.startNodeId);
+    const endNode = graph.nodes.get(edge.endNodeId);
+    const startElevOffset = edge.startElevationOffset ?? startNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const endElevOffset = edge.endElevationOffset ?? endNode?.elevationOffset ?? edge.elevationOffset ?? 0;
+    const isElevatedEdge =
+      startElevOffset > 0.1 || endElevOffset > 0.1 || Boolean(edge.isFlyover) || Boolean(edge.isRamp);
+    const viaductHalfW = profile.width * 0.5 + (swWidth > 0 ? swWidth : 0.28);
+
+    const sampleAtT = (
+      t: number
+    ): {
+      norm: THREE.Vector3;
+      gy: number;
+      isBridge: boolean;
+      elevAt: number;
+      clearance: number;
+      isElevatedSpan: boolean;
+      hasElevatedParapet: boolean;
+    } => {
       const clampedT = THREE.MathUtils.clamp(t, 0, 1);
       const exactIdx = clampedT * segments;
       const i0 = Math.min(segments, Math.floor(exactIdx));
@@ -252,7 +271,65 @@ export class RoadPropPlacer {
       const isBridge = Boolean(
         ctx.isBridgeSample && (ctx.isBridgeSample[i0] || (frac > 0.05 && ctx.isBridgeSample[i1]))
       );
-      return { norm, gy, isBridge };
+      const smoothU = clampedT * clampedT * (3 - 2 * clampedT);
+      const elevAt = startElevOffset + (endElevOffset - startElevOffset) * smoothU;
+      const ptAt = graph.sampleBezier(edge.controlPoints, clampedT);
+      const rawGround = terrain ? terrain.getHeightAt(ptAt.x, ptAt.z) : 0;
+      const clearance = Math.max(elevAt, gy - rawGround);
+      const isElevatedSpan = isElevatedEdge && (clearance >= 0.5 || elevAt >= 0.5);
+      const hasElevatedParapet = isElevatedEdge && clearance >= 0.28;
+      return { norm, gy, isBridge, elevAt, clearance, isElevatedSpan, hasElevatedParapet };
+    };
+
+    const checkOverlapOtherRoad = (wx: number, wz: number, margin: number, elevAtVal: number): boolean => {
+      if (!roadManager) return false;
+      const rmAny = roadManager as any;
+      if (typeof rmAny.isPierFootprintOnLowerRoad === 'function' || elevAtVal < 2.5) {
+        return rmAny.isPointOnRoadAsphalt(wx, wz, margin, edge.id, elevAtVal);
+      }
+      // Fallback before M1's referenceElevation parameter is merged: only check roads at matching elevation
+      for (const node of graph.nodes.values()) {
+        if (!graph.isJunctionNode(node.id)) continue;
+        const nElev = node.elevationOffset ?? 0;
+        if (Math.abs(nElev - elevAtVal) > 2.5) continue;
+        let maxHalfW = 0;
+        let count = 0;
+        for (const eid of node.connectedEdgeIds) {
+          if (eid === edge.id) continue;
+          const oe = graph.edges.get(eid);
+          if (!oe) continue;
+          count++;
+          const op = { ...ROAD_PROFILES[oe.type], ...oe.customProfile };
+          maxHalfW = Math.max(maxHalfW, (op.width || 8.0) * 0.5);
+        }
+        if (count > 0 && Math.hypot(wx - node.position.x, wz - node.position.z) <= maxHalfW * 1.25 + margin) {
+          return true;
+        }
+      }
+      for (const oe of graph.edges.values()) {
+        if (oe.id === edge.id || !oe.controlPoints || oe.controlPoints.length < 2) continue;
+        const op = { ...ROAD_PROFILES[oe.type], ...oe.customProfile };
+        const halfW = (op.width || 8.0) * 0.5;
+        const steps = oe.controlPoints.length > 2 ? 16 : 2;
+        let pA = graph.sampleBezier(oe.controlPoints, 0);
+        for (let s = 1; s <= steps; s++) {
+          const pB = graph.sampleBezier(oe.controlPoints, s / steps);
+          const dx = pB.x - pA.x;
+          const dz = pB.z - pA.z;
+          const lenSq = dx * dx + dz * dz;
+          if (lenSq > 1e-6) {
+            const u = THREE.MathUtils.clamp(((wx - pA.x) * dx + (wz - pA.z) * dz) / lenSq, 0, 1);
+            const globalT = (s - 1 + u) / steps;
+            const otherElev = graph.getEdgeElevationOffsetAt(oe, globalT);
+            if (Math.abs(otherElev - elevAtVal) <= 2.5) {
+              const dist = Math.hypot(wx - (pA.x + u * dx), wz - (pA.z + u * dz));
+              if (dist < halfW + margin) return true;
+            }
+          }
+          pA = pB;
+        }
+      }
+      return false;
     };
 
     const resolvePropY = (_wx: number, _wz: number, lerpedGy: number, _onBridge: boolean): number => {
@@ -272,22 +349,23 @@ export class RoadPropPlacer {
       const poleOffset =
         profile.width * 0.5 +
         (swWidth > 0 ? Math.min(0.95, Math.max(0.55, swWidth * 0.28)) : 0.65);
-      const poolOffset = Math.max(0, poleOffset - 1.35);
 
       const tryPlaceStreetLight = (distAlong: number, side: 1 | -1, withSidewalkProps: boolean): void => {
         if (distAlong < startRadius + 3.0 || distAlong >= edge.length - endRadius - 3.0) return;
         const t = distAlong / edge.length;
         const pt = graph.sampleBezier(edge.controlPoints, t);
-        const { norm, gy, isBridge } = sampleAtT(t);
-        if (side === -1 && isBridge && swWidth <= 0) return;
+        const { norm, gy, isBridge, elevAt, isElevatedSpan, hasElevatedParapet } = sampleAtT(t);
+        if (side === -1 && isBridge && swWidth <= 0 && !isElevatedEdge) return;
 
-        const lightPos = pt.clone().addScaledVector(norm, side * poleOffset);
-        lightPos.y = resolvePropY(lightPos.x, lightPos.z, gy, isBridge);
+        const activePoleOffset = hasElevatedParapet ? viaductHalfW - 0.13 : poleOffset;
+        const activePoolOffset = Math.max(0, activePoleOffset - 1.35);
+        const lightPos = pt.clone().addScaledVector(norm, side * activePoleOffset);
+        lightPos.y = hasElevatedParapet
+          ? gy + (swWidth > 0 ? sidewalkStep : 0.02) + 0.68
+          : resolvePropY(lightPos.x, lightPos.z, gy, isBridge);
 
-        // Check if lightPos falls on another road's asphalt
-        const lightOverlapsOtherRoad = roadManager
-          ? roadManager.isPointOnRoadAsphalt(lightPos.x, lightPos.z, 0.4, edge.id)
-          : false;
+        // Elevation-aware overlap check: elevated lamps are never culled by 0m ground roads underneath
+        const lightOverlapsOtherRoad = checkOverlapOtherRoad(lightPos.x, lightPos.z, 0.4, elevAt);
 
         if (!lightOverlapsOtherRoad) {
           const m = new THREE.Matrix4();
@@ -295,15 +373,15 @@ export class RoadPropPlacer {
           m.makeRotationY(Math.atan2(-side * norm.x, -side * norm.z));
           m.setPosition(lightPos);
           lightTransforms.push(m);
-          if (!isBridge) {
+          if (!isBridge && !isElevatedSpan) {
             const baseAnchor = new THREE.Vector3(lightPos.x, lightPos.y, lightPos.z);
             if (side === 1) posSidePoleAnchors.push(baseAnchor);
             else negSidePoleAnchors.push(baseAnchor);
           }
 
-          // Ground pool matrix sits slightly toward the lane under the lantern head while keeping lightPos.y invariant
-          const poolPos = pt.clone().addScaledVector(norm, side * poolOffset);
-          poolPos.y = lightPos.y;
+          // Ground pool matrix sits flush on the carriageway surface under the lantern head
+          const poolPos = pt.clone().addScaledVector(norm, side * activePoolOffset);
+          poolPos.y = hasElevatedParapet ? gy + 0.03 : lightPos.y;
 
           const dt = Math.min(0.05, 1.5 / Math.max(edge.length, 1));
           const tBack = THREE.MathUtils.clamp(t - dt, 0, 1);
@@ -325,15 +403,13 @@ export class RoadPropPlacer {
           pm.setPosition(poolPos);
           lightPoolTransforms.push(pm);
 
-          // Add companion bollard light nearby on sidewalk
-          if (withSidewalkProps && swWidth > 0 && distAlong + 6 < edge.length - endRadius - 2.0) {
+          // Add companion bollard light nearby on ground-level sidewalk (suppressed on elevated viaduct spans)
+          if (withSidewalkProps && !isElevatedSpan && swWidth > 0 && distAlong + 6 < edge.length - endRadius - 2.0) {
             const bollardOffset = lateralOffset;
             const bollardPos = pt.clone().addScaledVector(norm, bollardOffset);
             bollardPos.y = resolvePropY(bollardPos.x, bollardPos.z, gy, isBridge);
 
-            const bollardOverlaps = roadManager
-              ? roadManager.isPointOnRoadAsphalt(bollardPos.x, bollardPos.z, 0.4, edge.id)
-              : false;
+            const bollardOverlaps = checkOverlapOtherRoad(bollardPos.x, bollardPos.z, 0.4, elevAt);
 
             if (!bollardOverlaps) {
               const bm = new THREE.Matrix4();
@@ -346,64 +422,68 @@ export class RoadPropPlacer {
 
       let d = Math.max(startRadius + 3.0, profile.lightSpacing * 0.5);
       while (d < edge.length - endRadius - 3.0) {
-        tryPlaceStreetLight(d, 1, true);
-        // Stagger opposite side along the opposite curb so carriageway lanes are bathed cleanly from both edges
-        tryPlaceStreetLight(d + profile.lightSpacing * 0.5, -1, false);
+        if (isElevatedEdge) {
+          // Paired dual elevated streetlights on left & right parapet shoulders
+          tryPlaceStreetLight(d, 1, false);
+          tryPlaceStreetLight(d, -1, false);
+        } else {
+          tryPlaceStreetLight(d, 1, true);
+          // Stagger opposite side along the opposite curb so carriageway lanes are bathed cleanly from both edges
+          tryPlaceStreetLight(d + profile.lightSpacing * 0.5, -1, false);
+        }
 
-        // Add park bench between light intervals
+        // Add park bench between light intervals (suppressed on elevated viaduct spans)
         if (swWidth >= 2.5 && d + profile.lightSpacing * 0.4 < edge.length - endRadius - 2.0) {
           const benchT = (d + profile.lightSpacing * 0.4) / edge.length;
           const benchBase = graph.sampleBezier(edge.controlPoints, benchT);
-          const { norm: benchNorm, gy: benchGy, isBridge: benchBridge } = sampleAtT(benchT);
+          const { norm: benchNorm, gy: benchGy, isBridge: benchBridge, elevAt: benchElev, isElevatedSpan: benchElevated } = sampleAtT(benchT);
 
-          const benchOffset = lateralOffset;
-          const benchPos = benchBase.clone().addScaledVector(benchNorm, benchOffset);
-          benchPos.y = resolvePropY(benchPos.x, benchPos.z, benchGy, benchBridge);
+          if (!benchElevated) {
+            const benchOffset = lateralOffset;
+            const benchPos = benchBase.clone().addScaledVector(benchNorm, benchOffset);
+            benchPos.y = resolvePropY(benchPos.x, benchPos.z, benchGy, benchBridge);
 
-          const benchOverlaps = roadManager
-            ? roadManager.isPointOnRoadAsphalt(benchPos.x, benchPos.z, 0.4, edge.id)
-            : false;
+            const benchOverlaps = checkOverlapOtherRoad(benchPos.x, benchPos.z, 0.4, benchElev);
 
-          if (!benchOverlaps) {
-            const rotY = Math.atan2(benchNorm.x, benchNorm.z) + Math.PI;
-            const bm = new THREE.Matrix4();
-            bm.makeRotationY(rotY);
-            bm.setPosition(benchPos);
-            benchTransforms.push(bm);
+            if (!benchOverlaps) {
+              const rotY = Math.atan2(benchNorm.x, benchNorm.z) + Math.PI;
+              const bm = new THREE.Matrix4();
+              bm.makeRotationY(rotY);
+              bm.setPosition(benchPos);
+              benchTransforms.push(bm);
 
-            // Pair an architectural street bin neatly beside the bench on wide sidewalks
-            const binTangent = new THREE.Vector3(-benchNorm.z, 0, benchNorm.x);
-            const binPos = benchPos.clone().addScaledVector(binTangent, 1.35);
-            const binOverlaps = roadManager
-              ? roadManager.isPointOnRoadAsphalt(binPos.x, binPos.z, 0.4, edge.id)
-              : false;
-            if (!binOverlaps) {
-              const binM = new THREE.Matrix4();
-              binM.setPosition(binPos);
-              binTransforms.push(binM);
+              // Pair an architectural street bin neatly beside the bench on wide sidewalks
+              const binTangent = new THREE.Vector3(-benchNorm.z, 0, benchNorm.x);
+              const binPos = benchPos.clone().addScaledVector(binTangent, 1.35);
+              const binOverlaps = checkOverlapOtherRoad(binPos.x, binPos.z, 0.4, benchElev);
+              if (!binOverlaps) {
+                const binM = new THREE.Matrix4();
+                binM.setPosition(binPos);
+                binTransforms.push(binM);
+              }
             }
           }
         }
 
-        // Nusantara terracotta planter pots along medium-wide sidewalks for 1:1 human warmth
+        // Nusantara terracotta planter pots along medium-wide sidewalks for 1:1 human warmth (suppressed on elevated viaducts)
         if (swWidth >= 2.2 && d + profile.lightSpacing * 0.65 < edge.length - endRadius - 2.2) {
           const potT = (d + profile.lightSpacing * 0.65) / edge.length;
           const potBase = graph.sampleBezier(edge.controlPoints, potT);
-          const { norm: potNorm, gy: potGy, isBridge: potBridge } = sampleAtT(potT);
-          const potSide: 1 | -1 = Math.floor(d / Math.max(1, profile.lightSpacing)) % 2 === 0 ? 1 : -1;
-          const potPos = potBase.clone().addScaledVector(potNorm, potSide * lateralOffset);
-          potPos.y = resolvePropY(potPos.x, potPos.z, potGy, potBridge);
-          const potOverlaps = roadManager
-            ? roadManager.isPointOnRoadAsphalt(potPos.x, potPos.z, 0.45, edge.id)
-            : false;
-          if (!potOverlaps && !potBridge) {
-            const potScale = 0.92 + ((Math.floor(d) * 13) % 4) * 0.06;
-            const pm = new THREE.Matrix4().compose(
-              potPos,
-              new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (d * 1.1) % (Math.PI * 2)),
-              new THREE.Vector3(potScale, potScale, potScale)
-            );
-            potTransforms.push(pm);
+          const { norm: potNorm, gy: potGy, isBridge: potBridge, elevAt: potElev, isElevatedSpan: potElevated } = sampleAtT(potT);
+          if (!potElevated && !potBridge) {
+            const potSide: 1 | -1 = Math.floor(d / Math.max(1, profile.lightSpacing)) % 2 === 0 ? 1 : -1;
+            const potPos = potBase.clone().addScaledVector(potNorm, potSide * lateralOffset);
+            potPos.y = resolvePropY(potPos.x, potPos.z, potGy, potBridge);
+            const potOverlaps = checkOverlapOtherRoad(potPos.x, potPos.z, 0.45, potElev);
+            if (!potOverlaps) {
+              const potScale = 0.92 + ((Math.floor(d) * 13) % 4) * 0.06;
+              const pm = new THREE.Matrix4().compose(
+                potPos,
+                new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (d * 1.1) % (Math.PI * 2)),
+                new THREE.Vector3(potScale, potScale, potScale)
+              );
+              potTransforms.push(pm);
+            }
           }
         }
 
@@ -489,7 +569,12 @@ export class RoadPropPlacer {
       while (d < edge.length - endRadius - 3.0) {
         const t = d / edge.length;
         const pt = graph.sampleBezier(edge.controlPoints, t);
-        const { norm, gy, isBridge: onBridgeSpan } = sampleAtT(t);
+        const { norm, gy, isBridge: onBridgeSpan, elevAt: treeElev, isElevatedSpan: treeElevated } = sampleAtT(t);
+
+        if (treeElevated || onBridgeSpan) {
+          d += profile.treeSpacing;
+          continue;
+        }
 
         const treeOffset = -treeLateral;
         const treePos = pt.clone().addScaledVector(norm, treeOffset);
@@ -509,9 +594,7 @@ export class RoadPropPlacer {
         const isUnderwater = groundAtTree < (isCoastalPreset ? 0.20 : -0.15);
 
         // Check if treePos falls on another road's asphalt, water, or collides with buildings/landscape trees/lamps
-        const treeOverlapsOtherRoad = roadManager
-          ? roadManager.isPointOnRoadAsphalt(treePos.x, treePos.z, 0.5, edge.id)
-          : false;
+        const treeOverlapsOtherRoad = checkOverlapOtherRoad(treePos.x, treePos.z, 0.5, treeElev);
         const collidesExisting =
           hasNearbyLandscapeTree(treePos.x, treePos.z, 7.0) ||
           hasNearbyPole(treePos.x, treePos.z, 2.8) ||
@@ -552,11 +635,9 @@ export class RoadPropPlacer {
       for (let md = medSpanStart; md < medSpanEnd; md += 5.5) {
         const mt = md / edge.length;
         const mpt = graph.sampleBezier(edge.controlPoints, mt);
-        const { norm: mNorm, gy: mGy, isBridge: mBridge } = sampleAtT(mt);
-        if (mBridge) continue;
-        const overlapsCross = roadManager
-          ? roadManager.isPointOnRoadAsphalt(mpt.x, mpt.z, 0.35, edge.id)
-          : false;
+        const { norm: mNorm, gy: mGy, isBridge: mBridge, elevAt: mElev, isElevatedSpan: mElevated } = sampleAtT(mt);
+        if (mBridge || mElevated) continue;
+        const overlapsCross = checkOverlapOtherRoad(mpt.x, mpt.z, 0.35, mElev);
         if (overlapsCross) continue;
 
         const medYaw = Math.atan2(-mNorm.z, mNorm.x);
@@ -574,11 +655,9 @@ export class RoadPropPlacer {
         if (medIdx % 2 === 0 && md + 2.75 < medSpanEnd) {
           const bt = Math.min(0.99, (md + 2.75) / edge.length);
           const bPt = graph.sampleBezier(edge.controlPoints, bt);
-          const { gy: bGy, isBridge: bBridge } = sampleAtT(bt);
-          const bOverlapsCross = roadManager
-            ? roadManager.isPointOnRoadAsphalt(bPt.x, bPt.z, 0.35, edge.id)
-            : false;
-          if (!bBridge && !bOverlapsCross) {
+          const { gy: bGy, isBridge: bBridge, elevAt: bElev, isElevatedSpan: bElevated } = sampleAtT(bt);
+          const bOverlapsCross = checkOverlapOtherRoad(bPt.x, bPt.z, 0.35, bElev);
+          if (!bBridge && !bElevated && !bOverlapsCross) {
             const mbm = new THREE.Matrix4();
             mbm.setPosition(bPt.x, bGy + medCurbH, bPt.z);
             bollardTransforms.push(mbm);
@@ -608,11 +687,11 @@ export class RoadPropPlacer {
     if (swWidth >= 1.8 && edge.length > startRadius + endRadius + 14.0) {
       const signT = Math.min(0.88, Math.max(0.12, (startRadius + 5.5) / edge.length));
       const signBase = graph.sampleBezier(edge.controlPoints, signT);
-      const { norm: signNorm, gy: signGy, isBridge: signBridge } = sampleAtT(signT);
-      if (!signBridge) {
+      const { norm: signNorm, gy: signGy, isBridge: signBridge, elevAt: signElev, isElevatedSpan: signElevated } = sampleAtT(signT);
+      if (!signBridge && !signElevated) {
         const signPos = signBase.clone().addScaledVector(signNorm, profile.width * 0.5 + Math.min(0.85, swWidth * 0.35));
         signPos.y = resolvePropY(signPos.x, signPos.z, signGy, false);
-        const signOverlap = roadManager ? roadManager.isPointOnRoadAsphalt(signPos.x, signPos.z, 0.4, edge.id) : false;
+        const signOverlap = checkOverlapOtherRoad(signPos.x, signPos.z, 0.4, signElev);
         if (!signOverlap) {
           const sm = new THREE.Matrix4();
           sm.makeRotationY(Math.atan2(signNorm.x, signNorm.z));
@@ -626,12 +705,12 @@ export class RoadPropPlacer {
       for (let bd = startRadius + 14.0; bd < edge.length - endRadius - 10.0; bd += 34.0) {
         const bt = bd / edge.length;
         const bpt = graph.sampleBezier(edge.controlPoints, bt);
-        const { norm: bNorm, gy: bGy, isBridge: bBridge } = sampleAtT(bt);
-        if (bBridge) continue;
+        const { norm: bNorm, gy: bGy, isBridge: bBridge, elevAt: bElev, isElevatedSpan: bElevated } = sampleAtT(bt);
+        if (bBridge || bElevated) continue;
         const side: 1 | -1 = Math.floor(bd / 34) % 2 === 0 ? -1 : 1;
         const rackPos = bpt.clone().addScaledVector(bNorm, side * (profile.width * 0.5 + Math.min(swWidth - 0.55, Math.max(1.1, swWidth * 0.52))));
         rackPos.y = resolvePropY(rackPos.x, rackPos.z, bGy, false);
-        const rackOverlap = roadManager ? roadManager.isPointOnRoadAsphalt(rackPos.x, rackPos.z, 0.45, edge.id) : false;
+        const rackOverlap = checkOverlapOtherRoad(rackPos.x, rackPos.z, 0.45, bElev);
         if (!rackOverlap) {
           const rm = new THREE.Matrix4();
           rm.makeRotationY(Math.atan2(-bNorm.z, bNorm.x));
@@ -647,12 +726,12 @@ export class RoadPropPlacer {
       for (let cd = startRadius + 11.0; cd < edge.length - endRadius - 11.0; cd += 26.0) {
         const ct = cd / edge.length;
         const cpt = graph.sampleBezier(edge.controlPoints, ct);
-        const { norm: cNorm, gy: cGy, isBridge: cBridge } = sampleAtT(ct);
-        if (cBridge) continue;
+        const { norm: cNorm, gy: cGy, isBridge: cBridge, elevAt: cElev, isElevatedSpan: cElevated } = sampleAtT(ct);
+        if (cBridge || cElevated) continue;
         const cSide: 1 | -1 = Math.floor(cd / 26) % 2 === 0 ? 1 : -1;
         const cafePos = cpt.clone().addScaledVector(cNorm, cSide * cafeLat);
         cafePos.y = resolvePropY(cafePos.x, cafePos.z, cGy, false);
-        const cafeOverlap = roadManager ? roadManager.isPointOnRoadAsphalt(cafePos.x, cafePos.z, 0.55, edge.id) : false;
+        const cafeOverlap = checkOverlapOtherRoad(cafePos.x, cafePos.z, 0.55, cElev);
         if (!cafeOverlap) {
           const cm = new THREE.Matrix4();
           cm.makeRotationY(Math.atan2(cSide * cNorm.x, cSide * cNorm.z));
@@ -1626,6 +1705,25 @@ export class RoadPropPlacer {
   }
 
   /**
+   * Shared emissive material for Cable-Stayed flyover & bridge pylon aviation peak lights.
+   * Driven dynamically by RoadPropPlacer.setNightGlow(factor).
+   */
+  public static getPylonBeaconMaterial(): THREE.MeshStandardMaterial {
+    if (!this.pylonBeaconMat) {
+      const isNightActive = this.currentNightGlowFactor > 0.01;
+      this.pylonBeaconMat = new THREE.MeshStandardMaterial({
+        color: 0xfc8296,
+        emissive: new THREE.Color(0xfc8296),
+        emissiveIntensity: isNightActive ? 0.4 + this.currentNightGlowFactor * 2.4 : 0.15,
+        roughness: 0.30,
+        metalness: 0.10,
+      });
+      this.pylonBeaconMat.userData.isSharedMaterial = true;
+    }
+    return this.pylonBeaconMat;
+  }
+
+  /**
    * Sets street lamp glow state based on solar elevation angle.
    * Smoothly ramps emissive intensity between dusk and night.
    */
@@ -1640,6 +1738,10 @@ export class RoadPropPlacer {
       this.lampGlowMat.emissiveIntensity = isNightActive ? clamped * 3.2 : 0.0;
       this.lampGlowMat.color.lerpColors(new THREE.Color(0x475569), new THREE.Color(0xfff3d1), clamped);
     }
+
+    const beaconMat = this.getPylonBeaconMaterial();
+    beaconMat.emissive.setHex(0xfc8296);
+    beaconMat.emissiveIntensity = isNightActive ? 0.4 + clamped * 2.4 : 0.15;
 
     if (this.opticalHaloMat) {
       this.opticalHaloMat.opacity = isNightActive ? clamped * 0.24 : 0.0;

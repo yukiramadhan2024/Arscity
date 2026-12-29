@@ -193,11 +193,23 @@ export class DemolishCommand implements ICommand {
       const sNode = this.engine.roadManager.graph.nodes.get(edge.startNodeId);
       const eNode = this.engine.roadManager.graph.nodes.get(edge.endNodeId);
       if (sNode && eNode) {
+        const startElev = edge.startElevationOffset ?? sNode.elevationOffset ?? edge.elevationOffset ?? 0;
+        const endElev = edge.endElevationOffset ?? eNode.elevationOffset ?? edge.elevationOffset ?? 0;
+        const maxElev = edge.elevationOffset ?? Math.max(startElev, endElev);
         this.savedState = {
           startPos: sNode.position.clone(),
           endPos: eNode.position.clone(),
           type: edge.type,
           controlPoints: edge.controlPoints ? edge.controlPoints.map((p) => p.clone()) : undefined,
+          customProfile: edge.customProfile ? { ...edge.customProfile } : undefined,
+          elevationOptions:
+            maxElev > 0 || startElev > 0 || endElev > 0
+              ? {
+                  elevationOffset: maxElev,
+                  startElevationOffset: startElev,
+                  endElevationOffset: endElev,
+                }
+              : undefined,
         };
       }
       this.engine.roadManager.removeRoad(this.targetId);
@@ -254,12 +266,17 @@ export class DemolishCommand implements ICommand {
     if (this.targetType === 'building') {
       this.engine.buildingManager.addBuilding(this.savedState);
     } else if (this.targetType === 'road') {
-      this.engine.roadManager.addRoad(
+      const restored = this.engine.roadManager.addRoad(
         this.savedState.startPos,
         this.savedState.endPos,
         this.savedState.type,
-        this.savedState.controlPoints
+        this.savedState.controlPoints,
+        this.savedState.elevationOptions
       );
+      if (restored && this.savedState.customProfile) {
+        restored.customProfile = { ...this.savedState.customProfile };
+        this.engine.roadManager.rebuildEdgeMesh(restored.id);
+      }
     } else if (this.targetType === 'landscape') {
       this.engine.landscapeManager.addItem(this.savedState);
     } else if (this.targetType === 'river' && this.engine.riverManager) {

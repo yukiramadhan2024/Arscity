@@ -396,6 +396,12 @@ export const ContextualObjectPill: React.FC = () => {
     const prevStart = selectedRoad.startNodeId;
     selectedRoad.startNodeId = selectedRoad.endNodeId;
     selectedRoad.endNodeId = prevStart;
+    const prevStartElev = selectedRoad.startElevationOffset;
+    const prevEndElev = selectedRoad.endElevationOffset;
+    if (prevStartElev !== undefined || prevEndElev !== undefined) {
+      selectedRoad.startElevationOffset = prevEndElev ?? 0;
+      selectedRoad.endElevationOffset = prevStartElev ?? 0;
+    }
     selectedRoad.controlPoints = [...selectedRoad.controlPoints].reverse();
     engine.roadManager.rebuildEdgeMesh(selectedRoad.id);
     engine.ambientTrafficSystem?.rebuildAgents?.();
@@ -433,7 +439,7 @@ export const ContextualObjectPill: React.FC = () => {
           : `Simpang ${selectedRoadNode.connectedEdgeIds.length} Arah`
         : selectedRoad
           ? selectedRoad.isFlyover
-            ? `Flyover ${selectedRoad.type.toUpperCase()} +${selectedRoad.elevationOffset ?? 6}m`
+            ? `Flyover ${selectedRoad.type.toUpperCase()} +${String(selectedRoad.elevationOffset ?? 6.5).replace('.', ',')}m`
             : `Jalan ${selectedRoad.type.toUpperCase()}`
           : '';
 
