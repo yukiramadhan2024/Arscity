@@ -25,6 +25,7 @@ extern void runV6GeometryTransitTests(void (*checkFn)(bool, const char*));
 extern void runV6Wave2Tests(void (*checkFn)(bool, const char*));
 extern void runV6Wave3Tests(void (*checkFn)(bool, const char*));
 extern void runV6Wave4Tests(void (*checkFn)(bool, const char*));
+extern void runV140KernelTests(void (*checkFn)(bool, const char*));
 
 using namespace arscity::math;
 using namespace arscity::spatial;
@@ -1002,6 +1003,7 @@ void runAllTests() noexcept {
     runV6Wave2Tests(check);
     runV6Wave3Tests(check);
     runV6Wave4Tests(check);
+    runV140KernelTests(check);
 }
 
 } // namespace

@@ -66,6 +66,9 @@ const sources = [
   path.join(cppDir, 'core', 'analysis', 'PhotoOpticsCameraKernel.cpp'),
   path.join(cppDir, 'core', 'buildings', 'BuildingThermalEnvelopeKernel.cpp'),
   path.join(cppDir, 'core', 'world', 'CoastalWaveHydroKernel.cpp'),
+  path.join(cppDir, 'core', 'physics', 'CollisionKernel.cpp'),
+  path.join(cppDir, 'core', 'render', 'VisibilityCullerKernel.cpp'),
+  path.join(cppDir, 'core', 'simulation', 'ClimateGridKernel.cpp'),
   path.join(cppDir, 'wasm', 'exports.cpp'),
 ];
 

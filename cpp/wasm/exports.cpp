@@ -56,6 +56,9 @@
 #include "core/analysis/PhotoOpticsCameraKernel.hpp"
 #include "core/buildings/BuildingThermalEnvelopeKernel.hpp"
 #include "core/world/CoastalWaveHydroKernel.hpp"
+#include "core/physics/CollisionKernel.hpp"
+#include "core/render/VisibilityCullerKernel.hpp"
+#include "core/simulation/ClimateGridKernel.hpp"
 
 #if defined(__wasm__)
 #define ARSCITY_EXPORT(name) __attribute__((export_name(#name)))
@@ -121,6 +124,9 @@ arscity::simulation::CrowdFlowFieldKernel gCrowdFlow;
 arscity::analysis::PhotoOpticsCameraKernel gPhotoOpt;
 arscity::buildings::BuildingThermalEnvelopeKernel gOttvEnv;
 arscity::world::CoastalWaveHydroKernel gWaveHydro;
+arscity::physics::CollisionKernel gCollision;
+arscity::render::VisibilityCullerKernel gVisCuller;
+arscity::simulation::ClimateGridKernel gClimateGrid;
 } // namespace
 
 extern "C" {
@@ -2882,5 +2888,271 @@ ARSCITY_EXPORT(wave_hydro_out_y_ptr) float* wave_hydro_out_y_ptr() { return gWav
 ARSCITY_EXPORT(wave_hydro_out_foam_ptr) float* wave_hydro_out_foam_ptr() { return gWaveHydro.outFoamFactor; }
 ARSCITY_EXPORT(wave_hydro_max_crest) float wave_hydro_max_crest() { return gWaveHydro.outMaxCrestM; }
 ARSCITY_EXPORT(wave_hydro_mean_foam) float wave_hydro_mean_foam() { return gWaveHydro.outMeanFoam; }
+
+// ==================== V14.0 GATE 1: COLLISION, VISIBILITY CULLER & CLIMATE GRID KERNELS ====================
+
+ARSCITY_EXPORT(col_max_bodies) int32_t col_max_bodies() { return arscity::physics::MAX_COLLISION_BODIES; }
+ARSCITY_EXPORT(col_max_hits) int32_t col_max_hits() { return arscity::physics::MAX_COLLISION_HITS; }
+ARSCITY_EXPORT(col_max_queries) int32_t col_max_queries() { return arscity::physics::MAX_COLLISION_QUERIES; }
+ARSCITY_EXPORT(col_reset) void col_reset(float cellSize) { gCollision.reset(cellSize); }
+ARSCITY_EXPORT(col_body_count) int32_t col_body_count() { return gCollision.bodyCount; }
+ARSCITY_EXPORT(col_add_aabb) int32_t col_add_aabb(
+    int32_t userId, uint32_t layerMask,
+    float minX, float maxX, float minY, float maxY, float minZ, float maxZ
+) {
+    return gCollision.addAabb(userId, layerMask, minX, maxX, minY, maxY, minZ, maxZ);
+}
+ARSCITY_EXPORT(col_add_obb) int32_t col_add_obb(
+    int32_t userId, uint32_t layerMask,
+    float cx, float cz, float halfW, float halfD, float yaw, float minY, float maxY
+) {
+    return gCollision.addObb(userId, layerMask, cx, cz, halfW, halfD, yaw, minY, maxY);
+}
+ARSCITY_EXPORT(col_build_broadphase) int32_t col_build_broadphase(int32_t count, float cellSize) {
+    return gCollision.buildBroadphaseFromBuffers(count, cellSize);
+}
+ARSCITY_EXPORT(col_body_cx_ptr) float* col_body_cx_ptr() { return gCollision.bodyCx; }
+ARSCITY_EXPORT(col_body_cz_ptr) float* col_body_cz_ptr() { return gCollision.bodyCz; }
+ARSCITY_EXPORT(col_body_hw_ptr) float* col_body_hw_ptr() { return gCollision.bodyHalfW; }
+ARSCITY_EXPORT(col_body_hd_ptr) float* col_body_hd_ptr() { return gCollision.bodyHalfD; }
+ARSCITY_EXPORT(col_body_yaw_ptr) float* col_body_yaw_ptr() { return gCollision.bodyYaw; }
+ARSCITY_EXPORT(col_body_min_y_ptr) float* col_body_min_y_ptr() { return gCollision.bodyMinY; }
+ARSCITY_EXPORT(col_body_max_y_ptr) float* col_body_max_y_ptr() { return gCollision.bodyMaxY; }
+ARSCITY_EXPORT(col_body_layer_ptr) uint32_t* col_body_layer_ptr() { return gCollision.bodyLayerMask; }
+ARSCITY_EXPORT(col_body_user_id_ptr) int32_t* col_body_user_id_ptr() { return gCollision.bodyUserId; }
+ARSCITY_EXPORT(col_body_kind_ptr) uint8_t* col_body_kind_ptr() { return gCollision.bodyKind; }
+
+ARSCITY_EXPORT(col_query_aabb) int32_t col_query_aabb(
+    float minX, float maxX, float minY, float maxY, float minZ, float maxZ, uint32_t layerMask
+) {
+    return gCollision.queryAabbBroadphase(minX, maxX, minY, maxY, minZ, maxZ, layerMask);
+}
+ARSCITY_EXPORT(col_test_obb) int32_t col_test_obb(
+    float cx, float cz, float halfW, float halfD, float yaw, float minY, float maxY,
+    uint32_t layerMask, int32_t ignoreUserId
+) {
+    return gCollision.testObbOverlap(cx, cz, halfW, halfD, yaw, minY, maxY, layerMask, ignoreUserId);
+}
+ARSCITY_EXPORT(col_test_circle) int32_t col_test_circle(
+    float cx, float cz, float radius, float minY, float maxY,
+    uint32_t layerMask, int32_t ignoreUserId
+) {
+    return gCollision.testCircleOverlap(cx, cz, radius, minY, maxY, layerMask, ignoreUserId);
+}
+ARSCITY_EXPORT(col_sweep_obb) int32_t col_sweep_obb(
+    float fromX, float fromZ, float toX, float toZ,
+    float halfW, float halfD, float yaw, float minY, float maxY,
+    uint32_t layerMask, int32_t ignoreUserId, float maxStepM
+) {
+    return gCollision.sweepObbSegment(
+        fromX, fromZ, toX, toZ, halfW, halfD, yaw, minY, maxY, layerMask, ignoreUserId, maxStepM
+    );
+}
+ARSCITY_EXPORT(col_sweep_circle) int32_t col_sweep_circle(
+    float fromX, float fromZ, float toX, float toZ,
+    float radius, float minY, float maxY,
+    uint32_t layerMask, int32_t ignoreUserId, float maxStepM
+) {
+    return gCollision.sweepCircleSegment(
+        fromX, fromZ, toX, toZ, radius, minY, maxY, layerMask, ignoreUserId, maxStepM
+    );
+}
+ARSCITY_EXPORT(col_out_hit_count) int32_t col_out_hit_count() { return gCollision.outHitCount; }
+ARSCITY_EXPORT(col_out_hit_indices_ptr) int32_t* col_out_hit_indices_ptr() { return gCollision.outHitIndices; }
+ARSCITY_EXPORT(col_out_hit_user_ids_ptr) int32_t* col_out_hit_user_ids_ptr() { return gCollision.outHitUserIds; }
+ARSCITY_EXPORT(col_out_collided) int32_t col_out_collided() { return gCollision.outCollided; }
+ARSCITY_EXPORT(col_out_hit_body_idx) int32_t col_out_hit_body_idx() { return gCollision.outHitBodyIdx; }
+ARSCITY_EXPORT(col_out_hit_user_id) int32_t col_out_hit_user_id() { return gCollision.outHitUserId; }
+ARSCITY_EXPORT(col_out_mtv_x) float col_out_mtv_x() { return gCollision.outMtvX; }
+ARSCITY_EXPORT(col_out_mtv_z) float col_out_mtv_z() { return gCollision.outMtvZ; }
+ARSCITY_EXPORT(col_out_normal_x) float col_out_normal_x() { return gCollision.outNormalX; }
+ARSCITY_EXPORT(col_out_normal_z) float col_out_normal_z() { return gCollision.outNormalZ; }
+ARSCITY_EXPORT(col_out_penetration) float col_out_penetration() { return gCollision.outPenetration; }
+ARSCITY_EXPORT(col_out_sweep_clear) int32_t col_out_sweep_clear() { return gCollision.outSweepClear; }
+ARSCITY_EXPORT(col_out_sweep_toi) float col_out_sweep_toi() { return gCollision.outSweepToi; }
+ARSCITY_EXPORT(col_out_safe_x) float col_out_safe_x() { return gCollision.outSafeX; }
+ARSCITY_EXPORT(col_out_safe_z) float col_out_safe_z() { return gCollision.outSafeZ; }
+ARSCITY_EXPORT(col_out_slide_x) float col_out_slide_x() { return gCollision.outSlideX; }
+ARSCITY_EXPORT(col_out_slide_z) float col_out_slide_z() { return gCollision.outSlideZ; }
+
+ARSCITY_EXPORT(col_q_from_x_ptr) float* col_q_from_x_ptr() { return gCollision.queryFromX; }
+ARSCITY_EXPORT(col_q_from_z_ptr) float* col_q_from_z_ptr() { return gCollision.queryFromZ; }
+ARSCITY_EXPORT(col_q_to_x_ptr) float* col_q_to_x_ptr() { return gCollision.queryToX; }
+ARSCITY_EXPORT(col_q_to_z_ptr) float* col_q_to_z_ptr() { return gCollision.queryToZ; }
+ARSCITY_EXPORT(col_q_hw_ptr) float* col_q_hw_ptr() { return gCollision.queryHalfW; }
+ARSCITY_EXPORT(col_q_hd_ptr) float* col_q_hd_ptr() { return gCollision.queryHalfD; }
+ARSCITY_EXPORT(col_q_yaw_ptr) float* col_q_yaw_ptr() { return gCollision.queryYaw; }
+ARSCITY_EXPORT(col_q_min_y_ptr) float* col_q_min_y_ptr() { return gCollision.queryMinY; }
+ARSCITY_EXPORT(col_q_max_y_ptr) float* col_q_max_y_ptr() { return gCollision.queryMaxY; }
+ARSCITY_EXPORT(col_q_layer_ptr) uint32_t* col_q_layer_ptr() { return gCollision.queryLayerMask; }
+ARSCITY_EXPORT(col_q_ignore_ptr) int32_t* col_q_ignore_ptr() { return gCollision.queryIgnoreUserId; }
+ARSCITY_EXPORT(col_batch_sweep_obb) int32_t col_batch_sweep_obb(int32_t count, float maxStepM) {
+    return gCollision.batchSweepObb(count, maxStepM);
+}
+ARSCITY_EXPORT(col_batch_test_circles) int32_t col_batch_test_circles(int32_t count) {
+    return gCollision.batchTestCircles(count);
+}
+ARSCITY_EXPORT(col_out_batch_clear_ptr) uint8_t* col_out_batch_clear_ptr() { return gCollision.outBatchClear; }
+ARSCITY_EXPORT(col_out_batch_toi_ptr) float* col_out_batch_toi_ptr() { return gCollision.outBatchToi; }
+ARSCITY_EXPORT(col_out_batch_safe_x_ptr) float* col_out_batch_safe_x_ptr() { return gCollision.outBatchSafeX; }
+ARSCITY_EXPORT(col_out_batch_safe_z_ptr) float* col_out_batch_safe_z_ptr() { return gCollision.outBatchSafeZ; }
+ARSCITY_EXPORT(col_out_batch_slide_x_ptr) float* col_out_batch_slide_x_ptr() { return gCollision.outBatchSlideX; }
+ARSCITY_EXPORT(col_out_batch_slide_z_ptr) float* col_out_batch_slide_z_ptr() { return gCollision.outBatchSlideZ; }
+ARSCITY_EXPORT(col_out_batch_norm_x_ptr) float* col_out_batch_norm_x_ptr() { return gCollision.outBatchNormalX; }
+ARSCITY_EXPORT(col_out_batch_norm_z_ptr) float* col_out_batch_norm_z_ptr() { return gCollision.outBatchNormalZ; }
+ARSCITY_EXPORT(col_out_batch_hit_id_ptr) int32_t* col_out_batch_hit_id_ptr() { return gCollision.outBatchHitUserId; }
+
+// VisibilityCullerKernel C ABI
+ARSCITY_EXPORT(vis_max_objects) int32_t vis_max_objects() { return arscity::render::MAX_VIS_OBJECTS; }
+ARSCITY_EXPORT(vis_reset) void vis_reset(int32_t count) { gVisCuller.reset(count); }
+ARSCITY_EXPORT(vis_center_x_ptr) float* vis_center_x_ptr() { return gVisCuller.centerX; }
+ARSCITY_EXPORT(vis_center_y_ptr) float* vis_center_y_ptr() { return gVisCuller.centerY; }
+ARSCITY_EXPORT(vis_center_z_ptr) float* vis_center_z_ptr() { return gVisCuller.centerZ; }
+ARSCITY_EXPORT(vis_radius_ptr) float* vis_radius_ptr() { return gVisCuller.radius; }
+ARSCITY_EXPORT(vis_half_ext_x_ptr) float* vis_half_ext_x_ptr() { return gVisCuller.halfExtX; }
+ARSCITY_EXPORT(vis_half_ext_y_ptr) float* vis_half_ext_y_ptr() { return gVisCuller.halfExtY; }
+ARSCITY_EXPORT(vis_half_ext_z_ptr) float* vis_half_ext_z_ptr() { return gVisCuller.halfExtZ; }
+ARSCITY_EXPORT(vis_flags_ptr) uint8_t* vis_flags_ptr() { return gVisCuller.flags; }
+ARSCITY_EXPORT(vis_prev_lod_ptr) uint8_t* vis_prev_lod_ptr() { return gVisCuller.prevLodTier; }
+ARSCITY_EXPORT(vis_view_proj_ptr) float* vis_view_proj_ptr() { return gVisCuller.viewProjMatrix; }
+ARSCITY_EXPORT(vis_planes_ptr) float* vis_planes_ptr() { return gVisCuller.planes; }
+ARSCITY_EXPORT(vis_extract_frustum) void vis_extract_frustum() { gVisCuller.extractFrustumPlanes(); }
+ARSCITY_EXPORT(vis_set_plane) void vis_set_plane(int32_t planeIdx, float a, float b, float c, float d) {
+    gVisCuller.setFrustumPlane(planeIdx, a, b, c, d);
+}
+ARSCITY_EXPORT(vis_cull_spheres) int32_t vis_cull_spheres(
+    int32_t count, float camX, float camY, float camZ,
+    float lod0Dist, float lod1Dist, float maxDist, float nearBypassDist, float hysteresisM
+) {
+    return gVisCuller.cullSpheresBatch(count, camX, camY, camZ, lod0Dist, lod1Dist, maxDist, nearBypassDist, hysteresisM);
+}
+ARSCITY_EXPORT(vis_cull_aabbs) int32_t vis_cull_aabbs(
+    int32_t count, float camX, float camY, float camZ,
+    float lod0Dist, float lod1Dist, float maxDist, float nearBypassDist, float hysteresisM
+) {
+    return gVisCuller.cullAabbsBatch(count, camX, camY, camZ, lod0Dist, lod1Dist, maxDist, nearBypassDist, hysteresisM);
+}
+ARSCITY_EXPORT(vis_cull_mixed) int32_t vis_cull_mixed(
+    int32_t count, float camX, float camY, float camZ,
+    float lod0Dist, float lod1Dist, float maxDist, float nearBypassDist, float hysteresisM
+) {
+    return gVisCuller.cullMixedBatch(count, camX, camY, camZ, lod0Dist, lod1Dist, maxDist, nearBypassDist, hysteresisM);
+}
+ARSCITY_EXPORT(vis_out_dist_sq_ptr) float* vis_out_dist_sq_ptr() { return gVisCuller.outDistSq; }
+ARSCITY_EXPORT(vis_out_visible_mask_ptr) uint8_t* vis_out_visible_mask_ptr() { return gVisCuller.outVisibleMask; }
+ARSCITY_EXPORT(vis_out_lod_tier_ptr) uint8_t* vis_out_lod_tier_ptr() { return gVisCuller.outLodTier; }
+ARSCITY_EXPORT(vis_out_visible_indices_ptr) int32_t* vis_out_visible_indices_ptr() { return gVisCuller.outVisibleIndices; }
+ARSCITY_EXPORT(vis_out_lod0_indices_ptr) int32_t* vis_out_lod0_indices_ptr() { return gVisCuller.outLod0Indices; }
+ARSCITY_EXPORT(vis_out_lod1_indices_ptr) int32_t* vis_out_lod1_indices_ptr() { return gVisCuller.outLod1Indices; }
+ARSCITY_EXPORT(vis_out_lod2_indices_ptr) int32_t* vis_out_lod2_indices_ptr() { return gVisCuller.outLod2Indices; }
+ARSCITY_EXPORT(vis_out_visible_count) int32_t vis_out_visible_count() { return gVisCuller.outVisibleCount; }
+ARSCITY_EXPORT(vis_out_frustum_culled_count) int32_t vis_out_frustum_culled_count() { return gVisCuller.outFrustumCulledCount; }
+ARSCITY_EXPORT(vis_out_distance_culled_count) int32_t vis_out_distance_culled_count() { return gVisCuller.outDistanceCulledCount; }
+ARSCITY_EXPORT(vis_out_lod0_count) int32_t vis_out_lod0_count() { return gVisCuller.outLod0Count; }
+ARSCITY_EXPORT(vis_out_lod1_count) int32_t vis_out_lod1_count() { return gVisCuller.outLod1Count; }
+ARSCITY_EXPORT(vis_out_lod2_count) int32_t vis_out_lod2_count() { return gVisCuller.outLod2Count; }
+
+// ClimateGridKernel C ABI
+ARSCITY_EXPORT(climate_max_dim) int32_t climate_max_dim() { return arscity::simulation::CLIMATE_MAX_DIM; }
+ARSCITY_EXPORT(climate_grid_dim) int32_t climate_grid_dim() { return gClimateGrid.gridDim; }
+ARSCITY_EXPORT(climate_cell_count) int32_t climate_cell_count() { return gClimateGrid.cellCount; }
+ARSCITY_EXPORT(climate_world_size) float climate_world_size() { return gClimateGrid.worldSize; }
+ARSCITY_EXPORT(climate_configure) void climate_configure(float worldSizeM, int32_t requestedDim) {
+    gClimateGrid.configure(worldSizeM, requestedDim);
+}
+ARSCITY_EXPORT(climate_sync_ground_from_terrain) void climate_sync_ground_from_terrain() {
+    gClimateGrid.syncGroundFromTerrain(&gTerrain);
+}
+ARSCITY_EXPORT(climate_ground_ptr) float* climate_ground_ptr() { return gClimateGrid.groundY; }
+ARSCITY_EXPORT(climate_water_depth_ptr) float* climate_water_depth_ptr() { return gClimateGrid.waterDepth; }
+ARSCITY_EXPORT(climate_infil_ptr) float* climate_infil_ptr() { return gClimateGrid.infiltrationRate; }
+ARSCITY_EXPORT(climate_drain_ptr) float* climate_drain_ptr() { return gClimateGrid.drainSink; }
+ARSCITY_EXPORT(climate_runoff_vx_ptr) float* climate_runoff_vx_ptr() { return gClimateGrid.runoffVelX; }
+ARSCITY_EXPORT(climate_runoff_vz_ptr) float* climate_runoff_vz_ptr() { return gClimateGrid.runoffVelZ; }
+ARSCITY_EXPORT(climate_flood_rgba64_ptr) float* climate_flood_rgba64_ptr() { return gClimateGrid.outFloodRgba64; }
+ARSCITY_EXPORT(climate_reset_flood_hydrology) void climate_reset_flood_hydrology() {
+    gClimateGrid.resetFloodHydrology();
+}
+ARSCITY_EXPORT(climate_apply_lot_kdh) void climate_apply_lot_kdh(
+    float cx, float cz, float halfW, float halfL, float kdhRatio
+) {
+    gClimateGrid.applyLotKdh(cx, cz, halfW, halfL, kdhRatio);
+}
+ARSCITY_EXPORT(climate_add_drainage_corridor) void climate_add_drainage_corridor(
+    float ax, float az, float bx, float bz, float radiusM, float drainRate
+) {
+    gClimateGrid.addDrainageCorridor(ax, az, bx, bz, radiusM, drainRate);
+}
+ARSCITY_EXPORT(climate_seed_flood_puddle) void climate_seed_flood_puddle(
+    float worldX, float worldZ, float radiusM, float depthM
+) {
+    gClimateGrid.seedFloodPuddle(worldX, worldZ, radiusM, depthM);
+}
+ARSCITY_EXPORT(climate_clear_flood_water) void climate_clear_flood_water() {
+    gClimateGrid.clearFloodWater();
+}
+ARSCITY_EXPORT(climate_step_flood) void climate_step_flood(
+    float dtSec, float rainfallMmHr, float drainageMultiplier
+) {
+    gClimateGrid.stepFlood(dtSec, rainfallMmHr, drainageMultiplier);
+}
+ARSCITY_EXPORT(climate_pack_flood_rgba64) void climate_pack_flood_rgba64() {
+    gClimateGrid.packFloodRgba64();
+}
+ARSCITY_EXPORT(climate_sample_flood_depth) float climate_sample_flood_depth(float worldX, float worldZ) {
+    return gClimateGrid.sampleFloodDepthAt(worldX, worldZ);
+}
+ARSCITY_EXPORT(climate_sample_runoff_speed) float climate_sample_runoff_speed(float worldX, float worldZ) {
+    return gClimateGrid.sampleRunoffSpeedAt(worldX, worldZ);
+}
+ARSCITY_EXPORT(climate_out_max_flood_depth) float climate_out_max_flood_depth() { return gClimateGrid.outMaxFloodDepthM; }
+ARSCITY_EXPORT(climate_out_flooded_area) float climate_out_flooded_area() { return gClimateGrid.outFloodedAreaM2; }
+ARSCITY_EXPORT(climate_out_flood_volume) float climate_out_flood_volume() { return gClimateGrid.outTotalFloodVolumeM3; }
+ARSCITY_EXPORT(climate_out_peak_runoff_speed) float climate_out_peak_runoff_speed() { return gClimateGrid.outPeakRunoffSpeedMs; }
+ARSCITY_EXPORT(climate_out_flooded_cells) int32_t climate_out_flooded_cells() { return gClimateGrid.outFloodedCellCount; }
+
+ARSCITY_EXPORT(climate_reset_thermal) void climate_reset_thermal() { gClimateGrid.resetThermalEntities(); }
+ARSCITY_EXPORT(climate_add_thermal_building) int32_t climate_add_thermal_building(float x, float z, int32_t floors) {
+    return gClimateGrid.addThermalBuilding(x, z, floors);
+}
+ARSCITY_EXPORT(climate_add_thermal_tree) int32_t climate_add_thermal_tree(float x, float z) {
+    return gClimateGrid.addThermalTree(x, z);
+}
+ARSCITY_EXPORT(climate_add_thermal_river_pt) int32_t climate_add_thermal_river_pt(float x, float z) {
+    return gClimateGrid.addThermalRiverPoint(x, z);
+}
+ARSCITY_EXPORT(climate_solve_thermal_grid) int32_t climate_solve_thermal_grid(
+    float baselineTempC, float tempPerFloor, float coolPerTree, float coolPerRiver,
+    float bldRad, float treeRad, float riverRad,
+    float windX, float windZ, int32_t diffusionSteps, int32_t coupleFloodCooling
+) {
+    return gClimateGrid.solveThermalGrid(
+        baselineTempC, tempPerFloor, coolPerTree, coolPerRiver,
+        bldRad, treeRad, riverRad, windX, windZ, diffusionSteps, coupleFloodCooling
+    );
+}
+ARSCITY_EXPORT(climate_thermal_temp_ptr) float* climate_thermal_temp_ptr() { return gClimateGrid.thermalTempC; }
+ARSCITY_EXPORT(climate_thermal_grass_hex_ptr) uint32_t* climate_thermal_grass_hex_ptr() { return gClimateGrid.thermalGrassHex; }
+ARSCITY_EXPORT(climate_sample_thermal_temp) float climate_sample_thermal_temp(float worldX, float worldZ) {
+    return gClimateGrid.sampleThermalTempAt(worldX, worldZ);
+}
+ARSCITY_EXPORT(climate_query_x_ptr) float* climate_query_x_ptr() { return gClimateGrid.queryX; }
+ARSCITY_EXPORT(climate_query_z_ptr) float* climate_query_z_ptr() { return gClimateGrid.queryZ; }
+ARSCITY_EXPORT(climate_eval_thermal_queries) int32_t climate_eval_thermal_queries(
+    int32_t queryCount, float baselineTempC, float tempPerFloor, float coolPerTree, float coolPerRiver,
+    float bldRad, float treeRad, float riverRad
+) {
+    return gClimateGrid.evaluateThermalQueries(
+        queryCount, baselineTempC, tempPerFloor, coolPerTree, coolPerRiver,
+        bldRad, treeRad, riverRad
+    );
+}
+ARSCITY_EXPORT(climate_out_query_temp_ptr) float* climate_out_query_temp_ptr() { return gClimateGrid.outQueryTempC; }
+ARSCITY_EXPORT(climate_out_query_grass_ptr) uint32_t* climate_out_query_grass_ptr() { return gClimateGrid.outQueryGrassHex; }
+ARSCITY_EXPORT(climate_out_mean_temp) float climate_out_mean_temp() { return gClimateGrid.outMeanTempC; }
+ARSCITY_EXPORT(climate_out_min_temp) float climate_out_min_temp() { return gClimateGrid.outMinTempC; }
+ARSCITY_EXPORT(climate_out_max_temp) float climate_out_max_temp() { return gClimateGrid.outMaxTempC; }
+ARSCITY_EXPORT(climate_out_hotspot_cells) int32_t climate_out_hotspot_cells() { return gClimateGrid.outHotspotCellCount; }
+ARSCITY_EXPORT(climate_out_cool_cells) int32_t climate_out_cool_cells() { return gClimateGrid.outCoolCellCount; }
 
 } // extern "C"

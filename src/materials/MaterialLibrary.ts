@@ -53,6 +53,15 @@ export class MaterialLibrary {
   private pendingGpuUploads: Array<() => void> = [];
   private inflightTexturePromises: Set<Promise<void>> = new Set();
   private staggeredFallbackRaf: number | null = null;
+  private imageBitmapsDecodedCount: number = 0;
+  private imageBitmapsClosedCount: number = 0;
+  private fallbackTextureLoaderCount: number = 0;
+  private activeImageBitmaps: Set<ImageBitmap> = new Set();
+  private decodeGeneration: number = 0;
+  private isInternalDispose: boolean = false;
+  private primaryRenderer: THREE.WebGLRenderer | null = null;
+  private isUploadingToPrimary: boolean = false;
+  private static readonly SECONDARY_PROXY_MAX_PX = 128;
   public static readonly MAX_TEXTURE_UPLOADS_PER_FRAME = 2;
   private weatheringIntensity: number = 0.85;
   private sunDirection: THREE.Vector3 = new THREE.Vector3(-0.85, 0.46, 0.22).normalize();
@@ -144,6 +153,9 @@ export class MaterialLibrary {
    * Initializes KTX2Loader with local offline Basis Universal transcoder path (`/basis/`).
    */
   public initKTX2(renderer: THREE.WebGLRenderer): void {
+    if (renderer) {
+      this.primaryRenderer = renderer;
+    }
     if (typeof window === 'undefined') return;
     if (!this.ktx2Loader) {
       try {
@@ -1066,10 +1078,56 @@ export class MaterialLibrary {
     clonedTex: THREE.Texture | null | undefined
   ): void {
     if (!baseTex || !clonedTex) return;
+
+    const syncCloneProps = (srcTex: THREE.Texture, dstTex: THREE.Texture, loadedSource: THREE.Source) => {
+      dstTex.dispose();
+      dstTex.source = loadedSource;
+      dstTex.flipY = srcTex.flipY;
+      dstTex.premultiplyAlpha = srcTex.premultiplyAlpha;
+      dstTex.anisotropy = srcTex.anisotropy;
+      dstTex.colorSpace = srcTex.colorSpace;
+      dstTex.generateMipmaps = srcTex.generateMipmaps;
+      dstTex.minFilter = srcTex.minFilter;
+      dstTex.magFilter = srcTex.magFilter;
+      dstTex.wrapS = srcTex.wrapS;
+      dstTex.wrapT = srcTex.wrapT;
+      if (srcTex.userData?.bitmapClosed) {
+        // Source bitmap was already uploaded to GPU VRAM and closed; ensure source.needsUpdate is locked,
+        // restore uploaded source version if needed, and reuse the shared WebGLTexture without re-uploading.
+        MaterialLibrary.lockClosedBitmapSource(srcTex.source);
+        if (typeof srcTex.userData.uploadedSourceVersion === 'number') {
+          srcTex.source.version = srcTex.userData.uploadedSourceVersion;
+        }
+        dstTex.userData = {
+          ...(dstTex.userData || {}),
+          isSharedTexture: true,
+          sourceUrl: srcTex.userData?.sourceUrl,
+          realLoaded: true,
+          bitmapClosed: true,
+          decodedViaImageBitmap: Boolean(srcTex.userData?.decodedViaImageBitmap),
+          uploadedSourceVersion: srcTex.userData.uploadedSourceVersion,
+        };
+        MaterialLibrary.setTextureOnUpdate(dstTex, null);
+        dstTex.version++;
+      } else {
+        dstTex.userData = {
+          ...(dstTex.userData || {}),
+          isSharedTexture: true,
+          sourceUrl: srcTex.userData?.sourceUrl,
+          realLoaded: Boolean(srcTex.userData?.realLoaded),
+          bitmapClosed: false,
+          decodedViaImageBitmap: Boolean(srcTex.userData?.decodedViaImageBitmap),
+        };
+        const existingOnUpdate = MaterialLibrary.getTextureOnUpdate(srcTex);
+        if (existingOnUpdate) {
+          MaterialLibrary.setTextureOnUpdate(dstTex, existingOnUpdate);
+        }
+        dstTex.needsUpdate = true;
+      }
+    };
+
     if (baseTex.userData?.realLoaded) {
-      clonedTex.dispose();
-      clonedTex.source = baseTex.source;
-      clonedTex.needsUpdate = true;
+      syncCloneProps(baseTex, clonedTex, baseTex.source);
       return;
     }
     let set = this.textureSourceListeners.get(baseTex);
@@ -1078,9 +1136,7 @@ export class MaterialLibrary {
       this.textureSourceListeners.set(baseTex, set);
     }
     set.add((loadedSource) => {
-      clonedTex.dispose();
-      clonedTex.source = loadedSource;
-      clonedTex.needsUpdate = true;
+      syncCloneProps(baseTex, clonedTex, loadedSource);
     });
   }
 
@@ -1121,6 +1177,10 @@ export class MaterialLibrary {
   public setMaxAnisotropy(anisotropy: number): void {
     this.maxAnisotropy = Math.max(1, anisotropy);
     for (const tex of this.textureCache.values()) {
+      // Never bump source.version or change WebGL texture cache key after an ImageBitmap was already uploaded & closed
+      if (tex.userData?.bitmapClosed) {
+        continue;
+      }
       tex.anisotropy = this.maxAnisotropy;
       if (tex.image) {
         tex.needsUpdate = true;
@@ -1279,12 +1339,14 @@ export class MaterialLibrary {
         ctx.fillStyle = '#808080';
         ctx.fillRect(0, 0, 2, 2);
       }
-      const tex = new THREE.CanvasTexture(canvas);
+      const tex = new THREE.Texture(canvas);
       tex.needsUpdate = false;
+      tex.userData = { isSharedTexture: true };
       MaterialLibrary.cachedDummyTexture = tex;
       return tex;
     }
     const tex = new THREE.Texture();
+    tex.userData = { isSharedTexture: true };
     MaterialLibrary.cachedDummyTexture = tex;
     return tex;
   }
@@ -1325,13 +1387,252 @@ export class MaterialLibrary {
         ctx.fillStyle = fillHex;
         ctx.fillRect(0, 0, 2, 2);
       }
-      const tex = new THREE.CanvasTexture(canvas);
-      tex.userData = { isInstantPlaceholder: true };
+      // Use THREE.Texture (NOT THREE.CanvasTexture) so scene disposal sweeps never misclassify shared PBR maps as disposable canvas labels
+      const tex = new THREE.Texture(canvas);
+      tex.needsUpdate = true;
+      tex.userData = { isInstantPlaceholder: true, isSharedTexture: true };
       return tex;
     }
     const tex = new THREE.Texture();
-    tex.userData = { isInstantPlaceholder: true };
+    tex.userData = { isInstantPlaceholder: true, isSharedTexture: true };
     return tex;
+  }
+
+  public static supportsImageBitmapDecode(): boolean {
+    return (
+      typeof window !== 'undefined' &&
+      typeof fetch === 'function' &&
+      typeof createImageBitmap === 'function'
+    );
+  }
+
+  public getImageBitmapStats(): {
+    supported: boolean;
+    decodedCount: number;
+    closedCount: number;
+    activeBitmaps: number;
+    fallbackLoaderCount: number;
+  } {
+    return {
+      supported: MaterialLibrary.supportsImageBitmapDecode(),
+      decodedCount: this.imageBitmapsDecodedCount,
+      closedCount: this.imageBitmapsClosedCount,
+      activeBitmaps: this.activeImageBitmaps.size,
+      fallbackLoaderCount: this.fallbackTextureLoaderCount,
+    };
+  }
+
+  private static setTextureOnUpdate(
+    tex: THREE.Texture,
+    fn: ((uploadedTex?: THREE.Texture) => void) | null
+  ): void {
+    (tex as unknown as { onUpdate: ((uploadedTex?: THREE.Texture) => void) | null }).onUpdate = fn;
+  }
+
+  private static getTextureOnUpdate(
+    tex: THREE.Texture
+  ): ((uploadedTex?: THREE.Texture) => void) | null {
+    return (tex as unknown as { onUpdate: ((uploadedTex?: THREE.Texture) => void) | null }).onUpdate ?? null;
+  }
+
+  private static lockClosedBitmapSource(source: THREE.Source | null | undefined): void {
+    if (!source) return;
+    const tagged = source as unknown as { __arscityBitmapClosedLocked?: boolean };
+    if (tagged.__arscityBitmapClosedLocked) return;
+    tagged.__arscityBitmapClosedLocked = true;
+    Object.defineProperty(source, 'needsUpdate', {
+      configurable: true,
+      set(_value: boolean) {
+        // No-op: decoded ImageBitmap was already uploaded to GPU VRAM and closed;
+        // prevent tex.clone() / cloned.needsUpdate = true from bumping source.version
+        // and triggering WebGL texSubImage2D on a detached ImageBitmap.
+      },
+    });
+  }
+
+  private disposeTextureInternal(tex: THREE.Texture): void {
+    const prev = this.isInternalDispose;
+    this.isInternalDispose = true;
+    try {
+      THREE.Texture.prototype.dispose.call(tex);
+    } finally {
+      this.isInternalDispose = prev;
+    }
+  }
+
+  private attachManagedTextureGuards(tex: THREE.Texture, url: string): void {
+    const self = this;
+
+    tex.dispose = function guardedSharedTextureDispose(): void {
+      // Never allow external scene/map disposal sweeps to delete a shared MaterialLibrary
+      // texture's WebGLTexture from VRAM while its ImageBitmap has already been closed.
+      if (
+        !self.isInternalDispose &&
+        self.textureCache.get(url) === tex &&
+        tex.userData?.bitmapClosed
+      ) {
+        return;
+      }
+      THREE.Texture.prototype.dispose.call(this);
+    };
+
+    tex.clone = function managedSharedTextureClone(): any {
+      const wasBitmapClosed = Boolean(this.userData?.bitmapClosed);
+      const uploadedVer = this.userData?.uploadedSourceVersion;
+      if (wasBitmapClosed) {
+        MaterialLibrary.lockClosedBitmapSource(this.source);
+      }
+      const cloned = THREE.Texture.prototype.clone.call(this);
+      if (wasBitmapClosed && typeof uploadedVer === 'number') {
+        this.source.version = uploadedVer;
+      }
+      cloned.flipY = this.flipY;
+      cloned.premultiplyAlpha = this.premultiplyAlpha;
+      cloned.anisotropy = this.anisotropy;
+      cloned.colorSpace = this.colorSpace;
+      cloned.generateMipmaps = this.generateMipmaps;
+      cloned.minFilter = this.minFilter;
+      cloned.magFilter = this.magFilter;
+      cloned.wrapS = this.wrapS;
+      cloned.wrapT = this.wrapT;
+      cloned.userData = {
+        ...(cloned.userData || {}),
+        isSharedTexture: true,
+        sourceUrl: url,
+        realLoaded: Boolean(this.userData?.realLoaded),
+        bitmapClosed: wasBitmapClosed,
+        decodedViaImageBitmap: Boolean(this.userData?.decodedViaImageBitmap),
+        uploadedSourceVersion: uploadedVer,
+      };
+      if (wasBitmapClosed) {
+        MaterialLibrary.setTextureOnUpdate(cloned, null);
+      } else if (!this.userData?.realLoaded) {
+        self.syncClonedTextureOnLoad(this, cloned);
+      } else {
+        const existingOnUpdate = MaterialLibrary.getTextureOnUpdate(this);
+        if (existingOnUpdate) {
+          MaterialLibrary.setTextureOnUpdate(cloned, existingOnUpdate);
+        }
+      }
+      return cloned;
+    };
+  }
+
+  private createSecondaryContextProxyCanvas(bitmap: ImageBitmap): HTMLCanvasElement | null {
+    if (typeof document === 'undefined') return null;
+    const w = Number(bitmap?.width ?? 0);
+    const h = Number(bitmap?.height ?? 0);
+    if (w <= 0 || h <= 0) return null;
+
+    const maxPx = MaterialLibrary.SECONDARY_PROXY_MAX_PX;
+    const scale = Math.max(w, h) > maxPx ? maxPx / Math.max(w, h) : 1;
+    const dstW = Math.max(1, Math.round(w * scale));
+    const dstH = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = dstW;
+    canvas.height = dstH;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return null;
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    try {
+      // Preserves exact preFlipped orientation matching tex.flipY = false for secondary WebGL2 contexts
+      ctx.drawImage(bitmap as unknown as CanvasImageSource, 0, 0, dstW, dstH);
+    } catch {
+      ctx.fillStyle = '#808080';
+      ctx.fillRect(0, 0, dstW, dstH);
+    }
+    return canvas;
+  }
+
+  private releaseUploadedBitmap(tex: THREE.Texture | null, bitmap: ImageBitmap | null): void {
+    if (!bitmap || !this.activeImageBitmaps.has(bitmap)) {
+      if (tex) {
+        MaterialLibrary.lockClosedBitmapSource(tex.source);
+        tex.userData = {
+          ...(tex.userData || {}),
+          isSharedTexture: true,
+          bitmapClosed: true,
+          uploadedSourceVersion: tex.userData?.uploadedSourceVersion ?? tex.source.version,
+        };
+        MaterialLibrary.setTextureOnUpdate(tex, null);
+      }
+      return;
+    }
+
+    // If a secondary WebGL2 context (e.g. BuildingThumbnailRenderer) uploaded this texture first,
+    // ensure the primary 3D Engine renderer uploads the full 2K ImageBitmap BEFORE we close it.
+    if (
+      tex &&
+      this.primaryRenderer &&
+      typeof this.primaryRenderer.initTexture === 'function' &&
+      !this.isUploadingToPrimary &&
+      !tex.userData?.uploadedToPrimary
+    ) {
+      tex.userData = { ...(tex.userData || {}), uploadedToPrimary: true };
+      this.isUploadingToPrimary = true;
+      try {
+        this.primaryRenderer.initTexture(tex);
+      } catch {
+        // Safe ignore in headless / mock contexts
+      } finally {
+        this.isUploadingToPrimary = false;
+      }
+    }
+
+    // Build a lightweight 128x128 proxy canvas (~64 KB vs 16 MB = 99.6% RAM freed) BEFORE closing bitmap
+    // so secondary WebGL2 contexts (BuildingThumbnailRenderer, CAD studio preview) upload valid pixels
+    // with 0 detached-buffer WebGL errors while primary 3D VRAM retains full 2048x2048 resolution.
+    const proxyCanvas = tex ? this.createSecondaryContextProxyCanvas(bitmap) : null;
+
+    this.activeImageBitmaps.delete(bitmap);
+    try {
+      if (typeof bitmap.close === 'function') {
+        bitmap.close();
+      }
+    } catch {
+      // Ignore already-closed bitmap errors
+    }
+    this.imageBitmapsClosedCount++;
+    if (tex) {
+      if (proxyCanvas && tex.source) {
+        // Swap source.data directly WITHOUT bumping source.version so primary 3D WebGL2 never re-uploads
+        tex.source.data = proxyCanvas;
+      }
+      MaterialLibrary.lockClosedBitmapSource(tex.source);
+      tex.userData = {
+        ...(tex.userData || {}),
+        isSharedTexture: true,
+        bitmapClosed: true,
+        hasSecondaryProxy: Boolean(proxyCanvas),
+        uploadedSourceVersion: tex.source.version,
+      };
+      MaterialLibrary.setTextureOnUpdate(tex, null);
+    }
+  }
+
+  private async decodeUrlToImageBitmap(
+    url: string
+  ): Promise<{ bitmap: ImageBitmap; preFlipped: boolean }> {
+    const response = await fetch(url);
+    if (!response || !response.ok) {
+      throw new Error(`HTTP ${response ? response.status : 'ERR'} fetching ${url}`);
+    }
+    const blob = await response.blob();
+    try {
+      // Decode off the main thread at full native 2K/1K resolution with vertical flip already baked in
+      const bitmap = await createImageBitmap(blob, {
+        imageOrientation: 'flipY',
+        premultiplyAlpha: 'none',
+        colorSpaceConversion: 'none',
+      });
+      return { bitmap, preFlipped: true };
+    } catch {
+      // Fallback for runtimes/mocks that accept createImageBitmap(blob) without options
+      const bitmap = await createImageBitmap(blob);
+      return { bitmap, preFlipped: false };
+    }
   }
 
   /**
@@ -1370,16 +1671,23 @@ export class MaterialLibrary {
       this.flushTextureUploadQueue(64);
     }
 
-    // Pre-upload every cached texture to GPU VRAM during preload screen
+    // Pre-upload every cached texture to GPU VRAM during preload screen (triggers onUpdate -> bitmap.close())
     if (renderer && typeof renderer.initTexture === 'function') {
-      for (const tex of this.textureCache.values()) {
-        if (tex && tex.image) {
-          try {
-            renderer.initTexture(tex);
-          } catch {
-            // Safe ignore in headless / mock contexts
+      this.primaryRenderer = renderer;
+      this.isUploadingToPrimary = true;
+      try {
+        for (const tex of this.textureCache.values()) {
+          if (tex && tex.image && !tex.userData?.bitmapClosed) {
+            try {
+              tex.userData = { ...(tex.userData || {}), uploadedToPrimary: true };
+              renderer.initTexture(tex);
+            } catch {
+              // Safe ignore in headless / mock contexts
+            }
           }
         }
+      } finally {
+        this.isUploadingToPrimary = false;
       }
     }
 
@@ -1388,9 +1696,10 @@ export class MaterialLibrary {
 
   /**
    * Safe asynchronous texture loader with sRGB / linear handling.
-   * Uses a tiny instant 2x2 solid placeholder in browser mode (avoiding synchronous 512x512
-   * Gaussian+Sobel CPU stalls) and runs procedural fallbackGen ONLY on network/load error
-   * or in headless/Node environments without DOM Image streaming.
+   * Uses off-main-thread `fetch` -> `createImageBitmap` decoding + `bitmap.close()` right after
+   * GPU upload to eliminate main-thread decode stalls and slash transient RAM spikes while
+   * keeping 100% full 2K PBR texture fidelity on high/ultra presets.
+   * Falls back seamlessly to `THREE.TextureLoader` when `createImageBitmap` is unavailable.
    */
   public loadTexture(
     url: string,
@@ -1404,7 +1713,9 @@ export class MaterialLibrary {
 
     this.totalTexturesAttempted++;
 
-    const canStreamRealAsset = typeof window !== 'undefined' && typeof Image !== 'undefined';
+    const useImageBitmap = MaterialLibrary.supportsImageBitmapDecode();
+    const canStreamRealAsset =
+      typeof window !== 'undefined' && (useImageBitmap || typeof Image !== 'undefined');
 
     let initialTex: THREE.Texture;
     if (canStreamRealAsset) {
@@ -1430,24 +1741,34 @@ export class MaterialLibrary {
     if (options?.isAO) {
       initialTex.channel = 0;
     }
-    initialTex.userData = { ...(initialTex.userData || {}), sourceUrl: url };
+    initialTex.userData = { ...(initialTex.userData || {}), sourceUrl: url, isSharedTexture: true };
+    this.attachManagedTextureGuards(initialTex, url);
     this.textureCache.set(url, initialTex);
 
-    // Stream real CC0 photo asset (KTX2 dual-loader if manifest provides .ktx2, else JPG 2K/1K with staggered upload queue)
+    // Stream real CC0 photo asset (KTX2 dual-loader if manifest provides .ktx2, else off-main-thread ImageBitmap or TextureLoader)
     if (canStreamRealAsset) {
+      const loadGen = this.decodeGeneration;
       let resolveLoad!: () => void;
       const loadPromise = new Promise<void>((res) => {
         resolveLoad = res;
       });
       this.inflightTexturePromises.add(loadPromise);
+      let trackingFinished = false;
       const finishTracking = () => {
+        if (trackingFinished) return;
+        trackingFinished = true;
         this.inflightTexturePromises.delete(loadPromise);
         resolveLoad();
       };
 
       const applyLoaded = (loadedTex: THREE.Texture, usedKtx2: boolean = false) => {
+        if (loadGen !== this.decodeGeneration) {
+          finishTracking();
+          return;
+        }
         this.enqueueTextureUpload(() => {
-          // Adaptive resolution tiering for non-compressed JPG images on low/medium presets
+          if (loadGen !== this.decodeGeneration) return;
+          // Adaptive resolution tiering for non-compressed JPG images on low/medium presets (never downscales on high/ultra!)
           if (!usedKtx2 && loadedTex.image) {
             const resized = this.downsampleImageIfNeeded(loadedTex.image, this.maxTextureResolution);
             if (resized !== loadedTex.image) {
@@ -1456,8 +1777,10 @@ export class MaterialLibrary {
           }
 
           // Dispose stale immutable WebGL2 texStorage2D GPU allocation and adopt the new loaded Image source
-          initialTex.dispose();
+          this.disposeTextureInternal(initialTex);
           initialTex.source = loadedTex.source;
+          initialTex.flipY = loadedTex.flipY;
+          initialTex.premultiplyAlpha = loadedTex.premultiplyAlpha;
           initialTex.wrapS = THREE.RepeatWrapping;
           initialTex.wrapT = THREE.RepeatWrapping;
           initialTex.generateMipmaps = !usedKtx2;
@@ -1470,10 +1793,13 @@ export class MaterialLibrary {
           }
           initialTex.userData = {
             ...(initialTex.userData || {}),
+            isSharedTexture: true,
             sourceUrl: url,
             realLoaded: true,
             isInstantPlaceholder: false,
             ktx2: usedKtx2,
+            decodedViaImageBitmap: false,
+            bitmapClosed: false,
           };
           initialTex.needsUpdate = true;
 
@@ -1490,18 +1816,125 @@ export class MaterialLibrary {
         finishTracking();
       };
 
+      const applyLoadedBitmap = (bitmap: ImageBitmap, preFlipped: boolean) => {
+        if (loadGen !== this.decodeGeneration) {
+          try {
+            if (typeof bitmap.close === 'function') bitmap.close();
+          } catch {}
+          this.imageBitmapsClosedCount++;
+          finishTracking();
+          return;
+        }
+        this.imageBitmapsDecodedCount++;
+        this.activeImageBitmaps.add(bitmap);
+
+        this.enqueueTextureUpload(() => {
+          if (loadGen !== this.decodeGeneration) {
+            this.releaseUploadedBitmap(null, bitmap);
+            return;
+          }
+
+          let finalImage: ImageBitmap | HTMLCanvasElement = bitmap;
+          let liveBitmapForGpuCleanup: ImageBitmap | null = bitmap;
+
+          // Keep 100% native full 2K fidelity on high/ultra (maxTextureResolution >= 2048).
+          // Only downscale on low (512) / medium (1024), closing the oversized source bitmap immediately after copy.
+          if (this.maxTextureResolution < 2048) {
+            const resized = this.downsampleImageIfNeeded(bitmap, this.maxTextureResolution);
+            if (resized !== bitmap) {
+              finalImage = resized as HTMLCanvasElement;
+              this.releaseUploadedBitmap(null, bitmap);
+              liveBitmapForGpuCleanup = null;
+            }
+          }
+
+          const newSource = new THREE.Source(finalImage);
+          // Dispose stale 2x2 placeholder GPU allocation BEFORE adopting new source & attaching bitmap disposal hook
+          this.disposeTextureInternal(initialTex);
+          initialTex.source = newSource;
+          initialTex.flipY = !preFlipped;
+          initialTex.premultiplyAlpha = false;
+          initialTex.wrapS = THREE.RepeatWrapping;
+          initialTex.wrapT = THREE.RepeatWrapping;
+          initialTex.generateMipmaps = true;
+          initialTex.minFilter = THREE.LinearMipmapLinearFilter;
+          initialTex.magFilter = THREE.LinearFilter;
+          initialTex.anisotropy = this.maxAnisotropy;
+          initialTex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+          if (options?.isAO) {
+            initialTex.channel = 0;
+          }
+          initialTex.userData = {
+            ...(initialTex.userData || {}),
+            isSharedTexture: true,
+            sourceUrl: url,
+            realLoaded: true,
+            isInstantPlaceholder: false,
+            ktx2: false,
+            decodedViaImageBitmap: true,
+            bitmapClosed: liveBitmapForGpuCleanup === null,
+            imageBitmapWidth: (finalImage as { width?: number }).width ?? 0,
+            imageBitmapHeight: (finalImage as { height?: number }).height ?? 0,
+          };
+
+          if (liveBitmapForGpuCleanup) {
+            const bmp = liveBitmapForGpuCleanup;
+            const handleUploaded = (uploadedTex?: THREE.Texture) => {
+              this.releaseUploadedBitmap(initialTex, bmp);
+              if (uploadedTex && uploadedTex !== initialTex) {
+                uploadedTex.userData = {
+                  ...(uploadedTex.userData || {}),
+                  bitmapClosed: true,
+                  uploadedSourceVersion: initialTex.userData.uploadedSourceVersion,
+                };
+                MaterialLibrary.setTextureOnUpdate(uploadedTex, null);
+              }
+            };
+            MaterialLibrary.setTextureOnUpdate(initialTex, handleUploaded);
+
+            const onManualDispose = () => {
+              initialTex.removeEventListener('dispose', onManualDispose);
+              this.releaseUploadedBitmap(initialTex, bmp);
+            };
+            initialTex.addEventListener('dispose', onManualDispose);
+          } else {
+            MaterialLibrary.setTextureOnUpdate(initialTex, null);
+          }
+
+          initialTex.needsUpdate = true;
+
+          const listeners = this.textureSourceListeners.get(initialTex);
+          if (listeners) {
+            for (const cb of listeners) {
+              cb(newSource);
+            }
+            this.textureSourceListeners.delete(initialTex);
+          }
+
+          this.realTexturesLoadedCount++;
+        });
+        finishTracking();
+      };
+
       const applyProceduralFallback = (err: unknown) => {
+        if (loadGen !== this.decodeGeneration) {
+          finishTracking();
+          return;
+        }
         console.warn(`[MaterialLibrary] Failed to load real texture at "${url}", using procedural fallback.`, err);
         this.fallbackMaterials.add(url);
         if (fallbackGen) {
           this.enqueueTextureUpload(() => {
+            if (loadGen !== this.decodeGeneration) return;
             try {
               const fbTex = fallbackGen();
               if (fbTex && fbTex.source) {
-                initialTex.dispose();
+                this.disposeTextureInternal(initialTex);
                 initialTex.source = fbTex.source;
+                initialTex.flipY = fbTex.flipY;
                 initialTex.userData = {
                   ...(initialTex.userData || {}),
+                  isSharedTexture: true,
                   sourceUrl: url,
                   isInstantPlaceholder: false,
                   isProceduralFallback: true,
@@ -1521,13 +1954,34 @@ export class MaterialLibrary {
         finishTracking();
       };
 
-      const tryStandard = () => {
+      const tryTextureLoader = () => {
+        if (typeof Image === 'undefined') {
+          applyProceduralFallback(new Error('Image API unavailable for TextureLoader fallback'));
+          return;
+        }
+        this.fallbackTextureLoaderCount++;
         this.textureLoader.load(
           url,
           (tex) => applyLoaded(tex, false),
           undefined,
           applyProceduralFallback
         );
+      };
+
+      const tryStandard = () => {
+        if (useImageBitmap) {
+          this.decodeUrlToImageBitmap(url)
+            .then(({ bitmap, preFlipped }) => applyLoadedBitmap(bitmap, preFlipped))
+            .catch((err) => {
+              if (typeof Image !== 'undefined') {
+                tryTextureLoader();
+              } else {
+                applyProceduralFallback(err);
+              }
+            });
+        } else {
+          tryTextureLoader();
+        }
       };
 
       const ktx2Url = url.endsWith('.ktx2') ? url : this.resolveKtx2Url(url);
@@ -3455,9 +3909,26 @@ export class MaterialLibrary {
   }
 
   /**
-   * Clean up all cached materials and textures
+   * Clean up all cached materials, textures, pending upload tasks, and unclosed ImageBitmaps
    */
   public dispose(): void {
+    this.decodeGeneration++;
+    if (
+      this.staggeredFallbackRaf !== null &&
+      typeof window !== 'undefined' &&
+      typeof window.cancelAnimationFrame === 'function'
+    ) {
+      window.cancelAnimationFrame(this.staggeredFallbackRaf);
+    }
+    this.staggeredFallbackRaf = null;
+    this.pendingGpuUploads.length = 0;
+    this.textureSourceListeners.clear();
+
+    for (const bitmap of Array.from(this.activeImageBitmaps)) {
+      this.releaseUploadedBitmap(null, bitmap);
+    }
+    this.activeImageBitmaps.clear();
+
     for (const mat of this.materialCache.values()) {
       mat.dispose();
     }
@@ -3469,7 +3940,7 @@ export class MaterialLibrary {
     this.basicMaterialCache.clear();
 
     for (const tex of this.textureCache.values()) {
-      tex.dispose();
+      this.disposeTextureInternal(tex);
     }
     this.textureCache.clear();
   }

@@ -11,6 +11,13 @@ import {
   applySelectiveVehiclePaintTint,
   getVehicleBodyTintProfile,
 } from '../assets/VehiclePaintTintShader';
+import {
+  WasmCoreBridge,
+  CollisionKernelAdapter,
+  COLLISION_LAYER_BUILDING,
+  type CollisionSweepResult,
+  type WasmCoreInstance,
+} from '../wasm/WasmCoreBridge';
 
 export type VehicleCameraMode = 'chase' | 'hood';
 export type VehicleGear = 'P' | 'R' | 'N' | 'D';
@@ -639,6 +646,22 @@ export interface VehicleStepControls {
   handbrake: boolean;
 }
 
+export interface VehicleBroadphaseBuildingBody {
+  id?: string;
+  position: { x: number; y: number; z: number };
+  width?: number;
+  length?: number;
+  rotationY?: number;
+  floorCount?: number;
+  floorHeight?: number;
+}
+
+export interface VehicleBroadphaseSweepOut {
+  clear: boolean;
+  safeX: number;
+  safeZ: number;
+}
+
 export interface VehicleStepEnvironment {
   sampleGroundY: (x: number, z: number) => number;
   canMoveTo: (
@@ -650,6 +673,12 @@ export interface VehicleStepEnvironment {
     halfLength: number,
     yaw: number
   ) => boolean;
+  /**
+   * Optional zero-alloc C++20/WASM SIMD128 CollisionKernel broadphase + swept CCD accelerator.
+   * Falls back seamlessly to `canMoveTo` when omitted or empty.
+   */
+  collisionKernel?: CollisionKernelAdapter | null;
+  collisionLayerMask?: number;
   checkTrafficBump?: (x: number, z: number) => THREE.Vector3 | null;
   sampleFloodDepth?: (x: number, z: number) => number;
   resolveParapetCollision?: (
@@ -760,6 +789,27 @@ export class DrivableVehiclePhysics {
   public renderInterpolationAlpha: number = 1.0;
   public totalFixedStepsRun: number = 0;
 
+  // Optional zero-alloc C++20/WASM SIMD128 CollisionKernel broadphase hook (seamless fallback when unset)
+  private collisionKernel: CollisionKernelAdapter | null = null;
+  public lastBroadphaseUsedWasm: boolean = false;
+  public broadphaseSweepCalls: number = 0;
+  private readonly _fullSweepOut: VehicleBroadphaseSweepOut = { clear: true, safeX: 0, safeZ: 0 };
+  private readonly _slideXSweepOut: VehicleBroadphaseSweepOut = { clear: false, safeX: 0, safeZ: 0 };
+  private readonly _slideZSweepOut: VehicleBroadphaseSweepOut = { clear: false, safeX: 0, safeZ: 0 };
+  private readonly _wasmSweepScratch: CollisionSweepResult = {
+    clear: true,
+    toi: 1,
+    safeX: 0,
+    safeZ: 0,
+    slideX: 0,
+    slideZ: 0,
+    normalX: 0,
+    normalZ: 0,
+    penetration: 0,
+    hitBodyIdx: -1,
+    hitUserId: -1,
+  };
+
   public driftSlipAngle: number = 0;
   public driftIntensity: number = 0;
   public isDrifting: boolean = false;
@@ -852,7 +902,64 @@ export class DrivableVehiclePhysics {
   }
 
   /**
-   * Swept segment CCD check so high-speed vehicles (> 90 km/h) never skip across thin walls.
+   * Attaches a pre-populated CollisionKernelAdapter (WASM SIMD128 or TS parity fallback)
+   * for O(1) zero-alloc broadphase + swept OBB CCD acceleration.
+   */
+  public attachCollisionKernel(kernel: CollisionKernelAdapter | null): void {
+    this.collisionKernel = kernel;
+  }
+
+  public getCollisionKernel(): CollisionKernelAdapter | null {
+    return this.collisionKernel;
+  }
+
+  /**
+   * Populates (or creates) an internal CollisionKernelAdapter with static building OBBs.
+   * Uses WASM SIMD128 when initialized, with seamless 100%-parity TS fallback.
+   */
+  public syncStaticBuildingColliders(
+    buildings: Iterable<VehicleBroadphaseBuildingBody>,
+    marginM: number = 0.25,
+    core?: WasmCoreInstance | null,
+    cellSize: number = 16.0
+  ): number {
+    if (!this.collisionKernel) {
+      this.collisionKernel = WasmCoreBridge.createCollisionKernel(core);
+    } else if (core !== undefined) {
+      this.collisionKernel.attachWasmCore(core);
+    }
+    this.collisionKernel.reset(cellSize);
+    let idx = 1;
+    let added = 0;
+    for (const bld of buildings) {
+      if (!bld?.position) continue;
+      const hw = (bld.width ?? 10) * 0.5 + marginM;
+      const hd = (bld.length ?? 10) * 0.5 + marginM;
+      const totalH = Math.max(4.0, (bld.floorCount ?? 2) * (bld.floorHeight ?? 3.4) + 2.0);
+      const minY = (bld.position.y ?? 0) - 2.0;
+      const maxY = (bld.position.y ?? 0) + totalH;
+      if (
+        this.collisionKernel.addObb(
+          idx++,
+          COLLISION_LAYER_BUILDING,
+          bld.position.x,
+          bld.position.z,
+          hw,
+          hd,
+          bld.rotationY ?? 0,
+          minY,
+          maxY
+        ) >= 0
+      ) {
+        added++;
+      }
+    }
+    return added;
+  }
+
+  /**
+   * Zero-alloc swept segment CCD check (accelerated by optional WASM CollisionKernel broadphase
+   * with seamless fallback to `env.canMoveTo`) so high-speed vehicles (> 90 km/h) never tunnel thin walls.
    */
   private sweepCanMoveTo(
     fromX: number,
@@ -862,8 +969,55 @@ export class DrivableVehiclePhysics {
     halfW: number,
     halfL: number,
     yaw: number,
-    env: VehicleStepEnvironment
-  ): { clear: boolean; safeX: number; safeZ: number } {
+    env: VehicleStepEnvironment,
+    out: VehicleBroadphaseSweepOut
+  ): VehicleBroadphaseSweepOut {
+    const activeKernel = env.collisionKernel !== undefined ? env.collisionKernel : this.collisionKernel;
+    if (activeKernel && activeKernel.getBodyCount() > 0) {
+      const layerMask = env.collisionLayerMask ?? COLLISION_LAYER_BUILDING;
+      const vehMinY = this.position.y - 0.25;
+      const vehMaxY = this.position.y + 2.2;
+      const wRes = activeKernel.sweepObbSegment(
+        fromX,
+        fromZ,
+        toX,
+        toZ,
+        halfW,
+        halfL,
+        yaw,
+        vehMinY,
+        vehMaxY,
+        layerMask,
+        -1,
+        DrivableVehiclePhysics.CCD_MAX_SWEEP_STEP_M,
+        this._wasmSweepScratch
+      );
+      this.broadphaseSweepCalls++;
+      this.lastBroadphaseUsedWasm = activeKernel.isUsingWasm();
+
+      if (!wRes.clear) {
+        // Broadphase/CCD detected building impact: clamp endpoint to binary-refined safe contact point
+        if (env.canMoveTo(fromX, fromZ, wRes.safeX, wRes.safeZ, halfW, halfL, yaw)) {
+          out.clear = false;
+          out.safeX = wRes.safeX;
+          out.safeZ = wRes.safeZ;
+          return out;
+        }
+        out.clear = false;
+        out.safeX = fromX;
+        out.safeZ = fromZ;
+        return out;
+      }
+
+      // Broadphase clear of buildings -> still verify water/world bounds via env.canMoveTo
+      if (env.canMoveTo(fromX, fromZ, toX, toZ, halfW, halfL, yaw)) {
+        out.clear = true;
+        out.safeX = toX;
+        out.safeZ = toZ;
+        return out;
+      }
+    }
+
     const segDx = toX - fromX;
     const segDz = toZ - fromZ;
     const dist = Math.hypot(segDx, segDz);
@@ -875,12 +1029,18 @@ export class DrivableVehiclePhysics {
       const nx = fromX + segDx * t;
       const nz = fromZ + segDz * t;
       if (!env.canMoveTo(safeX, safeZ, nx, nz, halfW, halfL, yaw)) {
-        return { clear: false, safeX, safeZ };
+        out.clear = false;
+        out.safeX = safeX;
+        out.safeZ = safeZ;
+        return out;
       }
       safeX = nx;
       safeZ = nz;
     }
-    return { clear: true, safeX: toX, safeZ: toZ };
+    out.clear = true;
+    out.safeX = toX;
+    out.safeZ = toZ;
+    return out;
   }
 
   public step(
@@ -1073,7 +1233,17 @@ export class DrivableVehiclePhysics {
     if (Math.abs(dx) > 1e-5 || Math.abs(dz) > 1e-5) {
       const fromX = this.position.x;
       const fromZ = this.position.z;
-      const fullSweep = this.sweepCanMoveTo(fromX, fromZ, fromX + dx, fromZ + dz, halfW, halfL, this.headingYaw, env);
+      const fullSweep = this.sweepCanMoveTo(
+        fromX,
+        fromZ,
+        fromX + dx,
+        fromZ + dz,
+        halfW,
+        halfL,
+        this.headingYaw,
+        env,
+        this._fullSweepOut
+      );
       if (fullSweep.clear) {
         this.position.x = fullSweep.safeX;
         this.position.z = fullSweep.safeZ;
@@ -1083,14 +1253,42 @@ export class DrivableVehiclePhysics {
         this.position.z = fullSweep.safeZ;
         const remDx = (fromX + dx) - this.position.x;
         const remDz = (fromZ + dz) - this.position.z;
-        const slideX =
-          Math.abs(remDx) > 1e-4
-            ? this.sweepCanMoveTo(this.position.x, this.position.z, this.position.x + remDx, this.position.z, halfW, halfL, this.headingYaw, env)
-            : { clear: false, safeX: this.position.x, safeZ: this.position.z };
-        const slideZ =
-          Math.abs(remDz) > 1e-4
-            ? this.sweepCanMoveTo(this.position.x, this.position.z, this.position.x, this.position.z + remDz, halfW, halfL, this.headingYaw, env)
-            : { clear: false, safeX: this.position.x, safeZ: this.position.z };
+        const slideX = this._slideXSweepOut;
+        if (Math.abs(remDx) > 1e-4) {
+          this.sweepCanMoveTo(
+            this.position.x,
+            this.position.z,
+            this.position.x + remDx,
+            this.position.z,
+            halfW,
+            halfL,
+            this.headingYaw,
+            env,
+            slideX
+          );
+        } else {
+          slideX.clear = false;
+          slideX.safeX = this.position.x;
+          slideX.safeZ = this.position.z;
+        }
+        const slideZ = this._slideZSweepOut;
+        if (Math.abs(remDz) > 1e-4) {
+          this.sweepCanMoveTo(
+            this.position.x,
+            this.position.z,
+            this.position.x,
+            this.position.z + remDz,
+            halfW,
+            halfL,
+            this.headingYaw,
+            env,
+            slideZ
+          );
+        } else {
+          slideZ.clear = false;
+          slideZ.safeX = this.position.x;
+          slideZ.safeZ = this.position.z;
+        }
 
         if (slideX.clear) {
           this.position.x = slideX.safeX;

@@ -67,10 +67,14 @@ const sources = [
   path.join(cppDir, 'core', 'analysis', 'PhotoOpticsCameraKernel.cpp'),
   path.join(cppDir, 'core', 'buildings', 'BuildingThermalEnvelopeKernel.cpp'),
   path.join(cppDir, 'core', 'world', 'CoastalWaveHydroKernel.cpp'),
+  path.join(cppDir, 'core', 'physics', 'CollisionKernel.cpp'),
+  path.join(cppDir, 'core', 'render', 'VisibilityCullerKernel.cpp'),
+  path.join(cppDir, 'core', 'simulation', 'ClimateGridKernel.cpp'),
   path.join(cppDir, 'tests', 'cpp_v6_geometry_transit_tests.cpp'),
   path.join(cppDir, 'tests', 'cpp_v6_wave2_tests.cpp'),
   path.join(cppDir, 'tests', 'cpp_v6_wave3_tests.cpp'),
   path.join(cppDir, 'tests', 'cpp_v6_wave4_tests.cpp'),
+  path.join(cppDir, 'tests', 'cpp_v140_kernels_tests.cpp'),
   path.join(cppDir, 'tests', 'cpp_core_tests.cpp'),
 ];
 

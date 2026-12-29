@@ -8,18 +8,47 @@ export interface PlanarReflectionRenderOptions {
   waterLevelY: number;
   hiddenObjects: THREE.Object3D[];
   onSyncSkyDome?: (cam: THREE.Camera) => void;
+  /** Optional explicit world-space AABBs of reflective water/puddle surfaces for frustum & range culling */
+  waterBounds?: readonly THREE.Box3[];
+  /** Optional explicit reflective water objects (falls back to inspecting hiddenObjects water meshes) */
+  waterObjects?: readonly THREE.Object3D[];
+  /** Maximum distance (meters) from camera to nearest point on a water surface before skipping reflection */
+  maxReflectionDistance?: number;
 }
 
+export interface PlanarReflectionStats {
+  renderedPasses: number;
+  skippedPasses: number;
+  cullRate: number;
+  lastSkippedReason: string | null;
+}
+
+export interface WaterVisibilityResult {
+  visible: boolean;
+  reason: string | null;
+}
+
+const REFLECTIVE_WATER_NAMES = new Set([
+  'RiverWater',
+  'LakeWaterMesh',
+  'FloodWaterOverlayMesh',
+  'RiverWaterPlane',
+  'LakeWaterGroup',
+]);
+
 /**
- * PlanarReflectionPass (Arscity v10.0 Gate 3)
+ * PlanarReflectionPass (Arscity v10.0 Gate 3 + v14.0 Smart Frustum Culling)
  *
  * Renders a clipped, mirrored half-resolution reflection pass into a linear HDR
  * WebGLRenderTarget (LinearFilter) on `high` and `ultra` presets using Lengyel's
  * oblique near-plane frustum clipping (zero extra shader variants, zero clipping-plane
  * shader recompilation, positive determinant basis preserving FrontSide culling).
  *
- * Cleanly disabled on `low` / `medium`, skipped in 2D Denah or when no visible water
- * exists in the scene.
+ * Zero-Downgrade Smart Visibility Culling:
+ * - Skips the duplicate mirrored scene render pass ONLY when no reflective water surface
+ *   or puddle bounds intersect the camera frustum, or when water is disabled / out of range.
+ * - Whenever ANY reflective water surface IS visible in the camera frustum, renders the
+ *   full-fidelity planar reflection pass identically with 0% quality loss.
  */
 export class PlanarReflectionPass {
   public renderTarget: THREE.WebGLRenderTarget | null = null;
@@ -35,6 +64,8 @@ export class PlanarReflectionPass {
   private lastRenderDrawCalls: number = 0;
   private lastSkippedReason: string | null = null;
   private renderCount: number = 0;
+  private _renderedPasses: number = 0;
+  private _skippedPasses: number = 0;
 
   // Scratch objects (0 per-frame heap allocations)
   private readonly _biasMatrix: THREE.Matrix4 = new THREE.Matrix4().set(
@@ -57,6 +88,14 @@ export class PlanarReflectionPass {
   private readonly _qVec: THREE.Vector4 = new THREE.Vector4();
   private readonly _invProj: THREE.Matrix4 = new THREE.Matrix4();
   private readonly _viewMatrixInverse: THREE.Matrix4 = new THREE.Matrix4();
+  private readonly _projScreenMatrix: THREE.Matrix4 = new THREE.Matrix4();
+  private readonly _frustum: THREE.Frustum = new THREE.Frustum();
+  private readonly _waterBox: THREE.Box3 = new THREE.Box3();
+  private readonly _meshBox: THREE.Box3 = new THREE.Box3();
+  private readonly _closestPt: THREE.Vector3 = new THREE.Vector3();
+  private readonly _ndcCorner: THREE.Vector3 = new THREE.Vector3();
+  private readonly _localizedWaterScratch: THREE.Mesh[] = [];
+  private readonly _oceanPlaneScratch: THREE.Mesh[] = [];
   private readonly _fallbackTexture: THREE.DataTexture;
 
   constructor() {
@@ -69,6 +108,32 @@ export class PlanarReflectionPass {
     this._fallbackTexture.minFilter = THREE.LinearFilter;
     this._fallbackTexture.magFilter = THREE.LinearFilter;
     this._fallbackTexture.needsUpdate = true;
+  }
+
+  public get renderedPasses(): number {
+    return this._renderedPasses;
+  }
+
+  public get skippedPasses(): number {
+    return this._skippedPasses;
+  }
+
+  public getStats(): PlanarReflectionStats {
+    const total = this._renderedPasses + this._skippedPasses;
+    return {
+      renderedPasses: this._renderedPasses,
+      skippedPasses: this._skippedPasses,
+      cullRate: total > 0 ? this._skippedPasses / total : 0,
+      lastSkippedReason: this.lastSkippedReason,
+    };
+  }
+
+  public resetStats(): void {
+    this._renderedPasses = 0;
+    this._skippedPasses = 0;
+    this.renderCount = 0;
+    this.lastRenderDrawCalls = 0;
+    this.lastSkippedReason = null;
   }
 
   public isEnabledForQuality(quality: GraphicsQuality): boolean {
@@ -150,6 +215,8 @@ export class PlanarReflectionPass {
     waterLevelY: number;
     activeStrength: number;
     renderCount: number;
+    renderedPasses: number;
+    skippedPasses: number;
     lastRenderDrawCalls: number;
     lastSkippedReason: string | null;
   } {
@@ -161,9 +228,246 @@ export class PlanarReflectionPass {
       waterLevelY: this.lastWaterLevelY,
       activeStrength: this.activeStrength,
       renderCount: this.renderCount,
+      renderedPasses: this._renderedPasses,
+      skippedPasses: this._skippedPasses,
       lastRenderDrawCalls: this.lastRenderDrawCalls,
       lastSkippedReason: this.lastSkippedReason,
     };
+  }
+
+  private isObjectEffectivelyVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+
+  private isReflectiveWaterMesh(mesh: THREE.Mesh, explicitObjectSource: boolean): boolean {
+    if (mesh.type === 'GridHelper' || mesh.type === 'LineSegments') return false;
+    if (explicitObjectSource) return true;
+    if (REFLECTIVE_WATER_NAMES.has(mesh.name)) return true;
+    if (mesh.userData?.isReflectiveWater === true) return true;
+    const mat = mesh.material;
+    if (Array.isArray(mat)) {
+      return mat.some((m) => Boolean(m?.userData?.hasPlanarReflectionWaterV10));
+    }
+    return Boolean(mat?.userData?.hasPlanarReflectionWaterV10);
+  }
+
+  private collectWaterMeshesFromRoot(
+    root: THREE.Object3D,
+    explicitObjectSource: boolean,
+    localizedOut: THREE.Mesh[],
+    oceanOut: THREE.Mesh[]
+  ): void {
+    const isOceanRoot = root.name === 'RiverWaterPlane';
+    const isLakeGroup = root.name === 'LakeWaterGroup';
+    if ((root as THREE.Mesh).isMesh) {
+      const m = root as THREE.Mesh;
+      if (this.isReflectiveWaterMesh(m, explicitObjectSource)) {
+        if (isOceanRoot) {
+          oceanOut.push(m);
+        } else {
+          localizedOut.push(m);
+        }
+      }
+      return;
+    }
+
+    if (explicitObjectSource || isLakeGroup || REFLECTIVE_WATER_NAMES.has(root.name)) {
+      for (let i = 0; i < root.children.length; i++) {
+        this.collectWaterMeshesFromRoot(
+          root.children[i],
+          explicitObjectSource || isLakeGroup,
+          localizedOut,
+          oceanOut
+        );
+      }
+    }
+  }
+
+  private testBoxInFrustumAndRange(
+    box: THREE.Box3,
+    cameraPos: THREE.Vector3,
+    maxDistSq: number
+  ): 'visible' | 'outside_frustum' | 'out_of_range' {
+    if (box.isEmpty()) return 'outside_frustum';
+    // Conservative 0.25m padding ensures grazing shorelines / waves never prematurely pop
+    this._waterBox.copy(box).expandByScalar(0.25);
+    if (!this._frustum.intersectsBox(this._waterBox)) {
+      return 'outside_frustum';
+    }
+    this._waterBox.clampPoint(cameraPos, this._closestPt);
+    if (this._closestPt.distanceToSquared(cameraPos) > maxDistSq) {
+      return 'out_of_range';
+    }
+    return 'visible';
+  }
+
+  private testMeshInFrustumAndRange(
+    mesh: THREE.Mesh,
+    cameraPos: THREE.Vector3,
+    maxDistSq: number
+  ): 'visible' | 'outside_frustum' | 'out_of_range' {
+    const geom = mesh.geometry;
+    if (!geom) return 'outside_frustum';
+    if (!geom.boundingBox) {
+      geom.computeBoundingBox();
+    }
+    if (!geom.boundingBox || geom.boundingBox.isEmpty()) {
+      return 'outside_frustum';
+    }
+    mesh.updateMatrixWorld(false);
+    this._meshBox.copy(geom.boundingBox).applyMatrix4(mesh.matrixWorld);
+    return this.testBoxInFrustumAndRange(this._meshBox, cameraPos, maxDistSq);
+  }
+
+  /**
+   * Zero-downgrade smart visibility check: tests whether ANY reflective water surface
+   * or puddle intersects the perspective camera frustum within effective reflection range.
+   * Pure math helper (zero per-frame heap allocations, directly unit-testable without WebGL).
+   */
+  public checkWaterVisibility(
+    camera: THREE.PerspectiveCamera,
+    waterLevelY: number,
+    hiddenObjects?: readonly THREE.Object3D[],
+    waterBounds?: readonly THREE.Box3[],
+    waterObjects?: readonly THREE.Object3D[],
+    maxReflectionDistance?: number
+  ): WaterVisibilityResult {
+    camera.updateMatrixWorld(false);
+    camera.matrixWorldInverse.copy(camera.matrixWorld).invert();
+    this._projScreenMatrix.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+    this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
+
+    const maxDist =
+      Number.isFinite(maxReflectionDistance) && (maxReflectionDistance as number) > 0
+        ? (maxReflectionDistance as number)
+        : Math.max(camera.far, 1);
+    const maxDistSq = maxDist * maxDist;
+
+    // 1. Explicit world-space water / puddle AABBs (highest precision)
+    if (waterBounds !== undefined) {
+      if (waterBounds.length === 0) {
+        return { visible: false, reason: 'no_water_bounds' };
+      }
+      let sawInFrustumButTooFar = false;
+      for (let i = 0; i < waterBounds.length; i++) {
+        const res = this.testBoxInFrustumAndRange(waterBounds[i], camera.position, maxDistSq);
+        if (res === 'visible') {
+          return { visible: true, reason: null };
+        }
+        if (res === 'out_of_range') {
+          sawInFrustumButTooFar = true;
+        }
+      }
+      return {
+        visible: false,
+        reason: sawInFrustumButTooFar ? 'water_out_of_range' : 'water_outside_frustum',
+      };
+    }
+
+    // 2. Explicit waterObjects or reflective water meshes extracted from hiddenObjects
+    const explicitSource = waterObjects !== undefined;
+    const candidates = explicitSource ? waterObjects : hiddenObjects;
+
+    if (candidates && candidates.length > 0) {
+      this._localizedWaterScratch.length = 0;
+      this._oceanPlaneScratch.length = 0;
+
+      for (let i = 0; i < candidates.length; i++) {
+        const obj = candidates[i];
+        if (obj) {
+          this.collectWaterMeshesFromRoot(
+            obj,
+            explicitSource,
+            this._localizedWaterScratch,
+            this._oceanPlaneScratch
+          );
+        }
+      }
+
+      const hasLocalized = this._localizedWaterScratch.length > 0;
+      const hasOcean = this._oceanPlaneScratch.length > 0;
+
+      if (hasLocalized || hasOcean) {
+        let anyEnabledWater = false;
+        let anyVisibleLocalized = false;
+        let sawInFrustumButTooFar = false;
+
+        for (let i = 0; i < this._localizedWaterScratch.length; i++) {
+          const mesh = this._localizedWaterScratch[i];
+          if (!this.isObjectEffectivelyVisible(mesh)) continue;
+          anyEnabledWater = true;
+          anyVisibleLocalized = true;
+          const res = this.testMeshInFrustumAndRange(mesh, camera.position, maxDistSq);
+          if (res === 'visible') {
+            return { visible: true, reason: null };
+          }
+          if (res === 'out_of_range') {
+            sawInFrustumButTooFar = true;
+          }
+        }
+
+        // Test Terrain.waterMesh (`RiverWaterPlane`) when no higher-elevation localized water supersedes it
+        for (let i = 0; i < this._oceanPlaneScratch.length; i++) {
+          const planeMesh = this._oceanPlaneScratch[i];
+          if (!this.isObjectEffectivelyVisible(planeMesh)) continue;
+          planeMesh.updateMatrixWorld(false);
+          const planeWorldY = planeMesh.matrixWorld.elements[13];
+          if (anyVisibleLocalized && Math.abs(planeWorldY - waterLevelY) > 0.35) {
+            continue;
+          }
+          anyEnabledWater = true;
+          const res = this.testMeshInFrustumAndRange(planeMesh, camera.position, maxDistSq);
+          if (res === 'visible') {
+            return { visible: true, reason: null };
+          }
+          if (res === 'out_of_range') {
+            sawInFrustumButTooFar = true;
+          }
+        }
+
+        if (!anyEnabledWater) {
+          return { visible: false, reason: 'water_disabled' };
+        }
+        return {
+          visible: false,
+          reason: sawInFrustumButTooFar ? 'water_out_of_range' : 'water_outside_frustum',
+        };
+      }
+
+      if (explicitSource) {
+        return { visible: false, reason: 'water_disabled' };
+      }
+    } else if (explicitSource) {
+      return { visible: false, reason: 'water_disabled' };
+    }
+
+    // 3. Fallback when caller passed no explicit water bounds or water meshes:
+    // Verify the horizontal mirror plane y = waterLevelY actually intersects the camera frustum
+    // (skips when camera is pitched upward at the sky with all far corners strictly above water).
+    const verticalDist = camera.position.y - waterLevelY;
+    if (verticalDist > maxDist) {
+      return { visible: false, reason: 'water_out_of_range' };
+    }
+
+    let minFarCornerY = Infinity;
+    for (let sx = -1; sx <= 1; sx += 2) {
+      for (let sy = -1; sy <= 1; sy += 2) {
+        this._ndcCorner.set(sx, sy, 1.0).unproject(camera);
+        if (this._ndcCorner.y < minFarCornerY) {
+          minFarCornerY = this._ndcCorner.y;
+        }
+      }
+    }
+    if (minFarCornerY > waterLevelY + 0.25) {
+      return { visible: false, reason: 'water_outside_frustum' };
+    }
+
+    return { visible: true, reason: null };
   }
 
   /**
@@ -253,14 +557,26 @@ export class PlanarReflectionPass {
     this.activeStrength = 0.0;
     this.lastRenderDrawCalls = 0;
     this.lastSkippedReason = reason;
+    this._skippedPasses++;
   }
 
   /**
    * Executes the planar reflection render pass into `this.renderTarget`.
-   * Returns true if a fresh reflection texture was rendered.
+   * Skips cleanly when no reflective water intersects the camera frustum or water is out of range.
+   * Returns true if a fresh full-fidelity reflection texture was rendered.
    */
   public render(options: PlanarReflectionRenderOptions): boolean {
-    const { renderer, scene, camera, waterLevelY, hiddenObjects, onSyncSkyDome } = options;
+    const {
+      renderer,
+      scene,
+      camera,
+      waterLevelY,
+      hiddenObjects,
+      onSyncSkyDome,
+      waterBounds,
+      waterObjects,
+      maxReflectionDistance,
+    } = options;
 
     if (!this.enabled || !this.renderTarget) {
       this.skipFrame('disabled_by_quality');
@@ -270,6 +586,24 @@ export class PlanarReflectionPass {
     const perspCam = camera as THREE.PerspectiveCamera;
     if (!perspCam || !perspCam.isPerspectiveCamera) {
       this.skipFrame('non_perspective_camera');
+      return false;
+    }
+
+    if (perspCam.position.y <= waterLevelY + 0.06) {
+      this.skipFrame('camera_below_water');
+      return false;
+    }
+
+    const visibility = this.checkWaterVisibility(
+      perspCam,
+      waterLevelY,
+      hiddenObjects,
+      waterBounds,
+      waterObjects,
+      maxReflectionDistance
+    );
+    if (!visibility.visible) {
+      this.skipFrame(visibility.reason || 'water_outside_frustum');
       return false;
     }
 
@@ -309,7 +643,8 @@ export class PlanarReflectionPass {
       this.lastRenderDrawCalls = Math.max(0, renderer.info.render.calls - callsBefore);
       this.activeStrength = this.quality === 'ultra' ? 0.92 : 0.80;
       this.lastSkippedReason = null;
-      this.renderCount++;
+      this._renderedPasses++;
+      this.renderCount = this._renderedPasses;
       return true;
     } catch {
       this.skipFrame('render_error');

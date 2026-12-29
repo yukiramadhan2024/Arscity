@@ -4,7 +4,7 @@ import { LandscapeManager } from './LandscapeManager';
 import { RiverManager } from './RiverManager';
 import { LotManager } from '../zones/LotManager';
 import type { LotParcel } from '../zones/ZoneTypes';
-import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
+import { WasmCoreBridge, WasmCoreInstance, ClimateGridAdapter, type ClimateThermalMetrics } from '../wasm/WasmCoreBridge';
 
 /**
  * T5.5: Konstanta simulasi kenyamanan termal & mikroklimat tropis.
@@ -70,6 +70,22 @@ export class ThermalComfortEngine {
   public lastRecalculateDurationMs: number = 0;
   public totalRecalculateCount: number = 0;
 
+  // v14.0 2D Cellular ClimateGridKernel adapter (WASM SIMD128 + 100%-parity TS fallback)
+  private worldSize: number = 400;
+  private wasmCore: WasmCoreInstance | null = null;
+  private readonly climateGrid: ClimateGridAdapter;
+  private lastGridMetrics: ClimateThermalMetrics = {
+    gridDim: 64,
+    worldSize: 400,
+    meanTempC: 28.0,
+    minTempC: 28.0,
+    maxTempC: 28.0,
+    hotspotCellCount: 0,
+    coolCellCount: 0,
+  };
+  private readonly scratchQueryX = new Float32Array(2048);
+  private readonly scratchQueryZ = new Float32Array(2048);
+
   // Tahap 1: Amortized / requestIdleCallback macro simulation queue (max 5 lots per step)
   private pendingLotIds: string[] = [];
   private idleCallbackHandle: number | null = null;
@@ -88,6 +104,90 @@ export class ThermalComfortEngine {
     this.riverManager = riverManager;
     this.lotManager = lotManager;
     this.constants = { ...DEFAULT_THERMAL_CONSTANTS, ...constants };
+    this.wasmCore = WasmCoreBridge.getShared();
+    this.climateGrid = WasmCoreBridge.createClimateGrid(this.wasmCore);
+    this.climateGrid.configure(this.worldSize, 0);
+  }
+
+  public attachWasmCore(core: WasmCoreInstance | null): void {
+    this.wasmCore = core;
+    this.climateGrid.attachWasmCore(core);
+    this.climateGrid.configure(this.worldSize, 0);
+  }
+
+  public setWorldSize(worldSizeM: number): void {
+    const safeSize = Math.max(40, Math.min(4000, worldSizeM));
+    if (Math.abs(safeSize - this.worldSize) > 0.5) {
+      this.worldSize = safeSize;
+      this.climateGrid.configure(this.worldSize, 0);
+    }
+  }
+
+  public getClimateGridAdapter(): ClimateGridAdapter {
+    return this.climateGrid;
+  }
+
+  public getMicroclimateGridTelemetry(): ClimateThermalMetrics {
+    return this.lastGridMetrics;
+  }
+
+  public getMicroclimateTemperatureField(): Float32Array {
+    return this.climateGrid.getThermalTempView();
+  }
+
+  public sampleMicroclimateGridAt(x: number, z: number): number {
+    return parseFloat(this.climateGrid.sampleThermalTempAt(x, z).toFixed(2));
+  }
+
+  private resolveClimateCore(): void {
+    if (this.wasmCore && typeof this.wasmCore.exports.climate_solve_thermal_grid === 'function') {
+      this.climateGrid.attachWasmCore(this.wasmCore);
+      return;
+    }
+    const shared = WasmCoreBridge.getShared();
+    if (shared && typeof shared.exports.climate_solve_thermal_grid === 'function') {
+      this.wasmCore = shared;
+      this.climateGrid.attachWasmCore(shared);
+      return;
+    }
+    this.climateGrid.attachWasmCore(null);
+  }
+
+  private syncEntitiesToClimateGrid(): void {
+    this.resolveClimateCore();
+    if (Math.abs(this.climateGrid.getWorldSize() - this.worldSize) > 0.5) {
+      this.climateGrid.configure(this.worldSize, 0);
+    }
+    this.climateGrid.resetThermalEntities();
+
+    if (this.buildingManager) {
+      for (const bld of this.buildingManager.buildings.values()) {
+        this.climateGrid.addThermalBuilding(
+          bld.position.x,
+          bld.position.z,
+          Math.max(1, bld.floorCount || 1)
+        );
+      }
+    }
+
+    if (this.landscapeManager) {
+      for (const item of this.landscapeManager.items.values()) {
+        if (item.type === 'tree' || item.type === 'shade_tree' || item.type.startsWith('tree_')) {
+          this.climateGrid.addThermalTree(item.position.x, item.position.z);
+        }
+      }
+    }
+
+    if (this.riverManager) {
+      for (const seg of this.riverManager.segments.values()) {
+        if (!seg.controlPoints || seg.controlPoints.length === 0) continue;
+        const sampleCount = Math.max(2, Math.ceil((seg.length || 20) / 10));
+        for (let s = 0; s <= sampleCount; s++) {
+          const pt = this.riverManager.sampleBezier(seg.controlPoints, s / sampleCount);
+          this.climateGrid.addThermalRiverPoint(pt.x, pt.z);
+        }
+      }
+    }
   }
 
   public setDependencies(
@@ -382,63 +482,40 @@ export class ThermalComfortEngine {
     }
 
     this.rebuildSpatialIndex();
+    this.syncEntitiesToClimateGrid();
+
+    const thermalParams = {
+      baselineTempC: this.constants.baselineTempC,
+      tempIncreasePerFloor: this.constants.tempIncreasePerFloor,
+      coolingPerTree: this.constants.coolingPerTree,
+      coolingPerRiver: this.constants.coolingPerRiver,
+      buildingInfluenceRadius: this.constants.buildingInfluenceRadius,
+      treeInfluenceRadius: this.constants.treeInfluenceRadius,
+      riverInfluenceRadius: this.constants.riverInfluenceRadius,
+      windX: 0,
+      windZ: 0,
+      diffusionSteps: 2,
+      coupleFloodCooling: false,
+    };
+
+    // Solve 2D cellular microclimate temperature field (WASM SIMD128 or 100%-parity TS fallback)
+    this.lastGridMetrics = this.climateGrid.solveThermalGrid(thermalParams);
 
     if (this.lotManager) {
-      const core = WasmCoreBridge.getShared();
       const lotsArr = Array.from(this.lotManager.lots.values());
-      if (
-        core &&
-        typeof core.exports.micro_env_eval_thermal === 'function' &&
-        lotsArr.length > 0 &&
-        lotsArr.length <= 2048
-      ) {
-        const ex = core.exports;
-        ex.micro_env_reset();
-        if (this.buildingManager) {
-          for (const bld of this.buildingManager.buildings.values()) {
-            ex.micro_env_add_building(bld.position.x, bld.position.z, (bld.width || 8) * 0.5, (bld.length || 8) * 0.5, 6, Math.max(1, bld.floorCount || 1), 0, 3, 0);
-          }
-        }
-        if (this.landscapeManager) {
-          for (const item of this.landscapeManager.items.values()) {
-            if (item.type === 'tree' || item.type === 'shade_tree' || item.type.startsWith('tree_')) {
-              ex.micro_env_add_tree(item.position.x, item.position.z, 0);
-            }
-          }
-        }
-        if (this.riverManager) {
-          for (const seg of this.riverManager.segments.values()) {
-            if (!seg.controlPoints || seg.controlPoints.length === 0) continue;
-            const sampleCount = Math.max(2, Math.ceil((seg.length || 20) / 10));
-            for (let s = 0; s <= sampleCount; s++) {
-              const pt = this.riverManager.sampleBezier(seg.controlPoints, s / sampleCount);
-              ex.micro_env_add_river_pt(pt.x, pt.z);
-            }
-          }
-        }
-        const qx = core.f32View(ex.micro_env_query_x_ptr(), lotsArr.length);
-        const qz = core.f32View(ex.micro_env_query_z_ptr(), lotsArr.length);
+      if (lotsArr.length > 0 && lotsArr.length <= 2048) {
+        const qx = this.scratchQueryX.subarray(0, lotsArr.length);
+        const qz = this.scratchQueryZ.subarray(0, lotsArr.length);
         for (let i = 0; i < lotsArr.length; i++) {
           qx[i] = lotsArr[i].position.x;
           qz[i] = lotsArr[i].position.z;
         }
-        ex.micro_env_eval_thermal(
-          lotsArr.length,
-          this.constants.baselineTempC,
-          this.constants.tempIncreasePerFloor,
-          this.constants.coolingPerTree,
-          this.constants.coolingPerRiver,
-          this.constants.buildingInfluenceRadius,
-          this.constants.treeInfluenceRadius,
-          this.constants.riverInfluenceRadius
-        );
-        const outT = core.f32View(ex.micro_env_out_temp_ptr(), lotsArr.length);
-        const outHex = core.u32View(ex.micro_env_out_grass_hex_ptr(), lotsArr.length);
-        for (let i = 0; i < lotsArr.length; i++) {
+        const batch = this.climateGrid.evaluateThermalQueries(qx, qz, thermalParams);
+        for (let i = 0; i < batch.count; i++) {
           const lot = lotsArr[i];
           if (!lot.userData) lot.userData = {};
-          lot.userData.microclimateTempC = Math.round(outT[i] * 100) / 100;
-          lot.userData.grassColorHexInt = outHex[i];
+          lot.userData.microclimateTempC = Math.round(batch.tempC[i] * 100) / 100;
+          lot.userData.grassColorHexInt = batch.grassHex[i];
           this.lotManager.rebuildLotMesh(lot);
         }
       } else {

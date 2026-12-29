@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { WasmCoreBridge, WasmCoreInstance } from '../wasm/WasmCoreBridge';
+import { WasmCoreBridge, WasmCoreInstance, ClimateGridAdapter } from '../wasm/WasmCoreBridge';
 import type { Terrain } from '../world/Terrain';
 import type { LotManager } from '../zones/LotManager';
 import type { LandscapeManager } from '../world/LandscapeManager';
@@ -19,6 +19,7 @@ export interface FloodTelemetry {
   drainagePipeReliefPct: number;
   bioswaleCount: number;
   sumurResapanCount: number;
+  peakRunoffSpeedMs?: number;
   isActive: boolean;
   riskStatus: 'safe' | 'watch' | 'flood';
 }
@@ -34,17 +35,17 @@ export interface FloodReflectionEnv {
   qualityLevel?: number; // 0 = low, 1 = medium, 2 = high/ultra
 }
 
-const TS_DIM = 32;
-const TS_CELLS = TS_DIM * TS_DIM;
-
 /**
  * FloodSimulationSystem
  * Real-time 2D Shallow-Water urban flooding & stormwater runoff simulator.
- * Powered by C++20/WASM FloodSimulationKernel (64x64 zero-copy grid) with pure TS 32x32 fallback.
+ * Powered by C++20/WASM SIMD128 ClimateGridKernel (adaptive 64x64..128x128 for 400m-2000m maps)
+ * with 100%-parity TypeScript ClimateGridAdapter fallback.
  */
 export class FloodSimulationSystem {
   private scene: THREE.Scene;
   private wasmCore: WasmCoreInstance | null = null;
+  private readonly explicitlyDetached: boolean;
+  private readonly climateGrid: ClimateGridAdapter;
   public overlayMesh: THREE.Mesh;
   private overlayGeo: THREE.PlaneGeometry;
   private overlayMat: THREE.MeshStandardMaterial;
@@ -87,27 +88,21 @@ export class FloodSimulationSystem {
     return tex;
   })();
 
-  // TS fallback grid (when WASM not initialized)
-  private tsGround = new Float32Array(TS_CELLS);
-  private tsDepth = new Float32Array(TS_CELLS);
-  private tsNext = new Float32Array(TS_CELLS);
-  private tsInfil = new Float32Array(TS_CELLS).fill(0.0025);
-  private tsDrain = new Float32Array(TS_CELLS);
-  private tsFluxL = new Float32Array(TS_CELLS);
-  private tsFluxR = new Float32Array(TS_CELLS);
-  private tsFluxT = new Float32Array(TS_CELLS);
-  private tsFluxB = new Float32Array(TS_CELLS);
-
   private lastMaxDepthM: number = 0;
   private lastFloodedAreaM2: number = 0;
   private lastTotalVolumeM3: number = 0;
+  private lastPeakRunoffSpeedMs: number = 0;
   private lastFloodedCellCount: number = 0;
   private lastFloodedBuildingCount: number = 0;
   private buildingPositionsCache: Array<{ x: number; z: number }> = [];
 
   constructor(scene: THREE.Scene, wasmCore?: WasmCoreInstance | null) {
     this.scene = scene;
-    this.wasmCore = wasmCore ?? WasmCoreBridge.getShared();
+    this.explicitlyDetached = wasmCore === null;
+    this.wasmCore = this.explicitlyDetached ? null : (wasmCore ?? WasmCoreBridge.getShared());
+    this.climateGrid = WasmCoreBridge.createClimateGrid(this.wasmCore, this.explicitlyDetached);
+    this.climateGrid.configure(this.worldSize, 0);
+    this.gridDim = this.climateGrid.getGridDim();
 
     const segs = 63;
     this.overlayGeo = new THREE.PlaneGeometry(this.worldSize, this.worldSize, segs, segs);
@@ -389,17 +384,29 @@ totalEmissiveRadiance += ringHighlight;`
 
   public attachWasmCore(core: WasmCoreInstance | null): void {
     this.wasmCore = core;
+    this.climateGrid.attachWasmCore(core);
+    this.climateGrid.configure(this.worldSize, 0);
+    this.gridDim = this.climateGrid.getGridDim();
+  }
+
+  public getClimateGridAdapter(): ClimateGridAdapter {
+    return this.climateGrid;
   }
 
   private resolveCore(): WasmCoreInstance | null {
-    if (this.wasmCore && typeof this.wasmCore.exports.flood_step === 'function') {
+    if (this.wasmCore && typeof this.wasmCore.exports.climate_step_flood === 'function') {
+      this.climateGrid.attachWasmCore(this.wasmCore);
       return this.wasmCore;
     }
-    const shared = WasmCoreBridge.getShared();
-    if (shared && typeof shared.exports.flood_step === 'function') {
-      this.wasmCore = shared;
-      return shared;
+    if (!this.explicitlyDetached) {
+      const shared = WasmCoreBridge.getShared();
+      if (shared && typeof shared.exports.climate_step_flood === 'function') {
+        this.wasmCore = shared;
+        this.climateGrid.attachWasmCore(shared);
+        return shared;
+      }
     }
+    this.climateGrid.attachWasmCore(null);
     return null;
   }
 
@@ -477,89 +484,27 @@ totalEmissiveRadiance += ringHighlight;`
   }
 
   /**
-   * Injects localized standing flood water (0..0.45m) into the active WASM or TS shallow-water grid.
+   * Injects localized standing flood water (0..0.45m) into the active WASM or TS ClimateGridKernel.
    * Useful for deterministic heavy-storm depressions and real-time drainage tests.
    */
   public seedFloodPuddle(worldX: number, worldZ: number, radiusM: number = 18.0, depthM: number = 0.28): void {
-    const clampedDepth = THREE.MathUtils.clamp(depthM, 0.02, 0.45);
-    const core = this.resolveCore();
-    const half = this.worldSize * 0.5;
-    if (core) {
-      const dim = core.exports.flood_grid_dim();
-      const depths = core.f32View(core.exports.flood_depths_ptr(), dim * dim);
-      const grounds = core.f32View(core.exports.flood_ground_ptr(), dim * dim);
-      const invDenom = 1 / Math.max(1, dim - 1);
-      let cells = 0;
-      let maxD = 0;
-      let vol = 0;
-      const cellSize = this.worldSize / dim;
-      const cellArea = cellSize * cellSize;
-      for (let r = 0; r < dim; r++) {
-        const wz = -half + r * invDenom * this.worldSize;
-        for (let c = 0; c < dim; c++) {
-          const wx = -half + c * invDenom * this.worldSize;
-          const idx = r * dim + c;
-          const d = Math.hypot(wx - worldX, wz - worldZ);
-          if (d <= radiusM && grounds[idx] >= -0.25) {
-            const falloff = Math.cos((d / Math.max(1, radiusM)) * Math.PI * 0.5);
-            const target = clampedDepth * Math.max(0.25, falloff);
-            if (target > depths[idx]) depths[idx] = target;
-          }
-          if (depths[idx] > maxD) maxD = depths[idx];
-          vol += depths[idx] * cellArea;
-          if (depths[idx] > 0.02 && grounds[idx] >= -0.25) cells++;
-        }
-      }
-      this.lastMaxDepthM = Math.max(this.lastMaxDepthM, maxD);
-      this.lastFloodedCellCount = Math.max(this.lastFloodedCellCount, cells);
-      this.lastFloodedAreaM2 = Math.max(this.lastFloodedAreaM2, cells * cellArea);
-      this.lastTotalVolumeM3 = Math.max(this.lastTotalVolumeM3, vol);
-      this.refreshOverlayGeometry(core);
-      return;
-    }
-
-    const cellSize = this.worldSize / TS_DIM;
-    const cellArea = cellSize * cellSize;
-    let cells = 0;
-    let maxD = 0;
-    let vol = 0;
-    for (let r = 0; r < TS_DIM; r++) {
-      const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
-      for (let c = 0; c < TS_DIM; c++) {
-        const wx = -half + (c / (TS_DIM - 1)) * this.worldSize;
-        const idx = r * TS_DIM + c;
-        const d = Math.hypot(wx - worldX, wz - worldZ);
-        if (d <= radiusM && this.tsGround[idx] >= -0.25) {
-          const falloff = Math.cos((d / Math.max(1, radiusM)) * Math.PI * 0.5);
-          const target = clampedDepth * Math.max(0.25, falloff);
-          if (target > this.tsDepth[idx]) this.tsDepth[idx] = target;
-        }
-        if (this.tsDepth[idx] > maxD) maxD = this.tsDepth[idx];
-        vol += this.tsDepth[idx] * cellArea;
-        if (this.tsDepth[idx] > 0.02 && this.tsGround[idx] >= -0.25) cells++;
-      }
-    }
-    this.lastMaxDepthM = Math.max(this.lastMaxDepthM, maxD);
-    this.lastFloodedCellCount = Math.max(this.lastFloodedCellCount, cells);
-    this.lastFloodedAreaM2 = Math.max(this.lastFloodedAreaM2, cells * cellArea);
-    this.lastTotalVolumeM3 = Math.max(this.lastTotalVolumeM3, vol);
-    this.refreshOverlayGeometry(null);
+    this.resolveCore();
+    this.climateGrid.seedFloodPuddle(worldX, worldZ, radiusM, depthM);
+    const metrics = this.climateGrid.getFloodMetrics();
+    this.lastMaxDepthM = Math.max(this.lastMaxDepthM, metrics.maxFloodDepthM);
+    this.lastFloodedCellCount = Math.max(this.lastFloodedCellCount, metrics.floodedCellCount);
+    this.lastFloodedAreaM2 = Math.max(this.lastFloodedAreaM2, metrics.floodedAreaM2);
+    this.lastTotalVolumeM3 = Math.max(this.lastTotalVolumeM3, metrics.totalVolumeM3);
+    this.refreshOverlayGeometry();
   }
 
   public clearWater(): void {
-    const core = this.resolveCore();
-    if (core) {
-      core.exports.flood_clear_water();
-    }
-    this.tsDepth.fill(0);
-    this.tsNext.fill(0);
-    this.tsFluxL.fill(0);
-    this.tsFluxR.fill(0);
-    this.tsFluxT.fill(0);
-    this.tsFluxB.fill(0);
+    this.resolveCore();
+    this.climateGrid.clearFloodWater();
     this.lastMaxDepthM = 0;
     this.lastFloodedAreaM2 = 0;
     this.lastTotalVolumeM3 = 0;
+    this.lastPeakRunoffSpeedMs = 0;
     this.lastFloodedCellCount = 0;
     this.lastFloodedBuildingCount = 0;
     this.floodDataArray.fill(0);
@@ -661,187 +606,116 @@ totalEmissiveRadiance += ringHighlight;`
       this.sumurResapanCount * 0.15;
 
     const core = this.resolveCore();
-    if (core) {
-      const ex = core.exports;
-      this.gridDim = ex.flood_grid_dim();
-      const prevDepths = new Float32Array(core.f32View(ex.flood_depths_ptr(), this.gridDim * this.gridDim));
-      ex.flood_configure(this.worldSize);
+    const prevDepths = new Float32Array(this.climateGrid.getWaterDepthView());
+    this.climateGrid.configure(this.worldSize, 0);
+    this.gridDim = this.climateGrid.getGridDim();
 
-      if (terrain) {
-        const groundView = core.f32View(ex.flood_ground_ptr(), this.gridDim * this.gridDim);
-        const half = this.worldSize * 0.5;
-        const invDenom = 1 / Math.max(1, this.gridDim - 1);
-        const hasDesignFn = typeof (terrain as any).getDesignSurfaceHeightAt === 'function';
-        const terrainSyncedToSameCore = (terrain as any).wasmCore === core && terrain.syncHeightsToWasm?.();
-        if (terrainSyncedToSameCore) {
-          ex.flood_sync_ground_from_terrain();
-          if (hasDesignFn) {
-            for (let r = 0; r < this.gridDim; r++) {
-              const wz = -half + r * invDenom * this.worldSize;
-              for (let c = 0; c < this.gridDim; c++) {
-                const idx = r * this.gridDim + c;
-                if (groundView[idx] < -0.05) {
-                  const wx = -half + c * invDenom * this.worldSize;
-                  const designY = (terrain as any).getDesignSurfaceHeightAt(wx, wz);
-                  // Preserve sub-asphalt roadbed trenches as floodable street elevation (never flood true river/sea beds!)
-                  if (designY >= -0.05) {
-                    groundView[idx] = designY;
-                  }
+    if (terrain) {
+      const groundView = this.climateGrid.getGroundView();
+      const half = this.worldSize * 0.5;
+      const invDenom = 1 / Math.max(1, this.gridDim - 1);
+      const hasDesignFn = typeof (terrain as any).getDesignSurfaceHeightAt === 'function';
+      const terrainSyncedToSameCore =
+        core !== null && (terrain as any).wasmCore === core && terrain.syncHeightsToWasm?.();
+      if (terrainSyncedToSameCore) {
+        this.climateGrid.syncGroundFromTerrain();
+        if (hasDesignFn) {
+          for (let r = 0; r < this.gridDim; r++) {
+            const wz = -half + r * invDenom * this.worldSize;
+            for (let c = 0; c < this.gridDim; c++) {
+              const idx = r * this.gridDim + c;
+              if (groundView[idx] < -0.05) {
+                const wx = -half + c * invDenom * this.worldSize;
+                const designY = (terrain as any).getDesignSurfaceHeightAt(wx, wz);
+                // Preserve sub-asphalt roadbed trenches as floodable street elevation (never flood true river/sea beds!)
+                if (designY >= -0.05) {
+                  groundView[idx] = designY;
                 }
               }
             }
           }
-        } else {
-          for (let r = 0; r < this.gridDim; r++) {
-            const wz = -half + r * invDenom * this.worldSize;
-            for (let c = 0; c < this.gridDim; c++) {
-              const wx = -half + c * invDenom * this.worldSize;
-              const rawY = terrain.getHeightAt(wx, wz);
-              const designY = hasDesignFn ? (terrain as any).getDesignSurfaceHeightAt(wx, wz) : rawY;
-              groundView[r * this.gridDim + c] = designY >= -0.05 ? Math.max(rawY, designY) : rawY;
-            }
+        }
+      } else {
+        for (let r = 0; r < this.gridDim; r++) {
+          const wz = -half + r * invDenom * this.worldSize;
+          for (let c = 0; c < this.gridDim; c++) {
+            const wx = -half + c * invDenom * this.worldSize;
+            const rawY = terrain.getHeightAt(wx, wz);
+            const designY = hasDesignFn ? (terrain as any).getDesignSurfaceHeightAt(wx, wz) : rawY;
+            groundView[r * this.gridDim + c] = designY >= -0.05 ? Math.max(rawY, designY) : rawY;
           }
         }
       }
-      ex.flood_reset_hydrology();
-
-      if (lotManager) {
-        for (const lot of lotManager.lots.values()) {
-          const kdhRatio = (lot.metrics?.kdhPercent ?? 20) / 100.0;
-          ex.flood_apply_lot_kdh(
-            lot.position.x,
-            lot.position.z,
-            Math.max(4, (lot.width || 16) * 0.5),
-            Math.max(4, (lot.length || 16) * 0.5),
-            kdhRatio
-          );
-        }
-      }
-
-      if (landscapeManager) {
-        for (const item of landscapeManager.items.values()) {
-          if (item.type === 'bioswale_channel') {
-            ex.flood_apply_lot_kdh(item.position.x, item.position.z, 14.0, 14.0, 0.95);
-          } else if (item.type === 'well') {
-            ex.flood_apply_lot_kdh(item.position.x, item.position.z, 12.0, 12.0, 0.92);
-          } else if (item.type === 'biopore' || item.type === 'retention_pond') {
-            ex.flood_apply_lot_kdh(item.position.x, item.position.z, 10.0, 10.0, 0.85);
-          } else if (item.type === 'grass_garden' || item.type === 'tree_banyan_kurung' || item.type.startsWith('tree_')) {
-            ex.flood_apply_lot_kdh(item.position.x, item.position.z, 6.0, 6.0, 0.45);
-          }
-        }
-      }
-
-      if (riverManager && (riverManager as any).segments) {
-        for (const seg of (riverManager as any).segments.values()) {
-          const cps = seg.controlPoints;
-          if (!Array.isArray(cps) || cps.length < 2) continue;
-          for (let i = 0; i < cps.length - 1; i++) {
-            ex.flood_add_drainage_corridor(
-              cps[i].x,
-              cps[i].z,
-              cps[i + 1].x,
-              cps[i + 1].z,
-              22.0,
-              0.015
-            );
-          }
-        }
-      }
-
-      for (const c of allDrainCorridors) {
-        ex.flood_add_drainage_corridor(c.ax, c.az, c.bx, c.bz, c.radiusM, c.drainRate);
-      }
-
-      // Restore previous depth smoothly if dimension matches
-      if (prevDepths.length === this.gridDim * this.gridDim) {
-        core.f32View(ex.flood_depths_ptr(), prevDepths.length).set(prevDepths);
-      }
-      return;
     }
 
-    // Pure TS fallback ground + hydrology sync (32x32)
-    this.tsInfil.fill(0.0025);
-    this.tsDrain.fill(0);
-    const half = this.worldSize * 0.5;
-    const hasDesignFnTs = Boolean(terrain && typeof (terrain as any).getDesignSurfaceHeightAt === 'function');
-    for (let r = 0; r < TS_DIM; r++) {
-      const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
-      for (let c = 0; c < TS_DIM; c++) {
-        const wx = -half + (c / (TS_DIM - 1)) * this.worldSize;
-        const rawY = terrain ? terrain.getHeightAt(wx, wz) : 0;
-        const designY = hasDesignFnTs ? (terrain as any).getDesignSurfaceHeightAt(wx, wz) : rawY;
-        this.tsGround[r * TS_DIM + c] = designY >= -0.05 ? Math.max(rawY, designY) : rawY;
-      }
-    }
+    this.climateGrid.resetFloodHydrology();
+
     if (lotManager) {
       for (const lot of lotManager.lots.values()) {
         const kdhRatio = (lot.metrics?.kdhPercent ?? 20) / 100.0;
-        const infil = kdhRatio < 0.15 ? 0.0002 : kdhRatio >= 0.35 ? 0.0095 : 0.0022;
-        const hw = Math.max(4, (lot.width || 16) * 0.5);
-        const hl = Math.max(4, (lot.length || 16) * 0.5);
-        for (let r = 0; r < TS_DIM; r++) {
-          const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
-          if (Math.abs(wz - lot.position.z) > hl) continue;
-          for (let c = 0; c < TS_DIM; c++) {
-            const wx = -half + (c / (TS_DIM - 1)) * this.worldSize;
-            if (Math.abs(wx - lot.position.x) <= hw) {
-              this.tsInfil[r * TS_DIM + c] = infil;
-            }
-          }
-        }
+        this.climateGrid.applyLotKdh(
+          lot.position.x,
+          lot.position.z,
+          Math.max(4, (lot.width || 16) * 0.5),
+          Math.max(4, (lot.length || 16) * 0.5),
+          kdhRatio
+        );
       }
     }
-    for (const c of allDrainCorridors) {
-      for (let r = 0; r < TS_DIM; r++) {
-        const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
-        for (let col = 0; col < TS_DIM; col++) {
-          const wx = -half + (col / (TS_DIM - 1)) * this.worldSize;
-          const dx = c.bx - c.ax;
-          const dz = c.bz - c.az;
-          const l2 = dx * dx + dz * dz;
-          const t = l2 > 1e-6 ? Math.max(0, Math.min(1, ((wx - c.ax) * dx + (wz - c.az) * dz) / l2)) : 0;
-          const d = Math.hypot(wx - (c.ax + dx * t), wz - (c.az + dz * t));
-          if (d <= c.radiusM) {
-            this.tsDrain[r * TS_DIM + col] += c.drainRate * (1 - (d / c.radiusM) * 0.4);
-          }
-        }
-      }
-    }
+
     if (landscapeManager) {
       for (const item of landscapeManager.items.values()) {
-        if (item.type === 'bioswale_channel' || item.type === 'well' || item.type === 'biopore' || item.type === 'retention_pond') {
-          const rad = item.type === 'bioswale_channel' ? 16.0 : item.type === 'well' ? 14.0 : 10.0;
-          const bonusInfil = item.type === 'well' ? 0.032 : item.type === 'bioswale_channel' ? 0.028 : 0.015;
-          for (let r = 0; r < TS_DIM; r++) {
-            const wz = -half + (r / (TS_DIM - 1)) * this.worldSize;
-            for (let col = 0; col < TS_DIM; col++) {
-              const wx = -half + (col / (TS_DIM - 1)) * this.worldSize;
-              const dist = Math.hypot(wx - item.position.x, wz - item.position.z);
-              if (dist <= rad) {
-                this.tsInfil[r * TS_DIM + col] = Math.max(
-                  this.tsInfil[r * TS_DIM + col],
-                  bonusInfil * (1 - (dist / rad) * 0.45)
-                );
-              }
-            }
-          }
+        if (item.type === 'bioswale_channel') {
+          this.climateGrid.applyLotKdh(item.position.x, item.position.z, 14.0, 14.0, 0.95);
+        } else if (item.type === 'well') {
+          this.climateGrid.applyLotKdh(item.position.x, item.position.z, 12.0, 12.0, 0.92);
+        } else if (item.type === 'biopore' || item.type === 'retention_pond') {
+          this.climateGrid.applyLotKdh(item.position.x, item.position.z, 10.0, 10.0, 0.85);
+        } else if (
+          item.type === 'grass_garden' ||
+          item.type === 'tree_banyan_kurung' ||
+          item.type.startsWith('tree_')
+        ) {
+          this.climateGrid.applyLotKdh(item.position.x, item.position.z, 6.0, 6.0, 0.45);
         }
       }
+    }
+
+    if (riverManager && (riverManager as any).segments) {
+      for (const seg of (riverManager as any).segments.values()) {
+        const cps = seg.controlPoints;
+        if (!Array.isArray(cps) || cps.length < 2) continue;
+        for (let i = 0; i < cps.length - 1; i++) {
+          this.climateGrid.addDrainageCorridor(
+            cps[i].x,
+            cps[i].z,
+            cps[i + 1].x,
+            cps[i + 1].z,
+            22.0,
+            0.015
+          );
+        }
+      }
+    }
+
+    for (const c of allDrainCorridors) {
+      this.climateGrid.addDrainageCorridor(c.ax, c.az, c.bx, c.bz, c.radiusM, c.drainRate);
+    }
+
+    // Restore previous depth smoothly if dimension matches (preserves seeded puddles across hydrology edits)
+    if (prevDepths.length === this.gridDim * this.gridDim) {
+      this.climateGrid.getWaterDepthView().set(prevDepths);
     }
   }
 
   public getWaterDepthAt(worldX: number, worldZ: number): number {
-    const core = this.resolveCore();
-    if (core) {
-      return core.exports.flood_depth_at(worldX, worldZ);
-    }
-    const half = this.worldSize * 0.5;
-    const nx = Math.max(0, Math.min(1, (worldX + half) / this.worldSize));
-    const nz = Math.max(0, Math.min(1, (worldZ + half) / this.worldSize));
-    const c = Math.round(nx * (TS_DIM - 1));
-    const r = Math.round(nz * (TS_DIM - 1));
-    return this.tsDepth[r * TS_DIM + c] || 0;
+    this.resolveCore();
+    return this.climateGrid.sampleFloodDepthAt(worldX, worldZ);
+  }
+
+  public getRunoffSpeedAt(worldX: number, worldZ: number): number {
+    this.resolveCore();
+    return this.climateGrid.sampleRunoffSpeedAt(worldX, worldZ);
   }
 
   public update(
@@ -862,21 +736,18 @@ totalEmissiveRadiance += ringHighlight;`
       return;
     }
 
-    const core = this.resolveCore();
+    this.resolveCore();
     const drainMul = this.hasSubsurfaceDrainage
       ? 1.15 * Math.max(1.0, this.drainageCapacityMultiplier)
       : 0.65;
 
-    if (core) {
-      const ex = core.exports;
-      ex.flood_step(dtSec, rainMm, drainMul);
-      this.lastMaxDepthM = ex.flood_out_max_depth();
-      this.lastFloodedAreaM2 = ex.flood_out_flooded_area();
-      this.lastTotalVolumeM3 = ex.flood_out_volume();
-      this.lastFloodedCellCount = ex.flood_out_cell_count();
-    } else {
-      this.stepTSFallback(dtSec, rainMm, drainMul);
-    }
+    const metrics = this.climateGrid.stepFlood(dtSec, rainMm, drainMul);
+    this.gridDim = metrics.gridDim;
+    this.lastMaxDepthM = metrics.maxFloodDepthM;
+    this.lastFloodedAreaM2 = metrics.floodedAreaM2;
+    this.lastTotalVolumeM3 = metrics.totalVolumeM3;
+    this.lastPeakRunoffSpeedMs = metrics.peakRunoffSpeedMs;
+    this.lastFloodedCellCount = metrics.floodedCellCount;
 
     // Count impacted buildings (> 4cm standing water)
     let impacted = 0;
@@ -888,75 +759,7 @@ totalEmissiveRadiance += ringHighlight;`
     }
     this.lastFloodedBuildingCount = impacted;
 
-    this.refreshOverlayGeometry(core);
-  }
-
-  private stepTSFallback(dtSec: number, rainMm: number, drainMul: number): void {
-    const dt = Math.max(0.001, Math.min(0.10, dtSec));
-    const rainAdd = ((rainMm * 0.001) / 3600.0) * dt * 180.0;
-    const gFactor = 4.5 * dt;
-    const damping = 0.86;
-    const cellSize = this.worldSize / TS_DIM;
-
-    for (let i = 0; i < TS_CELLS; i++) {
-      const seaDrain = this.tsGround[i] < -0.25 ? 0.025 : 0.0;
-      const dryEvap = rainMm <= 0.1 ? 0.015 : 0.0;
-      const loss = (this.tsInfil[i] + this.tsDrain[i] * drainMul + seaDrain + dryEvap) * dt;
-      this.tsDepth[i] = Math.max(0, this.tsDepth[i] + rainAdd - loss);
-    }
-
-    for (let r = 0; r < TS_DIM; r++) {
-      for (let c = 0; c < TS_DIM; c++) {
-        const idx = r * TS_DIM + c;
-        const d = this.tsDepth[idx];
-        if (d <= 1e-5) {
-          this.tsFluxL[idx] = this.tsFluxR[idx] = this.tsFluxT[idx] = this.tsFluxB[idx] = 0;
-          continue;
-        }
-        const h = this.tsGround[idx] + d;
-        let fL = c > 0 ? Math.max(0, this.tsFluxL[idx] * damping + gFactor * (h - (this.tsGround[idx - 1] + this.tsDepth[idx - 1]))) : 0;
-        let fR = c < TS_DIM - 1 ? Math.max(0, this.tsFluxR[idx] * damping + gFactor * (h - (this.tsGround[idx + 1] + this.tsDepth[idx + 1]))) : 0;
-        let fT = r > 0 ? Math.max(0, this.tsFluxT[idx] * damping + gFactor * (h - (this.tsGround[idx - TS_DIM] + this.tsDepth[idx - TS_DIM]))) : 0;
-        let fB = r < TS_DIM - 1 ? Math.max(0, this.tsFluxB[idx] * damping + gFactor * (h - (this.tsGround[idx + TS_DIM] + this.tsDepth[idx + TS_DIM]))) : 0;
-        const outSum = fL + fR + fT + fB;
-        if (outSum * dt > d && outSum > 1e-8) {
-          const k = d / (outSum * dt + 1e-7);
-          fL *= k;
-          fR *= k;
-          fT *= k;
-          fB *= k;
-        }
-        this.tsFluxL[idx] = fL;
-        this.tsFluxR[idx] = fR;
-        this.tsFluxT[idx] = fT;
-        this.tsFluxB[idx] = fB;
-      }
-    }
-
-    let maxD = 0;
-    let totalVol = 0;
-    let cells = 0;
-    const cellArea = cellSize * cellSize;
-    for (let r = 0; r < TS_DIM; r++) {
-      for (let c = 0; c < TS_DIM; c++) {
-        const idx = r * TS_DIM + c;
-        const inL = c > 0 ? this.tsFluxR[idx - 1] : 0;
-        const inR = c < TS_DIM - 1 ? this.tsFluxL[idx + 1] : 0;
-        const inT = r > 0 ? this.tsFluxB[idx - TS_DIM] : 0;
-        const inB = r < TS_DIM - 1 ? this.tsFluxT[idx + TS_DIM] : 0;
-        const outSum = this.tsFluxL[idx] + this.tsFluxR[idx] + this.tsFluxT[idx] + this.tsFluxB[idx];
-        const nextD = Math.max(0, this.tsDepth[idx] + (inL + inR + inT + inB - outSum) * dt);
-        this.tsNext[idx] = nextD;
-        if (nextD > maxD) maxD = nextD;
-        totalVol += nextD * cellArea;
-        if (nextD > 0.03 && this.tsGround[idx] >= -0.25) cells++;
-      }
-    }
-    this.tsDepth.set(this.tsNext);
-    this.lastMaxDepthM = maxD;
-    this.lastFloodedCellCount = cells;
-    this.lastFloodedAreaM2 = cells * cellArea;
-    this.lastTotalVolumeM3 = totalVol;
+    this.refreshOverlayGeometry();
   }
 
   public getFloodDataTexture(): THREE.DataTexture {
@@ -976,40 +779,13 @@ totalEmissiveRadiance += ringHighlight;`
     );
   }
 
-  private refreshOverlayGeometry(core: WasmCoreInstance | null): void {
+  private refreshOverlayGeometry(): void {
     if (!this.overlayVisible || this.isHiddenFor2D || this.lastFloodedCellCount === 0) {
       this.overlayMesh.visible = false;
       return;
     }
 
-    const data = this.floodDataArray;
-    if (core) {
-      const dim = core.exports.flood_grid_dim();
-      const depths = core.f32View(core.exports.flood_depths_ptr(), dim * dim);
-      const grounds = core.f32View(core.exports.flood_ground_ptr(), dim * dim);
-      const len = Math.min(4096, dim * dim);
-      for (let i = 0; i < len; i++) {
-        const base = i * 4;
-        data[base + 0] = grounds[i];
-        data[base + 1] = depths[i];
-        data[base + 2] = 0;
-        data[base + 3] = 1;
-      }
-    } else {
-      for (let r = 0; r < 64; r++) {
-        const sr = Math.min(TS_DIM - 1, Math.floor((r / 63) * (TS_DIM - 1)));
-        for (let c = 0; c < 64; c++) {
-          const sc = Math.min(TS_DIM - 1, Math.floor((c / 63) * (TS_DIM - 1)));
-          const sIdx = sr * TS_DIM + sc;
-          const base = (r * 64 + c) * 4;
-          data[base + 0] = this.tsGround[sIdx];
-          data[base + 1] = this.tsDepth[sIdx];
-          data[base + 2] = 0;
-          data[base + 3] = 1;
-        }
-      }
-    }
-
+    this.climateGrid.packFloodRgba64(this.floodDataArray);
     this.floodDataTex.needsUpdate = true;
     this.overlayMesh.visible = true;
   }
@@ -1022,7 +798,7 @@ totalEmissiveRadiance += ringHighlight;`
           ? 'watch'
           : 'safe';
     return {
-      gridDim: this.resolveCore() ? this.gridDim : TS_DIM,
+      gridDim: this.gridDim,
       maxFloodDepthM: Number(this.lastMaxDepthM.toFixed(3)),
       floodedAreaM2: Math.round(this.lastFloodedAreaM2),
       totalVolumeM3: Math.round(this.lastTotalVolumeM3),
@@ -1033,6 +809,7 @@ totalEmissiveRadiance += ringHighlight;`
         : 0,
       bioswaleCount: this.bioswaleCount,
       sumurResapanCount: this.sumurResapanCount,
+      peakRunoffSpeedMs: Number(this.lastPeakRunoffSpeedMs.toFixed(3)),
       isActive: this.lastFloodedCellCount > 0,
       riskStatus,
     };

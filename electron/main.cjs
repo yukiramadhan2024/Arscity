@@ -92,15 +92,65 @@ function computeGpuCommandLineSwitches(fpsCap) {
 }
 
 /**
- * Resolves persistent Chromium disk & GPU shader cache paths under Electron userData
- * so repeat launches reuse compiled WebGL/ANGLE shader binaries with minimal stutter.
+ * Resolves persistent Chromium disk, GPU shader, & V8 bytecode code cache paths under Electron userData
+ * so repeat launches reuse compiled WebGL/ANGLE shader binaries & V8 bytecode with minimal stutter.
  */
 function resolveGpuShaderCachePaths(userDataDir) {
   const base = path.resolve(String(userDataDir || '.'));
   return {
     diskCacheDir: path.join(base, 'GPUCache', 'DiskCache'),
     gpuShaderCacheDir: path.join(base, 'GPUCache', 'ShaderCache'),
+    v8CodeCacheDir: path.join(base, 'GPUCache', 'CodeCache'),
   };
+}
+
+const DEFAULT_DISK_CACHE_SIZE_BYTES = 512 * 1024 * 1024; // 512 MB cap for 2K PBR, WASM, & V8 bytecode cache
+const DEFAULT_GPU_PROGRAM_CACHE_SIZE_KB = 65536; // 64 MB compiled GPU shader cache (3D + Planar + 2D variants)
+const DEFAULT_V8_JS_FLAGS = '--max-old-space-size=4096';
+
+/**
+ * Computes Electron V8 bytecode code caching + Chromium shader & HTTP disk cache configuration
+ * cleanly for both runtime startup and automated verification tests.
+ */
+function computeV8AndCacheConfig(userDataDir) {
+  const paths = resolveGpuShaderCachePaths(userDataDir);
+  return {
+    v8CacheOptions: 'bypassHeatCheck',
+    appProtocolCodeCache: true,
+    spellcheck: false,
+    diskCacheDir: paths.diskCacheDir,
+    gpuShaderCacheDir: paths.gpuShaderCacheDir,
+    v8CodeCacheDir: paths.v8CodeCacheDir,
+    diskCacheSizeBytes: DEFAULT_DISK_CACHE_SIZE_BYTES,
+    gpuProgramCacheSizeKb: DEFAULT_GPU_PROGRAM_CACHE_SIZE_KB,
+    jsFlags: DEFAULT_V8_JS_FLAGS,
+    valueSwitches: [
+      ['disk-cache-dir', paths.diskCacheDir],
+      ['disk-cache-size', String(DEFAULT_DISK_CACHE_SIZE_BYTES)],
+      ['gpu-disk-cache-dir', paths.gpuShaderCacheDir],
+      ['gpu-program-cache-size-kb', String(DEFAULT_GPU_PROGRAM_CACHE_SIZE_KB)],
+      ['js-flags', DEFAULT_V8_JS_FLAGS],
+    ],
+  };
+}
+
+/**
+ * Computes HTTP response headers for the async `app://` protocol including strong cache validation
+ * (`ETag` + `Last-Modified`) so Chromium's V8 GeneratedCodeCache hits reliably on warm restarts.
+ */
+function computeAppProtocolResponseHeaders(reqPath, ext, stat) {
+  const normalizedExt = String(ext || path.extname(String(reqPath || ''))).toLowerCase();
+  const contentType = MIME_TYPES[normalizedExt] || 'application/octet-stream';
+  const cacheControl = getAppProtocolCacheControl(reqPath, normalizedExt);
+  const headers = {
+    'Content-Type': contentType,
+    'Cache-Control': cacheControl,
+  };
+  if (stat && Number.isFinite(stat.size) && Number.isFinite(stat.mtimeMs)) {
+    headers.ETag = `W/"${stat.size}-${Math.floor(stat.mtimeMs)}"`;
+    headers['Last-Modified'] = new Date(stat.mtimeMs).toUTCString();
+  }
+  return headers;
 }
 
 /**
@@ -475,7 +525,9 @@ module.exports = {
   resolveSafeChildPath,
   computeGpuCommandLineSwitches,
   resolveGpuShaderCachePaths,
+  computeV8AndCacheConfig,
   getAppProtocolCacheControl,
+  computeAppProtocolResponseHeaders,
   isBlockedBrowserShortcut,
   listModGlbFilesSync,
   createModsFolderWatcher,
@@ -488,15 +540,18 @@ module.exports = {
 if (process.versions && process.versions.electron && process.type === 'browser') {
   const { app, BrowserWindow, ipcMain, protocol, shell, Menu } = require('electron');
 
-  // Persistent GPU Shader & Disk Cache under userData to eliminate repeat shader compile stutter
+  // Persistent GPU Shader, Disk, & V8 Bytecode Cache under userData to slash warm startup & shader compile stutter
   const userDataDir = app.getPath('userData');
-  const { diskCacheDir, gpuShaderCacheDir } = resolveGpuShaderCachePaths(userDataDir);
+  const v8CacheConfig = computeV8AndCacheConfig(userDataDir);
+  const { diskCacheDir, gpuShaderCacheDir, v8CodeCacheDir } = v8CacheConfig;
   try {
     fs.mkdirSync(diskCacheDir, { recursive: true });
     fs.mkdirSync(gpuShaderCacheDir, { recursive: true });
+    fs.mkdirSync(v8CodeCacheDir, { recursive: true });
   } catch {}
-  app.commandLine.appendSwitch('disk-cache-dir', diskCacheDir);
-  app.commandLine.appendSwitch('gpu-disk-cache-dir', gpuShaderCacheDir);
+  for (const [switchName, switchVal] of v8CacheConfig.valueSwitches) {
+    app.commandLine.appendSwitch(switchName, switchVal);
+  }
 
   // Ensure single desktop preferences file in userData
   const prefsPath = path.join(userDataDir, 'desktop-prefs.json');
@@ -527,8 +582,8 @@ if (process.versions && process.versions.electron && process.type === 'browser')
     app.commandLine.appendSwitch(sw);
   }
 
-  // Register secure app:// protocol BEFORE app.whenReady() so WASM, Workers, WebGL2, WebGPU, IndexedDB,
-  // KTX2 (/basis/), Draco (/draco/), and /assets/ resolve cleanly without file:// CORS restrictions.
+  // Register secure app:// protocol BEFORE app.whenReady() with V8 bytecode codeCache enabled so WASM,
+  // Workers, WebGL2, WebGPU, IndexedDB, KTX2 (/basis/), Draco (/draco/), and /assets/ load with zero CORS issues.
   protocol.registerSchemesAsPrivileged([
     {
       scheme: 'app',
@@ -539,6 +594,7 @@ if (process.versions && process.versions.electron && process.type === 'browser')
         corsEnabled: true,
         stream: true,
         allowServiceWorkers: true,
+        codeCache: v8CacheConfig.appProtocolCodeCache,
       },
     },
   ]);
@@ -660,15 +716,11 @@ if (process.versions && process.versions.electron && process.type === 'browser')
         }
 
         const ext = path.extname(safePath).toLowerCase();
-        const contentType = MIME_TYPES[ext] || 'application/octet-stream';
-        const cacheControl = getAppProtocolCacheControl(reqPath, ext);
+        const headers = computeAppProtocolResponseHeaders(reqPath, ext, stat);
         const data = await fsp.readFile(safePath);
         return new Response(data, {
           status: 200,
-          headers: {
-            'Content-Type': contentType,
-            'Cache-Control': cacheControl,
-          },
+          headers,
         });
       } catch (err) {
         return new Response(String(err && err.message ? err.message : 'Protocol Error'), {
@@ -703,6 +755,8 @@ if (process.versions && process.versions.electron && process.type === 'browser')
         sandbox: true,
         webSecurity: true,
         backgroundThrottling: false,
+        v8CacheOptions: v8CacheConfig.v8CacheOptions,
+        spellcheck: v8CacheConfig.spellcheck,
         devTools: Boolean(process.env.ELECTRON_DEV_URL || process.env.ARSCITY_DEVTOOLS === '1'),
       },
     });
@@ -777,6 +831,10 @@ if (process.versions && process.versions.electron && process.type === 'browser')
         electronVersion: process.versions.electron,
         gpuSwitches: appliedGpuSwitches,
         gpuShaderCacheDir,
+        v8CacheOptions: v8CacheConfig.v8CacheOptions,
+        appProtocolCodeCache: v8CacheConfig.appProtocolCodeCache,
+        diskCacheSizeBytes: v8CacheConfig.diskCacheSizeBytes,
+        gpuProgramCacheSizeKb: v8CacheConfig.gpuProgramCacheSizeKb,
         modsHotReloadActive: Boolean(activeModsWatcher),
         fpsCap: desktopPrefs.fpsCap,
         isFullscreen: mainWindow ? mainWindow.isFullScreen() : false,
