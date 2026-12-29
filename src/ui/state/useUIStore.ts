@@ -31,6 +31,7 @@ export type { FpsCapOption };
 import type { UrbanLifeDensity } from '../../simulation/AmbientTrafficSystem';
 import type { CitizenTripProfile } from '../../simulation/CitizenTripManager';
 import { constructionAnimator } from '../../core/ConstructionAnimator';
+import { proceduralAudio } from '../../audio/ProceduralAudio';
 import {
   normalizeRoadElevationLevel,
   type RoadElevationLevel,
@@ -349,19 +350,43 @@ interface UIState {
   playerAvatarConfig: PlayerAvatarConfig;
   setPlayerAvatarConfig: (partial: Partial<PlayerAvatarConfig>) => void;
 
-  // World Preload Pipeline (5-stage Archviz Glass Preload Overlay)
+  // World Preload Pipeline (Minimalist Cinematic Loading Curtain)
   isPreloadingWorld: boolean;
   preloadProgress: number;
   preloadStage: number;
   preloadStageLabel: string;
   preloadDetail: string;
+  preloadCityName: string;
   setWorldPreloadState: (state: {
     active?: boolean;
     progress?: number;
     stage?: number;
     label?: string;
     detail?: string;
+    cityName?: string;
   }) => void;
+
+  // Live 3D Title Screen Backdrop State (Arscity v13.0)
+  titleBackdropReady: boolean;
+  titleBackdropSummary: {
+    id: string;
+    name: string;
+    mapType?: 'saved' | 'simpang_layang' | 'malioboro' | 'empty';
+    buildingCount: number;
+    roadLengthKm: number;
+    isFallbackPreset: boolean;
+  } | null;
+  setTitleBackdropSummary: (
+    summary: UIState['titleBackdropSummary'],
+    ready?: boolean
+  ) => void;
+  continueFromTitleBackdrop: (target: {
+    mapType: 'saved' | 'simpang_layang' | 'malioboro' | 'empty';
+    mapId: string;
+    mapName: string;
+    timeOfDay?: number;
+    preserveUnsavedChanges?: boolean;
+  }) => Promise<boolean>;
 
   // Authentication & Screen Navigation
   isLoggedIn: boolean;
@@ -568,6 +593,9 @@ export const useUIStore = create<UIState>((set, get) => {
         engine.setFpsCap?.(get().fpsCap);
         engine.setCloudDensityMode?.(get().cloudDensityMode, true);
         engine.setRainbowPreview?.(get().rainbowPreview, true);
+        if (engine.cameraController) {
+          engine.cameraController.titleAttractReducedMotion = get().reduceMotion;
+        }
         engine.setUrbanLifeConfig?.(get().urbanLifeEnabled, get().urbanLifeDensity, {
           noVehicles: get().noVehicles,
           noNpcs: get().noNpcs
@@ -761,6 +789,49 @@ export const useUIStore = create<UIState>((set, get) => {
       const enteringFirstPerson = mode === 'first_person' || mode === 'fps';
       if (engine) {
         if (mode === '2d') {
+          const needsLazy2DWarmup =
+            !engine.is2DPlanMode &&
+            engine.has2DShadersPrewarmed === false &&
+            typeof engine.prewarm2DShadersIfNeeded === 'function' &&
+            Boolean(
+              typeof window !== 'undefined' &&
+              engine.renderer &&
+              typeof (engine.renderer as any).getContext === 'function' &&
+              (engine.renderer as any).getContext()
+            );
+
+          if (needsLazy2DWarmup) {
+            const curName = get().activeMapName || 'Koridor Simpang Layang Nusantara';
+            get().setWorldPreloadState({
+              active: true,
+              progress: 45,
+              stage: 4,
+              label: 'Menyiapkan Tampilan Denah 2D',
+              detail: 'Mengompilasi shader potongan denah arsitektur...',
+              cityName: curName,
+            });
+            void (async () => {
+              try {
+                await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+                await engine.prewarm2DShadersIfNeeded();
+                get().setWorldPreloadState({ progress: 96, detail: 'Membuka mode Denah 2D...' });
+                if (!engine.is2DPlanMode) {
+                  engine.setCameraMode('2d');
+                }
+                set({
+                  cameraMode: '2d',
+                  isTopDown: true,
+                  isWalkMode: false,
+                  isDroneTour: false,
+                  fpGhostWalkXRay: false,
+                });
+              } finally {
+                get().setWorldPreloadState({ active: false });
+              }
+            })();
+            return;
+          }
+
           if (!engine.is2DPlanMode) {
             engine.setCameraMode('2d');
           }
@@ -848,7 +919,8 @@ export const useUIStore = create<UIState>((set, get) => {
     preloadProgress: 0,
     preloadStage: 1,
     preloadStageLabel: 'Menyiapkan Mesin Kota',
-    preloadDetail: 'Menginisialisasi kernel simulasi & material PBR...',
+    preloadDetail: 'Menginisialisasi tata kota & material 3D...',
+    preloadCityName: 'Koridor Simpang Layang Nusantara',
     setWorldPreloadState: (patch) => {
       set((prev) => ({
         isPreloadingWorld: patch.active !== undefined ? patch.active : prev.isPreloadingWorld,
@@ -856,7 +928,55 @@ export const useUIStore = create<UIState>((set, get) => {
         preloadStage: patch.stage !== undefined ? patch.stage : prev.preloadStage,
         preloadStageLabel: patch.label !== undefined ? patch.label : prev.preloadStageLabel,
         preloadDetail: patch.detail !== undefined ? patch.detail : prev.preloadDetail,
+        preloadCityName: patch.cityName !== undefined ? patch.cityName : prev.preloadCityName,
       }));
+    },
+
+    titleBackdropReady: false,
+    titleBackdropSummary: null,
+    setTitleBackdropSummary: (summary, ready) => {
+      set((prev) => ({
+        titleBackdropSummary: summary,
+        titleBackdropReady: ready !== undefined ? ready : prev.titleBackdropReady,
+      }));
+    },
+    continueFromTitleBackdrop: async (target) => {
+      const store = get();
+      const guestEmail = store.userEmail || 'Tamu Demo Arscity';
+      try {
+        localStorage.removeItem(STORAGE_KEY_AUTH);
+        sessionStorage.setItem(STORAGE_KEY_AUTH, JSON.stringify({ isLoggedIn: true, userEmail: guestEmail }));
+      } catch {}
+
+      const eng = store.engine;
+      if (
+        eng &&
+        eng.titleBackdropLoaded &&
+        eng.titleBackdropCityId === target.mapId
+      ) {
+        eng.enterGameplayFromTitleBackdrop();
+        if (typeof target.timeOfDay === 'number' && Number.isFinite(target.timeOfDay)) {
+          set({ timeOfDay: target.timeOfDay });
+        }
+        const keepUnsaved =
+          target.preserveUnsavedChanges === false
+            ? false
+            : store.hasUnsavedChanges;
+        set({
+          isLoggedIn: true,
+          userEmail: guestEmail,
+          activeMapId: target.mapId,
+          activeCityId: target.mapId,
+          activeMapName: target.mapName,
+          hasUnsavedChanges: keepUnsaved,
+          currentScreen: 'game',
+          isMapHubOpen: false,
+        });
+        return true;
+      }
+
+      set({ isLoggedIn: true, userEmail: guestEmail, isMapHubOpen: false });
+      return store.loadMap(target.mapType, target.mapId, target.mapName);
     },
 
     isDroneTour: false,
@@ -1094,6 +1214,10 @@ export const useUIStore = create<UIState>((set, get) => {
     reduceMotion: initialReduceMotion,
     setReduceMotion: (reduceMotion) => {
       set({ reduceMotion });
+      const eng = get().engine;
+      if (eng?.cameraController) {
+        eng.cameraController.titleAttractReducedMotion = reduceMotion;
+      }
       applyThemeTokensToDOM(
         get().resolvedTheme,
         get().glassStyle,
@@ -1585,6 +1709,7 @@ export const useUIStore = create<UIState>((set, get) => {
     soundEnabled: true,
     toggleSound: () => {
       const next = !get().soundEnabled;
+      proceduralAudio.setMuted(!next);
       set({ soundEnabled: next });
     },
 
@@ -1675,11 +1800,20 @@ export const useUIStore = create<UIState>((set, get) => {
     },
     loadMap: async (mapType: 'empty' | 'malioboro' | 'simpang_layang' | 'saved', mapId?: string, mapName?: string): Promise<boolean> => {
       const store = get();
+      const resolvedName =
+        mapName ||
+        (mapType === 'malioboro'
+          ? 'Koridor Malioboro Yogyakarta'
+          : mapType === 'simpang_layang'
+          ? 'Koridor Simpang Layang Nusantara'
+          : mapType === 'empty'
+          ? 'Lahan Kosong Standar'
+          : 'Peta Tersimpan');
       const initialLabel =
         mapType === 'malioboro'
           ? 'Menyiapkan Koridor Malioboro & Arsitektur Joglo'
           : mapType === 'simpang_layang'
-          ? 'Menyiapkan Koridor Simpang Layang Nusantara 3D'
+          ? 'Menyiapkan Koridor Simpang Layang Nusantara'
           : mapType === 'empty'
           ? 'Menyiapkan Lahan & Grid Arsitektur 3D'
           : 'Memuat Proyek Kota Tersimpan';
@@ -1688,23 +1822,15 @@ export const useUIStore = create<UIState>((set, get) => {
         active: true,
         progress: 6,
         stage: 1,
-        label: 'Inisialisasi WASM & Material PBR',
+        label: 'Menyiapkan Dunia 3D',
         detail: initialLabel,
+        cityName: resolvedName,
       });
       try {
         let success = false;
         if (store.engine) {
           success = await store.engine.loadMap(mapType, mapId);
         }
-        const resolvedName =
-          mapName ||
-          (mapType === 'malioboro'
-            ? 'Koridor Malioboro Yogyakarta'
-            : mapType === 'simpang_layang'
-            ? 'Koridor Simpang Layang Nusantara'
-            : mapType === 'empty'
-            ? 'Map Kosong Baru'
-            : 'Peta Tersimpan');
         const resolvedId =
           mapId ||
           (mapType === 'malioboro'

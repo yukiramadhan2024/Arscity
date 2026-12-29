@@ -257,7 +257,7 @@ describe('Adversarial Stress Test: Milestone M1 (UI & Snackbar Queue)', () => {
       expect(html).not.toMatch(/class="[^"]*gf-sheet-art/);
     });
 
-    it('CHALLENGE 2.4: Text "Terakhir disunting:" and "DAFTAR KOTA TERSIMPAN" use solid Navy Blue #072D59 with font-weight 700', () => {
+    it('CHALLENGE 2.4: Text "Terakhir disunting:" and "Daftar Kota Tersimpan" use crisp Seal Blue #DBF2FC with font-weight 700 on Dark Navy Glass', () => {
       useUIStore.setState({
         isLoggedIn: true,
         userEmail: 'arsitek@arscity.id',
@@ -277,16 +277,16 @@ describe('Adversarial Stress Test: Milestone M1 (UI & Snackbar Queue)', () => {
       const html = renderToString(React.createElement(WorldHubModal, { isOpen: true }));
 
       // Quick bar text "Terakhir disunting: Yogya Heritage"
-      expect(html).toContain('Terakhir disunting: Yogya Heritage');
-      // Verify style inline contains color: #072D59 and font-weight: 700
-      expect(html).toMatch(/color:\s*#072D59/);
+      expect(html).toContain('Terakhir disunting: <!-- -->Yogya Heritage');
+      expect(html).toMatch(/color:\s*#DBF2FC/);
       expect(html).toMatch(/font-weight:\s*700/);
 
       // Section header "Daftar Kota Tersimpan"
       expect(html).toContain('Daftar Kota Tersimpan');
+      expect(html).toContain('arscity-hud-panel');
     });
 
-    it('CHALLENGE 2.5: Saved city capsules have no black corner halo (boxShadow: none) and white background', () => {
+    it('CHALLENGE 2.5: Saved city capsules have zero halo shadow (boxShadow: none) and Dark Navy Glass border/background', () => {
       useUIStore.setState({
         isLoggedIn: true,
         userEmail: 'arsitek@arscity.id',
@@ -306,44 +306,37 @@ describe('Adversarial Stress Test: Milestone M1 (UI & Snackbar Queue)', () => {
       const html = renderToString(React.createElement(WorldHubModal, { isOpen: true }));
 
       expect(html).toContain('Kota Mandiri Bersih');
-      // Capsule inline styles
       expect(html).toContain('box-shadow:none');
-      expect(html).toContain('background:#FFFFFF');
-      expect(html).toContain('border:1.5px solid rgba(7, 45, 89, 0.16)');
+      expect(html).toContain('background:rgba(10, 46, 91, 0.44)');
+      expect(html).toContain('border:1px solid rgba(211, 239, 250, 0.15)');
     });
   });
 
   /* =========================================================================
-   * SUITE 3: CSS OVERRIDES IN INDEX.CSS (ENFORCING SOLID PASTEL & NO BLUR)
+   * SUITE 3: CSS SPECIFICATIONS IN INDEX.CSS (UNIFIED DARK NAVY ARCHVIZ GLASS)
    * ========================================================================= */
-  describe('CSS Rule Specifications in src/app/index.css (FIX 1)', () => {
+  describe('CSS Rule Specifications in src/app/index.css (v13.0 Unified Dark Navy Glass)', () => {
     const cssPath = path.resolve(process.cwd(), 'src/app/index.css');
     const cssContent = fs.readFileSync(cssPath, 'utf8');
 
-    it('CHALLENGE 3.1: Enforces solid tab colors: Tab 1 & 3 = #072D59, Tab 2 = #FD6E8E', () => {
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*>\s*:nth-child\(1\)\s*\.gf-back\s*\{[^}]*background:\s*#072D59\s*!important/);
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*>\s*:nth-child\(2\)\s*\.gf-back\s*\{[^}]*background:\s*#FD6E8E\s*!important/);
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*>\s*:nth-child\(3\)\s*\.gf-back\s*\{[^}]*background:\s*#072D59\s*!important/);
+    it('CHALLENGE 3.1: Defines unified .arscity-hud-panel Dark Navy Archviz Glass surface', () => {
+      expect(cssContent).toContain('.arscity-hud-panel');
+      expect(cssContent).toContain('rgba(7, 22, 46, 0.84)');
+      expect(cssContent).toContain('--on-accent: #072D59');
     });
 
-    it('CHALLENGE 3.2: Strictly disables backdrop-filter blur on front card body', () => {
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*\.gf-front\s*\{[^}]*backdrop-filter:\s*none\s*!important/);
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*\.gf-front\s*\{[^}]*-webkit-backdrop-filter:\s*none\s*!important/);
+    it('CHALLENGE 3.2: Defines minimalist vertical Title Screen menu states & keyboard focus rings', () => {
+      expect(cssContent).toContain('.arscity-title-menu-item');
+      expect(cssContent).toContain('.arscity-title-menu-item.is-primary');
+      expect(cssContent).toContain('.arscity-title-menu-item:focus-visible');
+      expect(cssContent).toContain('.arscity-title-quit-btn');
     });
 
-    it('CHALLENGE 3.3: Enforces front card solid Seal Blue #DBF2FC and border 1.5px solid rgba(7, 45, 89, 0.18)', () => {
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*\.gf-front\s*\{[^}]*background:\s*#DBF2FC\s*!important/);
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*\.gf-front\s*\{[^}]*border:\s*1\.5px solid rgba\(7,\s*45,\s*89,\s*0\.18\)\s*!important/);
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*\.gf-front\s*\{[^}]*border-radius:\s*16px\s*!important/);
-    });
-
-    it('CHALLENGE 3.4: Hides abstract canvas textures, glossy sheens, and specularity', () => {
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*\.gf-art/);
-      expect(cssContent).toMatch(/display:\s*none\s*!important/);
-    });
-
-    it('CHALLENGE 3.5: Hides corner buttons .gf-key in CSS as well', () => {
-      expect(cssContent).toMatch(/\.wh-folders-stage\s*\.gf-key\s*\{[^}]*display:\s*none\s*!important/);
+    it('CHALLENGE 3.3: Defines GPU-composited slide-over drawer motion with reduced-motion fallback', () => {
+      expect(cssContent).toContain('@keyframes arscityDrawerSlideIn');
+      expect(cssContent).toContain('.arscity-drawer-sheet');
+      expect(cssContent).toContain('prefers-reduced-motion: reduce');
+      expect(cssContent).toContain('[data-reduced-motion="true"] .arscity-drawer-sheet');
     });
   });
 

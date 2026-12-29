@@ -5,7 +5,6 @@ import {
   Upload,
   HardDrive,
   X,
-  Sparkles,
   Plus,
   Play,
   MoreVertical,
@@ -13,38 +12,64 @@ import {
   Copy,
   Download,
   Trash2,
-  FolderOpen
+  FolderOpen,
+  Compass,
+  Clock,
 } from 'lucide-react';
 import { IndexedDBStorage, SavedMapMeta } from '../../io/IndexedDBStorage';
 import { GeoJSONImporter } from '../../io/GeoJSONImporter';
 import { JsonExporter } from '../../io/JsonExporter';
-import { GlassFolder, FolderFile } from '@/components/ui/glass-folder-cards';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { showSnackbar } from '../state/useSnackbarStore';
 import { getDesktopBridge } from '../../core/desktop/DesktopBridge';
+import { proceduralAudio } from '../../audio/ProceduralAudio';
 
-interface WorldHubModalProps {
-  isOpen?: boolean;
-  onClose?: () => void;
+export interface WorldHubMutationEvent {
+  action: 'rename' | 'duplicate' | 'delete';
+  mapId: string;
+  newName?: string;
 }
 
-export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onClose }) => {
+export interface WorldHubModalProps {
+  isOpen?: boolean;
+  onClose?: () => void;
+  /** 'modal' for in-game SideUtilityDock gallery; 'drawer' for Title Screen right-side slide-over */
+  mode?: 'modal' | 'drawer';
+  /** Optional callback fired when a city is selected/loaded from drawer mode */
+  onCityLoaded?: () => void;
+  /** Optional callback fired when saved maps change (rename/duplicate/delete) */
+  onSavedMapsMutated?: (updatedList: SavedMapMeta[], event?: WorldHubMutationEvent) => void;
+}
+
+export const WorldHubModal: React.FC<WorldHubModalProps> = ({
+  isOpen = true,
+  onClose,
+  mode = 'modal',
+  onCityLoaded,
+  onSavedMapsMutated,
+}) => {
   const uiStore = useUIStore();
   const state = typeof useUIStore.getState === 'function' ? useUIStore.getState() : uiStore;
   const isMapHubOpen = uiStore.isMapHubOpen ?? state.isMapHubOpen;
   const closeMapHub = uiStore.closeMapHub ?? state.closeMapHub;
+  const logout = uiStore.logout ?? state.logout;
+
+  const isDrawer = mode === 'drawer';
+  const effectiveOpen = isDrawer ? Boolean(isOpen) : Boolean(isOpen && isMapHubOpen !== false);
 
   const handleDismiss = () => {
     if (onClose) onClose();
     else if (closeMapHub) closeMapHub();
   };
 
-  const modalRef = useModalA11y(isOpen && isMapHubOpen !== false, handleDismiss);
+  const modalRef = useModalA11y(effectiveOpen, handleDismiss);
   const loadMap = uiStore.loadMap ?? state.loadMap;
-  const savedMapsList = uiStore.savedMapsList?.length ? uiStore.savedMapsList : (state.savedMapsList || []);
+  const continueFromTitleBackdrop =
+    uiStore.continueFromTitleBackdrop ?? state.continueFromTitleBackdrop;
+  const savedMapsList = uiStore.savedMapsList?.length
+    ? uiStore.savedMapsList
+    : state.savedMapsList || [];
   const refreshSavedMaps = uiStore.refreshSavedMaps ?? state.refreshSavedMaps;
-  const isLoadingMap = uiStore.isLoadingMap ?? state.isLoadingMap;
-  const loadingMapMessage = uiStore.loadingMapMessage ?? state.loadingMapMessage;
   const engine = uiStore.engine ?? state.engine;
   const activeMapId = uiStore.activeMapId ?? state.activeMapId;
   const activeMapName = uiStore.activeMapName ?? state.activeMapName;
@@ -53,11 +78,15 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [activeMenuMapId, setActiveMenuMapId] = useState<string | null>(null);
   const [menuFlipUp, setMenuFlipUp] = useState<boolean>(false);
+  const [renamingMapId, setRenamingMapId] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [deletingMapId, setDeletingMapId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const desktopBridge = getDesktopBridge();
 
   const handleOpenSavesFolder = async () => {
     if (!desktopBridge) return;
+    proceduralAudio.playTaptic('light');
     const fn = desktopBridge.openSavesFolder || desktopBridge.openProjectFolder;
     const res = await fn();
     if (res.ok) {
@@ -95,8 +124,11 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
     }
 
     const buttonRect = e.currentTarget.getBoundingClientRect();
-    const modalBody = e.currentTarget.closest('.wh-body') || e.currentTarget.closest('.wh-modal-content');
-    const containerBottom = modalBody ? modalBody.getBoundingClientRect().bottom : window.innerHeight;
+    const modalBody =
+      e.currentTarget.closest('.wh-body') || e.currentTarget.closest('.wh-modal-content');
+    const containerBottom = modalBody
+      ? modalBody.getBoundingClientRect().bottom
+      : window.innerHeight;
     const spaceBelow = containerBottom - buttonRect.bottom;
 
     // Auto-flip upwards if remaining bottom space in modal is less than menu height (~160px)
@@ -105,19 +137,48 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
   };
 
   useEffect(() => {
-    refreshSavedMaps();
-  }, [refreshSavedMaps]);
+    if (effectiveOpen) {
+      refreshSavedMaps();
+    } else {
+      setActiveMenuMapId(null);
+      setRenamingMapId(null);
+      setRenameDraft('');
+      setDeletingMapId(null);
+    }
+  }, [effectiveOpen, refreshSavedMaps]);
 
-  if (!isOpen && !isMapHubOpen) return null;
+  if (!effectiveOpen) return null;
 
   const handleClose = () => {
     if (onClose) onClose();
     else closeMapHub();
   };
 
+  const ensureAuthenticatedForPlay = () => {
+    if (isDrawer) {
+      const cur = useUIStore.getState();
+      if (!cur.isLoggedIn) {
+        try {
+          localStorage.removeItem('arscity_auth_session');
+          sessionStorage.setItem(
+            'arscity_auth_session',
+            JSON.stringify({ isLoggedIn: true, userEmail: 'Tamu Demo Arscity' })
+          );
+        } catch {}
+        useUIStore.setState({
+          isLoggedIn: true,
+          userEmail: cur.userEmail || 'Tamu Demo Arscity',
+          isMapHubOpen: false,
+        });
+      }
+    }
+  };
+
   const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    ensureAuthenticatedForPlay();
+
     const currentEngine = engine || useUIStore.getState().engine;
     if (!currentEngine) {
       setImportStatus('Kanvas 3D belum siap. Memulai kanvas standar...');
@@ -129,32 +190,62 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
       const targetEngine = engine || useUIStore.getState().engine;
       if (!targetEngine) throw new Error('Engine tidak tersedia.');
 
+      const wasTitleAttract = Boolean(targetEngine.cameraController?.isTitleAttractMode);
+      if (targetEngine.cameraController) {
+        targetEngine.cameraController.isTitleAttractMode = false;
+      }
+      targetEngine.titleBackdropLoaded = false;
+      targetEngine.titleBackdropCityId = null;
+      targetEngine.titleBackdropMapType = null;
+
       const res = await GeoJSONImporter.importFromFile(file, targetEngine);
+      targetEngine.gridSystem?.setVisible(Boolean(useUIStore.getState().gridVisible));
+      targetEngine.lotManager?.updateVisibility('select', Boolean(useUIStore.getState().showLotOverlays), null);
+      if (wasTitleAttract && targetEngine.cameraController?.transitionFromTitleToGameplay) {
+        targetEngine.cameraController.transitionFromTitleToGameplay(undefined, 118, (48 * Math.PI) / 180);
+      }
+
       if (res.type === 'arscity') {
-        setImportStatus(`Peta Proyek .arscity berhasil dimuat (${res.roadsCount} jalan, ${res.buildingsCount} gedung).`);
+        const importedTitle =
+          file.name.replace(/\.(arscity|json|geojson)$/i, '').replace(/[_-]+/g, ' ').trim() ||
+          'Proyek Impor';
+        const importedId = targetEngine.activeCityId || `imported_${Date.now()}`;
+        useUIStore.setState({
+          activeMapId: importedId,
+          activeCityId: importedId,
+          activeMapName: importedTitle,
+          hasUnsavedChanges: false,
+        });
+        setImportStatus(
+          `Peta Proyek .arscity berhasil dimuat (${res.roadsCount} jalan, ${res.buildingsCount} gedung).`
+        );
         showSnackbar({
           variant: 'success',
           title: 'Peta Berhasil Dimuat',
-          detail: `${res.roadsCount} Jalan • ${res.buildingsCount} Gedung`
+          detail: `${res.roadsCount} Jalan · ${res.buildingsCount} Gedung`,
         });
       } else {
-        setImportStatus(`Fitur GeoJSON berhasil diimpor: +${res.roadsCount} ruas jalan, +${res.buildingsCount} gedung.`);
+        setImportStatus(
+          `Fitur GeoJSON berhasil diimpor: +${res.roadsCount} ruas jalan, +${res.buildingsCount} gedung.`
+        );
         showSnackbar({
           variant: 'success',
           title: 'Fitur GeoJSON Diimpor',
-          detail: `+${res.roadsCount} Jalan • +${res.buildingsCount} Gedung`
+          detail: `+${res.roadsCount} Jalan · +${res.buildingsCount} Gedung`,
         });
       }
+      useUIStore.setState({ isLoggedIn: true, currentScreen: 'game', isMapHubOpen: false });
+      onCityLoaded?.();
       setTimeout(() => {
         setImportStatus(null);
         handleClose();
-      }, 1600);
+      }, 900);
     } catch (err: any) {
       setImportStatus(`Gagal mengimpor: ${err?.message || 'Format berkas tidak valid'}`);
       showSnackbar({
         variant: 'warning',
         title: 'Gagal Mengimpor Peta',
-        detail: err?.message || 'Format tidak valid'
+        detail: err?.message || 'Format tidak valid',
       });
       setTimeout(() => setImportStatus(null), 3500);
     } finally {
@@ -163,33 +254,97 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
   };
 
   const handleLoadMalioboro = async () => {
+    proceduralAudio.playTaptic('medium');
+    ensureAuthenticatedForPlay();
+    if (isDrawer) handleClose();
     await loadMap('malioboro', 'malioboro_preset', 'Koridor Malioboro Yogyakarta');
+    onCityLoaded?.();
     showSnackbar({
       variant: 'success',
       title: 'Peta Malioboro Dimuat',
-      detail: 'Koridor Cagar Budaya Yogyakarta'
+      detail: 'Koridor Cagar Budaya Yogyakarta',
     });
   };
 
   const handleLoadSimpangLayang = async () => {
+    proceduralAudio.playTaptic('medium');
+    const curEngine = engine || useUIStore.getState().engine;
+    if (
+      isDrawer &&
+      curEngine &&
+      curEngine.titleBackdropLoaded &&
+      curEngine.titleBackdropCityId === 'simpang_layang_preset' &&
+      curEngine.titleBackdropMapType === 'simpang_layang' &&
+      continueFromTitleBackdrop
+    ) {
+      handleClose();
+      await continueFromTitleBackdrop({
+        mapType: 'simpang_layang',
+        mapId: 'simpang_layang_preset',
+        mapName: 'Koridor Simpang Layang Nusantara',
+        timeOfDay: useUIStore.getState().timeOfDay,
+      });
+      onCityLoaded?.();
+      return;
+    }
+
+    ensureAuthenticatedForPlay();
+    if (isDrawer) handleClose();
     await loadMap('simpang_layang', 'simpang_layang_preset', 'Koridor Simpang Layang Nusantara');
+    onCityLoaded?.();
     showSnackbar({
       variant: 'success',
       title: 'Simpang Layang Nusantara Dimuat',
-      detail: 'Simpang Susun 3-Lapis 0m / +6,5m / +12,5m'
+      detail: 'Simpang Susun 3-Lapis 0m / +6,5m / +12,5m',
     });
   };
 
   const handleLoadEmptyDirect = async () => {
+    proceduralAudio.playTaptic('medium');
+    ensureAuthenticatedForPlay();
+    if (isDrawer) handleClose();
     await loadMap('empty', 'empty_map', 'Lahan Kosong Standar');
+    onCityLoaded?.();
     showSnackbar({
       variant: 'info',
       title: 'Lahan Kosong Siap',
-      detail: 'Kanvas Baru Dimulai'
+      detail: 'Kanvas Baru Dimulai',
     });
   };
 
+  const handleLoadSavedCity = async (map: SavedMapMeta) => {
+    proceduralAudio.playTaptic('medium');
+    const curEngine = engine || useUIStore.getState().engine;
+    if (
+      isDrawer &&
+      curEngine &&
+      curEngine.titleBackdropLoaded &&
+      curEngine.titleBackdropCityId === map.id &&
+      continueFromTitleBackdrop
+    ) {
+      handleClose();
+      await continueFromTitleBackdrop({
+        mapType: 'saved',
+        mapId: map.id,
+        mapName: map.name,
+        timeOfDay: useUIStore.getState().timeOfDay,
+      });
+      onCityLoaded?.();
+      return;
+    }
+
+    ensureAuthenticatedForPlay();
+    if (isDrawer) handleClose();
+    await loadMap('saved', map.id, map.name);
+    onCityLoaded?.();
+  };
+
   const handleCreateNewCitySlot = async () => {
+    if (openNewMapCustomizer) {
+      if (isDrawer) handleClose();
+      openNewMapCustomizer();
+      return;
+    }
     const count = savedMapsList.length + 1;
     const defaultName = `Kota Tropis Baru ${count}`;
     const res = await IndexedDBStorage.createNewEmptyMap(defaultName);
@@ -198,39 +353,64 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
     showSnackbar({
       variant: 'success',
       title: 'Slot Kota Baru Dibuat',
-      detail: defaultName
+      detail: defaultName,
     });
   };
 
   const handleResumeLastCity = async () => {
     if (savedMapsList.length > 0) {
-      const last = savedMapsList[0];
-      await loadMap('saved', last.id, last.name);
-      showSnackbar({
-        variant: 'success',
-        title: 'Melanjutkan Kota',
-        detail: last.name
-      });
+      await handleLoadSavedCity(savedMapsList[0]);
     } else {
-      await handleLoadMalioboro();
+      await handleLoadSimpangLayang();
     }
   };
 
-  const handleRenameCity = async (map: SavedMapMeta) => {
-    const newName = window.prompt('Masukkan nama baru untuk kota:', map.name);
-    if (!newName || newName.trim() === '' || newName === map.name) return;
+  const notifyAfterMutation = async (event?: WorldHubMutationEvent) => {
+    await refreshSavedMaps();
+    const updated = useUIStore.getState().savedMapsList;
+    onSavedMapsMutated?.(updated, event);
+  };
+
+  const handleStartRenameCity = (map: SavedMapMeta) => {
+    setDeletingMapId(null);
+    setRenamingMapId(map.id);
+    setRenameDraft(map.name);
+    setActiveMenuMapId(null);
+  };
+
+  const handleCommitRenameCity = async (map: SavedMapMeta) => {
+    const trimmed = renameDraft.trim();
+    if (!trimmed || trimmed === map.name) {
+      setRenamingMapId(null);
+      setRenameDraft('');
+      return;
+    }
     const data = await IndexedDBStorage.loadMapById(map.id);
     if (data) {
-      data.cityTitle = newName.trim();
-      await IndexedDBStorage.saveMapById(map.id, newName.trim(), data);
-      await refreshSavedMaps();
+      data.cityTitle = trimmed;
+      data.timestamp = Date.now();
+      await IndexedDBStorage.saveMapById(map.id, trimmed, data);
+
+      const curUi = useUIStore.getState();
+      if (curUi.activeMapId === map.id) {
+        useUIStore.setState({ activeMapName: trimmed });
+      }
+      if (curUi.titleBackdropSummary?.id === map.id) {
+        curUi.setTitleBackdropSummary({
+          ...curUi.titleBackdropSummary,
+          name: trimmed,
+        });
+      }
+
+      await notifyAfterMutation({ action: 'rename', mapId: map.id, newName: trimmed });
       showSnackbar({
         variant: 'success',
         title: 'Nama Kota Diperbarui',
-        detail: newName.trim()
+        detail: trimmed,
       });
     }
-    setActiveMenuMapId(null);
+    setRenamingMapId(null);
+    setRenameDraft('');
   };
 
   const handleDuplicateCity = async (map: SavedMapMeta) => {
@@ -241,11 +421,11 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
       data.cityTitle = copyName;
       data.timestamp = Date.now();
       await IndexedDBStorage.saveMapById(newId, copyName, data);
-      await refreshSavedMaps();
+      await notifyAfterMutation({ action: 'duplicate', mapId: newId, newName: copyName });
       showSnackbar({
         variant: 'success',
         title: 'Kota Berhasil Diduplikasi',
-        detail: copyName
+        detail: copyName,
       });
     }
     setActiveMenuMapId(null);
@@ -257,7 +437,9 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
       const jsonStr = JSON.stringify(data, null, 2);
       const blob = new Blob([jsonStr], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
-      const fileName = `${(data.cityTitle || map.name || 'arscity_proyek').toLowerCase().replace(/\s+/g, '_')}.arscity`;
+      const fileName = `${(data.cityTitle || map.name || 'arscity_proyek')
+        .toLowerCase()
+        .replace(/\s+/g, '_')}.arscity`;
       const a = document.createElement('a');
       a.href = url;
       a.download = fileName;
@@ -268,49 +450,47 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
       showSnackbar({
         variant: 'info',
         title: 'Kota Berhasil Diekspor',
-        detail: fileName
+        detail: fileName,
       });
     }
     setActiveMenuMapId(null);
   };
 
-  const handleDeleteCity = async (map: SavedMapMeta) => {
-    if (window.confirm(`Hapus kota "${map.name}" dari penyimpanan lokal?`)) {
-      await IndexedDBStorage.deleteMapById(map.id);
-      await refreshSavedMaps();
-      showSnackbar({
-        variant: 'warning',
-        title: 'Kota Dihapus',
-        detail: map.name
-      });
-    }
+  const handleRequestDeleteCity = (map: SavedMapMeta) => {
+    setRenamingMapId(null);
+    setDeletingMapId(map.id);
     setActiveMenuMapId(null);
   };
 
-  const handleClearAllSavedMaps = async () => {
-    if (typeof window !== 'undefined' && window.confirm('Hapus seluruh slot kota tersimpan dari memori lokal browser?')) {
-      for (const m of savedMapsList) {
-        await IndexedDBStorage.deleteMapById(m.id);
-      }
-      await refreshSavedMaps();
-      showSnackbar({
-        variant: 'warning',
-        title: 'Memori Dibersihkan',
-        detail: 'Seluruh slot kota lokal telah dihapus'
-      });
+  const handleConfirmDeleteCity = async (map: SavedMapMeta) => {
+    await IndexedDBStorage.deleteMapById(map.id);
+    const curEngine = engine || useUIStore.getState().engine;
+    if (curEngine && curEngine.titleBackdropCityId === map.id) {
+      curEngine.titleBackdropLoaded = false;
+      curEngine.titleBackdropCityId = null;
+      curEngine.titleBackdropMapType = null;
     }
+    setDeletingMapId(null);
+    await notifyAfterMutation({ action: 'delete', mapId: map.id });
+    showSnackbar({
+      variant: 'warning',
+      title: 'Kota Dihapus',
+      detail: map.name,
+    });
   };
 
   const handleExportActiveCity = async () => {
     const curEngine = engine || useUIStore.getState().engine;
     if (curEngine && curEngine.roadManager) {
-      const fileName = `${(activeMapName || 'arscity_proyek').toLowerCase().replace(/\s+/g, '_')}.arscity`;
+      const fileName = `${(activeMapName || 'arscity_proyek')
+        .toLowerCase()
+        .replace(/\s+/g, '_')}.arscity`;
       JsonExporter.exportCityToJson(curEngine, fileName);
       setImportStatus(`Berkas ${fileName} berhasil diunduh.`);
       showSnackbar({
         variant: 'info',
         title: 'Kota Berhasil Diekspor',
-        detail: fileName
+        detail: fileName,
       });
       setTimeout(() => setImportStatus(null), 2500);
       return;
@@ -322,7 +502,9 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
         const jsonStr = JSON.stringify(data, null, 2);
         const blob = new Blob([jsonStr], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
-        const fileName = `${(data.cityTitle || 'arscity_proyek').toLowerCase().replace(/\s+/g, '_')}.arscity`;
+        const fileName = `${(data.cityTitle || 'arscity_proyek')
+          .toLowerCase()
+          .replace(/\s+/g, '_')}.arscity`;
         const a = document.createElement('a');
         a.href = url;
         a.download = fileName;
@@ -334,308 +516,222 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
         showSnackbar({
           variant: 'info',
           title: 'Kota Berhasil Diekspor',
-          detail: fileName
+          detail: fileName,
         });
         setTimeout(() => setImportStatus(null), 2500);
         return;
       }
     }
 
-    setImportStatus('Belum ada kota aktif yang siap diekspor. Muat peta terlebih dahulu.');
+    setImportStatus('Belum ada kota aktif yang siap diekspor.');
     setTimeout(() => setImportStatus(null), 2500);
+  };
+
+  const handleReturnToTitleScreen = () => {
+    proceduralAudio.playTaptic('light');
+    const curEngine = engine || useUIStore.getState().engine;
+    if (curEngine && typeof curEngine.enterTitleAttractFromCurrentWorld === 'function') {
+      curEngine.enterTitleAttractFromCurrentWorld();
+    }
+    logout();
   };
 
   const formatDateShort = (ts: number): string => {
     if (!ts) return 'BARU DIBUAT';
     const d = new Date(ts);
-    const dateStr = d.toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' });
+    const dateStr = d.toLocaleDateString('id-ID', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    });
     const timeStr = d.toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit' });
     return `${dateStr} · ${timeStr}`;
   };
 
-  /* FOLDER 1: Peta Bawaan Nusantara */
-  const folder1Files: FolderFile[] = [
-    {
-      id: 'preset-malioboro',
-      name: 'Koridor Malioboro',
-      meta: 'YOGYAKARTA · CAGAR BUDAYA',
-    },
-    {
-      id: 'preset-simpang-layang',
-      name: 'Koridor Simpang Layang Nusantara',
-      meta: '3-LAPIS 0M / +6,5M / +12,5M',
-    },
-    {
-      id: 'preset-empty',
-      name: 'Lahan Kosong Standar',
-      meta: '1600×1600M · DATAR',
-    },
-  ];
-
-  /* FOLDER 2: Penyimpanan Kota Saya */
-  const folder2Files: FolderFile[] =
-    savedMapsList.length === 0
-      ? [
-          {
-            id: 'new-city-placeholder',
-            name: 'Kota Tropis Baru',
-            meta: 'KLIK UNTUK MULAI',
-          },
-        ]
-      : savedMapsList.slice(0, 6).map((map) => {
-          return {
-            id: map.id,
-            name: map.name,
-            meta: `${map.buildingCount} GEDUNG · ${formatDateShort(map.updatedAt)}`,
-            payload: map,
-          };
-        });
-
-  /* FOLDER 3: Berkas Proyek & CAD */
-  const folder3Files: FolderFile[] = [
-    {
-      id: 'action-import',
-      name: 'Impor Berkas .Arscity / .GeoJSON',
-      meta: 'BUKA DARI PERANGKAT',
-    },
-    {
-      id: 'action-export',
-      name: 'Ekspor Kota Aktif (.Arscity)',
-      meta: 'ARSIP LOKAL GZIP',
-    },
-    {
-      id: 'action-clear',
-      name: 'Kelola & Bersihkan Slot',
-      meta: 'MANAJEMEN MEMORI',
-    },
-  ];
-
   return (
     <div
-      className="wh-overlay interactive"
+      className={isDrawer ? 'wh-drawer-overlay interactive' : 'wh-overlay interactive'}
       role="dialog"
       aria-modal="true"
-      aria-label="Perpustakaan Kota Arscity"
+      aria-label={isDrawer ? 'Muat Kota Arscity' : 'Perpustakaan Kota Arscity'}
+      data-testid={isDrawer ? 'title-load-drawer' : 'worldhub-modal'}
       onClick={(e) => {
         if (e.target === e.currentTarget) handleClose();
       }}
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: isDrawer ? 88 : 90,
+        display: 'flex',
+        alignItems: isDrawer ? 'stretch' : 'center',
+        justifyContent: isDrawer ? 'flex-end' : 'center',
+        padding: isDrawer ? '16px' : '24px',
+        background: isDrawer ? 'rgba(4, 12, 26, 0.34)' : 'rgba(4, 12, 26, 0.62)',
+        backdropFilter: isDrawer ? 'blur(4px)' : 'blur(16px)',
+        WebkitBackdropFilter: isDrawer ? 'blur(4px)' : 'blur(16px)',
+        boxSizing: 'border-box',
+        fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+        userSelect: 'none',
+      }}
     >
-      <style>{`
-        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-        .wh-overlay {
-          position: fixed;
-          inset: 0;
-          z-index: var(--z-auth, 70);
-          display: flex;
-          align-items: center;
-          justify-content: center;
-          padding: 20px;
-          background-color: var(--scrim);
-          backdrop-filter: blur(28px) saturate(160%);
-          -webkit-backdrop-filter: blur(28px) saturate(160%);
-          box-sizing: border-box;
-          font-family: var(--font-sans, 'Space Grotesk', sans-serif);
-          user-select: none;
-        }
-        .wh-card-frame {
-          position: relative;
-          width: 100%;
-          max-width: 1120px;
-          max-height: 90vh;
-          border-radius: 28px;
-          overflow: hidden;
-          background: linear-gradient(145deg, #DBF2FC 0%, #EBF7FD 100%);
-          border: 2px solid #072D59;
-          box-shadow: 0 16px 40px rgba(7, 45, 89, 0.18);
-          display: flex;
-          flex-direction: column;
-          box-sizing: border-box;
-          color: #072D59;
-          --btn-3d-shadow-color: #072D59;
-        }
-        .wh-header {
-          position: relative;
-          z-index: 10;
-          padding: 18px 28px;
-          border-bottom: 2px solid rgba(7, 45, 89, 0.20);
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 16px;
-          flex-wrap: wrap;
-          background-color: #072D59;
-          color: #DBF2FC;
-          --btn-3d-shadow-color: #8CD3F5;
-        }
-        .wh-logo-wrap {
-          display: flex;
-          align-items: center;
-          gap: 14px;
-        }
-        .wh-body {
-          position: relative;
-          z-index: 10;
-          padding: 16px 28px 24px;
-          overflow-y: auto;
-          display: flex;
-          flex-direction: column;
-          gap: 18px;
-        }
-        .wh-body::-webkit-scrollbar {
-          width: 6px;
-        }
-        .wh-body::-webkit-scrollbar-thumb {
-          background: rgba(7, 45, 89, 0.2);
-          border-radius: 9999px;
-        }
-        .wh-quick-bar {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 14px;
-          flex-wrap: wrap;
-          padding: 14px 18px;
-          background: #FFFFFF;
-          border: 1.5px solid rgba(7, 45, 89, 0.16);
-          border-radius: 18px;
-          color: #072D59;
-        }
-        .wh-preset-spotlight {
-          display: grid;
-          grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
-          gap: 14px;
-        }
-        .wh-preset-card {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 14px;
-          padding: 16px 18px;
-          border-radius: 18px;
-          background: #FFFFFF;
-          border: 1.5px solid rgba(7, 45, 89, 0.16);
-          color: #072D59;
-        }
-        .wh-folders-stage {
-          position: relative;
-          width: 100%;
-          display: flex;
-          justify-content: center;
-          align-items: flex-start;
-          gap: 24px;
-          flex-wrap: wrap;
-          padding-top: 24px;
-          padding-bottom: 16px;
-          box-sizing: border-box;
-        }
-        @media (max-width: 1024px) {
-          .wh-folders-stage {
-            gap: 18px;
-            padding-top: 20px;
-          }
-        }
-        @media (max-width: 640px) {
-          .wh-header { padding: 14px 18px; }
-          .wh-body { padding: 12px 16px 20px; gap: 14px; }
-          .wh-folders-stage { padding-top: 16px; gap: 14px; }
-        }
-      `}</style>
-
-      {/* Main Library Frame */}
-      <div ref={modalRef} className="wh-card-frame">
-        {/* Header Section */}
-        <div className="wh-header">
-          <div className="wh-logo-wrap">
-            <ArscityLogo size={38} iconOnly variant="dark" />
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontSize: '18px', fontWeight: 800, letterSpacing: '-0.02em', color: '#DBF2FC' }}>
-                  ARSCITY
+      <div
+        ref={modalRef}
+        className={`wh-modal-content arscity-hud-panel ${isDrawer ? 'arscity-drawer-sheet' : ''}`}
+        style={{
+          position: 'relative',
+          width: isDrawer ? 'min(488px, calc(100vw - 32px))' : '100%',
+          maxWidth: isDrawer ? '488px' : '1040px',
+          height: isDrawer ? '100%' : 'auto',
+          maxHeight: isDrawer ? 'calc(100vh - 32px)' : '88vh',
+          borderRadius: isDrawer ? '20px' : '22px',
+          overflow: 'hidden',
+          background: 'rgba(7, 22, 46, 0.92)',
+          border: '1px solid rgba(211, 239, 250, 0.16)',
+          boxShadow: '0 24px 64px rgba(3, 10, 24, 0.56)',
+          display: 'flex',
+          flexDirection: 'column',
+          boxSizing: 'border-box',
+          color: '#DBF2FC',
+        }}
+      >
+        {/* Header */}
+        <div
+          style={{
+            padding: isDrawer ? '18px 20px' : '18px 24px',
+            borderBottom: '1px solid rgba(211, 239, 250, 0.12)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '12px',
+            flexWrap: 'wrap',
+            background: 'rgba(7, 22, 46, 0.65)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+            <ArscityLogo size={32} iconOnly variant="dark" />
+            <div style={{ minWidth: 0 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <span
+                  style={{
+                    fontSize: '16px',
+                    fontWeight: 800,
+                    letterSpacing: '-0.02em',
+                    color: '#EFF8FD',
+                  }}
+                >
+                  {isDrawer ? 'Muat Kota' : 'Perpustakaan Kota'}
                 </span>
                 <span
                   style={{
-                    fontSize: '11px',
-                    fontWeight: 800,
-                    padding: '2px 9px',
+                    fontSize: '10.5px',
+                    fontWeight: 600,
+                    fontFamily: "'JetBrains Mono', monospace",
+                    fontVariantNumeric: 'tabular-nums',
+                    padding: '2px 8px',
                     borderRadius: '9999px',
-                    backgroundColor: '#FD6E8E',
-                    color: '#072D59',
+                    background: 'rgba(211, 239, 250, 0.10)',
+                    border: '1px solid rgba(211, 239, 250, 0.16)',
+                    color: '#D3EFFA',
                     whiteSpace: 'nowrap',
-                    letterSpacing: '0.02em',
-                    boxShadow: 'none',
                   }}
                 >
-                  Penyimpanan Lokal
+                  {savedMapsList.length} Tersimpan
                 </span>
               </div>
-              <p style={{ fontSize: '13px', color: 'rgba(219, 242, 252, 0.78)', margin: '2px 0 0 0' }}>
-                Perpustakaan Kota · Kota tersimpan di perangkat ini
+              <p
+                style={{
+                  fontSize: '12px',
+                  color: 'rgba(211, 239, 250, 0.68)',
+                  margin: '2px 0 0 0',
+                }}
+              >
+                ARSCITY · Penyimpanan Lokal &amp; Preset Nusantara
               </p>
             </div>
           </div>
 
-          {/* Right Header Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 12px',
-                borderRadius: '9999px',
-                backgroundColor: 'rgba(219, 242, 252, 0.12)',
-                border: '1px solid rgba(219, 242, 252, 0.25)',
-                fontSize: '11.5px',
-                fontWeight: 600,
-                fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-                fontVariantNumeric: 'tabular-nums',
-                color: '#DBF2FC',
-              }}
-            >
-              <HardDrive size={13} style={{ color: '#FD6E8E' }} />
-              <span>{savedMapsList.length} Kota Tersimpan</span>
-            </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {!isDrawer && (
+              <button
+                type="button"
+                onClick={handleReturnToTitleScreen}
+                className="arscity-hud-btn"
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '9999px',
+                  fontSize: '11.5px',
+                }}
+                title="Kembali ke Layar Judul 3D"
+              >
+                <Compass size={13} strokeWidth={2} style={{ color: '#FC8296' }} />
+                <span>Layar Judul</span>
+              </button>
+            )}
 
+            <button
+              type="button"
+              onClick={handleClose}
+              className="arscity-hud-btn"
+              style={{
+                width: '32px',
+                height: '32px',
+                borderRadius: '50%',
+                padding: 0,
+              }}
+              title="Tutup Perpustakaan Kota"
+              aria-label="Tutup Perpustakaan Kota"
+            >
+              <X size={15} strokeWidth={2.2} />
+            </button>
+          </div>
+        </div>
+
+        {/* Utility Action Strip (Desktop Folder + Import + Export + New City) */}
+        <div
+          style={{
+            padding: isDrawer ? '12px 20px' : '12px 24px',
+            borderBottom: '1px solid rgba(211, 239, 250, 0.10)',
+            background: 'rgba(10, 46, 91, 0.24)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '8px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
             {desktopBridge && (
               <button
                 type="button"
                 data-testid="worldhub-open-saves-folder"
                 onClick={handleOpenSavesFolder}
-                className="btn-3d-pastel-light"
+                className="arscity-hud-btn"
                 style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 14px',
-                  borderRadius: '9999px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
+                  padding: '6px 12px',
+                  borderRadius: '10px',
+                  fontSize: '11.5px',
                 }}
                 title="Buka folder penyimpanan disk lokal Documents/Arscity/Saves"
               >
-                <FolderOpen size={13} strokeWidth={2.2} style={{ color: '#072D59' }} />
+                <FolderOpen size={13} strokeWidth={2} style={{ color: '#FC8296' }} />
                 <span>Buka Folder Save</span>
               </button>
             )}
 
             <button
+              type="button"
+              data-testid="worldhub-import-file"
               onClick={() => fileInputRef.current?.click()}
-              className="btn-3d-pastel-light"
+              className="arscity-hud-btn"
               style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 14px',
-                borderRadius: '9999px',
-                fontSize: '12px',
-                fontWeight: 700,
-                cursor: 'pointer',
+                padding: '6px 12px',
+                borderRadius: '10px',
+                fontSize: '11.5px',
               }}
-              title="Impor peta dari berkas .geojson atau proyek .arscity"
+              title="Impor peta dari berkas .arscity atau .geojson"
             >
-              <Upload size={13} strokeWidth={2.2} style={{ color: '#FD6E8E' }} />
-              <span>Impor Berkas</span>
+              <Upload size={13} strokeWidth={2} style={{ color: '#FC8296' }} />
+              <span>Impor .arscity / GeoJSON</span>
             </button>
             <input
               ref={fileInputRef}
@@ -645,647 +741,841 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
               onChange={handleFileImport}
             />
 
-            <button
-              onClick={handleClose}
-              className="btn-3d-pastel-pink"
-              style={{
-                width: '34px',
-                height: '34px',
-                borderRadius: '50%',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                color: '#072D59',
-                cursor: 'pointer',
-              }}
-              title="Tutup Perpustakaan Kota"
-              aria-label="Tutup Perpustakaan Kota"
-            >
-              <X size={16} strokeWidth={2.4} />
-            </button>
+            {!isDrawer && (
+              <button
+                type="button"
+                onClick={handleExportActiveCity}
+                className="arscity-hud-btn"
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '10px',
+                  fontSize: '11.5px',
+                }}
+                title="Ekspor kota aktif ke berkas .arscity"
+              >
+                <Download size={13} strokeWidth={2} />
+                <span>Ekspor Aktif</span>
+              </button>
+            )}
           </div>
+
+          <button
+            type="button"
+            onClick={handleCreateNewCitySlot}
+            className="arscity-hud-btn arscity-hud-btn-accent"
+            style={{
+              padding: '6px 14px',
+              borderRadius: '10px',
+              fontSize: '11.5px',
+              fontWeight: 800,
+            }}
+          >
+            <Plus size={13} strokeWidth={2.5} />
+            <span>Kota Baru</span>
+          </button>
         </div>
 
         {/* Import Status Alert Banner */}
         {importStatus && (
           <div
             style={{
-              padding: '10px 20px',
-              backgroundColor: 'var(--surface-raised)',
-              borderBottom: '1px solid var(--border)',
-              color: 'var(--label)',
-              fontSize: '12.5px',
+              padding: '9px 20px',
+              background: 'rgba(253, 110, 142, 0.14)',
+              borderBottom: '1px solid rgba(253, 110, 142, 0.28)',
+              color: '#EFF8FD',
+              fontSize: '12px',
               fontWeight: 600,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '8px',
+              textAlign: 'center',
             }}
           >
-            <Sparkles size={14} style={{ color: 'var(--accent)' }} />
-            <span>{importStatus}</span>
+            {importStatus}
           </div>
         )}
 
-        {/* Scrollable Body Content */}
-        <div className="wh-body">
-          {/* Quick Action Bar: Resume last / New City */}
-          <div className="wh-quick-bar">
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <FolderOpen size={16} style={{ color: '#0A2E5B' }} />
-              <span style={{ fontSize: '13px', fontWeight: 700, color: '#0A2E5B' }}>
-                {savedMapsList.length > 0
-                  ? `Terakhir disunting: ${savedMapsList[0].name}`
-                  : 'Belum ada kota kustom yang tersimpan'}
+        {/* Scrollable Architectural Gallery Body */}
+        <div
+          className="wh-body custom-scrollbar"
+          style={{
+            flex: 1,
+            padding: isDrawer ? '18px 20px 24px' : '20px 24px 26px',
+            overflowY: 'auto',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: '22px',
+          }}
+        >
+          {/* Section 1: Featured Nusantara Presets */}
+          <section aria-label="Preset Unggulan Nusantara">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: '10px',
+              }}
+            >
+              <span
+                style={{
+                  fontSize: '10.5px',
+                  fontWeight: 700,
+                  letterSpacing: '0.10em',
+                  textTransform: 'uppercase',
+                  color: 'rgba(211, 239, 250, 0.66)',
+                }}
+              >
+                Preset Nusantara Unggulan
+              </span>
+              <span
+                style={{
+                  fontFamily: "'JetBrains Mono', monospace",
+                  fontSize: '10.5px',
+                  color: 'rgba(211, 239, 250, 0.50)',
+                }}
+              >
+                3 LOKASI SIAP PAKAI
               </span>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-              {savedMapsList.length > 0 && (
+            <div
+              data-testid="worldhub-preset-cards"
+              style={{
+                display: 'grid',
+                gridTemplateColumns: isDrawer
+                  ? '1fr'
+                  : 'repeat(auto-fit, minmax(280px, 1fr))',
+                gap: '10px',
+              }}
+            >
+              {/* Preset 1: Koridor Simpang Layang Nusantara */}
+              <div
+                data-testid="worldhub-preset-simpang-layang"
+                className="arscity-hud-card"
+                style={{
+                  padding: '15px 16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  background: 'rgba(10, 46, 91, 0.48)',
+                  border: '1px solid rgba(253, 110, 142, 0.28)',
+                }}
+              >
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      flexWrap: 'wrap',
+                      marginBottom: '6px',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: '9.5px',
+                        fontWeight: 700,
+                        fontFamily: "'JetBrains Mono', monospace",
+                        padding: '2px 8px',
+                        borderRadius: '9999px',
+                        background: 'rgba(253, 110, 142, 0.16)',
+                        border: '1px solid rgba(253, 110, 142, 0.36)',
+                        color: '#FC8296',
+                        letterSpacing: '0.04em',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      SIMPANG SUSUN 3D
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontFamily: "'JetBrains Mono', monospace",
+                        fontVariantNumeric: 'tabular-nums',
+                        color: 'rgba(211, 239, 250, 0.68)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      0m / +6,5m / +12,5m
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '14.5px',
+                      fontWeight: 700,
+                      letterSpacing: '-0.015em',
+                      color: '#EFF8FD',
+                      lineHeight: 1.3,
+                    }}
+                  >
+                    Koridor Simpang Layang Nusantara
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '11.5px',
+                      color: 'rgba(211, 239, 250, 0.72)',
+                      marginTop: '4px',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    Bundaran Nusantara, Flyover Lv.1 Portal &amp; Cable-Stayed Lv.2
+                  </div>
+                </div>
                 <button
-                  onClick={handleResumeLastCity}
-                  className="transition-all active:translate-x-[2px] active:translate-y-[3px] active:shadow-[1px_1px_0px_#072D59]"
+                  type="button"
+                  onClick={handleLoadSimpangLayang}
+                  className="arscity-hud-btn arscity-hud-btn-accent"
                   style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    padding: '7px 16px',
-                    borderRadius: '9999px',
-                    backgroundColor: '#FD6E8E',
-                    border: '2px solid #072D59',
-                    fontSize: '12px',
+                    padding: '8px 14px',
+                    borderRadius: '10px',
+                    fontSize: '11.5px',
                     fontWeight: 800,
-                    color: '#072D59',
-                    cursor: 'pointer',
-                    boxShadow: '3px 4px 0px #072D59',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    alignSelf: 'flex-start',
                   }}
                 >
-                  <Play size={12} fill="#072D59" stroke="#072D59" />
-                  <span>Lanjutkan Kota Terakhir</span>
+                  <Play size={11} fill="#072D59" stroke="#072D59" />
+                  <span>Buka Simpang Layang</span>
                 </button>
-              )}
+              </div>
 
-              <button
-                onClick={() => {
-                  if (openNewMapCustomizer) openNewMapCustomizer();
-                  else handleCreateNewCitySlot();
-                }}
-                className="btn-3d-pastel-navy-sm"
+              {/* Preset 2: Koridor Malioboro Yogyakarta */}
+              <div
+                data-testid="worldhub-preset-malioboro"
+                className="arscity-hud-card"
                 style={{
+                  padding: '15px 16px',
                   display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '7px 15px',
-                  fontSize: '12px',
-                  fontWeight: 700,
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  background: 'rgba(10, 46, 91, 0.44)',
+                  border: '1px solid rgba(211, 239, 250, 0.14)',
                 }}
               >
-                <Plus size={13} strokeWidth={2.5} style={{ color: '#FD6E8E' }} />
-                <span>Buat Kota Kustom</span>
-              </button>
-            </div>
-          </div>
-
-          {/* Studio Featured Nusantara Presets */}
-          <div className="wh-preset-spotlight" data-testid="worldhub-preset-cards">
-            <div className="wh-preset-card">
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
-                  <span
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
                     style={{
-                      fontSize: '10px',
-                      fontWeight: 800,
-                      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-                      padding: '2px 7px',
-                      borderRadius: '9999px',
-                      background: '#072D59',
-                      color: '#DBF2FC',
-                      letterSpacing: '0.04em',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      flexWrap: 'wrap',
+                      marginBottom: '6px',
                     }}
                   >
-                    PRESET UNGGULAN
-                  </span>
-                  <span style={{ fontSize: '10px', fontWeight: 700, color: 'rgba(7, 45, 89, 0.72)' }}>
-                    4 Hero Landmark Blender 4.2
-                  </span>
-                </div>
-                <div style={{ fontSize: '15px', fontWeight: 800, letterSpacing: '-0.02em', color: '#072D59' }}>
-                  Koridor Malioboro Yogyakarta
-                </div>
-                <div style={{ fontSize: '11.5px', color: 'rgba(7, 45, 89, 0.72)', marginTop: '3px', fontWeight: 500 }}>
-                  Tugu Nusantara, Gapura, Angkringan, Pendopo Joglo &amp; Ruko Cagar Budaya
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleLoadMalioboro}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '9px 16px',
-                  borderRadius: '12px',
-                  background: '#FD6E8E',
-                  border: '1.5px solid #072D59',
-                  color: '#072D59',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
-              >
-                <Play size={12} fill="#072D59" stroke="#072D59" />
-                <span>Buka Malioboro</span>
-              </button>
-            </div>
-
-            <div className="wh-preset-card" data-testid="worldhub-preset-simpang-layang">
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
-                  <span
+                    <span
+                      style={{
+                        fontSize: '9.5px',
+                        fontWeight: 700,
+                        fontFamily: "'JetBrains Mono', monospace",
+                        padding: '2px 8px',
+                        borderRadius: '9999px',
+                        background: 'rgba(211, 239, 250, 0.12)',
+                        border: '1px solid rgba(211, 239, 250, 0.22)',
+                        color: '#DBF2FC',
+                        letterSpacing: '0.04em',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      PRESET UNGGULAN
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        color: 'rgba(211, 239, 250, 0.68)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      4 Hero Landmark Blender 4.2
+                    </span>
+                  </div>
+                  <div
                     style={{
-                      fontSize: '10px',
-                      fontWeight: 800,
-                      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-                      padding: '2px 7px',
-                      borderRadius: '9999px',
-                      background: '#072D59',
-                      color: '#DBF2FC',
-                      letterSpacing: '0.04em',
-                    }}
-                  >
-                    SIMPANG SUSUN 3D
-                  </span>
-                  <span
-                    style={{
-                      fontSize: '10px',
+                      fontSize: '14.5px',
                       fontWeight: 700,
-                      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-                      fontVariantNumeric: 'tabular-nums',
-                      color: 'rgba(7, 45, 89, 0.72)',
+                      letterSpacing: '-0.015em',
+                      color: '#EFF8FD',
+                      lineHeight: 1.3,
                     }}
                   >
-                    0m / +6,5m / +12,5m
-                  </span>
+                    Koridor Malioboro Yogyakarta
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '11.5px',
+                      color: 'rgba(211, 239, 250, 0.72)',
+                      marginTop: '4px',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    Tugu Nusantara, Gapura, Angkringan, Pendopo Joglo &amp; Ruko Heritage
+                  </div>
                 </div>
-                <div style={{ fontSize: '15px', fontWeight: 800, letterSpacing: '-0.02em', color: '#072D59' }}>
-                  Koridor Simpang Layang Nusantara
-                </div>
-                <div style={{ fontSize: '11.5px', color: 'rgba(7, 45, 89, 0.72)', marginTop: '3px', fontWeight: 500 }}>
-                  Bundaran Nusantara, Flyover Lv.1 Portal Straddle-Bent &amp; Cable-Stayed Lv.2
-                </div>
+                <button
+                  type="button"
+                  onClick={handleLoadMalioboro}
+                  className="arscity-hud-btn arscity-hud-btn-accent"
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '10px',
+                    fontSize: '11.5px',
+                    fontWeight: 800,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    alignSelf: 'flex-start',
+                  }}
+                >
+                  <Play size={11} fill="#072D59" stroke="#072D59" />
+                  <span>Buka Malioboro</span>
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={handleLoadSimpangLayang}
+
+              {/* Preset 3: Lahan Kosong Standar */}
+              <div
+                data-testid="worldhub-preset-empty"
+                className="arscity-hud-card"
                 style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '9px 16px',
-                  borderRadius: '12px',
-                  background: '#FD6E8E',
-                  border: '1.5px solid #072D59',
-                  color: '#072D59',
-                  fontSize: '12px',
-                  fontWeight: 800,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
+                  padding: '15px 16px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'stretch',
+                  justifyContent: 'space-between',
+                  gap: '12px',
+                  background: 'rgba(10, 46, 91, 0.36)',
+                  border: '1px solid rgba(211, 239, 250, 0.12)',
                 }}
               >
-                <Play size={12} fill="#072D59" stroke="#072D59" />
-                <span>Buka Simpang Layang</span>
-              </button>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '7px',
+                      flexWrap: 'wrap',
+                      marginBottom: '6px',
+                    }}
+                  >
+                    <span
+                      style={{
+                        fontSize: '9.5px',
+                        fontWeight: 700,
+                        fontFamily: "'JetBrains Mono', monospace",
+                        padding: '2px 8px',
+                        borderRadius: '9999px',
+                        background: 'rgba(211, 239, 250, 0.08)',
+                        border: '1px solid rgba(211, 239, 250, 0.16)',
+                        color: 'rgba(211, 239, 250, 0.85)',
+                        letterSpacing: '0.04em',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      SANDBOX 1600M
+                    </span>
+                    <span
+                      style={{
+                        fontSize: '10px',
+                        fontWeight: 600,
+                        color: 'rgba(211, 239, 250, 0.64)',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      Pahat Terain &amp; Sungai Bebas
+                    </span>
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '14.5px',
+                      fontWeight: 700,
+                      letterSpacing: '-0.015em',
+                      color: '#EFF8FD',
+                      lineHeight: 1.3,
+                    }}
+                  >
+                    Lahan Kosong Standar
+                  </div>
+                  <div
+                    style={{
+                      fontSize: '11.5px',
+                      color: 'rgba(211, 239, 250, 0.70)',
+                      marginTop: '4px',
+                      lineHeight: 1.45,
+                    }}
+                  >
+                    Kanvas masterplan tropis bersih untuk merancang dari nol
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleLoadEmptyDirect}
+                  className="arscity-hud-btn"
+                  style={{
+                    padding: '8px 14px',
+                    borderRadius: '10px',
+                    fontSize: '11.5px',
+                    fontWeight: 700,
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                    alignSelf: 'flex-start',
+                  }}
+                >
+                  <Plus size={12} strokeWidth={2.4} style={{ color: '#FC8296' }} />
+                  <span>Mulai Kosong</span>
+                </button>
+              </div>
             </div>
+          </section>
 
-            <div className="wh-preset-card">
-              <div style={{ minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
+          {/* Section 2: Saved .arscity Cities */}
+          <section aria-label="Daftar Kota Tersimpan">
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: '10px',
+                marginBottom: '10px',
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <HardDrive size={13} style={{ color: '#FC8296' }} />
+                <span
+                  style={{
+                    fontSize: '10.5px',
+                    fontWeight: 700,
+                    letterSpacing: '0.10em',
+                    textTransform: 'uppercase',
+                    color: '#DBF2FC',
+                  }}
+                >
+                  Daftar Kota Tersimpan
+                </span>
+              </div>
+
+              {savedMapsList.length > 0 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <span
                     style={{
-                      fontSize: '10px',
-                      fontWeight: 800,
-                      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-                      padding: '2px 7px',
-                      borderRadius: '9999px',
-                      background: '#DBF2FC',
-                      color: '#072D59',
-                      border: '1px solid rgba(7, 45, 89, 0.18)',
-                      letterSpacing: '0.04em',
+                      fontSize: '11.5px',
+                      fontWeight: 700,
+                      color: '#DBF2FC',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: '5px',
                     }}
                   >
-                    SANDBOX 1600M
+                    <Clock size={12} style={{ color: '#FC8296' }} />
+                    Terakhir disunting: {savedMapsList[0].name}
                   </span>
-                  <span style={{ fontSize: '10px', fontWeight: 700, color: 'rgba(7, 45, 89, 0.72)' }}>
-                    Pahat Terain &amp; Sungai Bebas
-                  </span>
+                  {!isDrawer && (
+                    <button
+                      type="button"
+                      onClick={handleResumeLastCity}
+                      className="arscity-hud-btn arscity-hud-btn-accent"
+                      style={{
+                        padding: '4px 11px',
+                        borderRadius: '9999px',
+                        fontSize: '11px',
+                        fontWeight: 800,
+                      }}
+                    >
+                      <Play size={10} fill="#072D59" stroke="#072D59" />
+                      <span>Lanjutkan</span>
+                    </button>
+                  )}
                 </div>
-                <div style={{ fontSize: '15px', fontWeight: 800, letterSpacing: '-0.02em', color: '#072D59' }}>
-                  Lahan Kosong Standar
-                </div>
-                <div style={{ fontSize: '11.5px', color: 'rgba(7, 45, 89, 0.72)', marginTop: '3px', fontWeight: 500 }}>
-                  Kanvas masterplan tropis bersih untuk merancang kota dari nol
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleLoadEmptyDirect}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '9px 15px',
-                  borderRadius: '12px',
-                  background: '#072D59',
-                  border: '1.5px solid #072D59',
-                  color: '#DBF2FC',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
-              >
-                <Plus size={13} strokeWidth={2.4} style={{ color: '#FD6E8E' }} />
-                <span>Mulai Kosong</span>
-              </button>
+              )}
             </div>
-          </div>
 
-          {/* Barisan 3 Folder Kaca Interaktif */}
-          <div className="wh-folders-stage">
-            {/* Folder 1 (Kiri): Peta Bawaan Nusantara */}
-            <GlassFolder
-              label="Peta Bawaan Nusantara"
-              art="none"
-              action="none"
-              width={310}
-              tone="light"
-              appear={false}
-              files={folder1Files}
-              onFileSelect={(file) => {
-                if (file.id === 'preset-malioboro') {
-                  handleLoadMalioboro();
-                } else if (file.id === 'preset-simpang-layang') {
-                  handleLoadSimpangLayang();
-                } else if (file.id === 'preset-empty') {
-                  handleLoadEmptyDirect();
-                }
-              }}
-              menu={[
-                {
-                  label: 'Muat Ulang Koridor Malioboro',
-                  onSelect: handleLoadMalioboro,
-                  onClick: handleLoadMalioboro,
-                },
-                {
-                  label: 'Muat Koridor Simpang Layang Nusantara',
-                  onSelect: handleLoadSimpangLayang,
-                  onClick: handleLoadSimpangLayang,
-                },
-                {
-                  label: 'Buka Kanvas Kosong',
-                  onSelect: handleLoadEmptyDirect,
-                  onClick: handleLoadEmptyDirect,
-                },
-              ]}
-            />
-
-            {/* Folder 2 (Tengah): Penyimpanan Kota Saya */}
-            <GlassFolder
-              label="Penyimpanan Kota Saya"
-              art="none"
-              action="none"
-              width={310}
-              tone="light"
-              appear={false}
-              files={folder2Files}
-              onAdd={handleCreateNewCitySlot}
-              onFileSelect={(file) => {
-                if (file.id === 'new-city-placeholder') {
-                  handleCreateNewCitySlot();
-                } else if (file.id) {
-                  loadMap('saved', file.id, file.name);
-                }
-              }}
-            />
-
-            {/* Folder 3 (Kanan): Berkas Proyek & CAD */}
-            <GlassFolder
-              label="Berkas Proyek & CAD"
-              art="none"
-              action="none"
-              width={310}
-              tone="light"
-              appear={false}
-              files={folder3Files}
-              onFileSelect={(file) => {
-                if (file.id === 'action-import') {
-                  fileInputRef.current?.click();
-                } else if (file.id === 'action-export') {
-                  handleExportActiveCity();
-                } else if (file.id === 'action-clear') {
-                  handleClearAllSavedMaps();
-                }
-              }}
-              menu={[
-                {
-                  label: 'Impor Berkas Peta...',
-                  onSelect: () => fileInputRef.current?.click(),
-                  onClick: () => fileInputRef.current?.click(),
-                },
-                {
-                  label: 'Simpan Cadangan Kota Saat Ini',
-                  onSelect: handleExportActiveCity,
-                  onClick: handleExportActiveCity,
-                },
-                {
-                  label: 'Hapus Semua Simpanan Lama',
-                  danger: true,
-                  onSelect: handleClearAllSavedMaps,
-                  onClick: handleClearAllSavedMaps,
-                },
-              ]}
-            />
-          </div>
-
-          {/* Detailed List of Saved Cities with Action Menu */}
-          {savedMapsList.length > 0 && (
-            <div style={{ marginTop: '8px' }}>
+            {savedMapsList.length === 0 ? (
               <div
                 style={{
-                  fontSize: '11px',
-                  fontWeight: 700,
-                  color: '#0A2E5B',
-                  letterSpacing: '0.04em',
-                  textTransform: 'uppercase',
-                  marginBottom: '8px',
-                  paddingLeft: '4px'
+                  padding: '22px 18px',
+                  borderRadius: '14px',
+                  background: 'rgba(10, 46, 91, 0.28)',
+                  border: '1px dashed rgba(211, 239, 250, 0.18)',
+                  textAlign: 'center',
+                  color: 'rgba(211, 239, 250, 0.72)',
+                  fontSize: '12.5px',
+                  lineHeight: 1.5,
                 }}
               >
-                Daftar Kota Tersimpan
+                Belum ada proyek kota .arscity tersimpan di perangkat ini. Pilih preset Nusantara di atas, buat kota baru, atau impor berkas proyek.
               </div>
+            ) : (
               <div
                 style={{
                   display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(320px, 1fr))',
-                  gap: '10px'
+                  gridTemplateColumns: isDrawer
+                    ? '1fr'
+                    : 'repeat(auto-fill, minmax(310px, 1fr))',
+                  gap: '10px',
                 }}
               >
                 {savedMapsList.map((m) => (
                   <div
                     key={m.id}
+                    data-testid={`worldhub-saved-item-${m.id}`}
                     style={{
                       display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'space-between',
-                      padding: '13px 16px',
-                      background: '#FFFFFF',
-                      border: '1.5px solid rgba(7, 45, 89, 0.16)',
+                      flexDirection: 'column',
+                      gap: '10px',
+                      padding: '13px 15px',
+                      background: 'rgba(10, 46, 91, 0.44)',
+                      border: '1px solid rgba(211, 239, 250, 0.15)',
                       borderRadius: '14px',
                       boxShadow: 'none',
-                      transition: 'border-color 150ms ease',
+                      transition: 'border-color 150ms ease, background-color 150ms ease',
                     }}
                   >
                     <div
-                      style={{ cursor: 'pointer', flex: 1, minWidth: 0, marginRight: '10px' }}
-                      onClick={() => loadMap('saved', m.id, m.name)}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        width: '100%',
+                      }}
                     >
                       <div
-                        style={{
-                          fontSize: '13.5px',
-                          letterSpacing: '-0.015em',
-                          fontWeight: 700,
-                          color: '#072D59',
-                          whiteSpace: 'nowrap',
-                          overflow: 'hidden',
-                          textOverflow: 'ellipsis'
+                        style={{ cursor: 'pointer', flex: 1, minWidth: 0, marginRight: '10px' }}
+                        onClick={() => {
+                          if (renamingMapId !== m.id && deletingMapId !== m.id) {
+                            void handleLoadSavedCity(m);
+                          }
                         }}
                       >
-                        {m.name}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: '11px',
-                          fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
-                          fontVariantNumeric: 'tabular-nums',
-                          color: 'rgba(7, 45, 89, 0.72)',
-                          fontWeight: 600,
-                          marginTop: '3px',
-                        }}
-                      >
-                        {m.buildingCount} Gedung • {m.roadCount} Jalan • {formatDateShort(m.updatedAt)}
-                      </div>
-                    </div>
-
-                    <div style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                      <button
-                        onClick={() => loadMap('saved', m.id, m.name)}
-                        className="transition-all active:translate-x-[1px] active:translate-y-[2px] active:shadow-[1px_1px_0px_#072D59]"
-                        style={{
-                          padding: '4px 12px',
-                          borderRadius: '9999px',
-                          background: '#FD6E8E',
-                          border: '1.5px solid #072D59',
-                          color: '#072D59',
-                          boxShadow: '2px 2px 0px #072D59',
-                          fontSize: '11px',
-                          fontWeight: 800,
-                          cursor: 'pointer'
-                        }}
-                      >
-                        Buka
-                      </button>
-
-                      <button
-                        className="wh-menu-trigger"
-                        onClick={(e) => handleToggleMenu(e, m.id)}
-                        style={{
-                          width: '28px',
-                          height: '28px',
-                          borderRadius: '8px',
-                          background: 'var(--fill-control)',
-                          border: '1px solid var(--border)',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          cursor: 'pointer',
-                          color: 'var(--label)'
-                        }}
-                        title="Opsi Kota"
-                      >
-                        <MoreVertical size={14} />
-                      </button>
-
-                      {activeMenuMapId === m.id && (
                         <div
-                          className="wh-menu-popover"
-                          data-flipped={menuFlipUp ? 'up' : 'down'}
                           style={{
-                            position: 'absolute',
-                            right: 0,
-                            top: menuFlipUp ? 'auto' : '34px',
-                            bottom: menuFlipUp ? '34px' : 'auto',
-                            background: 'var(--surface-raised)',
-                            border: '1px solid var(--border)',
-                            borderRadius: '12px',
-                            boxShadow: 'var(--shadow-popover)',
-                            padding: '4px',
-                            zIndex: 30,
-                            minWidth: '130px',
-                            maxHeight: 'min(180px, calc(100vh - 100px))',
-                            overflowY: 'auto',
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: '2px'
+                            fontSize: '13.5px',
+                            letterSpacing: '-0.015em',
+                            fontWeight: 700,
+                            color: '#DBF2FC',
+                            whiteSpace: 'nowrap',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
                           }}
                         >
-                          <button
-                            onClick={() => handleRenameCity(m)}
+                          {m.name}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: '11px',
+                            fontFamily: "'JetBrains Mono', monospace",
+                            fontVariantNumeric: 'tabular-nums',
+                            color: 'rgba(211, 239, 250, 0.70)',
+                            fontWeight: 500,
+                            marginTop: '3px',
+                          }}
+                        >
+                          {m.buildingCount} Gedung · {m.roadCount} Jalan · {formatDateShort(m.updatedAt)}
+                        </div>
+                      </div>
+
+                      <div
+                        style={{
+                          position: 'relative',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleLoadSavedCity(m)}
+                          className="arscity-hud-btn arscity-hud-btn-accent"
+                          style={{
+                            padding: '5px 13px',
+                            borderRadius: '9999px',
+                            fontSize: '11.5px',
+                            fontWeight: 800,
+                          }}
+                        >
+                          Buka
+                        </button>
+
+                        <button
+                          type="button"
+                          className="wh-menu-trigger arscity-hud-btn"
+                          data-testid={`worldhub-menu-btn-${m.id}`}
+                          onClick={(e) => handleToggleMenu(e, m.id)}
+                          style={{
+                            width: '28px',
+                            height: '28px',
+                            borderRadius: '8px',
+                            padding: 0,
+                          }}
+                          title="Opsi Kota"
+                          aria-label={`Opsi kota ${m.name}`}
+                        >
+                          <MoreVertical size={14} />
+                        </button>
+
+                        {activeMenuMapId === m.id && (
+                          <div
+                            className="wh-menu-popover arscity-hud-panel"
+                            data-flipped={menuFlipUp ? 'up' : 'down'}
                             style={{
+                              position: 'absolute',
+                              right: 0,
+                              top: menuFlipUp ? 'auto' : '34px',
+                              bottom: menuFlipUp ? '34px' : 'auto',
+                              background: 'rgba(7, 22, 46, 0.96)',
+                              border: '1px solid rgba(211, 239, 250, 0.22)',
+                              borderRadius: '12px',
+                              boxShadow: '0 16px 36px rgba(3, 10, 24, 0.54)',
+                              padding: '5px',
+                              zIndex: 40,
+                              minWidth: '148px',
+                              maxHeight: 'min(180px, calc(100vh - 100px))',
+                              overflowY: 'auto',
                               display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              padding: '6px 10px',
-                              borderRadius: '6px',
-                              background: 'transparent',
-                              border: 'none',
-                              fontSize: '12px',
-                              color: 'var(--label)',
-                              cursor: 'pointer',
-                              textAlign: 'left'
+                              flexDirection: 'column',
+                              gap: '2px',
                             }}
                           >
-                            <Edit2 size={12} />
-                            <span>Ganti Nama</span>
+                            <button
+                              type="button"
+                              data-testid={`worldhub-rename-btn-${m.id}`}
+                              onClick={() => handleStartRenameCity(m)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '7px 10px',
+                                borderRadius: '7px',
+                                background: 'transparent',
+                                border: 'none',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                color: '#DBF2FC',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <Edit2 size={12} />
+                              <span>Ganti Nama</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              data-testid={`worldhub-duplicate-btn-${m.id}`}
+                              onClick={() => handleDuplicateCity(m)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '7px 10px',
+                                borderRadius: '7px',
+                                background: 'transparent',
+                                border: 'none',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                color: '#DBF2FC',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <Copy size={12} />
+                              <span>Duplikat</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              data-testid={`worldhub-export-btn-${m.id}`}
+                              onClick={() => handleExportCity(m)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '7px 10px',
+                                borderRadius: '7px',
+                                background: 'transparent',
+                                border: 'none',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                color: '#DBF2FC',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <Download size={12} />
+                              <span>Ekspor (.arscity)</span>
+                            </button>
+
+                            <div
+                              style={{
+                                height: '1px',
+                                background: 'rgba(211, 239, 250, 0.14)',
+                                margin: '3px 4px',
+                              }}
+                            />
+
+                            <button
+                              type="button"
+                              data-testid={`worldhub-delete-btn-${m.id}`}
+                              onClick={() => handleRequestDeleteCity(m)}
+                              style={{
+                                display: 'flex',
+                                alignItems: 'center',
+                                gap: '8px',
+                                padding: '7px 10px',
+                                borderRadius: '7px',
+                                background: 'transparent',
+                                border: 'none',
+                                fontSize: '12px',
+                                fontWeight: 600,
+                                color: '#FCA5A5',
+                                cursor: 'pointer',
+                                textAlign: 'left',
+                              }}
+                            >
+                              <Trash2 size={12} />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Inline Dark Navy Archviz Glass Rename Form (Electron-safe, zero window.prompt) */}
+                    {renamingMapId === m.id && (
+                      <form
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          void handleCommitRenameCity(m);
+                        }}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '6px',
+                          paddingTop: '8px',
+                          borderTop: '1px solid rgba(211, 239, 250, 0.12)',
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          data-testid={`worldhub-rename-input-${m.id}`}
+                          aria-label={`Nama baru untuk ${m.name}`}
+                          value={renameDraft}
+                          onChange={(e) => setRenameDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setRenamingMapId(null);
+                              setRenameDraft('');
+                            }
+                          }}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            padding: '6px 10px',
+                            borderRadius: '8px',
+                            background: 'rgba(7, 22, 46, 0.88)',
+                            border: '1px solid rgba(253, 110, 142, 0.55)',
+                            color: '#EFF8FD',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            outline: 'none',
+                          }}
+                        />
+                        <button
+                          type="submit"
+                          data-testid={`worldhub-rename-confirm-${m.id}`}
+                          className="arscity-hud-btn arscity-hud-btn-accent"
+                          style={{
+                            padding: '6px 11px',
+                            borderRadius: '8px',
+                            fontSize: '11px',
+                            fontWeight: 800,
+                          }}
+                        >
+                          Simpan
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRenamingMapId(null);
+                            setRenameDraft('');
+                          }}
+                          className="arscity-hud-btn"
+                          style={{
+                            padding: '6px 10px',
+                            borderRadius: '8px',
+                            fontSize: '11px',
+                          }}
+                        >
+                          Batal
+                        </button>
+                      </form>
+                    )}
+
+                    {/* Inline Dark Navy Archviz Glass Delete Confirmation (zero native OS window.confirm) */}
+                    {deletingMapId === m.id && (
+                      <div
+                        data-testid={`worldhub-delete-confirm-bar-${m.id}`}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: '8px',
+                          paddingTop: '8px',
+                          borderTop: '1px solid rgba(252, 165, 165, 0.22)',
+                          flexWrap: 'wrap',
+                        }}
+                      >
+                        <span
+                          style={{
+                            fontSize: '11.5px',
+                            fontWeight: 600,
+                            color: '#FCA5A5',
+                          }}
+                        >
+                          Hapus proyek kota ini secara permanen?
+                        </span>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <button
+                            type="button"
+                            onClick={() => setDeletingMapId(null)}
+                            className="arscity-hud-btn"
+                            style={{
+                              padding: '5px 10px',
+                              borderRadius: '8px',
+                              fontSize: '11px',
+                            }}
+                          >
+                            Batal
                           </button>
-
                           <button
-                            onClick={() => handleDuplicateCity(m)}
+                            type="button"
+                            data-testid={`worldhub-delete-confirm-${m.id}`}
+                            onClick={() => void handleConfirmDeleteCity(m)}
                             style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              padding: '6px 10px',
-                              borderRadius: '6px',
-                              background: 'transparent',
-                              border: 'none',
-                              fontSize: '12px',
-                              color: 'var(--label)',
+                              padding: '5px 11px',
+                              borderRadius: '8px',
+                              border: '1px solid rgba(252, 165, 165, 0.45)',
+                              background: 'rgba(220, 38, 38, 0.28)',
+                              color: '#FEE2E2',
+                              fontSize: '11px',
+                              fontWeight: 700,
                               cursor: 'pointer',
-                              textAlign: 'left'
                             }}
                           >
-                            <Copy size={12} />
-                            <span>Duplikat</span>
-                          </button>
-
-                          <button
-                            onClick={() => handleExportCity(m)}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              padding: '6px 10px',
-                              borderRadius: '6px',
-                              background: 'transparent',
-                              border: 'none',
-                              fontSize: '12px',
-                              color: 'var(--label)',
-                              cursor: 'pointer',
-                              textAlign: 'left'
-                            }}
-                          >
-                            <Download size={12} />
-                            <span>Ekspor (.arscity)</span>
-                          </button>
-
-                          <div style={{ height: '1px', background: 'var(--separator)', margin: '2px 0' }} />
-
-                          <button
-                            onClick={() => handleDeleteCity(m)}
-                            style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              padding: '6px 10px',
-                              borderRadius: '6px',
-                              background: 'transparent',
-                              border: 'none',
-                              fontSize: '12px',
-                              color: 'var(--bad)',
-                              cursor: 'pointer',
-                              textAlign: 'left'
-                            }}
-                          >
-                            <Trash2 size={12} />
-                            <span>Hapus</span>
+                            Hapus Permanen
                           </button>
                         </div>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </div>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+          </section>
         </div>
       </div>
-
-      {/* Loading Overlay */}
-      {isLoadingMap && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 200,
-            backgroundColor: 'var(--scrim)',
-            backdropFilter: 'blur(28px)',
-            WebkitBackdropFilter: 'blur(28px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <div
-            style={{
-              backgroundColor: 'var(--surface-raised)',
-              border: '1px solid var(--border)',
-              borderRadius: '24px',
-              padding: '28px 36px',
-              boxShadow: 'var(--shadow-modal)',
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: '16px',
-            }}
-          >
-            <div
-              style={{
-                width: '44px',
-                height: '44px',
-                borderRadius: '50%',
-                border: '3px solid var(--accent-subtle)',
-                borderTopColor: 'var(--accent)',
-                animation: 'spin 0.8s linear infinite',
-              }}
-            />
-            <div
-              style={{
-                fontSize: '15px',
-                fontWeight: 600,
-                color: 'var(--label)',
-                letterSpacing: '-0.01em',
-              }}
-            >
-              {loadingMapMessage}
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

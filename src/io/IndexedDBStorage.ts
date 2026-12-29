@@ -130,6 +130,12 @@ export class IndexedDBStorage {
       const timer = setTimeout(() => {
         if (this.pendingRequests.has(id)) {
           this.pendingRequests.delete(id);
+          // Retire unresponsive worker so subsequent calls fall back immediately without repeated 4s stalls
+          this.workerFailed = true;
+          try {
+            this.worker?.terminate();
+          } catch {}
+          this.worker = null;
           reject(new Error('Storage worker operation timed out'));
         }
       }, timeoutMs);
@@ -623,17 +629,20 @@ export class IndexedDBStorage {
 
   public static async loadMapById(id: string): Promise<CitySaveData | null> {
     const fromIdb = await this.loadSlot(id);
-    if (fromIdb) return fromIdb;
     const desktop = getDesktopBridge();
     if (desktop) {
       try {
         const nativeRes = await desktop.loadNativeCity(id);
         if (nativeRes.success && nativeRes.data) {
-          return JSON.parse(nativeRes.data) as CitySaveData;
+          const fromDisk = JSON.parse(nativeRes.data) as CitySaveData;
+          if (!fromIdb) return fromDisk;
+          const diskTs = typeof fromDisk.timestamp === 'number' ? fromDisk.timestamp : 0;
+          const idbTs = typeof fromIdb.timestamp === 'number' ? fromIdb.timestamp : 0;
+          return diskTs >= idbTs ? fromDisk : fromIdb;
         }
       } catch {}
     }
-    return null;
+    return fromIdb;
   }
 
   public static async saveMapById(
@@ -644,7 +653,18 @@ export class IndexedDBStorage {
     state.cityTitle = name;
     state.timestamp = state.timestamp || Date.now();
     this.addKnownMapId(id);
-    return this.saveSlot(id, state);
+    const res = await this.saveSlot(id, state);
+    if (res.success) {
+      const desktop = getDesktopBridge();
+      if (desktop && typeof desktop.saveNativeCity === 'function') {
+        try {
+          await desktop.saveNativeCity(id, name, JSON.stringify(state));
+        } catch (err) {
+          console.warn('[IndexedDBStorage] Native desktop save mirror warning:', err);
+        }
+      }
+    }
+    return res;
   }
 
   public static async deleteMapById(id: string): Promise<void> {

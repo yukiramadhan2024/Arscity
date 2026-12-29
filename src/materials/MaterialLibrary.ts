@@ -1349,16 +1349,20 @@ export class MaterialLibrary {
     let settled = 0;
 
     if (inflight.length > 0) {
+      let raceDone = false;
       const tracked = inflight.map((p) =>
         p.finally(() => {
           settled++;
-          onProgress?.(settled, inflight.length);
+          if (!raceDone) {
+            onProgress?.(settled, inflight.length);
+          }
         })
       );
       await Promise.race([
         Promise.allSettled(tracked),
         new Promise<void>((resolve) => setTimeout(resolve, Math.max(50, timeoutMs))),
       ]);
+      raceDone = true;
     }
 
     // Flush EVERY queued texture source swap immediately during preload (instead of 2/frame)

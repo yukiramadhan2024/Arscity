@@ -68,31 +68,29 @@ describe('Arscity Mandatory 8-Color Theme System (COLORS Specification Card)', (
     expect(content).toContain('ARSCITY');
   });
 
-  it('8. LoginPage renders clean Architectural Launchpad with vector artwork and zero AI indicators', () => {
+  it('8. LoginPage renders Live 3D Cinematic Title Screen in Dark Navy Archviz Glass with zero gimmicks or 2D diorama', () => {
     const loginPath = path.resolve(__dirname, '../src/ui/components/LoginPage.tsx');
     const content = fs.readFileSync(loginPath, 'utf-8');
 
-    expect(content).toContain('Rancang Kota Impian');
-    expect(content).toContain("di <span style={{ color: '#FD6E8E' }}>ARSCITY</span>");
-    expect(content).toContain('Buat Kota Baru');
-    expect(content).toContain('Lanjutkan Pembangunan');
-    expect(content).toContain('Buka Peta Tersimpan');
-    expect(content).toContain('Studio CAD Mandiri');
-    expect(content).toContain('Impor Peta');
-    expect(content).toContain('ArchitecturalVectorDiorama');
-    expect(content).not.toContain('Tugu Pal Putih Yogyakarta');
-    expect(content).not.toContain('LRT Koridor Tropis');
-    expect(content).not.toContain('LIVE 3D VIEWPORT');
-    expect(content).not.toContain('STUDIO RELEASE');
-    expect(content).not.toContain('Penyimpanan lokal di perangkat Anda');
-    expect(content).not.toContain('4px 5px 0px #072D59');
-    expect(content).not.toContain('3px 4px 0px #072D59');
-    expect(content).toContain("boxShadow: '2px 2px 0px #072D59'");
-    expect(content).not.toContain('0 16px 36px rgba(7, 45, 89, 0.12)');
+    expect(content).toContain('cinematic-title-screen');
+    expect(content).toContain('Lanjutkan');
+    expect(content).toContain('Kota Baru');
+    expect(content).toContain('Muat Kota');
+    expect(content).toContain('Pengaturan');
+    expect(content).toContain('Keluar');
+    expect(content).toContain('08:30');
+    expect(content).toContain('17:15');
+    expect(content).toContain('20:00');
     expect(content).toContain("width: '100vw'");
     expect(content).toContain("height: '100vh'");
-    expect(content).toContain('rgba(10, 46, 91, 0.10)');
-    expect(content).toContain('BM-01');
+    expect(content).toContain('arscity-hud-panel');
+    expect(content).not.toContain('Rancang Kota Impian');
+    expect(content).not.toContain('ArchitecturalVectorDiorama');
+    expect(content).not.toContain('rounded-[36px]');
+    expect(content).not.toContain("boxShadow: '2px 2px 0px #072D59'");
+    expect(content).not.toContain('4px 5px 0px #072D59');
+    expect(content).not.toContain('3px 4px 0px #072D59');
+    expect(content).not.toContain('BM-01');
   });
 
     it('9. ArchitecturalVectorDiorama renders full-bleed civil & architectural CAD sheet with mandatory pastel palette', () => {

@@ -1,25 +1,26 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
-  RotateCcw,
+  ArrowRight,
+  Plus,
   FolderOpen,
-  Upload,
+  Settings,
+  Power,
+  Sunrise,
+  Sunset,
+  Moon,
   Volume2,
   VolumeX,
-  ArrowRight,
-  Compass,
   Building2,
   Route,
-  Clock,
 } from 'lucide-react';
 import { useUIStore } from '../state/useUIStore';
 import { ArscityLogo } from './ArscityLogo';
-import { ArchitecturalVectorDiorama } from './ArchitecturalVectorDiorama';
+import { WorldHubModal, type WorldHubMutationEvent } from './WorldHubModal';
 import { IndexedDBStorage, SavedMapMeta } from '../../io/IndexedDBStorage';
-import { GeoJSONImporter } from '../../io/GeoJSONImporter';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
-import { showSnackbar } from '../state/useSnackbarStore';
 import { CitySaveData } from '../../io/CitySerializer';
-import { createMalioboroMapData } from '../../world/MalioboroPreset';
+import { createSimpangLayangMapData } from '../../world/SimpangLayangPreset';
+import { getDesktopBridge } from '../../core/desktop/DesktopBridge';
 
 export interface LoginPageProps {
   onSuccess?: () => void;
@@ -29,602 +30,712 @@ export const ArchitecturalCityBackground: React.FC<React.HTMLAttributes<HTMLDivE
   <div {...props} style={{ pointerEvents: 'none', ...(props.style || {}) }} />
 );
 
+export const TITLE_TIME_PRESETS: ReadonlyArray<{
+  id: 'pagi' | 'senja' | 'malam';
+  label: string;
+  clock: string;
+  hour: number;
+}> = [
+  { id: 'pagi', label: 'Pagi', clock: '08:30', hour: 8.5 },
+  { id: 'senja', label: 'Senja', clock: '17:15', hour: 17.25 },
+  { id: 'malam', label: 'Malam', clock: '20:00', hour: 20.0 },
+];
+
 interface CityLaunchSummary {
-  id: string | null;
+  id: string;
   name: string;
+  mapType?: 'saved' | 'simpang_layang' | 'malioboro' | 'empty';
   buildingCount: number;
   roadLengthKm: number;
-  timeOfDay: number;
   isFallbackPreset: boolean;
 }
 
-function formatWibClock(hourFloat: number): string {
-  const normalized = ((hourFloat % 24) + 24) % 24;
-  const hh = Math.floor(normalized);
-  const mm = Math.round((normalized - hh) * 60) % 60;
-  return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')} WIB`;
+export function resolveClosestTitleTimeId(hour: number | undefined): 'pagi' | 'senja' | 'malam' {
+  if (typeof hour !== 'number' || !Number.isFinite(hour)) return 'senja';
+  const h = ((hour % 24) + 24) % 24;
+  if (h >= 18.5 || h < 5.0) return 'malam';
+  if (h >= 5.0 && h < 13.0) return 'pagi';
+  return 'senja';
 }
 
-function computeRoadLengthKmFromSave(data: CitySaveData): number {
+export function computeRoadLengthKmFromSave(data: CitySaveData): number {
   const edges = data?.roads?.edges || [];
   let totalMeters = 0;
   for (const edge of edges) {
-    if (typeof edge.length === 'number' && Number.isFinite(edge.length)) {
+    if (typeof edge.length === 'number' && Number.isFinite(edge.length) && edge.length > 0) {
       totalMeters += edge.length;
     } else if (Array.isArray(edge.controlPoints) && edge.controlPoints.length >= 2) {
-      const p0 = edge.controlPoints[0];
-      const pN = edge.controlPoints[edge.controlPoints.length - 1];
-      totalMeters += Math.hypot((pN[0] || 0) - (p0[0] || 0), (pN[2] || 0) - (p0[2] || 0));
+      for (let i = 0; i < edge.controlPoints.length - 1; i++) {
+        const pA = edge.controlPoints[i];
+        const pB = edge.controlPoints[i + 1];
+        totalMeters += Math.hypot((pB[0] || 0) - (pA[0] || 0), (pB[2] || 0) - (pA[2] || 0));
+      }
     }
   }
   return totalMeters / 1000;
 }
 
-const OUTER_GEODETIC_MARKS: Array<{ x: number; y: number; code: string }> = [
-  { x: 64, y: 74, code: 'BM-01' },
-  { x: 430, y: 60, code: 'BM-02' },
-  { x: 745, y: 58, code: 'BM-03' },
-  { x: 1015, y: 62, code: 'BM-04' },
-  { x: 1368, y: 94, code: 'BM-05' },
-  { x: 58, y: 450, code: 'GCP-01' },
-  { x: 1384, y: 450, code: 'GCP-02' },
-  { x: 70, y: 832, code: 'BM-06' },
-  { x: 495, y: 846, code: 'BM-07' },
-  { x: 935, y: 846, code: 'BM-08' },
-  { x: 1366, y: 824, code: 'BM-09' },
-];
-
-const PARCEL_CLUSTERS: Array<{ x: number; y: number; rot: number; cols: number; rows: number }> = [
-  { x: 120, y: 12, rot: -14, cols: 5, rows: 2 },
-  { x: 520, y: 16, rot: 8, cols: 6, rows: 2 },
-  { x: 960, y: 18, rot: -11, cols: 5, rows: 2 },
-  { x: 36, y: 585, rot: 17, cols: 3, rows: 4 },
-  { x: 340, y: 765, rot: -9, cols: 6, rows: 2 },
-  { x: 760, y: 762, rot: 12, cols: 5, rows: 2 },
-  { x: 1185, y: 715, rot: -16, cols: 4, rows: 3 },
-  { x: 1265, y: 270, rot: 19, cols: 3, rows: 4 },
-];
-
-const CROSSWALK_OFFSETS = [-12, -6, 0, 6, 12];
+function createDefaultSimpangSummary(): CityLaunchSummary {
+  const preset = createSimpangLayangMapData();
+  return {
+    id: 'simpang_layang_preset',
+    name: preset.cityTitle || 'Koridor Simpang Layang Nusantara',
+    mapType: 'simpang_layang',
+    buildingCount: (preset.buildings?.length || 0) + (preset.customBuildings?.length || 0),
+    roadLengthKm: computeRoadLengthKmFromSave(preset),
+    isFallbackPreset: true,
+  };
+}
 
 /**
- * LoginPage - Halaman Masuk Utama Arscity
+ * LoginPage — Live 3D Cinematic Title Screen (Arscity v13.0)
  *
- * Desain arsitektural 2 kolom yang presisi, mewah, dan bertema pastel:
- * - Menggunakan palet pastel wajib: Seal Blue (#DBF2FC/#D3EFFA), Navy Blue (#072D59/#0A2E5B), Crimson Pink (#FD6E8E/#FC8296)
- * - Latar belakang penuh layar (100vw x 100vh) berupa peta CAD masterplan, kontur bukit, kavling miring, dan jaringan jalan
- * - Kolom kanan terisi penuh oleh lembar gambar kerja arsitektur dan teknik sipil monoline 100% SVG
+ * Full-screen live Three.js city background (100vw x 100vh) framed at Senja Golden Hour (17:15 WIB)
+ * with an unobtrusive Dark Navy Archviz Glass editorial vertical menu on the left,
+ * right-side slide-over Muat Kota drawer, direct Pengaturan access, quiet Desktop Keluar footer,
+ * and subtle bottom-right time-of-day backdrop switches + audio mute toggle.
  */
 export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
-  const {
-    loginAsGuest,
-    openMapHub,
-    loadMap,
-    engine,
-    openNewMapCustomizer,
-    setShowCustomBuildingStudio,
-  } = useUIStore();
+  const engine = useUIStore((s) => s.engine);
+  const openNewMapCustomizer = useUIStore((s) => s.openNewMapCustomizer);
+  const setShowSettings = useUIStore((s) => s.setShowSettings);
+  const continueFromTitleBackdrop = useUIStore((s) => s.continueFromTitleBackdrop);
+  const titleBackdropSummary = useUIStore((s) => s.titleBackdropSummary);
+  const setTitleBackdropSummary = useUIStore((s) => s.setTitleBackdropSummary);
+  const savedMapsFromStore = useUIStore((s) => s.savedMapsList);
+  const storeTimeOfDay = useUIStore((s) => s.timeOfDay);
+  const soundEnabled = useUIStore((s) => s.soundEnabled);
+  const toggleSound = useUIStore((s) => s.toggleSound);
 
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [savedMaps, setSavedMaps] = useState<SavedMapMeta[]>([]);
-  const [latestSummary, setLatestSummary] = useState<CityLaunchSummary>(() => {
-    const preset = createMalioboroMapData();
-    return {
-      id: null,
-      name: preset.cityTitle || 'Koridor Malioboro Yogyakarta',
-      buildingCount: (preset.buildings?.length || 0) + (preset.customBuildings?.length || 0),
-      roadLengthKm: computeRoadLengthKmFromSave(preset),
-      timeOfDay: preset.environment?.timeOfDay ?? 16.25,
-      isFallbackPreset: true,
-    };
-  });
-  const [isAudioMuted, setIsAudioMuted] = useState<boolean>(true);
-  const [isImporting, setIsImporting] = useState<boolean>(false);
+  const desktopBridge = getDesktopBridge();
 
+  const [savedMaps, setSavedMaps] = useState<SavedMapMeta[]>(savedMapsFromStore || []);
+  const [latestSummary, setLatestSummary] = useState<CityLaunchSummary>(() =>
+    titleBackdropSummary ? { ...titleBackdropSummary } : createDefaultSimpangSummary()
+  );
+  const [selectedTimeId, setSelectedTimeId] = useState<'pagi' | 'senja' | 'malam'>(() =>
+    titleBackdropSummary ? resolveClosestTitleTimeId(storeTimeOfDay) : 'senja'
+  );
+  const [isLoadDrawerOpen, setIsLoadDrawerOpen] = useState<boolean>(false);
+  const [isContinuing, setIsContinuing] = useState<boolean>(false);
+
+  const isAudioMuted = !soundEnabled;
+
+  // Sync live telemetry pushed by App.tsx or Engine.enterTitleAttractFromCurrentWorld()
   useEffect(() => {
-    let isMounted = true;
-    IndexedDBStorage.listSavedMaps()
-      .then(async (list) => {
-        if (!isMounted || !list || list.length === 0) return;
-        setSavedMaps(list);
-        const latestMeta = list[0];
-        const saveData = await IndexedDBStorage.loadMapById(latestMeta.id);
-        if (!isMounted) return;
-        if (saveData) {
-          setLatestSummary({
+    if (titleBackdropSummary) {
+      setLatestSummary({ ...titleBackdropSummary });
+    }
+  }, [titleBackdropSummary]);
+
+  // Keep time-of-day switch synced with live world clock (e.g. when returning from Malam or Pagi gameplay)
+  useEffect(() => {
+    if (titleBackdropSummary && typeof storeTimeOfDay === 'number' && Number.isFinite(storeTimeOfDay)) {
+      setSelectedTimeId(resolveClosestTitleTimeId(storeTimeOfDay));
+    }
+  }, [titleBackdropSummary, storeTimeOfDay]);
+
+  const syncSavedSummary = useCallback(async (listInput?: SavedMapMeta[]): Promise<CityLaunchSummary> => {
+    try {
+      const list = listInput ?? (await IndexedDBStorage.listSavedMaps());
+      setSavedMaps(list || []);
+      if (!list || list.length === 0) {
+        const fallback = createDefaultSimpangSummary();
+        setLatestSummary(fallback);
+        return fallback;
+      }
+      const latestMeta = list[0];
+      const saveData = await IndexedDBStorage.loadMapById(latestMeta.id);
+      const nextSummary: CityLaunchSummary = saveData
+        ? {
             id: latestMeta.id,
             name: saveData.cityTitle || latestMeta.name,
+            mapType: 'saved',
             buildingCount:
               (saveData.buildings?.length || 0) + (saveData.customBuildings?.length || 0),
             roadLengthKm: computeRoadLengthKmFromSave(saveData),
-            timeOfDay: saveData.environment?.timeOfDay ?? 16.25,
             isFallbackPreset: false,
-          });
-        } else {
-          setLatestSummary({
+          }
+        : {
             id: latestMeta.id,
             name: latestMeta.name,
+            mapType: 'saved',
             buildingCount: latestMeta.buildingCount || 0,
             roadLengthKm: (latestMeta.roadCount || 0) * 0.06,
-            timeOfDay: 16.25,
             isFallbackPreset: false,
-          });
-        }
-      })
-      .catch(() => { });
-    return () => {
-      isMounted = false;
-    };
+          };
+      setLatestSummary(nextSummary);
+      return nextSummary;
+    } catch {
+      const fallback = createDefaultSimpangSummary();
+      setLatestSummary(fallback);
+      return fallback;
+    }
   }, []);
 
-  const handleStartPlay = () => {
-    proceduralAudio.playTaptic('medium');
-    loginAsGuest();
-    useUIStore.setState({ isMapHubOpen: false });
-    openNewMapCustomizer();
-    if (onSuccess) onSuccess();
-  };
+  useEffect(() => {
+    let active = true;
+    IndexedDBStorage.listSavedMaps()
+      .then((list) => {
+        if (!active) return;
+        setSavedMaps(list || []);
+        // Do NOT clobber an already-live 3D backdrop summary (e.g. returned from Malioboro or custom city)
+        const curStore = useUIStore.getState();
+        const curEngine = curStore.engine;
+        const hasLiveBackdrop = Boolean(curEngine?.titleBackdropLoaded && curStore.titleBackdropSummary);
+        if (!hasLiveBackdrop && list && list.length > 0) {
+          void syncSavedSummary(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [syncSavedSummary]);
 
-  const handleContinueLast = async () => {
-    proceduralAudio.playTaptic('medium');
-    loginAsGuest();
-    if (latestSummary.id && savedMaps.length > 0) {
-      await loadMap('saved', latestSummary.id, latestSummary.name);
-    } else {
-      await loadMap('malioboro', 'malioboro_preset', 'Koridor Malioboro Yogyakarta');
+  // Keep local saved count synced with store mutations
+  useEffect(() => {
+    if (savedMapsFromStore && savedMapsFromStore.length !== savedMaps.length) {
+      setSavedMaps(savedMapsFromStore);
     }
-    useUIStore.setState({ currentScreen: 'game', isMapHubOpen: false });
-    if (onSuccess) onSuccess();
-  };
+  }, [savedMapsFromStore, savedMaps.length]);
 
-  const handleOpenLibrary = () => {
-    proceduralAudio.playTaptic('light');
-    loginAsGuest();
-    openMapHub();
-    if (onSuccess) onSuccess();
-  };
+  const activeTimePreset =
+    TITLE_TIME_PRESETS.find((t) => t.id === selectedTimeId) || TITLE_TIME_PRESETS[1];
 
-  const handleOpenStandaloneCad = () => {
-    proceduralAudio.playTaptic('medium');
-    setShowCustomBuildingStudio(true);
-  };
+  const handleDrawerSavedMapsMutated = useCallback(
+    async (updated: SavedMapMeta[], event?: WorldHubMutationEvent) => {
+      setSavedMaps(updated || []);
 
-  const handleFileImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setIsImporting(true);
-    proceduralAudio.playTaptic('light');
-    loginAsGuest();
+      if (event?.action === 'rename' && event.mapId === latestSummary.id && event.newName) {
+        const renamedSummary: CityLaunchSummary = {
+          ...latestSummary,
+          name: event.newName,
+        };
+        setLatestSummary(renamedSummary);
+        setTitleBackdropSummary(renamedSummary, true);
+        return;
+      }
 
-    try {
+      if (event?.action === 'delete' && event.mapId === latestSummary.id) {
+        const nextSummary = await syncSavedSummary(updated);
+        const curEngine = engine || useUIStore.getState().engine;
+        if (curEngine && typeof curEngine.loadTitleBackdrop === 'function') {
+          const nextTop = updated && updated.length > 0 ? updated[0] : null;
+          const res = await curEngine.loadTitleBackdrop({
+            savedCityId: nextTop?.id ?? null,
+            savedCityName: nextTop?.name ?? null,
+            timeOfDay: activeTimePreset.hour,
+          });
+          if (!res.cancelled) {
+            const refreshedSummary: CityLaunchSummary = {
+              id: res.mapId,
+              name: res.mapName,
+              mapType: res.mapType,
+              buildingCount: res.buildingCount,
+              roadLengthKm: res.roadLengthKm,
+              isFallbackPreset: res.mapType === 'simpang_layang',
+            };
+            setLatestSummary(refreshedSummary);
+            setTitleBackdropSummary(refreshedSummary, true);
+            useUIStore.setState({
+              activeMapId: res.mapId,
+              activeCityId: res.mapId,
+              activeMapName: res.mapName,
+            });
+          }
+        } else {
+          setTitleBackdropSummary(nextSummary, false);
+        }
+        return;
+      }
+
+      // If no live backdrop is loaded yet, keep summary synced to the top saved map
       const curEngine = engine || useUIStore.getState().engine;
-      if (!curEngine) {
-        await loadMap('empty', 'empty_map', 'Kanvas Impor');
+      if (!curEngine?.titleBackdropLoaded) {
+        await syncSavedSummary(updated);
       }
-      const targetEngine = engine || useUIStore.getState().engine;
-      if (targetEngine) {
-        const res = await GeoJSONImporter.importFromFile(file, targetEngine);
-        showSnackbar({
-          variant: 'success',
-          title: 'Peta Berhasil Diimpor',
-          detail: `+${res.roadsCount} Jalan • +${res.buildingsCount} Gedung`,
-        });
-      }
-      useUIStore.setState({ currentScreen: 'game', isMapHubOpen: false });
-      if (onSuccess) onSuccess();
-    } catch (err: any) {
-      showSnackbar({
-        variant: 'warning',
-        title: 'Gagal Mengimpor',
-        detail: err?.message || 'Format tidak valid',
+    },
+    [activeTimePreset.hour, engine, latestSummary, setTitleBackdropSummary, syncSavedSummary]
+  );
+
+  const handleContinue = async () => {
+    if (isContinuing) return;
+    setIsContinuing(true);
+    proceduralAudio.playTaptic('medium');
+    try {
+      const targetMapType =
+        latestSummary.mapType || (latestSummary.isFallbackPreset ? 'simpang_layang' : 'saved');
+      await continueFromTitleBackdrop({
+        mapType: targetMapType,
+        mapId: latestSummary.id,
+        mapName: latestSummary.name,
+        timeOfDay: useUIStore.getState().timeOfDay ?? activeTimePreset.hour,
+        preserveUnsavedChanges: true,
       });
+      if (onSuccess) onSuccess();
     } finally {
-      setIsImporting(false);
-      if (e.target) e.target.value = '';
+      setIsContinuing(false);
     }
+  };
+
+  const handleNewCity = () => {
+    proceduralAudio.playTaptic('medium');
+    setIsLoadDrawerOpen(false);
+    openNewMapCustomizer();
+  };
+
+  const handleToggleLoadDrawer = () => {
+    proceduralAudio.playTaptic('light');
+    setIsLoadDrawerOpen((prev) => !prev);
+  };
+
+  const handleOpenSettings = () => {
+    proceduralAudio.playTaptic('light');
+    setIsLoadDrawerOpen(false);
+    setShowSettings(true);
+  };
+
+  const handleQuitApp = () => {
+    proceduralAudio.playTaptic('light');
+    if (desktopBridge && typeof desktopBridge.quitApp === 'function') {
+      void desktopBridge.quitApp();
+    }
+  };
+
+  const handleSelectBackdropTime = (preset: (typeof TITLE_TIME_PRESETS)[number]) => {
+    proceduralAudio.playTaptic('selection');
+    setSelectedTimeId(preset.id);
+    const curEngine = engine || useUIStore.getState().engine;
+    if (curEngine && typeof curEngine.setTimeOfDay === 'function') {
+      curEngine.setTimeOfDay(preset.hour, 172);
+    }
+    useUIStore.setState({ timeOfDay: preset.hour });
   };
 
   const toggleAudio = () => {
-    const nextMuted = !isAudioMuted;
-    setIsAudioMuted(nextMuted);
-    proceduralAudio.setMuted(nextMuted);
+    const willEnable = !soundEnabled;
+    toggleSound();
+    if (willEnable) {
+      proceduralAudio.playTaptic('light');
+    }
+  };
+
+  const renderTimeIcon = (id: 'pagi' | 'senja' | 'malam') => {
+    if (id === 'pagi') return <Sunrise size={13} strokeWidth={2.1} />;
+    if (id === 'malam') return <Moon size={13} strokeWidth={2.1} />;
+    return <Sunset size={13} strokeWidth={2.1} />;
   };
 
   return (
-    <main
-      className="auth-root-container"
-      aria-label="Gerbang Masuk Arscity"
-      style={{
-        position: 'fixed',
-        inset: 0,
-        zIndex: 70,
-        width: '100vw',
-        height: '100vh',
-        overflow: 'hidden',
-        background: 'linear-gradient(155deg, #DBF2FC 0%, #F0F9FE 52%, #D8F0FA 100%)',
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        padding: '24px',
-        boxSizing: 'border-box',
-        userSelect: 'none',
-        fontFamily: "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif",
-      }}
-    >
-      {/* 1. Latar Belakang Penuh Peta CAD Masterplan, Kontur Bukit, Kavling Miring & Perempatan Jalan */}
-      <svg
-        className="fixed inset-0 pointer-events-none"
-        style={{ width: '100vw', height: '100vh' }}
-        viewBox="0 0 1440 900"
-        preserveAspectRatio="xMidYMid slice"
-        xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-      >
-          <defs>
-            <pattern id="loginCadGridMinor" width="48" height="48" patternUnits="userSpaceOnUse">
-              <path d="M 48 0 L 0 0 0 48" fill="none" stroke="rgba(10, 46, 91, 0.05)" strokeWidth="0.7" />
-            </pattern>
-            <pattern id="loginCadGridMajor" width="240" height="240" patternUnits="userSpaceOnUse">
-              <rect width="240" height="240" fill="url(#loginCadGridMinor)" />
-              <path d="M 240 0 L 0 0 0 240" fill="none" stroke="rgba(10, 46, 91, 0.09)" strokeWidth="0.9" />
-            </pattern>
-          </defs>
-
-          <rect x="0" y="0" width="1440" height="900" fill="url(#loginCadGridMajor)" />
-
-          {/* Garis Sumbu Proyeksi Ortogonal & Diagonal */}
-          <g fill="none" stroke="rgba(10, 46, 91, 0.10)" strokeWidth="1" strokeDasharray="16 6 2 6">
-            <line x1="0" y1="108" x2="1440" y2="108" />
-            <line x1="0" y1="794" x2="1440" y2="794" />
-            <line x1="92" y1="0" x2="92" y2="900" />
-            <line x1="1348" y1="0" x2="1348" y2="900" />
-            <line x1="-60" y1="260" x2="1500" y2="-40" />
-            <line x1="-60" y1="920" x2="1500" y2="620" />
-            <line x1="160" y1="-40" x2="1380" y2="940" />
-            <line x1="1320" y1="-40" x2="100" y2="940" />
-          </g>
-
-          {/* Kontur Topografi Bukit Kiri, Atas, & Teras Sungai Kanan */}
-          <g fill="none" stroke="rgba(10, 46, 91, 0.10)" strokeWidth="1">
-            {/* Punggung Bukit Kiri */}
-            <path d="M -80 150 C 90 110, 210 210, 180 350 C 150 480, 20 550, -80 610" />
-            <path d="M -80 185 C 70 155, 175 235, 148 352 C 122 460, 15 515, -80 570" />
-            <path d="M -80 220 C 48 198, 138 260, 118 355 C 96 442, 8 482, -80 528" />
-            <path d="M -80 258 C 28 242, 102 285, 86 356 C 72 422, 4 452, -80 486" />
-            <path d="M -80 296 C 12 286, 68 310, 56 356 C 46 398, 0 420, -80 444" />
-
-            {/* Kontur Puncak Atas Tengah-Kanan */}
-            <path d="M 300 -40 C 380 85, 590 105, 760 40 C 940 -25, 1110 120, 1320 40 C 1410 5, 1465 30, 1510 -15" />
-            <path d="M 350 -40 C 420 58, 595 75, 755 18 C 920 -40, 1090 88, 1295 16" strokeDasharray="6 4" />
-            <path d="M 1180 120 C 1270 155, 1385 130, 1510 225" />
-            <path d="M 1215 162 C 1295 198, 1390 175, 1510 265" />
-            <path d="M 1255 204 C 1320 236, 1405 220, 1510 302" />
-
-            {/* Kontur Lembah Sungai & Teras Kanan Bawah */}
-            <path d="M 980 940 C 1070 810, 1210 740, 1320 640 C 1385 580, 1435 555, 1510 535" />
-            <path d="M 1030 940 C 1115 825, 1245 765, 1345 672 C 1405 616, 1445 595, 1510 578" />
-            <path d="M 1085 940 C 1160 842, 1275 795, 1370 710 C 1425 660, 1455 640, 1510 622" />
-            <path d="M 1145 940 C 1215 860, 1310 825, 1400 752 C 1445 715, 1470 692, 1510 676" />
-
-            {/* Kontur Bukit Bawah Tengah & Kiri Bawah */}
-            <path d="M 380 940 C 480 825, 650 810, 810 875 C 910 915, 965 890, 1020 940" />
-            <path d="M 435 940 C 520 855, 660 842, 795 896" strokeDasharray="5 4" />
-          </g>
-
-          {/* Jaringan Kavling Kota Miring (Tilted Urban Parcel Grid) */}
-          <g fill="none" stroke="rgba(10, 46, 91, 0.10)" strokeWidth="0.9">
-            {PARCEL_CLUSTERS.map((cl, idx) => (
-              <g key={`pcl-${idx}`} transform={`translate(${cl.x}, ${cl.y}) rotate(${cl.rot})`}>
-                {Array.from({ length: cl.rows }, (_, r) =>
-                  Array.from({ length: cl.cols }, (_, c) => {
-                    const px = c * 46;
-                    const py = r * 34;
-                    return (
-                      <g key={`lot-${r}-${c}`}>
-                        <rect x={px} y={py} width="42" height="30" />
-                        <rect x={px + 6} y={py + 5} width="30" height="20" strokeDasharray="3 2" strokeOpacity="0.7" />
-                      </g>
-                    );
-                  })
-                )}
-              </g>
-            ))}
-          </g>
-
-          {/* Perempatan Jalan Raya dengan Marka & Zebra Cross (Tampak Jelas di Zona Luar Kartu) */}
-          <g fill="none" stroke="rgba(10, 46, 91, 0.12)" strokeWidth="1.1">
-            {/* Perempatan Kiri Bawah (210, 794) */}
-            <g>
-              {/* Lajur Horizontal & Vertikal */}
-              <line x1="-20" y1="774" x2="180" y2="774" />
-              <line x1="-20" y1="814" x2="180" y2="814" />
-              <line x1="240" y1="774" x2="540" y2="774" />
-              <line x1="240" y1="814" x2="540" y2="814" />
-              <line x1="190" y1="540" x2="190" y2="764" />
-              <line x1="230" y1="540" x2="230" y2="764" />
-              <line x1="190" y1="824" x2="190" y2="920" />
-              <line x1="230" y1="824" x2="230" y2="920" />
-              {/* Sudut Fillet Trotoar */}
-              <path d="M 180 774 Q 190 774, 190 764" />
-              <path d="M 240 774 Q 230 774, 230 764" />
-              <path d="M 180 814 Q 190 814, 190 824" />
-              <path d="M 240 814 Q 230 814, 230 824" />
-              {/* Marka Lajur Putus-Putus */}
-              <line x1="-10" y1="794" x2="164" y2="794" strokeDasharray="12 8" />
-              <line x1="256" y1="794" x2="530" y2="794" strokeDasharray="12 8" />
-              <line x1="210" y1="540" x2="210" y2="748" strokeDasharray="12 8" />
-              <line x1="210" y1="840" x2="210" y2="920" strokeDasharray="12 8" />
-              {/* Zebra Cross Perempatan */}
-              {CROSSWALK_OFFSETS.map((off) => (
-                <g key={`cw-bl-${off}`} strokeWidth="2.2" strokeOpacity="0.8">
-                  <line x1={168} y1={794 + off} x2={178} y2={794 + off} />
-                  <line x1={242} y1={794 + off} x2={252} y2={794 + off} />
-                  <line x1={210 + off} y1={752} x2={210 + off} y2={762} />
-                  <line x1={210 + off} y1={826} x2={210 + off} y2={836} />
-                </g>
-              ))}
-            </g>
-
-            {/* Perempatan Atas Kanan (1195, 108) */}
-            <g>
-              <line x1="880" y1="88" x2="1165" y2="88" />
-              <line x1="880" y1="128" x2="1165" y2="128" />
-              <line x1="1225" y1="88" x2="1460" y2="88" />
-              <line x1="1225" y1="128" x2="1460" y2="128" />
-              <line x1="1175" y1="-20" x2="1175" y2="78" />
-              <line x1="1215" y1="-20" x2="1215" y2="78" />
-              <line x1="1175" y1="138" x2="1175" y2="390" />
-              <line x1="1215" y1="138" x2="1215" y2="390" />
-              <path d="M 1165 88 Q 1175 88, 1175 78" />
-              <path d="M 1225 88 Q 1215 88, 1215 78" />
-              <path d="M 1165 128 Q 1175 128, 1175 138" />
-              <path d="M 1225 128 Q 1215 128, 1215 138" />
-              <line x1="880" y1="108" x2="1148" y2="108" strokeDasharray="12 8" />
-              <line x1="1242" y1="108" x2="1460" y2="108" strokeDasharray="12 8" />
-              <line x1="1195" y1="-20" x2="1195" y2="62" strokeDasharray="12 8" />
-              <line x1="1195" y1="154" x2="1195" y2="390" strokeDasharray="12 8" />
-              {CROSSWALK_OFFSETS.map((off) => (
-                <g key={`cw-tr-${off}`} strokeWidth="2.2" strokeOpacity="0.8">
-                  <line x1={1152} y1={108 + off} x2={1162} y2={108 + off} />
-                  <line x1={1228} y1={108 + off} x2={1238} y2={108 + off} />
-                  <line x1={1195 + off} y1={66} x2={1195 + off} y2={76} />
-                  <line x1={1195 + off} y1={140} x2={1195 + off} y2={150} />
-                </g>
-              ))}
-            </g>
-
-            {/* Koridor Penghubung Kanan & Kiri Luar */}
-            <line x1="1328" y1="360" x2="1328" y2="920" />
-            <line x1="1364" y1="360" x2="1364" y2="920" />
-            <line x1="1346" y1="360" x2="1346" y2="920" strokeDasharray="10 7" />
-            <line x1="56" y1="-20" x2="56" y2="410" />
-            <line x1="88" y1="-20" x2="88" y2="410" />
-            <line x1="72" y1="-20" x2="72" y2="410" strokeDasharray="10 7" />
-          </g>
-
-          {/* Simbol Titik Ukur Geodesi (+) & Label Elevasi Kontur */}
-          <g
-            fill="none"
-            stroke="rgba(10, 46, 91, 0.14)"
-            strokeWidth="1"
-            fontFamily="'JetBrains Mono', monospace"
-            fontSize="8"
-            fontWeight="600"
-          >
-            {OUTER_GEODETIC_MARKS.map((bm) => (
-              <g key={bm.code} transform={`translate(${bm.x}, ${bm.y})`}>
-                <circle cx="0" cy="0" r="5" />
-                <line x1="-10" y1="0" x2="10" y2="0" />
-                <line x1="0" y1="-10" x2="0" y2="10" />
-                <text x="8" y="-6" fill="rgba(10, 46, 91, 0.18)" stroke="none">
-                  {bm.code}
-                </text>
-              </g>
-            ))}
-            <text x="28" y="218" fill="rgba(10, 46, 91, 0.16)" stroke="none">+24.0m</text>
-            <text x="36" y="348" fill="rgba(10, 46, 91, 0.16)" stroke="none">+18.5m</text>
-            <text x="1256" y="182" fill="rgba(10, 46, 91, 0.16)" stroke="none">+21.0m</text>
-            <text x="1134" y="832" fill="rgba(10, 46, 91, 0.16)" stroke="none">+12.0m</text>
-          </g>
-      </svg>
-
-      {/* Tombol Suara Kapsul Kaca 3D Pastel */}
-      <button
-        onClick={toggleAudio}
+    <>
+      <main
+        className="auth-root-container"
+        data-testid="cinematic-title-screen"
+        aria-label="Layar Judul Arscity"
         style={{
-          position: 'absolute',
-          top: '20px',
-          right: '24px',
-          zIndex: 40,
-          display: 'flex',
-          alignItems: 'center',
-          gap: '8px',
-          padding: '8px 18px',
-          fontSize: '12px',
-          fontWeight: 700,
-        }}
-        className="btn-3d-pastel-navy-sm"
-        title={isAudioMuted ? 'Suara disenyapkan (Klik untuk mengaktifkan)' : 'Suara aktif (Klik untuk menyenyapkan)'}
-        aria-label="Pengaturan Suara"
-      >
-        {isAudioMuted ? <VolumeX size={15} strokeWidth={2} /> : <Volume2 size={15} strokeWidth={2} />}
-        <span>{isAudioMuted ? 'Senyap' : 'Suara Aktif'}</span>
-      </button>
-
-      {/* 2. Kartu Kaca Utama Pastel (Main Frosted Glass Container) */}
-      <div
-        className="relative z-10 w-full max-w-[1180px] min-h-[590px] max-h-[92vh] rounded-[36px] overflow-hidden grid grid-cols-1 lg:grid-cols-12"
-        style={{
-          background: 'linear-gradient(135deg, rgba(255, 255, 255, 0.94) 0%, rgba(226, 245, 254, 0.88) 100%)',
-          backdropFilter: 'blur(28px) saturate(180%)',
-          WebkitBackdropFilter: 'blur(28px) saturate(180%)',
-          border: '2px solid rgba(255, 255, 255, 0.95)',
-          boxShadow: '0 32px 75px rgba(7, 45, 89, 0.14), 0 4px 16px rgba(7, 45, 89, 0.05), inset 0 1px 0 #FFFFFF',
+          position: 'fixed',
+          inset: 0,
+          zIndex: 70,
+          width: '100vw',
+          height: '100vh',
+          overflow: 'hidden',
+          pointerEvents: 'none',
+          userSelect: 'none',
+          fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
+          color: '#DBF2FC',
         }}
       >
-        {/* 3. KOLOM KIRI: Brand Header, Tipografi, CTA 3D Pastel & Panel Proyek Kota */}
-        <div className="lg:col-span-6 p-8 sm:p-10 lg:p-12 flex flex-col justify-between z-20">
-          <div>
-            {/* Logo Vektor Arscity */}
-            <div className="mb-7">
-              <ArscityLogo size={36} showText={true} variant="light" textColor="#072D59" />
-            </div>
+        {/* Soft Left Architectural Vignette Scrim (Zero Enclosing Box, Full 3D Viewport Visibility) */}
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            pointerEvents: 'none',
+            background:
+              'linear-gradient(90deg, rgba(7, 22, 46, 0.88) 0%, rgba(7, 22, 46, 0.66) 24%, rgba(7, 22, 46, 0.22) 44%, rgba(7, 22, 46, 0) 64%)',
+          }}
+        />
+        <div
+          aria-hidden="true"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            pointerEvents: 'none',
+            background:
+              'linear-gradient(0deg, rgba(7, 22, 46, 0.42) 0%, rgba(7, 22, 46, 0) 20%)',
+          }}
+        />
 
-            {/* Tipografi Utama */}
-            <h1
-              className="font-extrabold tracking-tight leading-[1.12] mb-3"
+        {/* Minimalist Left Vertical Column */}
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 10,
+            width: 'clamp(330px, 28vw, 412px)',
+            height: '100%',
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            padding: 'clamp(28px, 5vh, 52px) clamp(24px, 3.6vw, 52px)',
+            boxSizing: 'border-box',
+            pointerEvents: 'auto',
+          }}
+        >
+          {/* Top: Quiet Architectural Brand Mark */}
+          <header>
+            <ArscityLogo size={36} showText={true} variant="dark" textColor="#EFF8FD" />
+            <div
               style={{
-                fontFamily: "'Plus Jakarta Sans', sans-serif",
-                fontSize: 'clamp(32px, 3.5vw, 46px)',
-                color: '#072D59',
+                marginTop: '10px',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '8px',
+                fontFamily: "'JetBrains Mono', monospace",
+                fontSize: '10.5px',
+                fontWeight: 600,
+                letterSpacing: '0.14em',
+                textTransform: 'uppercase',
+                color: 'rgba(211, 239, 250, 0.62)',
               }}
             >
-              Rancang Kota Impian <br />
-              di <span style={{ color: '#FD6E8E' }}>ARSCITY</span>
-            </h1>
-
-            <p
-              className="text-sm font-medium leading-relaxed max-w-md mb-7"
-              style={{ color: '#1E4673' }}
-            >
-              Sandbox arsitektur dan tata kota tropis: rancang jaringan jalan, tata bangunan publik dan hunian, lalu jelajahi kotamu dalam skala manusia nyata.
-            </p>
-
-            {/* Tombol Utama Bergaya 3D Pastel Crimson Pink */}
-            <div className="mb-6">
-              <button
-                type="button"
-                onClick={handleStartPlay}
-                className="group inline-flex items-center justify-center gap-3.5 px-8 py-3.5 rounded-full font-extrabold text-base tracking-wide cursor-pointer transition-all active:translate-x-[1px] active:translate-y-[1px] active:shadow-[1px_1px_0px_#072D59] hover:brightness-103"
-                style={{
-                  background: '#FD6E8E',
-                  color: '#072D59',
-                  border: '2.5px solid #072D59',
-                  boxShadow: '2px 2px 0px #072D59',
-                }}
-              >
-                <span>Buat Kota Baru</span>
-                <ArrowRight className="w-5 h-5 stroke-[2.5] transition-transform duration-200 group-hover:translate-x-1" />
-              </button>
+              <span>v13.0</span>
+              <span aria-hidden="true" style={{ opacity: 0.45 }}>
+                ·
+              </span>
+              <span>{desktopBridge ? 'DESKTOP EDITION' : 'ARCHVIZ STUDIO'}</span>
             </div>
-          </div>
+            <div
+              aria-hidden="true"
+              style={{
+                marginTop: '14px',
+                width: '28px',
+                height: '2px',
+                borderRadius: '999px',
+                background: '#FD6E8E',
+              }}
+            />
+          </header>
 
-          {/* Panel Kontrol Proyek: Kartu Lanjutkan & Alat Studio Sekunder 3D Pastel */}
-          <div className="flex flex-col gap-3">
-            {/* Kartu Lanjutkan Pembangunan 3D Pastel */}
+          {/* Center: 4 Vertical Minimalist Menu Items */}
+          <nav
+            aria-label="Menu Utama Arscity"
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '6px',
+              margin: 'auto 0',
+              padding: '20px 0',
+            }}
+          >
+            {/* 1. Lanjutkan (Zero-Reload Instant Glide into Live 3D City) */}
             <button
               type="button"
-              onClick={handleContinueLast}
-              className="btn-3d-pastel-navy-card w-full p-4 rounded-2xl text-left flex items-center justify-between gap-4 group"
+              data-testid="title-continue-btn"
+              onClick={handleContinue}
+              disabled={isContinuing}
+              className="arscity-title-menu-item is-primary"
+              style={{
+                flexDirection: 'column',
+                alignItems: 'stretch',
+                gap: '7px',
+                marginBottom: '6px',
+              }}
             >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2 mb-1">
-                  <RotateCcw className="w-3.5 h-3.5 text-[#FD6E8E]" />
-                  <span
-                    className="text-[11px] font-bold uppercase tracking-wider"
-                    style={{ color: '#FD6E8E' }}
-                  >
-                    Lanjutkan Pembangunan
-                  </span>
-                </div>
-                <div className="text-sm font-bold truncate text-[#FFFFFF]" style={{ color: '#DBF2FC' }}>
-                  {latestSummary.name}
-                </div>
-                <div className="flex flex-wrap items-center gap-3 mt-1.5 text-[11px] font-medium" style={{ color: 'rgba(219, 242, 252, 0.85)' }}>
-                  <span className="inline-flex items-center gap-1 tabular-nums">
-                    <Building2 className="w-3.5 h-3.5 text-[#FD6E8E]" />
-                    {latestSummary.buildingCount} Bangunan
-                  </span>
-                  <span className="inline-flex items-center gap-1 tabular-nums">
-                    <Route className="w-3.5 h-3.5 text-[#FD6E8E]" />
-                    {latestSummary.roadLengthKm.toFixed(2)} km Jalan
-                  </span>
-                  <span className="inline-flex items-center gap-1 tabular-nums">
-                    <Clock className="w-3.5 h-3.5 text-[#FD6E8E]" />
-                    {formatWibClock(latestSummary.timeOfDay)}
-                  </span>
-                </div>
-              </div>
-              <div
-                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 transition-transform group-hover:translate-x-0.5"
+              {/* Quiet Left Crimson Pink Indicator Bar */}
+              <span
+                aria-hidden="true"
                 style={{
-                  background: 'rgba(219, 242, 252, 0.16)',
-                  color: '#DBF2FC',
-                  border: '1.5px solid rgba(219, 242, 252, 0.35)',
-                  boxShadow: '2px 2px 0px #8CD3F5',
+                  position: 'absolute',
+                  left: 0,
+                  top: '12px',
+                  bottom: '12px',
+                  width: '3px',
+                  borderRadius: '0 3px 3px 0',
+                  background: '#FD6E8E',
+                }}
+              />
+
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: '12px',
                 }}
               >
-                <ArrowRight className="w-4 h-4" />
+                <span
+                  style={{
+                    fontSize: '19px',
+                    fontWeight: 700,
+                    letterSpacing: '-0.02em',
+                    color: '#EFF8FD',
+                    lineHeight: 1.15,
+                  }}
+                >
+                  Lanjutkan
+                </span>
+                <ArrowRight
+                  size={18}
+                  strokeWidth={2.2}
+                  className="arscity-menu-arrow"
+                  style={{ color: '#FD6E8E', flexShrink: 0 }}
+                />
+              </div>
+
+              {/* Quiet Telemetry Sub-Line (City Name + Buildings + Road km in JetBrains Mono tabular-nums) */}
+              <div
+                data-testid="title-continue-telemetry"
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '4px',
+                }}
+              >
+                <span
+                  style={{
+                    fontSize: '12.5px',
+                    fontWeight: 600,
+                    color: '#D3EFFA',
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {latestSummary.name}
+                </span>
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '12px',
+                    fontFamily: "'JetBrains Mono', monospace",
+                    fontVariantNumeric: 'tabular-nums',
+                    fontSize: '11px',
+                    fontWeight: 500,
+                    color: 'rgba(211, 239, 250, 0.72)',
+                  }}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                    <Building2 size={11.5} style={{ color: '#FC8296' }} />
+                    {latestSummary.buildingCount} Gedung
+                  </span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}>
+                    <Route size={11.5} style={{ color: '#FC8296' }} />
+                    {latestSummary.roadLengthKm.toFixed(2)} km
+                  </span>
+                </div>
               </div>
             </button>
 
-            {/* Tiga Tombol Aksi Studio Bergaya Ubin 3D Pastel */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <button
-                type="button"
-                onClick={handleOpenLibrary}
-                className="p-3 rounded-2xl text-left cursor-pointer transition-all flex items-center gap-2.5 active:translate-x-[1px] active:translate-y-[1px] active:shadow-[1px_1px_0px_#072D59] hover:brightness-98"
-                style={{
-                  background: '#FFFFFF',
-                  border: '2px solid #072D59',
-                  boxShadow: '2px 2px 0px #072D59',
-                  color: '#072D59',
-                }}
-              >
-                <FolderOpen className="w-4 h-4 shrink-0 text-[#FD6E8E]" strokeWidth={2.2} />
-                <span className="font-bold text-xs leading-tight">Buka Peta Tersimpan</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={handleOpenStandaloneCad}
-                className="p-3 rounded-2xl text-left cursor-pointer transition-all flex items-center gap-2.5 active:translate-x-[1px] active:translate-y-[1px] active:shadow-[1px_1px_0px_#072D59] hover:brightness-98"
-                style={{
-                  background: '#FFFFFF',
-                  border: '2px solid #072D59',
-                  boxShadow: '2px 2px 0px #072D59',
-                  color: '#072D59',
-                }}
-              >
-                <Compass className="w-4 h-4 shrink-0 text-[#FD6E8E]" strokeWidth={2.2} />
-                <span className="font-bold text-xs leading-tight">Studio CAD Mandiri</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={isImporting}
-                className="p-3 rounded-2xl text-left cursor-pointer transition-all flex items-center gap-2.5 active:translate-x-[1px] active:translate-y-[1px] active:shadow-[1px_1px_0px_#072D59] hover:brightness-98"
-                style={{
-                  background: '#FFFFFF',
-                  border: '2px solid #072D59',
-                  boxShadow: '2px 2px 0px #072D59',
-                  color: '#072D59',
-                }}
-              >
-                <Upload className="w-4 h-4 shrink-0 text-[#FD6E8E]" strokeWidth={2.2} />
-                <span className="font-bold text-xs leading-tight">
-                  {isImporting ? 'Mengimpor...' : 'Impor Peta'}
+            {/* 2. Kota Baru */}
+            <button
+              type="button"
+              data-testid="title-new-city-btn"
+              onClick={handleNewCity}
+              className="arscity-title-menu-item"
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '12px' }}>
+                <Plus size={17} strokeWidth={2} style={{ color: 'rgba(211, 239, 250, 0.72)' }} />
+                <span style={{ fontSize: '15.5px', fontWeight: 600, letterSpacing: '-0.01em' }}>
+                  Kota Baru
                 </span>
+              </span>
+              <ArrowRight
+                size={15}
+                strokeWidth={2}
+                className="arscity-menu-arrow"
+                style={{ color: 'rgba(211, 239, 250, 0.44)' }}
+              />
+            </button>
+
+            {/* 3. Muat Kota (Opens Right-Side Dark Navy Archviz Glass Slide-Over Drawer) */}
+            <button
+              type="button"
+              data-testid="title-load-city-btn"
+              aria-expanded={isLoadDrawerOpen}
+              onClick={handleToggleLoadDrawer}
+              className={`arscity-title-menu-item ${isLoadDrawerOpen ? 'is-active' : ''}`}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '12px' }}>
+                <FolderOpen
+                  size={17}
+                  strokeWidth={2}
+                  style={{ color: isLoadDrawerOpen ? '#FD6E8E' : 'rgba(211, 239, 250, 0.72)' }}
+                />
+                <span style={{ fontSize: '15.5px', fontWeight: 600, letterSpacing: '-0.01em' }}>
+                  Muat Kota
+                </span>
+              </span>
+              <span
+                style={{
+                  fontFamily: "'JetBrains Mono', monospace",
+                  fontVariantNumeric: 'tabular-nums',
+                  fontSize: '10.5px',
+                  fontWeight: 600,
+                  color: isLoadDrawerOpen ? '#FC8296' : 'rgba(211, 239, 250, 0.58)',
+                }}
+              >
+                {savedMaps.length > 0 ? `${savedMaps.length} Kota` : '3 Preset'}
+              </span>
+            </button>
+
+            {/* 4. Pengaturan */}
+            <button
+              type="button"
+              data-testid="title-settings-btn"
+              onClick={handleOpenSettings}
+              className="arscity-title-menu-item"
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '12px' }}>
+                <Settings size={17} strokeWidth={2} style={{ color: 'rgba(211, 239, 250, 0.72)' }} />
+                <span style={{ fontSize: '15.5px', fontWeight: 600, letterSpacing: '-0.01em' }}>
+                  Pengaturan
+                </span>
+              </span>
+              <ArrowRight
+                size={15}
+                strokeWidth={2}
+                className="arscity-menu-arrow"
+                style={{ color: 'rgba(211, 239, 250, 0.44)' }}
+              />
+            </button>
+          </nav>
+
+          {/* Bottom-Left: Quiet Desktop Footer Item (Desktop .exe only) */}
+          <footer style={{ minHeight: '36px', display: 'flex', alignItems: 'center' }}>
+            {desktopBridge && (
+              <button
+                type="button"
+                data-testid="title-quit-btn"
+                onClick={handleQuitApp}
+                className="arscity-title-quit-btn"
+                title="Keluar dari Arscity Desktop"
+              >
+                <Power size={15} strokeWidth={2} />
+                <span>Keluar</span>
               </button>
-            </div>
+            )}
+          </footer>
+        </div>
 
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".geojson,.json,.arscity"
-              style={{ display: 'none' }}
-              onChange={handleFileImport}
-            />
+        {/* Bottom-Right Subtle Backdrop Controls: 3 Time-of-Day Switches + Minimal Audio Toggle */}
+        <div
+          data-testid="title-backdrop-controls"
+          className="arscity-hud-panel"
+          style={{
+            position: 'fixed',
+            right: 'clamp(18px, 2.6vw, 34px)',
+            bottom: 'clamp(18px, 3vh, 30px)',
+            zIndex: 75,
+            borderRadius: '9999px',
+            padding: '5px',
+            display: 'flex',
+            alignItems: 'center',
+            gap: '4px',
+            pointerEvents: isLoadDrawerOpen ? 'none' : 'auto',
+            opacity: isLoadDrawerOpen ? 0 : 1,
+            transition: 'opacity 180ms ease',
+          }}
+        >
+          <div
+            role="group"
+            aria-label="Pencahayaan Latar 3D"
+            style={{ display: 'flex', alignItems: 'center', gap: '3px' }}
+          >
+            {TITLE_TIME_PRESETS.map((preset) => {
+              const active = selectedTimeId === preset.id;
+              return (
+                <button
+                  key={preset.id}
+                  type="button"
+                  data-testid={`title-time-${preset.id}`}
+                  aria-pressed={active}
+                  onClick={() => handleSelectBackdropTime(preset)}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                    padding: '6px 12px',
+                    borderRadius: '9999px',
+                    border: 'none',
+                    background: active ? '#FD6E8E' : 'transparent',
+                    color: active ? '#072D59' : '#D3EFFA',
+                    fontSize: '11.5px',
+                    fontWeight: active ? 800 : 600,
+                    cursor: 'pointer',
+                    transition: 'background-color 140ms ease, color 140ms ease',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {renderTimeIcon(preset.id)}
+                  <span>{preset.label}</span>
+                  <span
+                    style={{
+                      fontFamily: "'JetBrains Mono', monospace",
+                      fontVariantNumeric: 'tabular-nums',
+                      fontSize: '10.5px',
+                      fontWeight: active ? 700 : 500,
+                      opacity: active ? 0.88 : 0.68,
+                    }}
+                  >
+                    {preset.clock}
+                  </span>
+                </button>
+              );
+            })}
           </div>
-        </div>
 
-        {/* 4. KOLOM KANAN: Garis Arsitektur Minimalis & Kartu Masterplan */}
-        <div className="lg:col-span-6 hidden lg:flex items-stretch justify-center overflow-hidden">
-          <ArchitecturalVectorDiorama />
+          <div
+            aria-hidden="true"
+            style={{
+              width: '1px',
+              height: '18px',
+              background: 'rgba(211, 239, 250, 0.16)',
+              margin: '0 2px',
+            }}
+          />
+
+          <button
+            type="button"
+            data-testid="title-audio-toggle"
+            onClick={toggleAudio}
+            aria-label={isAudioMuted ? 'Aktifkan suara antarmuka' : 'Senyapkan suara antarmuka'}
+            title={isAudioMuted ? 'Suara disenyapkan' : 'Suara aktif'}
+            style={{
+              width: '32px',
+              height: '32px',
+              borderRadius: '9999px',
+              border: 'none',
+              background: isAudioMuted ? 'transparent' : 'rgba(211, 239, 250, 0.14)',
+              color: isAudioMuted ? 'rgba(211, 239, 250, 0.68)' : '#DBF2FC',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+              transition: 'background-color 140ms ease, color 140ms ease',
+            }}
+          >
+            {isAudioMuted ? <VolumeX size={15} strokeWidth={2} /> : <Volume2 size={15} strokeWidth={2} />}
+          </button>
         </div>
-      </div>
-    </main>
+      </main>
+
+      {/* Smooth Right-Side Slide-Over Drawer for Muat Kota (Unified Dark Navy Archviz Glass) */}
+      <WorldHubModal
+        mode="drawer"
+        isOpen={isLoadDrawerOpen}
+        onClose={() => setIsLoadDrawerOpen(false)}
+        onCityLoaded={() => {
+          setIsLoadDrawerOpen(false);
+          if (onSuccess) onSuccess();
+        }}
+        onSavedMapsMutated={(updated, event) => {
+          void handleDrawerSavedMapsMutated(updated, event);
+        }}
+      />
+    </>
   );
 };
 

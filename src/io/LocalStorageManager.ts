@@ -7,6 +7,7 @@ import { getDesktopBridge } from '../core/desktop/DesktopBridge';
 const EPHEMERAL_MAP_IDS = new Set([
   '',
   'malioboro_preset',
+  'simpang_layang_preset',
   'empty_map',
   'saved_map',
   'custom_map_active',
@@ -31,19 +32,10 @@ export async function saveActiveCity(
       'Kota Tropis Mandiri';
 
     const data = CitySerializer.serialize(engine, title);
+    // IndexedDBStorage.saveMapById persists to IndexedDB and automatically mirrors to Desktop Documents/Arscity/Saves/*.arscity
     const res = await IndexedDBStorage.saveMapById(mapId, title, data);
     if (!res.success) {
       return { success: false, mapId, title, error: res.error };
-    }
-
-    // Mirror save natively to Documents/Arscity/Saves/*.arscity when running in Desktop App
-    const desktop = getDesktopBridge();
-    if (desktop) {
-      try {
-        await desktop.saveNativeCity(mapId, title, JSON.stringify(data));
-      } catch (err) {
-        console.warn('[LocalStorageManager] Native desktop save mirror warning:', err);
-      }
     }
 
     engine.activeCityId = mapId;

@@ -12,76 +12,62 @@ describe('Adversarial Challenger M1: UI, Contrast, Corner Shadows & Snackbar', (
     useSnackbarStore.getState().clearAll();
   });
 
-  describe('WorldHubModal & Index.css (FIX 1 Verification)', () => {
-    it('Saved cities list items must explicitly set boxShadow to none to eliminate dark corner halos', () => {
+  describe('WorldHubModal & Index.css (v13.0 Unified Dark Navy Archviz Glass Verification)', () => {
+    it('Saved cities list items must explicitly set boxShadow to none with Dark Navy Archviz Glass styling', () => {
       const modalSrc = readSrc('src/ui/components/WorldHubModal.tsx');
-      
+
       const mapItemIdx = modalSrc.indexOf('savedMapsList.map((m) => (');
       expect(mapItemIdx).toBeGreaterThan(-1);
 
-      const itemSlice = modalSrc.slice(mapItemIdx, mapItemIdx + 600);
+      const itemSlice = modalSrc.slice(mapItemIdx, mapItemIdx + 650);
       expect(itemSlice).toContain("boxShadow: 'none'");
-      expect(itemSlice).toContain("background: '#FFFFFF'");
-      expect(itemSlice).toContain("border: '1.5px solid rgba(7, 45, 89, 0.16)'");
+      expect(itemSlice).toContain("background: 'rgba(10, 46, 91, 0.44)'");
+      expect(itemSlice).toContain("border: '1px solid rgba(211, 239, 250, 0.15)'");
       expect(itemSlice).toContain("borderRadius: '14px'");
     });
 
-    it('Title, section headers, and quick-bar in WorldHubModal enforce #072D59 with bold 700 font-weight', () => {
+    it('Title, section headers, and quick-bar in WorldHubModal enforce high-contrast Seal Blue #DBF2FC with bold 700 font-weight on Dark Navy', () => {
       const modalSrc = readSrc('src/ui/components/WorldHubModal.tsx');
 
       // 1. Quick bar "Terakhir disunting: ..."
       const quickBarIdx = modalSrc.indexOf('Terakhir disunting:');
       expect(quickBarIdx).toBeGreaterThan(-1);
-      const quickBarSpan = modalSrc.slice(quickBarIdx - 200, quickBarIdx + 100);
-      expect(quickBarSpan).toContain("fontWeight: 700");
-      expect(quickBarSpan).toMatch(/color:\s*['"]#(0A2E5B|072D59)['"]/);
+      const quickBarSpan = modalSrc.slice(quickBarIdx - 420, quickBarIdx + 100);
+      expect(quickBarSpan).toContain('fontWeight: 700');
+      expect(quickBarSpan).toContain("color: '#DBF2FC'");
 
       // 2. Section header "Daftar Kota Tersimpan"
-      const headerIdx = modalSrc.indexOf('Daftar Kota Tersimpan');
+      const headerIdx = modalSrc.lastIndexOf('Daftar Kota Tersimpan');
       expect(headerIdx).toBeGreaterThan(-1);
-      const headerSlice = modalSrc.slice(headerIdx - 300, headerIdx + 50);
-      expect(headerSlice).toContain("fontWeight: 700");
-      expect(headerSlice).toMatch(/color:\s*['"]#(0A2E5B|072D59)['"]/);
+      const headerSlice = modalSrc.slice(headerIdx - 320, headerIdx + 50);
+      expect(headerSlice).toContain('fontWeight: 700');
+      expect(headerSlice).toContain("color: '#DBF2FC'");
 
       // 3. Saved city item title ({m.name})
       const mNameIdx = modalSrc.indexOf('{m.name}');
       expect(mNameIdx).toBeGreaterThan(-1);
-      const mNameSlice = modalSrc.slice(mNameIdx - 300, mNameIdx + 50);
-      expect(mNameSlice).toContain("fontWeight: 700");
-      expect(mNameSlice).toContain("color: '#072D59'");
+      const mNameSlice = modalSrc.slice(mNameIdx - 320, mNameIdx + 50);
+      expect(mNameSlice).toContain('fontWeight: 700');
+      expect(mNameSlice).toContain("color: '#DBF2FC'");
     });
 
-    it('GlassFolder cards must have art="none" and action="none" removing abstract textures and corner buttons', () => {
+    it('WorldHubModal completely eliminates legacy GlassFolder paper folders and comic offset shadows', () => {
       const modalSrc = readSrc('src/ui/components/WorldHubModal.tsx');
 
-      // Check all 3 folder cards
-      const folderLabels = [
-        'Peta Bawaan Nusantara',
-        'Penyimpanan Kota Saya',
-        'Berkas Proyek & CAD'
-      ];
-
-      for (const label of folderLabels) {
-        const labelIdx = modalSrc.indexOf(`label="${label}"`);
-        expect(labelIdx).toBeGreaterThan(-1);
-        const folderBlock = modalSrc.slice(labelIdx, labelIdx + 300);
-        expect(folderBlock).toContain('art="none"');
-        expect(folderBlock).toContain('action="none"');
-      }
+      expect(modalSrc).not.toContain('GlassFolder');
+      expect(modalSrc).not.toContain('glass-folder-cards');
+      expect(modalSrc).not.toContain('2px 2px 0px #072D59');
+      expect(modalSrc).not.toContain('3px 4px 0px #072D59');
+      expect(modalSrc).toContain('arscity-hud-panel');
     });
 
-    it('CSS rules in index.css strictly purge glassmorphism, blur, and corner action buttons on .wh-folders-stage', () => {
+    it('CSS rules in index.css define unified Dark Navy Archviz Glass Title & Drawer classes', () => {
       const cssSrc = readSrc('src/app/index.css');
 
-      expect(cssSrc).toContain('.wh-folders-stage .gf-shadow');
-      expect(cssSrc).toContain('.wh-folders-stage .gf-key');
-      expect(cssSrc).toMatch(/\.wh-folders-stage\s+\.gf-key\s*\{[^}]*display:\s*none\s*!important/);
-      expect(cssSrc).toMatch(/\.wh-folders-stage\s+\.gf-shadow\s*\{[^}]*display:\s*none\s*!important/);
-      expect(cssSrc).toMatch(/\.wh-folders-stage\s+\.gf-front\s*\{[^}]*backdrop-filter:\s*none\s*!important/);
-      expect(cssSrc).toMatch(/\.wh-folders-stage\s+\.gf-front\s*\{[^}]*background:\s*#DBF2FC\s*!important/);
-      expect(cssSrc).toMatch(/\.wh-folders-stage\s+>\s+:nth-child\(1\)\s+\.gf-back\s*\{[^}]*background:\s*#072D59/);
-      expect(cssSrc).toMatch(/\.wh-folders-stage\s+>\s+:nth-child\(2\)\s+\.gf-back\s*\{[^}]*background:\s*#FD6E8E/);
-      expect(cssSrc).toMatch(/\.wh-folders-stage\s+>\s+:nth-child\(3\)\s+\.gf-back\s*\{[^}]*background:\s*#072D59/);
+      expect(cssSrc).toContain('.arscity-hud-panel');
+      expect(cssSrc).toContain('.arscity-title-menu-item');
+      expect(cssSrc).toContain('.arscity-drawer-sheet');
+      expect(cssSrc).toContain('prefers-reduced-motion: reduce');
     });
   });
 

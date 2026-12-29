@@ -263,6 +263,10 @@ export class Engine {
   public isUIInteractionActive: boolean = false;
   public activeCityId: string | null = null;
   public hasUnsavedChanges: boolean = false;
+  public titleBackdropLoaded: boolean = false;
+  public titleBackdropCityId: string | null = null;
+  public titleBackdropMapType: 'saved' | 'simpang_layang' | 'malioboro' | 'empty' | null = null;
+  public has2DShadersPrewarmed: boolean = false;
   public gameMode: GameMode = 'simulation';
   public last2DSwitchMs: number = 0;
   public lastPreloadSummary: WorldPreloadSummary | null = null;
@@ -343,6 +347,8 @@ export class Engine {
   public hoverRaycastEvaluations: number = 0;
 
   private isRunning: boolean = false;
+  private _isPreloadWarmupActive: boolean = false;
+  private _worldLoadGeneration: number = 0;
   private animationFrameId: number | null = null;
   private clock: THREE.Clock;
 
@@ -665,6 +671,11 @@ export class Engine {
     this.ambientPedestrianSystem.syncShadeSources(this.landscapeManager);
     this.landscapeManager.onLandscapeUpdated = () => {
       this.lotManager.evaluateAllLots();
+      this.lotManager.updateVisibility(
+        this.cameraController.isTitleAttractMode ? 'select' : this.activeToolName,
+        this.cameraController.isTitleAttractMode ? false : useUIStore.getState().showLotOverlays,
+        null
+      );
       this.thermalComfortEngine.scheduleRecalculate();
       spatialAudio.rebuildZones(this.buildingManager, this.roadManager, this.landscapeManager);
       this.floodSimulationSystem?.syncEnvironment(
@@ -1755,6 +1766,9 @@ export class Engine {
 
     this.animationFrameId = requestAnimationFrame(this.loop);
 
+    // Avoid redundant unbatched WebGL renders while preloadAndWarmupWorld is batching & compiling shaders
+    if (this._isPreloadWarmupActive) return;
+
     const now = performance.now();
 
     // Configurable FPS Cap pacing (60 / 120 / 144 / Unlimited=0) with 0.75ms vsync jitter tolerance
@@ -1896,20 +1910,24 @@ export class Engine {
     }
     const activeCam = this.cameraController.activeCamera;
     this.raycastManager.setCamera(activeCam);
-    const ptrGen = this.raycastManager.pointerGeneration ?? 0;
-    const camMovedGround =
-      activeCam.position.distanceToSquared(this._lastGroundRayCamPos) > 1e-6 ||
-      Math.abs(1 - Math.abs(activeCam.quaternion.dot(this._lastGroundRayCamQuat))) > 1e-6;
-    if (
-      ptrGen !== this._lastGroundRayPtrGen ||
-      camMovedGround ||
-      this.activeToolName === 'terraform' ||
-      this.activeToolName === 'river'
-    ) {
-      this._lastGroundRayPtrGen = ptrGen;
-      this._lastGroundRayCamPos.copy(activeCam.position);
-      this._lastGroundRayCamQuat.copy(activeCam.quaternion);
-      this.raycastManager.update();
+    if (this.cameraController.isTitleAttractMode) {
+      this.raycastManager.setCursorVisible(false);
+    } else {
+      const ptrGen = this.raycastManager.pointerGeneration ?? 0;
+      const camMovedGround =
+        activeCam.position.distanceToSquared(this._lastGroundRayCamPos) > 1e-6 ||
+        Math.abs(1 - Math.abs(activeCam.quaternion.dot(this._lastGroundRayCamQuat))) > 1e-6;
+      if (
+        ptrGen !== this._lastGroundRayPtrGen ||
+        camMovedGround ||
+        this.activeToolName === 'terraform' ||
+        this.activeToolName === 'river'
+      ) {
+        this._lastGroundRayPtrGen = ptrGen;
+        this._lastGroundRayCamPos.copy(activeCam.position);
+        this._lastGroundRayCamQuat.copy(activeCam.quaternion);
+        this.raycastManager.update();
+      }
     }
 
     // Tools
@@ -2025,7 +2043,11 @@ export class Engine {
     }
 
     // 3D Selection & Hover Outline Ring (Dirty-gated: only raycast when pointer, camera, or scene counts changed)
-    if (this.activeToolName === 'select' && !this.buildingGizmoManager.liveGizmoTelemetry.active) {
+    if (
+      this.activeToolName === 'select' &&
+      !this.buildingGizmoManager.liveGizmoTelemetry.active &&
+      !this.cameraController.isTitleAttractMode
+    ) {
       const hoverCam = this.cameraController.activeCamera;
       const hoverPtrGen = this.raycastManager.pointerGeneration ?? 0;
       const showLotOverlays = useUIStore.getState().showLotOverlays;
@@ -2079,6 +2101,9 @@ export class Engine {
     } else {
       this._lastHoverPtrGen = -1;
       this.spatialHighlighter.hideHover();
+      if (this.cameraController.isTitleAttractMode) {
+        this.lotManager.updateVisibility('select', false, null);
+      }
       if (this.currentCameraMode === 'first_person' || this.currentCameraMode === 'cinematic_drone') {
         this.raycastManager.setCursorVisible(false);
       }
@@ -3346,8 +3371,13 @@ export class Engine {
    * 5. 4K Shadow bake + 3 silent GPU warm-up frames so gameplay starts at full FPS with 0 stutter
    */
   public async preloadAndWarmupWorld(
-    onProgress?: (p: WorldPreloadProgress) => void
+    onProgress?: (p: WorldPreloadProgress) => void,
+    options?: { skip2DPlanPrecompile?: boolean; warmupFrameCount?: number }
   ): Promise<WorldPreloadSummary> {
+    this._isPreloadWarmupActive = true;
+    const skip2D = Boolean(options?.skip2DPlanPrecompile);
+    const targetWarmupFrames = Math.max(1, Math.min(3, options?.warmupFrameCount ?? 3));
+    try {
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const hasRealGl = Boolean(
       typeof window !== 'undefined' &&
@@ -3449,75 +3479,78 @@ export class Engine {
         this.renderer.compile(this.scene, this.cameraController.camera);
         await yieldFrame();
 
-        // Temporarily activate REAL 2D Plan visibility (InteriorDetails, DynamicFurnitureGroup,
-        // FloorPlanAnnotationOverlay, Landscape 2D symbols, & clipping plane) so EVERY 2D shader
-        // program compiles NOW during preload instead of freezing on the user's first click to 2D Denah!
-        emit(4, 88, 'Kompilasi Shader 3D & 2D', 'Mengompilasi shader potongan denah 2D & interior...');
-        await yieldFrame();
+        if (!skip2D) {
+          // Temporarily activate REAL 2D Plan visibility (InteriorDetails, DynamicFurnitureGroup,
+          // FloorPlanAnnotationOverlay, Landscape 2D symbols, & clipping plane) so EVERY 2D shader
+          // program compiles NOW during preload instead of freezing on the user's first click to 2D Denah!
+          emit(4, 88, 'Kompilasi Shader 3D & 2D', 'Mengompilasi shader potongan denah 2D & interior...');
+          await yieldFrame();
 
-        const was2D = this.is2DPlanMode;
-        const prevShadowUpdate = this.renderer.shadowMap.needsUpdate;
-        const prevSelectedBldId = this.buildingManager?.selectedBuildingId ?? null;
-        if (prevSelectedBldId && this.buildingManager) {
-          // Temporarily batch the initially-selected landmark too so BOTH USE_BATCHING & unbatched 2D shader variants pre-compile!
-          this.buildingManager.selectBuilding(null);
-          this.buildingManager.flushDirtyChunkBatches();
-          this.renderer.compile(this.scene, this.cameraController.camera);
-        }
-
-        this.set2DPlanMode(true);
-        if (this.buildingManager) {
-          this.buildingManager.updateLOD(
-            this.cameraController.camera.position,
-            '2d',
-            true,
-            false,
-            60,
-            this.currentQuality,
-            null,
-            this.active2DFloorIndex,
-            55.0,
-            false,
-            null // No viewport cull -> compile EVERY building's interior & furniture materials!
-          );
-          for (const bldId of this.buildingManager.buildings.keys()) {
-            const grp = this.buildingManager.getBuildingGroup(bldId);
-            if (!grp) continue;
-            const dyn = grp.userData?.dynamicFurnitureGroup || grp.getObjectByName('DynamicFurnitureGroup');
-            if (dyn) {
-              dyn.visible = true;
-              for (const c of dyn.children) c.visible = true;
-            }
+          const was2D = this.is2DPlanMode;
+          const prevShadowUpdate = this.renderer.shadowMap.needsUpdate;
+          const prevSelectedBldId = this.buildingManager?.selectedBuildingId ?? null;
+          if (prevSelectedBldId && this.buildingManager) {
+            // Temporarily batch the initially-selected landmark too so BOTH USE_BATCHING & unbatched 2D shader variants pre-compile!
+            this.buildingManager.selectBuilding(null);
+            this.buildingManager.flushDirtyChunkBatches();
+            this.renderer.compile(this.scene, this.cameraController.camera);
           }
-        }
-        // Compile & render 1 silent 2D frame with clippingPlanes active (skip 4K shadow rebuild during compile pass)
-        this.renderer.shadowMap.needsUpdate = false;
-        this.renderer.compile(this.scene, this.cameraController.orthoCamera);
-        this.renderer.render(this.scene, this.cameraController.orthoCamera);
-        if (prevSelectedBldId && this.buildingManager) {
-          this.buildingManager.selectBuilding(prevSelectedBldId);
-          this.renderer.compile(this.scene, this.cameraController.orthoCamera);
-        }
-        await yieldFrame();
 
-        // Restore exact pre-Stage-4 mode cleanly
-        if (!was2D) {
-          this.set2DPlanMode(false);
+          this.set2DPlanMode(true);
           if (this.buildingManager) {
             this.buildingManager.updateLOD(
               this.cameraController.camera.position,
-              this.currentCameraMode,
-              this.sectionCutManager.currentMode !== 'none',
-              this.isSubsurfaceLensActive,
+              '2d',
+              true,
+              false,
               60,
               this.currentQuality,
               null,
-              this.active2DFloorIndex
+              this.active2DFloorIndex,
+              55.0,
+              false,
+              null // No viewport cull -> compile EVERY building's interior & furniture materials!
             );
+            for (const bldId of this.buildingManager.buildings.keys()) {
+              const grp = this.buildingManager.getBuildingGroup(bldId);
+              if (!grp) continue;
+              const dyn = grp.userData?.dynamicFurnitureGroup || grp.getObjectByName('DynamicFurnitureGroup');
+              if (dyn) {
+                dyn.visible = true;
+                for (const c of dyn.children) c.visible = true;
+              }
+            }
           }
+          // Compile & render 1 silent 2D frame with clippingPlanes active (skip 4K shadow rebuild during compile pass)
+          this.renderer.shadowMap.needsUpdate = false;
+          this.renderer.compile(this.scene, this.cameraController.orthoCamera);
+          this.renderer.render(this.scene, this.cameraController.orthoCamera);
+          if (prevSelectedBldId && this.buildingManager) {
+            this.buildingManager.selectBuilding(prevSelectedBldId);
+            this.renderer.compile(this.scene, this.cameraController.orthoCamera);
+          }
+          await yieldFrame();
+
+          // Restore exact pre-Stage-4 mode cleanly
+          if (!was2D) {
+            this.set2DPlanMode(false);
+            if (this.buildingManager) {
+              this.buildingManager.updateLOD(
+                this.cameraController.camera.position,
+                this.currentCameraMode,
+                this.sectionCutManager.currentMode !== 'none',
+                this.isSubsurfaceLensActive,
+                60,
+                this.currentQuality,
+                null,
+                this.active2DFloorIndex
+              );
+            }
+          }
+          this.renderer.shadowMap.needsUpdate = prevShadowUpdate;
+          this.last2DSwitchMs = 0;
+          this.has2DShadersPrewarmed = true;
         }
-        this.renderer.shadowMap.needsUpdate = prevShadowUpdate;
-        this.last2DSwitchMs = 0;
         shadersPrewarmed = true;
       } catch (err) {
         console.warn('[Engine] Shader pre-compilation warning:', err);
@@ -3530,9 +3563,9 @@ export class Engine {
     let warmupFrames = 0;
     this.lightingSystem?.markShadowsDirty();
     if (hasRealGl && !this.isDisposed) {
-      for (let f = 0; f < 3; f++) {
+      for (let f = 0; f < targetWarmupFrames; f++) {
         try {
-          if (f === 0) {
+          if (f === 0 && !skip2D) {
             // Ensure direct WebGLRenderer 3D path is also warm for instant 2D->3D transitions
             this.renderer.render(this.scene, this.cameraController.camera);
           }
@@ -3562,6 +3595,9 @@ export class Engine {
     };
     this.lastPreloadSummary = summary;
     return summary;
+    } finally {
+      this._isPreloadWarmupActive = false;
+    }
   }
 
   /**
@@ -3693,6 +3729,348 @@ export class Engine {
   }
 
   /**
+   * One-time lazy 2D Floor Plan shader warm-up used when the player entered gameplay
+   * via fast zero-reload Title Screen "Lanjutkan" and clicks 2D Denah for the first time.
+   */
+  public async prewarm2DShadersIfNeeded(): Promise<void> {
+    if (this.has2DShadersPrewarmed || this.isDisposed) return;
+    const hasRealGl = Boolean(
+      typeof window !== 'undefined' &&
+      this.renderer &&
+      typeof (this.renderer as any).getContext === 'function' &&
+      (this.renderer as any).getContext()
+    );
+    if (!hasRealGl) {
+      this.has2DShadersPrewarmed = true;
+      return;
+    }
+
+    const yieldFrame = async (): Promise<void> => {
+      if (typeof requestAnimationFrame !== 'function') return;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    };
+
+    this._isPreloadWarmupActive = true;
+    try {
+      await yieldFrame();
+      const was2D = this.is2DPlanMode;
+      const prevShadowUpdate = this.renderer.shadowMap.needsUpdate;
+      const prevSelectedBldId = this.buildingManager?.selectedBuildingId ?? null;
+      if (prevSelectedBldId && this.buildingManager) {
+        this.buildingManager.selectBuilding(null);
+        this.buildingManager.flushDirtyChunkBatches();
+      }
+
+      this.set2DPlanMode(true);
+      if (this.buildingManager) {
+        this.buildingManager.updateLOD(
+          this.cameraController.camera.position,
+          '2d',
+          true,
+          false,
+          60,
+          this.currentQuality,
+          null,
+          this.active2DFloorIndex,
+          55.0,
+          false,
+          null
+        );
+        for (const bldId of this.buildingManager.buildings.keys()) {
+          const grp = this.buildingManager.getBuildingGroup(bldId);
+          if (!grp) continue;
+          const dyn = grp.userData?.dynamicFurnitureGroup || grp.getObjectByName('DynamicFurnitureGroup');
+          if (dyn) {
+            dyn.visible = true;
+            for (const c of dyn.children) c.visible = true;
+          }
+        }
+      }
+      this.renderer.shadowMap.needsUpdate = false;
+      this.renderer.compile(this.scene, this.cameraController.orthoCamera);
+      this.renderer.render(this.scene, this.cameraController.orthoCamera);
+      if (prevSelectedBldId && this.buildingManager) {
+        this.buildingManager.selectBuilding(prevSelectedBldId);
+        this.renderer.compile(this.scene, this.cameraController.orthoCamera);
+      }
+      await yieldFrame();
+
+      if (!was2D) {
+        this.set2DPlanMode(false);
+        if (this.buildingManager) {
+          this.buildingManager.updateLOD(
+            this.cameraController.camera.position,
+            this.currentCameraMode,
+            this.sectionCutManager.currentMode !== 'none',
+            this.isSubsurfaceLensActive,
+            60,
+            this.currentQuality,
+            null,
+            this.active2DFloorIndex
+          );
+        }
+      }
+      this.renderer.shadowMap.needsUpdate = prevShadowUpdate;
+      this.last2DSwitchMs = 0;
+      this.has2DShadersPrewarmed = true;
+    } catch (err) {
+      console.warn('[Engine] 2D shader prewarm warning:', err);
+      this.has2DShadersPrewarmed = true;
+    } finally {
+      this._isPreloadWarmupActive = false;
+    }
+  }
+
+  /**
+   * Loads the live 3D city behind the Title Screen (Arscity v13.0):
+   * Uses the user's latest saved city if available, otherwise defaults to
+   * Koridor Simpang Layang Nusantara at Senja Golden Hour (17:15 WIB)
+   * with a slow cinematic attract-orbit camera.
+   */
+  public async loadTitleBackdrop(options?: {
+    savedCityId?: string | null;
+    savedCityName?: string | null;
+    timeOfDay?: number;
+  }): Promise<{
+    mapType: 'saved' | 'simpang_layang';
+    mapId: string;
+    mapName: string;
+    buildingCount: number;
+    roadLengthKm: number;
+    timeOfDay: number;
+    cancelled?: boolean;
+  }> {
+    const loadGen = ++this._worldLoadGeneration;
+    const targetHour = options?.timeOfDay ?? 17.25; // 17:15 WIB Senja Golden Hour
+    let loadedType: 'saved' | 'simpang_layang' = 'simpang_layang';
+    let resolvedId = 'simpang_layang_preset';
+    let resolvedName = 'Koridor Simpang Layang Nusantara';
+    let loadedOk = false;
+
+    let savedData: CitySaveData | null = null;
+    if (options?.savedCityId) {
+      try {
+        savedData = await IndexedDBStorage.loadMapById(options.savedCityId);
+      } catch {
+        savedData = null;
+      }
+    }
+
+    if (this.isDisposed || loadGen !== this._worldLoadGeneration) {
+      return {
+        mapType: loadedType,
+        mapId: resolvedId,
+        mapName: resolvedName,
+        buildingCount: 0,
+        roadLengthKm: 0,
+        timeOfDay: targetHour,
+        cancelled: true,
+      };
+    }
+
+    this.riverManager?.clearAll();
+    this.terrain?.resetFlat();
+
+    if (savedData && options?.savedCityId) {
+      loadedOk = this.loadWorldState(savedData);
+      if (loadedOk) {
+        loadedType = 'saved';
+        resolvedId = options.savedCityId;
+        resolvedName = savedData.cityTitle || options.savedCityName || 'Kota Tersimpan';
+      }
+    }
+
+    if (!loadedOk && !this.isDisposed) {
+      const presetData = createSimpangLayangMapData();
+      this.loadWorldState(presetData);
+      loadedType = 'simpang_layang';
+      resolvedId = 'simpang_layang_preset';
+      resolvedName = presetData.cityTitle || 'Koridor Simpang Layang Nusantara';
+    }
+
+    if (this.isDisposed || loadGen !== this._worldLoadGeneration) {
+      return {
+        mapType: loadedType,
+        mapId: resolvedId,
+        mapName: resolvedName,
+        buildingCount: 0,
+        roadLengthKm: 0,
+        timeOfDay: targetHour,
+        cancelled: true,
+      };
+    }
+
+    this.activeCityId = resolvedId;
+    this.hasUnsavedChanges = false;
+    this.titleBackdropLoaded = true;
+    this.titleBackdropCityId = resolvedId;
+    this.titleBackdropMapType = loadedType;
+
+    // Frame the hero skyline in Senja Golden Hour & hide editor grid + zoning lot overlays on Title Screen
+    this.setWeather('clear', true);
+    this.setTimeOfDay(targetHour, 172);
+    this.clearSelection();
+    this.gridSystem?.setVisible(false);
+    this.lotManager?.updateVisibility('select', false);
+    this.raycastManager?.setCursorVisible(false);
+
+    // Compute clean hero focal center (for Simpang Layang focus on the 3-layer interchange)
+    const focalTarget = new THREE.Vector3(-8, 7, 0);
+    if (loadedType === 'saved' && this.buildingManager.buildings.size > 0) {
+      let sx = 0;
+      let sz = 0;
+      let count = 0;
+      for (const b of this.buildingManager.buildings.values()) {
+        sx += b.position.x;
+        sz += b.position.z;
+        count++;
+      }
+      if (count > 0) {
+        focalTarget.set(sx / count, 5, sz / count);
+      }
+    }
+
+    const heroDist = loadedType === 'simpang_layang' ? 138 : 120;
+    const heroPolar = (67 * Math.PI) / 180; // 23 deg elevation above horizon -> dramatic skyline + sunset dome
+    const heroAzimuth = 0.64;
+    this.cameraController.setTitleAttractView(focalTarget, heroDist, heroAzimuth, heroPolar, true);
+
+    await this.preloadAndWarmupWorld(undefined, {
+      skip2DPlanPrecompile: true,
+      warmupFrameCount: 1,
+    });
+
+    if (this.isDisposed || loadGen !== this._worldLoadGeneration) {
+      return {
+        mapType: loadedType,
+        mapId: resolvedId,
+        mapName: resolvedName,
+        buildingCount: 0,
+        roadLengthKm: 0,
+        timeOfDay: targetHour,
+        cancelled: true,
+      };
+    }
+
+    // Ensure any deferred lot evaluation overlays stay hidden on the cinematic Title Screen
+    this.lotManager?.updateVisibility('select', false);
+    this.gridSystem?.setVisible(false);
+
+    // Ensure lighting shadows are fresh after warmup
+    this.lightingSystem?.markShadowsDirty();
+
+    return {
+      mapType: loadedType,
+      mapId: resolvedId,
+      mapName: resolvedName,
+      buildingCount: this.buildingManager.buildings.size,
+      roadLengthKm: this.roadManager.graph.getTotalLengthKm(),
+      timeOfDay: targetHour,
+    };
+  }
+
+  /**
+   * Seamless zero-reload transition when user clicks "Lanjutkan" on the Title Screen:
+   * Glides camera smoothly from attract-orbit straight into playable Orbit view.
+   */
+  public enterGameplayFromTitleBackdrop(): void {
+    this._worldLoadGeneration++;
+    const uiState = useUIStore.getState();
+    this.gridSystem?.setVisible(Boolean(uiState.gridVisible));
+    this.lotManager?.updateVisibility('select', Boolean(uiState.showLotOverlays), null);
+    this.setActiveTool('select');
+    this.clearSelection();
+    const target =
+      this.titleBackdropMapType === 'simpang_layang'
+        ? new THREE.Vector3(0, 4, 0)
+        : new THREE.Vector3(this.cameraController.target.x, 0, this.cameraController.target.z);
+    const gameplayDist =
+      this.titleBackdropMapType === 'simpang_layang'
+        ? 158
+        : this.titleBackdropMapType === 'malioboro'
+          ? 145
+          : 108;
+    const gameplayPolar = (48 * Math.PI) / 180;
+    this.cameraController.transitionFromTitleToGameplay(target, gameplayDist, gameplayPolar);
+    this.lightingSystem?.markShadowsDirty();
+  }
+
+  /**
+   * Smoothly re-engages cinematic Title Screen attract-orbit over the currently loaded city
+   * without reloading geometry when returning to Title Screen, syncing live telemetry into UIStore.
+   */
+  public enterTitleAttractFromCurrentWorld(): {
+    id: string;
+    name: string;
+    mapType: 'saved' | 'simpang_layang' | 'malioboro' | 'empty';
+    buildingCount: number;
+    roadLengthKm: number;
+    timeOfDay: number;
+  } {
+    this._worldLoadGeneration++;
+    this.clearSelection();
+    this.setCameraMode('orbit');
+    this.gridSystem?.setVisible(false);
+    this.lotManager?.updateVisibility('select', false);
+    this.raycastManager?.setCursorVisible(false);
+    const curTarget = this.cameraController.target.clone();
+    curTarget.y = Math.max(4, curTarget.y);
+    this.cameraController.setTitleAttractView(
+      curTarget,
+      THREE.MathUtils.clamp(this.cameraController.distance, 105, 165),
+      this.cameraController.azimuth,
+      (62 * Math.PI) / 180,
+      false
+    );
+
+    const uiState = useUIStore.getState();
+    const resolvedId = this.activeCityId || uiState.activeMapId || 'simpang_layang_preset';
+    const inferredType: 'saved' | 'simpang_layang' | 'malioboro' | 'empty' =
+      resolvedId === 'simpang_layang_preset'
+        ? 'simpang_layang'
+        : resolvedId === 'malioboro_preset'
+          ? 'malioboro'
+          : resolvedId === 'empty_map'
+            ? 'empty'
+            : 'saved';
+    const resolvedName =
+      uiState.activeMapName ||
+      (inferredType === 'simpang_layang'
+        ? 'Koridor Simpang Layang Nusantara'
+        : inferredType === 'malioboro'
+          ? 'Koridor Malioboro Yogyakarta'
+          : inferredType === 'empty'
+            ? 'Lahan Kosong Standar'
+            : 'Kota Tersimpan');
+
+    this.titleBackdropLoaded = true;
+    this.titleBackdropCityId = resolvedId;
+    this.titleBackdropMapType = inferredType;
+
+    const liveSummary = {
+      id: resolvedId,
+      name: resolvedName,
+      mapType: inferredType,
+      buildingCount: this.buildingManager.buildings.size,
+      roadLengthKm: this.roadManager.graph.getTotalLengthKm(),
+      isFallbackPreset: inferredType === 'simpang_layang',
+    };
+    const liveHour = this.lightingSystem?.currentHour ?? uiState.timeOfDay ?? 17.25;
+    try {
+      useUIStore.setState({
+        cameraMode: 'orbit',
+        timeOfDay: liveHour,
+      });
+      uiState.setTitleBackdropSummary(liveSummary, true);
+    } catch {}
+
+    return {
+      ...liveSummary,
+      timeOfDay: liveHour,
+    };
+  }
+
+  /**
    * High-level map loader: switches between empty new map, Malioboro preset, Simpang Layang preset, or saved map
    */
   public async loadMap(
@@ -3700,6 +4078,14 @@ export class Engine {
     mapId?: string,
     customData?: CitySaveData
   ): Promise<boolean> {
+    this._worldLoadGeneration++;
+    this.cameraController.isTitleAttractMode = false;
+    this.titleBackdropLoaded = false;
+    this.titleBackdropCityId = null;
+    this.titleBackdropMapType = null;
+    try {
+      this.gridSystem?.setVisible(Boolean(useUIStore.getState().gridVisible));
+    } catch {}
     const resolvedId =
       mapId ||
       (mapType === 'malioboro'
@@ -3783,6 +4169,14 @@ export class Engine {
    * scatters initial tree density, sets lighting time, and persists to storage.
    */
   public async initializeCustomMap(config: CustomMapConfig): Promise<boolean> {
+    this._worldLoadGeneration++;
+    this.cameraController.isTitleAttractMode = false;
+    this.titleBackdropLoaded = false;
+    this.titleBackdropCityId = null;
+    this.titleBackdropMapType = null;
+    try {
+      this.gridSystem?.setVisible(Boolean(useUIStore.getState().gridVisible));
+    } catch {}
     // 1. Clear previous world, apply target mapSize & gameMode, and reset terrain to flat 0
     this.clearCurrentWorld();
     if (this.riverManager && typeof this.riverManager.clearAll === 'function') {

@@ -1699,80 +1699,123 @@ input[type="range"].ios-slider:focus-visible {
 }
 
 /* ====================================================
-   WORLDHUBMODAL: MATTE PASTEL SOLID FOLDER CARDS (FIX 1)
+   ARSCITY v13.0 — LIVE 3D CINEMATIC TITLE SCREEN &
+   UNIFIED DARK NAVY ARCHVIZ GLASS PRE-GAME SURFACES
    ==================================================== */
-.wh-folders-stage .gf-root {
-  isolation: isolate;
-}
-
-/* Remove blurred glass shadows */
-.wh-folders-stage .gf-shadow {
-  display: none !important;
-}
-
-/* Top Back Tab Colors */
-.wh-folders-stage > :nth-child(1) .gf-back {
-  background: #072D59 !important; /* Navy Blue solid tab */
-  box-shadow: none;
-}
-.wh-folders-stage > :nth-child(2) .gf-back {
-  background: #FD6E8E !important; /* Crimson Pink solid tab */
-  box-shadow: none;
-}
-.wh-folders-stage > :nth-child(3) .gf-back {
-  background: #072D59 !important; /* Navy Blue solid tab */
-  box-shadow: none;
-}
-
-/* Hide all abstract canvas textures, glossy sheens, and SVG rims */
-.wh-folders-stage .gf-art,
-.wh-folders-stage .gf-back-sheen,
-.wh-folders-stage .gf-spec,
-.wh-folders-stage .gf-tint,
-.wh-folders-stage .gf-front-rim {
-  display: none !important;
-}
-
-/* Front Main Body: Matte Pastel Seal Blue Solid */
-.wh-folders-stage .gf-front {
-  -webkit-backdrop-filter: none !important;
-  backdrop-filter: none !important;
-  background: #DBF2FC !important;
-  border: 1.5px solid rgba(7, 45, 89, 0.18) !important;
-  border-radius: 16px !important;
-  clip-path: none;
-  box-shadow: 0 4px 16px rgba(7, 45, 89, 0.08);
-}
-
-/* Crisp Navy Blue Labels */
-.wh-folders-stage .gf-title {
-  color: #072D59;
-  font-weight: 700;
-}
-.wh-folders-stage .gf-meta {
-  color: rgba(7, 45, 89, 0.72);
-  font-weight: 600;
-}
-
-/* Remove corner '...' and '+' buttons; full surface is clickable via .gf-hit */
-.wh-folders-stage .gf-key {
-  display: none !important;
-}
-
-/* Sheet Files: Clean Matte Paper Sheet */
-.wh-folders-stage .gf-sheet {
-  background: #FFFFFF;
-  border: 1.5px solid rgba(7, 45, 89, 0.14);
+.arscity-title-menu-item {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 13px 16px;
   border-radius: 12px;
-  box-shadow: 0 4px 12px rgba(7, 45, 89, 0.06);
+  background: transparent;
+  border: 1px solid transparent;
+  color: #DBF2FC;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.wh-folders-stage .gf-sheet-name {
-  color: #072D59;
-  font-weight: 700;
+
+.arscity-title-menu-item:hover {
+  background: rgba(10, 46, 91, 0.52);
+  border-color: rgba(211, 239, 250, 0.18);
 }
-.wh-folders-stage .gf-sheet-meta {
-  color: rgba(7, 45, 89, 0.65);
+
+.arscity-title-menu-item:focus-visible {
+  outline: 2px solid #FD6E8E;
+  outline-offset: 2px;
+  background: rgba(10, 46, 91, 0.58);
+}
+
+.arscity-title-menu-item.is-primary {
+  padding: 16px 18px;
+  background: rgba(7, 22, 46, 0.62);
+  border: 1px solid rgba(211, 239, 250, 0.18);
+  -webkit-backdrop-filter: blur(14px) saturate(155%);
+  backdrop-filter: blur(14px) saturate(155%);
+}
+
+.arscity-title-menu-item.is-primary:hover {
+  background: rgba(10, 46, 91, 0.78);
+  border-color: rgba(253, 110, 142, 0.55);
+}
+
+.arscity-title-menu-item.is-active {
+  background: rgba(10, 46, 91, 0.68);
+  border-color: rgba(253, 110, 142, 0.45);
+}
+
+.arscity-title-menu-item .arscity-menu-arrow {
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease;
+}
+
+.arscity-title-menu-item:hover .arscity-menu-arrow {
+  transform: translateX(3px);
+  color: #FD6E8E;
+}
+
+.arscity-title-quit-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: rgba(211, 239, 250, 0.66);
+  font-size: 13px;
   font-weight: 600;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease;
+}
+
+.arscity-title-quit-btn:hover {
+  background: rgba(252, 130, 150, 0.12);
+  border-color: rgba(252, 130, 150, 0.32);
+  color: #FC8296;
+}
+
+.arscity-title-quit-btn:focus-visible {
+  outline: 2px solid #FD6E8E;
+  outline-offset: 2px;
+}
+
+@keyframes arscityDrawerSlideIn {
+  from {
+    opacity: 0;
+    transform: translateX(28px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.arscity-drawer-sheet {
+  animation: arscityDrawerSlideIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .arscity-drawer-sheet {
+    animation: none;
+  }
+  .arscity-title-menu-item,
+  .arscity-title-menu-item .arscity-menu-arrow {
+    transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+  }
+  .arscity-title-menu-item:hover .arscity-menu-arrow {
+    transform: none;
+  }
+}
+
+[data-reduced-motion="true"] .arscity-drawer-sheet {
+  animation: none;
 }
 
 /* ====================================================

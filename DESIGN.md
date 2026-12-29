@@ -1,18 +1,18 @@
-# Sistem Desain & Arsitektur Visual Arscity (v7.1)
+# Sistem Desain & Arsitektur Visual Arscity (v13.0)
 
 Dokumen ini adalah sumber kebenaran tunggal (*Single Source of Truth*) untuk standar antarmuka pengguna (UI), pengalaman pengguna (UX), arsitektur grafis 3D, logika estetika bangunan, dan target performa teknis pada proyek **Arscity**. Seluruh pengembang dan agen AI wajib mematuhi aturan di dalam dokumen ini tanpa pengecualian.
 
 ---
 
-## 1. Filosofi Desain Utama: Visionary Intelligence Matte Pastel
+## 1. Filosofi Desain Utama: Unified Dark Navy Archviz Glass & Visionary Intelligence Matte Pastel
 
-1. **Keseimbangan Warna Pastel 50:50:** Antarmuka Arscity beralih ke komposisi **Visionary Intelligence Matte Pastel** dengan proporsi visual seimbang **50% Seal Blue (`#DBF2FC` / `#D3EFFA`)** untuk permukaan terang/modal dan **50% Navy Blue (`#072D59` / `#0A2E5B`)** untuk bilah struktur navigasi dan tipografi kontras tinggi, diperkuat oleh **10% Crimson Pink (`#FD6E8E` / `#FC8296`)** sebagai penanda fokus utama (*CTA & active pill*).
-2. **Kebijakan Nir-Glow (No Neon Glow Policy) & Bebas Glassmorphism pada Folder:** Dilarang menggunakan efek pendaran cahaya neon kabur (`box-shadow` berpendar) ataupun efek *glassmorphism* buram pada kartu folder. Kedalaman elemen diciptakan melalui ketegasan batas garis (`1px - 1.5px solid`), kontras permukaan matte pastel, dan bayangan struktur 3D taktil (*solid offset shadow*: Navy `#072D59` di atas latar terang; Seal Blue `#8CD3F5` via `--btn-3d-shadow-color` di atas latar Navy Blue).
-3. **Bebas Garis Pemisah Kasar:** Pengelompokan menu menggunakan ruang kosong (*whitespace*) dan perbedaan rona latar kartu (`.inset-group`), bukan garis pembatas `<hr>` atau sekat vertikal yang membelah bilah alat.
+1. **Kesatuan Permukaan Dark Navy Archviz Glass (Pre-Game & In-Game):** Seluruh layar pra-permainan (*Live 3D Cinematic Title Screen*, *Slide-Over Muat Kota*, *Perpustakaan Kota / WorldHubModal*, *Kustomisasi Peta Baru*, *Minimalist Cinematic Loading Curtain*) serta seluruh panel HUD aktif dalam permainan menggunakan satu bahasa visual terpadu **Dark Navy Archviz Glass** (`.arscity-hud-panel`, `#07162E` / `#0A2E5B`) dengan palet **Visionary Intelligence Matte Pastel** — tipografi **Seal Blue (`#DBF2FC` / `#D3EFFA`)** kontras tinggi dan aksen fokus **Crimson Pink (`#FD6E8E` / `#FC8296`)** bertinta **Navy Blue (`#072D59`)** yang memenuhi WCAG AA `>= 4.5:1`.
+2. **Kebijakan Nir-Glow & Nir-Kartun (No Neon Glow / No Comic Offset Policy):** Dilarang menggunakan efek pendaran cahaya neon kabur (`box-shadow` berpendar), kartu folder kertas (`GlassFolder`), kartu landing putih besar, maupun bayangan kotak komik offset keras (`2px 2px 0px` / `3px 4px 0px`) pada layar pra-permainan maupun HUD 3D. Kedalaman elemen diciptakan melalui garis rambut presisi (`1px solid rgba(211, 239, 250, 0.14–0.22)`), transparansi kaca archviz yang tenang, dan bayangan elevasi lembut.
+3. **Bebas Garis Pemisah Kasar:** Pengelompokan menu menggunakan ruang kosong (*whitespace*) dan perbedaan rona permukaan kartu (`.arscity-hud-card`), bukan garis `<hr>` kasar atau sekat vertikal yang membelah bilah alat.
 4. **Kebijakan Nir-Emoji & Nir-Gimmick:**
-   - **0 Emoji Unicode:** Seluruh ikon di dalam kode sumber (`src/`) dan kanvas 3D wajib menggunakan vektor SVG presisi (`lucide-react` atau `<svg>` kustom).
-   - **0 Fitur Gimmick:** Tidak ada popup misi penghalang, kuis teks artifisial, atau batasan uang kas yang menghambat kebebasan merancang (`MissionModal.tsx` telah dihapus permanen dari komponen UI aktif). Setiap kontrol wajib memicu perubahan fungsional nyata pada simulasi 3D atau Studio CAD.
-5. **Desain Manusiawi (Anti-Template AI):** Halaman awal (*Launchpad*) menggunakan tata letak studio arsitektur editorial 2 kolom (`LoginPage.tsx`) dengan karya seni vektor isometrik 100% SVG (`ArchitecturalVectorDiorama.tsx`), bebas dari ilustrasi bitmap AI dan bebas dari lencana klaim promosi palsu.
+   - **0 Emoji Unicode:** Seluruh ikon di dalam kode sumber (`src/` dan `electron/`) dan kanvas 3D wajib menggunakan vektor SVG presisi (`lucide-react` atau `<svg>` kustom).
+   - **0 Fitur Gimmick:** Tidak ada slogan pemasaran generik, ilustrasi diorama 2D statis, popup misi penghalang, kuis teks artifisial, atau batasan uang kas yang menghambat kebebasan merancang (`MissionModal.tsx` telah dihapus permanen dari komponen UI aktif). Setiap kontrol wajib memicu perubahan fungsional nyata pada simulasi 3D atau Studio CAD.
+5. **Pengalaman Game Studio Asli (Live 3D First):** Layar judul langsung menampilkan mesin 3D Three.js aktif (`100vw × 100vh`) dengan pencahayaan **Senja Golden Hour (`17:15 WIB`)**, lalu lintas & awan hidup, serta kamera *attract-orbit* sinematik sehingga transisi **Lanjutkan** meluncur mulus ke mode permainan tanpa memuat ulang kota.
 
 ---
 
@@ -22,8 +22,8 @@ Seluruh komponen CSS dan React wajib mengacu pada variabel token warna resmi di 
 
 | Token Peran | Nama Warna | Variabel CSS (`src/app/index.css`) | Kode Hex Utama & Alias | Aturan Penggunaan |
 | :--- | :--- | :--- | :--- | :--- |
-| **1. Seal Blue** | Seal Blue | `--seal-blue`, `--color-seal-blue`, `--surface-solid` | `#D3EFFA` (alias `#DBF2FC`) | Permukaan modal, latar dalam kartu, badan folder pastel `WorldHubModal`, serta teks/ikon utama (`--label-on-navy`) di atas bilah Navy Blue. |
-| **2. Navy Blue** | Navy Blue | `--navy-blue`, `--color-navy-blue` | `#0A2E5B` (alias `#072D59`) | Struktur bilah navigasi (`TopHeader`, `BottomToolbar`, `SideUtilityDock`, `SnackbarHost`), header gelap, teks judul utama (`--label`), dan ikon di atas latar terang. |
+| **1. Seal Blue** | Seal Blue | `--seal-blue`, `--color-seal-blue`, `--surface-solid` | `#D3EFFA` (alias `#DBF2FC`) | Teks/ikon utama (`--label-on-navy`) di atas seluruh permukaan Dark Navy Archviz Glass (Title Screen, Drawer, Modal, & HUD), serta permukaan terang pada Studio CAD (`data-theme="light"`). |
+| **2. Navy Blue** | Navy Blue | `--navy-blue`, `--color-navy-blue` | `#0A2E5B` (alias `#072D59`, latar dalam `#07162E`) | Permukaan utama Dark Navy Archviz Glass (`.arscity-hud-panel`), seluruh layar pra-permainan & bilah navigasi HUD, serta tinta teks tebal di atas tombol aksen Crimson Pink (`--on-accent: #072D59`). |
 | **3. Crimson Pink** | Crimson Pink | `--crimson-pink`, `--color-crimson-pink`, `--accent` | `#FC8296` (alias `#FD6E8E`) | Aksen tunggal untuk tombol CTA utama, tab/kapsul aktif, saklar aktif, tombol *Urungkan*, titik sambung jalan, serta tombol 3D `.btn-3d-pastel-pink`. |
 | **4. Muted Surface** | Muted Surface | `--muted`, `--color-muted` | `#EFF7FF` (`#E6F5FC` / `#EFF8FD`) | Latar kontainer sekunder, rel kontrol tidak aktif, dan area panggung Studio CAD terang (`data-theme="light"`). |
 | **5. Destructive / Deep** | Deep Navy | `--destructive`, `--color-destructive` | `#133F6E` (`#0B3B73` di hover Navy) | Warna penekanan tekan/sekunder pada panel Navy dan variasi tombol destruktif (serta `--bad` / `#FCA5A5` pada konteks gelap). |
@@ -58,9 +58,17 @@ Arscity mengunci penggunaan font maksimal pada **2 keluarga font** yang dimuat d
 - Menggunakan vektor **Monogram Kubus Isometrik 30°** (`viewBox="0 0 40 40"`) yang membentuk siluet menara arsitektur sekaligus huruf **A** dengan aksen kantilever Crimson Pink (`#FD6E8E`).
 - Pada `SideUtilityDock`, logo dipasang langsung di puncak bilah menggunakan tombol transparan **tanpa lingkaran pembungkus** di sekelilingnya.
 
-### 4.2. Halaman Awal / Launchpad (`src/ui/components/LoginPage.tsx`)
-- Tata letak studio arsitektur **2 kolom**: kolom kiri memuat logo `ArscityLogo`, tipografi utama, CTA **Buat Kota Baru** (Crimson Pink `#FD6E8E` dengan tepat **1 ikon `<ArrowRight />`**), kartu *Lanjutkan Pembangunan* (`btn-3d-pastel-navy-card`), dan 3 ubin aksi; kolom kanan menampilkan karya seni vektor isometrik 100% SVG pastel (**`ArchitecturalVectorDiorama`**).
-- Bebas dari ilustrasi bitmap AI dan bebas dari badge klaim palsu; menyertakan catatan jujur penyimpanan lokal di perangkat.
+### 4.2. Live 3D Cinematic Title Screen (`src/ui/components/LoginPage.tsx`)
+- **Latar Kota 3D Hidup Penuh Layar (`100vw × 100vh`):** Pada saat aplikasi dibuka, mesin Three.js langsung memuat **kota tersimpan terakhir** (atau otomatis **Koridor Simpang Layang Nusantara** bila belum ada simpanan) pada pencahayaan baku **Senja Golden Hour (`17:15 WIB`)** lengkap dengan bayangan arsitektur panjang, lampu jalan/jendela/flyover 2700K yang menyala hangat, lalu lintas & awan aktif, serta kamera *attract-orbit* sinematik (menghormati `prefers-reduced-motion`).
+- **Menu Vertikal Minimalis Sisi Kiri (Dark Navy Archviz Glass):** Gradasi vinyet arsitektur lembut di sisi kiri tanpa kotak kartu pembungkus sehingga viewport 3D tetap terbuka luas. Memuat:
+  - Identitas merek tenang (`ArscityLogo` + wordmark `ARSCITY` + tag versi/edisi).
+  - **4 Menu Utama Vertikal:**
+    1. **Lanjutkan** — transisi meluncur instan (*zero reload*) dari kamera *attract-orbit* ke permainan aktif, dilengkapi sub-baris telemetri `JetBrains Mono` (`tabular-nums`: nama kota, jumlah gedung, panjang jalan `km`).
+    2. **Kota Baru** — membuka `NewMapCustomizerModal` bertema Dark Navy Archviz Glass tanpa meninggalkan layar judul bila dibatalkan.
+    3. **Muat Kota** — membuka laci geser kanan (*slide-over drawer*) Dark Navy Archviz Glass tanpa *modal-hopping*.
+    4. **Pengaturan** — membuka `SettingsModal` langsung dari layar judul untuk mengatur grafis/FPS/audio sebelum bermain.
+  - **1 Menu Footer Desktop Tenang (Kiri Bawah):** **Keluar** (khusus `Arscity.exe` Desktop, terhubung ke IPC `desktop:quit-app` -> `app.quit()`).
+- **Kontrol Latar Kanan Bawah:** Bilah kapsul `.arscity-hud-panel` ringkas berisi 3 saklar waktu pencahayaan langsung (**Pagi `08:30`** / **Senja `17:15`** / **Malam `20:00`**) dan tombol senyap audio minimalis.
 
 ### 4.3. Bilah Navigasi, HUD, & Notifikasi Bebas Tabrakan (`HudLayout.tsx`)
 1. **TopHeader (`src/ui/components/TopHeader.tsx`):**
@@ -76,17 +84,19 @@ Arscity mengunci penggunaan font maksimal pada **2 keluarga font** yang dimuat d
    - Menggunakan latar Navy Blue solid (`#072D59`), bingkai Seal Blue (`1.5px solid #DBF2FC`), dan tombol **Urungkan** berwarna Crimson Pink (`#FD6E8E`) bertinta Navy (`#072D59`) tanpa glow.
    - `MAX_VISIBLE_SNACKBARS = 1` (pesan baru menimpa pesan sebelumnya) agar **100% bebas tabrakan** dengan **Minimap** (`#hud-zone-bottom-right` di kanan bawah) maupun sub-toolbar `BottomToolbar`.
 
-### 4.4. Kartu Folder Perpustakaan Peta (`src/ui/components/WorldHubModal.tsx`)
-- Tiga kartu folder utama (*Peta Bawaan Nusantara*, *Penyimpanan Kota Saya*, *Berkas Proyek & CAD*) memakai gaya **Matte Pastel Solid** via kelas `.wh-folders-stage` di `src/app/index.css`:
-  - **Tanpa Glassmorphism:** `-webkit-backdrop-filter: none; backdrop-filter: none` pada `.gf-front`, serta menonaktifkan `.gf-shadow`, `.gf-art`, `.gf-back-sheen`, `.gf-spec`, dan `.gf-front-rim`.
-  - **Warna Solid:** Badan depan folder `.gf-front` memakai Seal Blue pastel solid `#DBF2FC` dengan border `1.5px solid rgba(7, 45, 89, 0.18)` dan `border-radius: 16px`; tab belakang `.gf-back` memakai Navy Blue `#072D59` solid (folder 1 & 3) atau Crimson Pink `#FD6E8E` solid (folder 2).
-  - **Tanpa Kotak Pojok:** Tombol pojok kanan bawah `.gf-key` (`...` / `+`) disembunyikan permanen (`display: none`) agar seluruh kartu bersih dan dapat diklik langsung.
-  - **Kontras Label:** Teks *"Terakhir disunting..."*, header *"DAFTAR KOTA TERSIMPAN"*, serta judul kartu folder wajib memakai Navy Blue tebal (`#072D59`, `font-weight: 700`).
+### 4.4. Perpustakaan Kota & Slide-Over Drawer Dark Navy Archviz Glass (`src/ui/components/WorldHubModal.tsx`)
+- Kartu folder kertas (`GlassFolder`) dan gaya pastel terang telah diganti sepenuhnya oleh satu galeri arsitektur **Dark Navy Archviz Glass** (`.arscity-hud-panel`) yang konsisten di dua mode:
+  - **Mode Drawer (`mode="drawer"`):** Laci geser kanan yang dibuka dari tombol *Muat Kota* pada layar judul 3D tanpa menutup pemandangan kota di belakangnya.
+  - **Mode Modal (`mode="modal"`):** Galeri kota terpusat ketika dibuka dari dalam permainan melalui `SideUtilityDock`.
+- Memuat 3 **Preset Nusantara Unggulan** (*Koridor Simpang Layang Nusantara*, *Koridor Malioboro Yogyakarta*, *Lahan Kosong Standar*), daftar kota tersimpan `.arscity` dengan menu 3-titik (*auto-flip* 160px: *Ganti Nama*, *Duplikat*, *Ekspor `.arscity`*, *Hapus*), impor berkas `.arscity`/`.geojson`, tombol Desktop **Buka Folder Save**, serta tombol **Layar Judul** (pada mode modal).
+- Seluruh kartu kota menggunakan `boxShadow: 'none'`, permukaan kaca navy transparan (`rgba(10, 46, 91, 0.44)`), garis rambut Seal Blue (`rgba(211, 239, 250, 0.15)`), dan tipografi `#DBF2FC` tebal tanpa bayangan komik.
 
-### 4.5. Modal Kustomisasi Peta Baru (`src/ui/components/NewMapCustomizerModal.tsx`)
-- Menyediakan tata letak **2 kolom** dengan **Live Map Preview Canvas** (proyeksi **Isometrik** & **Denah 2D**) yang merender pratinjau sungai, perbukitan, pola jalan, dan kerapatan pohon secara langsung saat parameter diubah sebelum peta dibuat.
+### 4.5. Modal Kustomisasi Peta Baru Dark Navy Archviz Glass (`src/ui/components/NewMapCustomizerModal.tsx`)
+- Menggunakan permukaan penuh **Dark Navy Archviz Glass** (`rgba(7, 22, 46, 0.94)` + kartu parameter `.arscity-hud-card` + pil aktif Crimson Pink `#FD6E8E` bertinta Navy `#072D59` kontras WCAG AA `>= 4.5:1`, 0 bayangan offset komik).
+- Menyediakan tata letak **2 kolom** untuk konfigurasi ukuran peta `400m–2.000m`, 6 bentuk geografi awal, mode permainan (*Sandbox Bebas* / *Simulasi Tata Ruang*), pola jalan, sungai, kontur, pohon, dan **Live Map Preview Canvas** (proyeksi **Isometrik** & **Denah 2D**) berlatar gelap archviz `#061327`.
 
-### 4.6. Dark Navy Archviz Glass HUD (Standar HUD Dalam Game v7.1)
+### 4.6. Dark Navy Archviz Glass HUD & Minimalist Cinematic Loading Curtain (Standar v13.0)
+- **Minimalist Cinematic Loading Curtain (`src/ui/components/WorldPreloadOverlay.tsx`):** Menggantikan daftar periksa teknis 5-tahap dengan tirai Dark Navy tenang yang hanya menampilkan `ArscityLogo`, nama kota yang sedang dimuat, **1 baris status singkat**, **1 garis progres rambut `2px`** (`#FD6E8E` tanpa glow), dan persentase `JetBrains Mono` (`tabular-nums`).
 - Seluruh panel HUD aktif di atas kanvas 3D (`TopHeader`, `SideUtilityDock`, `BottomToolbar`, `InspectorPanel`, `AnalysisOverlay`, `Minimap`, `TerraformSubToolbar`, `LandscapeSubToolbar`, `RoadSubToolbar`, `ZoneSubToolbar`, `SpatialCursorTooltip`, `SnackbarHost`, `CommandPaletteModal`, dan `ActiveToolHintStrip`) menggunakan satu sistem permukaan terpadu:
   - **Kelas Utilitas**: `.arscity-hud-panel` (`rgba(7, 22, 46, 0.84)`, `backdrop-filter: blur(18px) saturate(165%)`, garis rambut `1px solid rgba(211, 239, 250, 0.15)`, bayangan lembut `0 12px 32px rgba(3, 10, 24, 0.42)`), `.arscity-hud-card`, dan `.arscity-hud-kbd`.
   - **Kontras Palet Resmi**: Tetap mengunci trio **Seal Blue (`#D3EFFA`/`#DBF2FC`)**, **Navy Blue (`#0A2E5B`/`#072D59`)**, dan **Crimson Pink (`#FC8296`/`#FD6E8E`)** bertinta Navy (`#072D59` / WCAG AA `>= 4.5:1`), 0 neon glow, 0 emoji Unicode, dan maksimal 2 font (`Plus Jakarta Sans` & `JetBrains Mono`).

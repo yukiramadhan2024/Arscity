@@ -81,20 +81,25 @@ describe('Arscity v8.7 /boost Comprehensive Overhaul Regression Suite', () => {
   // PILLAR 1 & 2: Preload Overlay + 2D Denah Instant Transition (No DoubleSide Storm / Ortho Culling)
   // =========================================================================
   describe('Pillar 1 & 2: Preload Overlay & 2D Instant Transition Optimizations', () => {
-    it('renders Dark Navy Archviz Glass 5-stage WorldPreloadOverlay with 0 emojis when active', () => {
+    it('renders Minimalist Cinematic Dark Navy WorldPreloadOverlay with 2px progress hairline, city name, and 0 emojis when active', () => {
       useUIStore.getState().setWorldPreloadState({
         active: true,
         stage: 3,
         progress: 68,
-        label: 'Pra-Unggah Tekstur PBR GPU',
+        label: 'Menyiapkan Dunia 3D',
         detail: 'Mengunggah tekstur PBR (14/20)...',
+        cityName: 'Koridor Simpang Layang Nusantara',
       });
       const html = renderToStaticMarkup(React.createElement(WorldPreloadOverlay));
       expect(html).toContain('world-preload-overlay');
+      expect(html).toContain('Koridor Simpang Layang Nusantara');
       expect(html).toContain('68%');
-      expect(html).toContain('TAHAP 3/5');
-      expect(html).toContain('WASM SIMD &amp; Material PBR');
-      expect(html).toContain('Kompilasi Shader 3D &amp; 2D');
+      expect(html).toContain('height:2px');
+      expect(html).toContain('tabular-nums');
+      expect(html).toContain('Mengunggah tekstur PBR (14/20)...');
+      // Minimalist curtain: dense 5-stage technical checklist is removed
+      expect(html).not.toContain('TAHAP 3/5');
+      expect(html).not.toContain('WASM SIMD &amp; Material PBR');
       // Zero Unicode emojis
       expect(/[\u{1F300}-\u{1FAFF}]/u.test(html)).toBe(false);
     });

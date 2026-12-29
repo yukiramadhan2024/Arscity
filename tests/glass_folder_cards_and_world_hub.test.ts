@@ -112,7 +112,7 @@ describe('GlassFolder & WorldHubModal Integration Suite', () => {
     expect(onAdd).toHaveBeenCalledTimes(1);
   });
 
-  it('renders WorldHubModal with the 3 required folders and headroom', () => {
+  it('renders WorldHubModal with unified Dark Navy Archviz Glass city gallery (zero GlassFolder paper folders)', () => {
     useUIStore.setState({ isLoggedIn: true, userEmail: 'arsitek@arscity.id', isMapHubOpen: true, currentScreen: 'hub' });
 
     const html = renderToString(React.createElement(WorldHubModal, { isOpen: true }));
@@ -121,16 +121,17 @@ describe('GlassFolder & WorldHubModal Integration Suite', () => {
     expect(html).toContain('ARSCITY');
     expect(html).toContain('Penyimpanan Lokal');
     expect(html).toContain('Perpustakaan Kota');
+    expect(html).toContain('arscity-hud-panel');
 
-    // 2. Headroom & 3 Folders Stage
-    expect(html).toContain('wh-folders-stage');
-    expect(html).toContain('Peta Bawaan Nusantara');
-    expect(html).toContain('Penyimpanan Kota Saya');
-    expect(html).toContain('Berkas Proyek &amp; CAD');
+    // 2. Zero paper folder cards
+    expect(html).not.toContain('gf-folder');
+    expect(html).not.toContain('wh-folders-stage');
 
-    // 3. Preset Cards Inside Folders
-    expect(html).toContain('Koridor Malioboro');
+    // 3. Featured Nusantara Presets & Saved Cities Section
+    expect(html).toContain('Koridor Simpang Layang Nusantara');
+    expect(html).toContain('Koridor Malioboro Yogyakarta');
     expect(html).toContain('Lahan Kosong Standar');
+    expect(html).toContain('Daftar Kota Tersimpan');
   });
 
   it('loads Malioboro preset and transitions to game screen via loadMap', async () => {

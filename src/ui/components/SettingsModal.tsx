@@ -174,9 +174,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   };
 
   const handleSoundToggle = () => {
+    const nextEnabled = !soundEnabled;
     toggleSound();
-    proceduralAudio.enabled = !soundEnabled;
-    if (!soundEnabled) {
+    if (nextEnabled) {
       proceduralAudio.playClick();
     }
   };

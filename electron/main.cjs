@@ -983,6 +983,14 @@ if (process.versions && process.versions.electron && process.type === 'browser')
         return null;
       }
     });
+
+    ipcMain.handle('desktop:quit-app', () => {
+      stopModsWatcher();
+      setImmediate(() => {
+        app.quit();
+      });
+      return { ok: true };
+    });
   }
 
   const gotSingleInstanceLock = app.requestSingleInstanceLock();
@@ -1097,6 +1105,7 @@ if (process.versions && process.versions.electron && process.type === 'browser')
                     shotRes && shotRes.success && String(shotRes.fileName || '').startsWith('Arscity_') &&
                     typeof bridge.onModsChanged === 'function' &&
                     typeof bridge.openSavesFolder === 'function' &&
+                    typeof bridge.quitApp === 'function' &&
                     capRes.cap === 144 &&
                     rootMounted
                   ),

@@ -9,6 +9,7 @@ import { WorldHubModal } from '../ui/components/WorldHubModal';
 import { WorldPreloadOverlay } from '../ui/components/WorldPreloadOverlay';
 import { SnackbarHost } from '../ui/components/SnackbarHost';
 import { saveActiveCity } from '../io/LocalStorageManager';
+import { IndexedDBStorage } from '../io/IndexedDBStorage';
 import { useSnackbarStore } from '../ui/state/useSnackbarStore';
 import { getDesktopBridge } from '../core/desktop/DesktopBridge';
 
@@ -113,12 +114,16 @@ export const App: React.FC = () => {
     }
 
     // QA & Visual Benchmarking Automation (?autoload=malioboro&time=16.25&azimuth=45&elevation=35)
+    let isCancelled = false;
+    let hasAutoloadParam = false;
     if (typeof window !== 'undefined' && window.location.search) {
       const params = new URLSearchParams(window.location.search);
       const autoMap = params.get('autoload');
       if (autoMap) {
+        hasAutoloadParam = true;
         useUIStore.setState({ isLoggedIn: true, currentScreen: 'game', isMapHubOpen: false });
         engine.loadMap(autoMap as any).then(() => {
+          if (isCancelled) return;
           const t = parseFloat(params.get('time') || '16.25');
           engine.setTimeOfDay(t, 172);
           useUIStore.setState({ timeOfDay: t });
@@ -133,6 +138,92 @@ export const App: React.FC = () => {
       }
     }
 
+    // Arscity v13.0: Auto-load the user's last saved city (or fallback Koridor Simpang Layang Nusantara)
+    // live on the 3D canvas behind the Cinematic Title Screen at Senja Golden Hour (17:15 WIB)
+    const initScreen = useUIStore.getState();
+    if (!hasAutoloadParam && (!initScreen.isLoggedIn || initScreen.currentScreen === 'auth' || initScreen.currentScreen === 'login')) {
+      initScreen.setWorldPreloadState({
+        active: true,
+        progress: 4,
+        stage: 1,
+        label: 'Menyiapkan Dunia 3D',
+        detail: 'Memeriksa proyek kota lokal...',
+        cityName: 'Koridor Simpang Layang Nusantara',
+      });
+      (async () => {
+        try {
+          const savedList = await IndexedDBStorage.listSavedMaps().catch(() => []);
+          if (isCancelled) return;
+          const latestMeta = savedList.length > 0 ? savedList[0] : null;
+          const initialCityName = latestMeta?.name || 'Koridor Simpang Layang Nusantara';
+          const ui = useUIStore.getState();
+          ui.setSavedMapsList(savedList);
+          // Skip if user already opened New Map Customizer, triggered a manual load, or entered gameplay
+          if (ui.currentScreen === 'game' || ui.isLoadingMap || ui.isNewMapCustomizerOpen) {
+            if (!ui.isLoadingMap) {
+              ui.setWorldPreloadState({ active: false });
+            }
+            return;
+          }
+
+          ui.setWorldPreloadState({
+            active: true,
+            progress: 10,
+            stage: 1,
+            label: 'Menyiapkan Dunia 3D',
+            detail: 'Menyiapkan tata kota & pencahayaan senja...',
+            cityName: initialCityName,
+          });
+
+          const prefersReduced =
+            typeof window !== 'undefined' &&
+            typeof window.matchMedia === 'function' &&
+            window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+          engine.cameraController.titleAttractReducedMotion = Boolean(
+            useUIStore.getState().reduceMotion || prefersReduced
+          );
+
+          const res = await engine.loadTitleBackdrop({
+            savedCityId: latestMeta?.id ?? null,
+            savedCityName: latestMeta?.name ?? null,
+            timeOfDay: 17.25,
+          });
+          if (isCancelled || res.cancelled) return;
+
+          const afterState = useUIStore.getState();
+          if (afterState.currentScreen !== 'game' && engine.titleBackdropLoaded) {
+            afterState.setTitleBackdropSummary(
+              {
+                id: res.mapId,
+                name: res.mapName,
+                mapType: res.mapType,
+                buildingCount: res.buildingCount,
+                roadLengthKm: res.roadLengthKm,
+                isFallbackPreset: res.mapType === 'simpang_layang',
+              },
+              true
+            );
+            useUIStore.setState({
+              timeOfDay: res.timeOfDay,
+              activeMapId: res.mapId,
+              activeCityId: res.mapId,
+              activeMapName: res.mapName,
+            });
+          }
+
+          await new Promise((r) => setTimeout(r, 140));
+          if (!isCancelled && !useUIStore.getState().isLoadingMap) {
+            useUIStore.getState().setWorldPreloadState({ active: false });
+          }
+        } catch (err) {
+          if (!isCancelled) {
+            console.warn('[App] Title backdrop init warning:', err);
+            useUIStore.getState().setWorldPreloadState({ active: false });
+          }
+        }
+      })();
+    }
+
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't intercept if user is typing in input
       if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') {
@@ -144,6 +235,11 @@ export const App: React.FC = () => {
         if (!e.repeat) {
           void useUIStore.getState().toggleBorderlessFullscreen();
         }
+        return;
+      }
+
+      // Prevent in-game shortcuts from firing on Title Screen or World Hub
+      if (useUIStore.getState().currentScreen !== 'game' || useUIStore.getState().isMapHubOpen) {
         return;
       }
 
@@ -253,6 +349,7 @@ export const App: React.FC = () => {
     }
 
     return () => {
+      isCancelled = true;
       window.removeEventListener('keydown', handleKeyDown);
       if (unsubscribeDesktopFs) unsubscribeDesktopFs();
       if (typeof document !== 'undefined') {
@@ -299,7 +396,6 @@ export const App: React.FC = () => {
             {/* Polish Modals & Photo Mode */}
             {isPhotoMode && <PhotoModeOverlay />}
             {showSaveLoad && <SaveLoadModal isOpen={showSaveLoad} onClose={() => setShowSaveLoad(false)} />}
-            {showSettings && <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />}
             {showRealWorldExport && (
               <RealWorldExportModal
                 isOpen={showRealWorldExport}
@@ -329,6 +425,13 @@ export const App: React.FC = () => {
         </Suspense>
       )}
 
+      {/* Pengaturan Global - Dapat dibuka langsung dari Title Screen maupun dari dalam game */}
+      {showSettings && (
+        <Suspense fallback={null}>
+          <SettingsModal isOpen={showSettings} onClose={() => setShowSettings(false)} />
+        </Suspense>
+      )}
+
       {/* Modal Kustomisasi Peta Baru (Tahap 2) */}
       {isNewMapCustomizerOpen && (
         <Suspense fallback={null}>
@@ -336,7 +439,7 @@ export const App: React.FC = () => {
         </Suspense>
       )}
 
-      {/* Full Dark Navy Archviz Glass 5-Stage World Preload Curtain */}
+      {/* Minimalist Cinematic Loading Curtain (Dark Navy Archviz Glass) */}
       <WorldPreloadOverlay />
 
       {/* Global Apple Dynamic Island Feedback Host */}

@@ -124,7 +124,7 @@ describe('Tahap 4 & Tahap 3: Autosave, Deduplication & UI Balance Tests', () => 
     expect(sideDockContent).not.toContain("borderRadius: '9999px'");
   });
 
-  it('LoginPage.tsx has size 36 logo and no Sparkles icon in Buat Kota Baru button', () => {
+  it('LoginPage.tsx has size 36 logo, minimalist vertical menu, and no Sparkles icon', () => {
     const loginPageContent = fs.readFileSync(
       path.resolve(__dirname, '../src/ui/components/LoginPage.tsx'),
       'utf8'
@@ -132,7 +132,10 @@ describe('Tahap 4 & Tahap 3: Autosave, Deduplication & UI Balance Tests', () => 
 
     expect(loginPageContent).toContain('<ArscityLogo size={36}');
     expect(loginPageContent).not.toContain('<Sparkles');
-    expect(loginPageContent).toContain('<span>Buat Kota Baru</span>');
+    expect(loginPageContent).toContain('Lanjutkan');
+    expect(loginPageContent).toContain('Kota Baru');
+    expect(loginPageContent).toContain('Muat Kota');
+    expect(loginPageContent).toContain('Pengaturan');
     expect(loginPageContent).toContain('ArrowRight');
   });
 

@@ -121,6 +121,11 @@ export class CameraController {
   public isInspectMode: boolean = false;
   private inspectSpeed: number = 0.3;
 
+  // Live 3D Cinematic Title Screen attract-orbit mode (Arscity v13.0)
+  public isTitleAttractMode: boolean = false;
+  public titleAttractSpeed: number = 0.065; // Calm, stately archviz orbit (~96s per revolution)
+  public titleAttractReducedMotion: boolean = false;
+
   // Walk Mode (1.65m eye level)
   public isWalkMode: boolean = false;
   public walkPosition: THREE.Vector3 = new THREE.Vector3(0, 1.65, 0);
@@ -247,7 +252,7 @@ export class CameraController {
   }
 
   private onKeyDown = (e: KeyboardEvent): void => {
-    if (!this.enabled) return;
+    if (!this.enabled || this.isTitleAttractMode) return;
     // Ignore if typing in an input
     if ((e.target as HTMLElement)?.tagName === 'INPUT' || (e.target as HTMLElement)?.tagName === 'TEXTAREA') {
       return;
@@ -268,7 +273,7 @@ export class CameraController {
   };
 
   private onMouseDown = (e: MouseEvent): void => {
-    if (!this.enabled) return;
+    if (!this.enabled || this.isTitleAttractMode) return;
     this.previousMousePosition = { x: e.clientX, y: e.clientY };
     this.lastDragTimestamp = performance.now();
     // Reset any ongoing momentum when starting a new gesture
@@ -296,7 +301,7 @@ export class CameraController {
   };
 
   private onMouseMove = (e: MouseEvent): void => {
-    if (!this.enabled) return;
+    if (!this.enabled || this.isTitleAttractMode) return;
     const deltaX = e.clientX - this.previousMousePosition.x;
     const deltaY = e.clientY - this.previousMousePosition.y;
     this.previousMousePosition = { x: e.clientX, y: e.clientY };
@@ -394,6 +399,7 @@ export class CameraController {
   };
 
   private onWheel = (e: WheelEvent): void => {
+    if (this.isTitleAttractMode) return;
     e.preventDefault();
     if (!this.enabled) return;
 
@@ -428,7 +434,7 @@ export class CameraController {
 
   // Touch handlers for touchpad and touchscreen gestures
   private onTouchStart = (e: TouchEvent): void => {
-    if (!this.enabled) return;
+    if (!this.enabled || this.isTitleAttractMode) return;
     if (e.touches.length === 2) {
       e.preventDefault();
       const t1 = e.touches[0];
@@ -442,7 +448,7 @@ export class CameraController {
   };
 
   private onTouchMove = (e: TouchEvent): void => {
-    if (!this.enabled) return;
+    if (!this.enabled || this.isTitleAttractMode) return;
     if (e.touches.length === 2 && this.previousTouchDistance !== null && this.previousTouchAngle !== null) {
       e.preventDefault();
       const t1 = e.touches[0];
@@ -822,7 +828,16 @@ export class CameraController {
       return;
     }
 
-    // 3. Orbit God-Eye Mode (Process keyboard continuous WASD panning)
+    // 3. Live 3D Cinematic Title Screen Attract-Orbit Mode
+    if (this.isTitleAttractMode) {
+      if (!this.titleAttractReducedMotion) {
+        this.azimuthGoal += this.titleAttractSpeed * deltaTime;
+      }
+      this.updateCameraTransform(Math.min(0.08, this.damping));
+      return;
+    }
+
+    // 4. Orbit God-Eye Mode (Process keyboard continuous WASD panning)
     const moveSpeed = (this.distance / 35) * 40 * deltaTime;
     let keyPanX = 0;
     let keyPanY = 0;
@@ -1019,6 +1034,55 @@ export class CameraController {
       this.distance = distance;
       this.azimuth = azimuth;
       this.polar = polar;
+      this.updateCameraTransform(1.0);
+    }
+  }
+
+  /**
+   * Frames the live 3D city behind the Title Screen and starts a slow, cinematic attract-orbit.
+   */
+  public setTitleAttractView(
+    focusTarget: THREE.Vector3,
+    distance: number,
+    azimuth: number,
+    polar: number,
+    immediate: boolean = true
+  ): void {
+    this.isOrthographic = false;
+    this.isWalkMode = false;
+    this.isDroneMode = false;
+    this.isTitleAttractMode = true;
+    this.azimuthVelocity = 0;
+    this.panVelocityX = 0;
+    this.panVelocityY = 0;
+    this.keysDown.clear();
+    this.setOrbitView(focusTarget, distance, azimuth, polar, immediate);
+  }
+
+  /**
+   * Smoothly transitions from the live Title Screen attract-orbit straight into playable
+   * Orbit gameplay with zero reload and zero camera cut (critically damped glide).
+   */
+  public transitionFromTitleToGameplay(
+    gameplayTarget?: THREE.Vector3,
+    gameplayDistance: number = 148,
+    gameplayPolar: number = (46 * Math.PI) / 180
+  ): void {
+    this.isTitleAttractMode = false;
+    this.isOrthographic = false;
+    this.keysDown.clear();
+    if (gameplayTarget) {
+      this.targetGoal.copy(gameplayTarget);
+    }
+    this.distanceGoal = THREE.MathUtils.clamp(gameplayDistance, this.minDistance, this.maxDistance);
+    this.polarGoal = THREE.MathUtils.clamp(gameplayPolar, this.minPolar, this.maxPolar);
+    // Keep current azimuth with a subtle forward settle so the glide feels intentional and fluid
+    this.azimuthGoal = this.azimuth + (this.titleAttractReducedMotion ? 0 : 0.14);
+    if (this.titleAttractReducedMotion) {
+      this.target.copy(this.targetGoal);
+      this.distance = this.distanceGoal;
+      this.polar = this.polarGoal;
+      this.azimuth = this.azimuthGoal;
       this.updateCameraTransform(1.0);
     }
   }

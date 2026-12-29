@@ -53,9 +53,11 @@ describe('v4.11 UI Contrast, Seal Blue 3D Shadows on Navy & Genuine 3D Building 
     expect(css).toContain('box-shadow: 4px 5px 0px #8CD3F5');
     expect(css).toContain('box-shadow: 3px 4px 0px #8CD3F5');
 
-    // LoginPage arrow chip inside navy card uses #8CD3F5
+    // LoginPage uses unified Dark Navy Archviz Glass with high-contrast Navy ink on Crimson Pink (no comic offsets)
     const loginSrc = readSrc('src/ui/components/LoginPage.tsx');
-    expect(loginSrc).toContain('#8CD3F5');
+    expect(loginSrc).toContain('#072D59');
+    expect(loginSrc).toContain('#FD6E8E');
+    expect(loginSrc).not.toContain("boxShadow: '2px 2px 0px #072D59'");
   });
 
   it('3. Crimson Pink (#FD6E8E) active controls use dark Navy (#072D59) ink (>= 4.5:1 WCAG AA contrast) & dark destructive variant is readable', () => {

@@ -186,13 +186,12 @@ export const NewMapCustomizerModal: React.FC = () => {
   const [treeDensityPercent, setTreeDensityPercent] = useState<number>(45);
   const [architecturalStyle, setArchitecturalStyle] =
     useState<DominantArchitectureStyle>('nusantara_tropis');
-  const [startTime, setStartTime] = useState<number>(8.5);
+  const [startTime, setStartTime] = useState<number>(17.25);
   const [previewProjection, setPreviewProjection] =
     useState<PreviewProjectionMode>('isometric');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const selectedSizePreset = getMapSizePreset(mapSize);
-
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => {
@@ -204,7 +203,7 @@ export const NewMapCustomizerModal: React.FC = () => {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isNewMapCustomizerOpen, closeNewMapCustomizer]);
 
-  // Real-time interactive 2D / Isometric Live Map Preview Canvas
+  // Real-time interactive 2D / Isometric Live Map Preview Canvas styled for Dark Navy Archviz Glass
   useEffect(() => {
     if (!isNewMapCustomizerOpen) return;
     const canvas = canvasRef.current;
@@ -224,19 +223,39 @@ export const NewMapCustomizerModal: React.FC = () => {
     ctx.scale(dpr, dpr);
     ctx.clearRect(0, 0, logicalW, logicalH);
 
-    // Sky / backdrop by startTime
+    // Clean Dark Navy Archviz studio backdrop tuned to startTime
     const isAfternoon = startTime >= 15.5;
     const bgGrad = ctx.createLinearGradient(0, 0, 0, logicalH);
     if (isAfternoon) {
-      bgGrad.addColorStop(0, '#072D59');
-      bgGrad.addColorStop(0.55, '#194D88');
-      bgGrad.addColorStop(1, '#0F3D75');
+      bgGrad.addColorStop(0, '#061327');
+      bgGrad.addColorStop(0.58, '#0D2A52');
+      bgGrad.addColorStop(1, '#12325C');
     } else {
-      bgGrad.addColorStop(0, '#072D59');
-      bgGrad.addColorStop(1, '#0D3C73');
+      bgGrad.addColorStop(0, '#061327');
+      bgGrad.addColorStop(1, '#0A254B');
     }
     ctx.fillStyle = bgGrad;
     ctx.fillRect(0, 0, logicalW, logicalH);
+
+    // Subtle architectural drafting crosshairs in corners
+    ctx.strokeStyle = 'rgba(211, 239, 250, 0.12)';
+    ctx.lineWidth = 1;
+    const m = 16;
+    const tick = 10;
+    ctx.beginPath();
+    ctx.moveTo(m, m + tick);
+    ctx.lineTo(m, m);
+    ctx.lineTo(m + tick, m);
+    ctx.moveTo(logicalW - m - tick, m);
+    ctx.lineTo(logicalW - m, m);
+    ctx.lineTo(logicalW - m, m + tick);
+    ctx.moveTo(m, logicalH - m - tick);
+    ctx.lineTo(m, logicalH - m);
+    ctx.lineTo(m + tick, logicalH - m);
+    ctx.moveTo(logicalW - m - tick, logicalH - m);
+    ctx.lineTo(logicalW - m, logicalH - m);
+    ctx.lineTo(logicalW - m, logicalH - m - tick);
+    ctx.stroke();
 
     const worldRadius = 155;
     const projectPoint = (wx: number, wy: number, wz: number): [number, number] => {
@@ -244,7 +263,6 @@ export const NewMapCustomizerModal: React.FC = () => {
         const scale = 1.25;
         return [logicalW * 0.5 + wx * scale, logicalH * 0.5 + wz * scale];
       }
-      // Clean true 30-deg isometric architectural slab projection
       const isoX = (wx - wz) * 0.866;
       const isoY = (wx + wz) * 0.45 - wy * 2.2;
       const scale = 1.12;
@@ -315,16 +333,15 @@ export const NewMapCustomizerModal: React.FC = () => {
         const p11 = projectPoint(x1, e11, z1);
         const p01 = projectPoint(x0, e01, z1);
 
-        // Hypsometric grass / beach / hill / water coloring
         if (eAvg < -0.5) {
-          ctx.fillStyle = '#0284C7';
+          ctx.fillStyle = '#0B6AA8';
         } else if (geographicPreset !== 'mainland' && eAvg <= 0.9) {
-          ctx.fillStyle = '#EAD6B8';
+          ctx.fillStyle = '#D8C2A2';
         } else {
           const hillRatio = Math.min(1, Math.max(0, eAvg / 18));
-          const r = Math.round(134 + hillRatio * 56);
-          const g = Math.round(197 - hillRatio * 20);
-          const b = Math.round(126 - hillRatio * 34);
+          const r = Math.round(112 + hillRatio * 56);
+          const g = Math.round(176 - hillRatio * 18);
+          const b = Math.round(118 - hillRatio * 28);
           ctx.fillStyle = `rgb(${r},${g},${b})`;
         }
 
@@ -336,20 +353,19 @@ export const NewMapCustomizerModal: React.FC = () => {
         ctx.closePath();
         ctx.fill();
 
-        // Topographic contour lines every 2.5m elevation
         if (eAvg > 0.8 && Math.floor(e00 / 2.5) !== Math.floor(e11 / 2.5)) {
-          ctx.strokeStyle = 'rgba(7, 45, 89, 0.25)';
+          ctx.strokeStyle = 'rgba(7, 22, 46, 0.30)';
           ctx.lineWidth = 0.8;
           ctx.stroke();
         } else if (gx % 2 === 0 && gz % 2 === 0) {
-          ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
+          ctx.strokeStyle = 'rgba(211, 239, 250, 0.08)';
           ctx.lineWidth = 0.5;
           ctx.stroke();
         }
       }
     }
 
-    // 2. Smooth River Channel Ribbon Overlay (exact scaled width & flow angle)
+    // 2. Smooth River Channel Ribbon Overlay
     if (riverCurves.length > 0) {
       riverCurves.forEach((rc) => {
         const w = rc.isTributary ? Math.max(8, riverWidth * 0.72) : riverWidth;
@@ -370,10 +386,9 @@ export const NewMapCustomizerModal: React.FC = () => {
           rightPts.push(projectPoint(pt[0] - nx * w * 0.5, -0.5, pt[1] - nz * w * 0.5));
         }
 
-        // Retaining stone bank glow
         ctx.fillStyle = '#38BDF8';
-        ctx.strokeStyle = '#E0F2FE';
-        ctx.lineWidth = 1.6;
+        ctx.strokeStyle = '#D3EFFA';
+        ctx.lineWidth = 1.4;
         ctx.beginPath();
         leftPts.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p[0], p[1]) : ctx.lineTo(p[0], p[1])));
         for (let i = rightPts.length - 1; i >= 0; i--) {
@@ -409,8 +424,16 @@ export const NewMapCustomizerModal: React.FC = () => {
 
           const crossesRiver =
             riverCurves.length > 0 && pointToRiverDist(mx, mz, riverCurves) < riverWidth * 0.58;
-          const elevA = crossesRiver ? 1.4 : topography === 'hills' ? getHillElevationAt(ax, az, hillHeight) + 0.15 : 0.15;
-          const elevB = crossesRiver ? 1.4 : topography === 'hills' ? getHillElevationAt(bx, bz, hillHeight) + 0.15 : 0.15;
+          const elevA = crossesRiver
+            ? 1.4
+            : topography === 'hills'
+              ? getHillElevationAt(ax, az, hillHeight) + 0.15
+              : 0.15;
+          const elevB = crossesRiver
+            ? 1.4
+            : topography === 'hills'
+              ? getHillElevationAt(bx, bz, hillHeight) + 0.15
+              : 0.15;
 
           const sA = projectPoint(ax, elevA, az);
           const sB = projectPoint(bx, elevB, bz);
@@ -423,7 +446,7 @@ export const NewMapCustomizerModal: React.FC = () => {
           ctx.lineTo(sB[0], sB[1]);
           ctx.stroke();
 
-          ctx.strokeStyle = crossesRiver ? '#FFE4E6' : 'rgba(255, 255, 255, 0.55)';
+          ctx.strokeStyle = crossesRiver ? '#FFE4E6' : 'rgba(211, 239, 250, 0.55)';
           ctx.lineWidth = 1.2;
           ctx.beginPath();
           ctx.moveTo(sA[0], sA[1]);
@@ -482,7 +505,7 @@ export const NewMapCustomizerModal: React.FC = () => {
           ctx.closePath();
           ctx.fill();
 
-          ctx.fillStyle = 'rgba(7, 45, 89, 0.25)';
+          ctx.fillStyle = 'rgba(7, 22, 46, 0.30)';
           ctx.beginPath();
           ctx.moveTo(b2[0], b2[1]);
           ctx.lineTo(b3[0], b3[1]);
@@ -493,7 +516,7 @@ export const NewMapCustomizerModal: React.FC = () => {
         }
 
         ctx.fillStyle = roofFill;
-        ctx.strokeStyle = '#072D59';
+        ctx.strokeStyle = '#07162E';
         ctx.lineWidth = 0.8;
         ctx.beginPath();
         ctx.moveTo(t0[0], t0[1]);
@@ -516,13 +539,15 @@ export const NewMapCustomizerModal: React.FC = () => {
         if (riverCurves.length > 0 && pointToRiverDist(c.x, c.z, riverCurves) < riverWidth * 0.62) {
           continue;
         }
-        // Skip roads
         let onRoad = false;
         for (const seg of roadSegments2D) {
           const vx = seg.b[0] - seg.a[0];
           const vz = seg.b[1] - seg.a[1];
           const l2 = vx * vx + vz * vz;
-          const t = l2 > 0 ? Math.max(0, Math.min(1, ((c.x - seg.a[0]) * vx + (c.z - seg.a[1]) * vz) / l2)) : 0;
+          const t =
+            l2 > 0
+              ? Math.max(0, Math.min(1, ((c.x - seg.a[0]) * vx + (c.z - seg.a[1]) * vz) / l2))
+              : 0;
           const px = seg.a[0] + t * vx;
           const pz = seg.a[1] + t * vz;
           if (Math.hypot(c.x - px, c.z - pz) < 9.5) {
@@ -540,7 +565,7 @@ export const NewMapCustomizerModal: React.FC = () => {
         ctx.beginPath();
         ctx.arc(p[0], p[1], radPx, 0, Math.PI * 2);
         ctx.fill();
-        ctx.strokeStyle = 'rgba(7, 45, 89, 0.35)';
+        ctx.strokeStyle = 'rgba(7, 22, 46, 0.35)';
         ctx.lineWidth = 0.6;
         ctx.stroke();
         drawn++;
@@ -570,18 +595,20 @@ export const NewMapCustomizerModal: React.FC = () => {
 
   const handleBuildCity = async () => {
     if (!engine || isSubmitting) return;
+    const resolvedTitle = cityName.trim() || 'Kota Tropis Nusantara';
     setIsSubmitting(true);
     setLoadingMap(true, 'Menyiapkan kontur, sungai, jaringan jalan, dan tata ruang kota...');
     setWorldPreloadState({
       active: true,
       progress: 8,
       stage: 1,
-      label: 'Inisialisasi WASM & Material PBR',
+      label: 'Menyiapkan Dunia 3D',
       detail: 'Membangun topografi, jaringan jalan, & bangunan kota baru...',
+      cityName: resolvedTitle,
     });
 
     const config: CustomMapConfig = {
-      cityName: cityName.trim() || 'Kota Tropis Nusantara',
+      cityName: resolvedTitle,
       mapSize,
       geographicPreset,
       gameMode,
@@ -605,8 +632,15 @@ export const NewMapCustomizerModal: React.FC = () => {
           ? engine.activeCityId
           : `map_${Date.now()}`;
       setActiveMap(resolvedId, config.cityName);
+      try {
+        sessionStorage.setItem(
+          'arscity_auth_session',
+          JSON.stringify({ isLoggedIn: true, userEmail: 'Tamu Demo Arscity' })
+        );
+      } catch {}
       useUIStore.setState({
         isLoggedIn: true,
+        userEmail: useUIStore.getState().userEmail || 'Tamu Demo Arscity',
         currentScreen: 'game',
         isMapHubOpen: false,
         isNewMapCustomizerOpen: false,
@@ -621,89 +655,102 @@ export const NewMapCustomizerModal: React.FC = () => {
     }
   };
 
+  const sectionCardStyle: React.CSSProperties = {
+    background: 'rgba(10, 46, 91, 0.42)',
+    border: '1px solid rgba(211, 239, 250, 0.13)',
+    borderRadius: '16px',
+  };
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby="new-map-modal-title"
+      data-testid="new-map-customizer-modal"
       className="fixed inset-0 z-[120] flex items-center justify-center p-4 sm:p-6"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) closeNewMapCustomizer();
+      }}
       style={{
         zIndex: 120,
-        background: 'rgba(7, 26, 56, 0.56)',
-        backdropFilter: 'blur(20px)',
-        WebkitBackdropFilter: 'blur(20px)',
+        background: 'rgba(4, 12, 26, 0.68)',
+        backdropFilter: 'blur(18px)',
+        WebkitBackdropFilter: 'blur(18px)',
+        fontFamily: "'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif",
       }}
     >
       <div
-        className="w-full max-w-6xl max-h-[92vh] flex flex-col rounded-3xl overflow-hidden shadow-2xl"
+        className="arscity-hud-panel w-full max-w-6xl max-h-[92vh] flex flex-col rounded-[22px] overflow-hidden"
         style={{
-          background: 'rgba(239, 248, 253, 0.98)',
-          border: '1.5px solid rgba(7, 45, 89, 0.22)',
-          boxShadow: '0 24px 64px rgba(7, 45, 89, 0.30)',
+          background: 'rgba(7, 22, 46, 0.94)',
+          border: '1px solid rgba(211, 239, 250, 0.16)',
+          boxShadow: '0 28px 72px rgba(3, 10, 24, 0.58)',
+          color: '#DBF2FC',
         }}
       >
         {/* Header */}
         <div
-          className="flex items-center justify-between px-7 py-4 border-b"
+          className="flex items-center justify-between px-6 py-4"
           style={{
-            background: 'rgba(7, 45, 89, 0.96)',
-            borderColor: 'rgba(219, 242, 252, 0.18)',
+            background: 'rgba(7, 22, 46, 0.72)',
+            borderBottom: '1px solid rgba(211, 239, 250, 0.12)',
           }}
         >
           <div className="flex items-center gap-3">
             <div
-              className="w-10 h-10 rounded-2xl flex items-center justify-center"
+              className="w-10 h-10 rounded-xl flex items-center justify-center"
               style={{
-                background: '#FD6E8E',
-                color: '#072D59',
-                boxShadow: '0 4px 12px rgba(7, 45, 89, 0.08)',
+                background: 'rgba(253, 110, 142, 0.16)',
+                border: '1px solid rgba(253, 110, 142, 0.36)',
+                color: '#FD6E8E',
               }}
             >
-              <Compass className="w-5 h-5" strokeWidth={2.2} />
+              <Compass className="w-5 h-5" strokeWidth={2.1} />
             </div>
             <div>
               <span
-                className="text-[10.5px] font-bold tracking-wider uppercase px-2 py-0.5 rounded-full"
+                className="text-[10px] font-bold tracking-wider uppercase"
                 style={{
-                  background: 'rgba(219, 242, 252, 0.16)',
-                  color: '#DBF2FC',
+                  fontFamily: "'JetBrains Mono', monospace",
+                  color: '#FC8296',
                 }}
               >
-                PERANCANGAN KOTA BARU • LIVE PREVIEW
+                PERANCANGAN KOTA BARU · LIVE PREVIEW
               </span>
               <h2
                 id="new-map-modal-title"
-                className="text-lg font-bold tracking-tight"
-                style={{ color: '#DBF2FC', fontFamily: "'Plus Jakarta Sans', sans-serif" }}
+                className="text-lg font-extrabold tracking-tight"
+                style={{ color: '#EFF8FD', fontFamily: "'Plus Jakarta Sans', sans-serif" }}
               >
                 Kustomisasi Peta Baru
               </h2>
             </div>
           </div>
+
           <button
+            type="button"
             onClick={closeNewMapCustomizer}
             aria-label="Tutup kustomisasi peta"
-            className="w-9 h-9 rounded-full flex items-center justify-center transition-colors cursor-pointer"
-            style={{
-              background: 'rgba(219, 242, 252, 0.14)',
-              border: '1px solid rgba(219, 242, 252, 0.24)',
-              color: '#DBF2FC',
-            }}
+            className="arscity-hud-btn w-9 h-9 rounded-full"
+            style={{ padding: 0 }}
           >
-            <X className="w-5 h-5" />
+            <X className="w-4 h-4" />
           </button>
         </div>
 
         {/* 2-Column Studio Body */}
         <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-          {/* KOLOM KIRI: Parameter Peta */}
-          <div className="lg:col-span-7 p-6 pb-12 space-y-5 overflow-y-auto custom-scrollbar" style={{ color: '#072D59', paddingBottom: '48px' }}>
+          {/* KOLOM KIRI: Parameter Peta (Dark Navy Archviz Glass) */}
+          <div
+            className="lg:col-span-7 p-6 pb-10 space-y-5 overflow-y-auto custom-scrollbar"
+            style={{ color: '#DBF2FC' }}
+          >
             {/* a. Nama Kota */}
             <div>
               <label
                 htmlFor="city-name-input"
                 className="block text-[11px] font-bold uppercase tracking-wider mb-1.5"
-                style={{ color: '#072D59' }}
+                style={{ color: 'rgba(211, 239, 250, 0.78)' }}
               >
                 Nama Kota Baru
               </label>
@@ -715,30 +762,34 @@ export const NewMapCustomizerModal: React.FC = () => {
                 placeholder="Masukkan nama kota..."
                 className="w-full px-4 py-2.5 rounded-xl font-bold text-sm focus:outline-none"
                 style={{
-                  background: '#FFFFFF',
-                  color: '#072D59',
-                  border: '1.5px solid rgba(7, 45, 89, 0.22)',
+                  background: 'rgba(7, 22, 46, 0.80)',
+                  color: '#EFF8FD',
+                  border: '1px solid rgba(211, 239, 250, 0.22)',
                 }}
               />
             </div>
 
             {/* a2. Ukuran Peta Dunia (5 Preset Resmi 400m - 2000m) */}
-            <div
-              className="p-4 rounded-2xl space-y-2.5"
-              style={{
-                background: 'rgba(219, 242, 252, 0.55)',
-                border: '1px solid rgba(7, 45, 89, 0.14)',
-              }}
-            >
-              <div className="flex items-center justify-between gap-2">
+            <div className="p-4 space-y-2.5" style={sectionCardStyle}>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div className="flex items-center gap-2">
-                  <Maximize2 className="w-4 h-4 text-[#FD6E8E]" />
-                  <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#072D59' }}>
+                  <Maximize2 className="w-4 h-4" style={{ color: '#FC8296' }} />
+                  <span
+                    className="text-[11px] font-bold uppercase tracking-wider"
+                    style={{ color: '#DBF2FC' }}
+                  >
                     Ukuran Peta Dunia (400m - 2.000m)
                   </span>
                 </div>
-                <span className="font-mono text-[11px] font-bold" style={{ color: '#072D59' }}>
-                  {selectedSizePreset.areaHa} ha • {selectedSizePreset.chunkCount} chunk 200m
+                <span
+                  className="text-[11px] font-semibold"
+                  style={{
+                    fontFamily: "'JetBrains Mono', monospace",
+                    fontVariantNumeric: 'tabular-nums',
+                    color: '#FC8296',
+                  }}
+                >
+                  {selectedSizePreset.areaHa} ha · {selectedSizePreset.chunkCount} chunk 200m
                 </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
@@ -749,18 +800,36 @@ export const NewMapCustomizerModal: React.FC = () => {
                       key={preset.size}
                       type="button"
                       onClick={() => setMapSize(preset.size)}
-                      className="p-2 rounded-xl text-left transition-all cursor-pointer flex flex-col gap-0.5"
+                      className="p-2.5 rounded-xl text-left transition-all cursor-pointer flex flex-col gap-0.5"
                       style={{
-                        background: active ? '#072D59' : '#FFFFFF',
-                        color: active ? '#DBF2FC' : '#072D59',
-                        border: active ? '1.5px solid #FD6E8E' : '1px solid rgba(7, 45, 89, 0.16)',
+                        background: active ? 'rgba(253, 110, 142, 0.16)' : 'rgba(7, 22, 46, 0.62)',
+                        color: active ? '#EFF8FD' : '#DBF2FC',
+                        border: active
+                          ? '1.5px solid #FD6E8E'
+                          : '1px solid rgba(211, 239, 250, 0.14)',
                       }}
                     >
-                      <span className="text-[11px] font-extrabold leading-tight">{preset.shortLabel}</span>
-                      <span className="font-mono text-[10px] font-bold" style={{ color: active ? '#FD6E8E' : '#072D59' }}>
+                      <span className="text-[11px] font-extrabold leading-tight">
+                        {preset.shortLabel}
+                      </span>
+                      <span
+                        className="text-[10px] font-bold"
+                        style={{
+                          fontFamily: "'JetBrains Mono', monospace",
+                          fontVariantNumeric: 'tabular-nums',
+                          color: '#FC8296',
+                        }}
+                      >
                         {preset.size}m ({preset.areaHa} ha)
                       </span>
-                      <span className="text-[9px] leading-tight opacity-80">{preset.performanceLabel}</span>
+                      <span
+                        className="text-[9.5px] leading-tight"
+                        style={{
+                          color: active ? 'rgba(239, 248, 253, 0.84)' : 'rgba(211, 239, 250, 0.68)',
+                        }}
+                      >
+                        {preset.performanceLabel}
+                      </span>
                     </button>
                   );
                 })}
@@ -768,16 +837,13 @@ export const NewMapCustomizerModal: React.FC = () => {
             </div>
 
             {/* a3. Bentuk Geografi Awal (6 Preset) */}
-            <div
-              className="p-4 rounded-2xl space-y-2.5"
-              style={{
-                background: 'rgba(219, 242, 252, 0.55)',
-                border: '1px solid rgba(7, 45, 89, 0.14)',
-              }}
-            >
+            <div className="p-4 space-y-2.5" style={sectionCardStyle}>
               <div className="flex items-center gap-2">
-                <MapIcon className="w-4 h-4 text-[#FD6E8E]" />
-                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#072D59' }}>
+                <MapIcon className="w-4 h-4" style={{ color: '#FC8296' }} />
+                <span
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: '#DBF2FC' }}
+                >
                   Geografi Awal (6 Bentuk Bentang Alam)
                 </span>
               </div>
@@ -791,13 +857,22 @@ export const NewMapCustomizerModal: React.FC = () => {
                       onClick={() => setGeographicPreset(geo.id)}
                       className="p-2.5 rounded-xl text-left transition-all cursor-pointer flex flex-col gap-0.5"
                       style={{
-                        background: active ? '#072D59' : '#FFFFFF',
-                        color: active ? '#DBF2FC' : '#072D59',
-                        border: active ? '1.5px solid #FD6E8E' : '1px solid rgba(7, 45, 89, 0.16)',
+                        background: active ? 'rgba(253, 110, 142, 0.16)' : 'rgba(7, 22, 46, 0.62)',
+                        color: active ? '#EFF8FD' : '#DBF2FC',
+                        border: active
+                          ? '1.5px solid #FD6E8E'
+                          : '1px solid rgba(211, 239, 250, 0.14)',
                       }}
                     >
                       <span className="text-xs font-extrabold leading-tight">{geo.label}</span>
-                      <span className="text-[10px] leading-tight opacity-80">{geo.desc}</span>
+                      <span
+                        className="text-[10.5px] leading-tight"
+                        style={{
+                          color: active ? 'rgba(239, 248, 253, 0.84)' : 'rgba(211, 239, 250, 0.72)',
+                        }}
+                      >
+                        {geo.desc}
+                      </span>
                     </button>
                   );
                 })}
@@ -805,16 +880,13 @@ export const NewMapCustomizerModal: React.FC = () => {
             </div>
 
             {/* a4. Mode Permainan (Sandbox Bebas vs Simulasi Tata Ruang) */}
-            <div
-              className="p-4 rounded-2xl space-y-2.5"
-              style={{
-                background: 'rgba(219, 242, 252, 0.55)',
-                border: '1px solid rgba(7, 45, 89, 0.14)',
-              }}
-            >
+            <div className="p-4 space-y-2.5" style={sectionCardStyle}>
               <div className="flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-[#FD6E8E]" />
-                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#072D59' }}>
+                <ShieldCheck className="w-4 h-4" style={{ color: '#FC8296' }} />
+                <span
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: '#DBF2FC' }}
+                >
                   Mode Permainan
                 </span>
               </div>
@@ -829,15 +901,27 @@ export const NewMapCustomizerModal: React.FC = () => {
                       onClick={() => setGameMode(gm.id)}
                       className="p-3 rounded-xl text-left transition-all cursor-pointer flex items-start gap-2.5"
                       style={{
-                        background: active ? '#FD6E8E' : '#FFFFFF',
-                        color: '#072D59',
-                        border: active ? '1.5px solid #072D59' : '1px solid rgba(7, 45, 89, 0.16)',
+                        background: active ? 'rgba(253, 110, 142, 0.16)' : 'rgba(7, 22, 46, 0.62)',
+                        color: active ? '#EFF8FD' : '#DBF2FC',
+                        border: active
+                          ? '1.5px solid #FD6E8E'
+                          : '1px solid rgba(211, 239, 250, 0.14)',
                       }}
                     >
-                      <Icon className="w-4 h-4 mt-0.5 shrink-0" />
+                      <Icon
+                        className="w-4 h-4 mt-0.5 shrink-0"
+                        style={{ color: '#FC8296' }}
+                      />
                       <div>
                         <div className="text-xs font-extrabold">{gm.label}</div>
-                        <div className="text-[10px] leading-snug opacity-85 mt-0.5">{gm.desc}</div>
+                        <div
+                          className="text-[10.5px] leading-snug mt-0.5"
+                          style={{
+                            color: active ? 'rgba(239, 248, 253, 0.84)' : 'rgba(211, 239, 250, 0.72)',
+                          }}
+                        >
+                          {gm.desc}
+                        </div>
                       </div>
                     </button>
                   );
@@ -846,8 +930,11 @@ export const NewMapCustomizerModal: React.FC = () => {
             </div>
 
             {/* b. Pola Jaringan Jalan Awal (5 Pola) */}
-            <div>
-              <label className="block text-[11px] font-bold uppercase tracking-wider mb-2" style={{ color: '#072D59' }}>
+            <div className="p-4 space-y-2.5" style={sectionCardStyle}>
+              <label
+                className="block text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: '#DBF2FC' }}
+              >
                 Pola Jaringan Jalan Awal
               </label>
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
@@ -872,13 +959,17 @@ export const NewMapCustomizerModal: React.FC = () => {
                       }}
                       className="p-2.5 rounded-xl text-left transition-all flex items-center gap-2 cursor-pointer"
                       style={{
-                        background: active ? '#072D59' : 'rgba(219, 242, 252, 0.65)',
-                        color: active ? '#DBF2FC' : '#072D59',
-                        border: active ? '1.5px solid #FD6E8E' : '1px solid rgba(7, 45, 89, 0.16)',
-                        boxShadow: active ? '0 4px 12px rgba(7, 45, 89, 0.18)' : 'none',
+                        background: active ? '#FD6E8E' : 'rgba(7, 22, 46, 0.62)',
+                        color: active ? '#072D59' : '#DBF2FC',
+                        border: active
+                          ? '1px solid #FD6E8E'
+                          : '1px solid rgba(211, 239, 250, 0.14)',
                       }}
                     >
-                      <Icon className="w-4 h-4 shrink-0" style={{ color: active ? '#FD6E8E' : '#072D59' }} />
+                      <Icon
+                        className="w-4 h-4 shrink-0"
+                        style={{ color: active ? '#072D59' : '#FC8296' }}
+                      />
                       <span className="text-xs font-bold leading-tight">{opt.label}</span>
                     </button>
                   );
@@ -887,16 +978,13 @@ export const NewMapCustomizerModal: React.FC = () => {
             </div>
 
             {/* c. Kustomisasi Sungai & Air */}
-            <div
-              className="p-4 rounded-2xl space-y-3"
-              style={{
-                background: 'rgba(219, 242, 252, 0.55)',
-                border: '1px solid rgba(7, 45, 89, 0.14)',
-              }}
-            >
+            <div className="p-4 space-y-3" style={sectionCardStyle}>
               <div className="flex items-center gap-2">
-                <Waves className="w-4 h-4 text-[#FD6E8E]" />
-                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#072D59' }}>
+                <Waves className="w-4 h-4" style={{ color: '#FC8296' }} />
+                <span
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: '#DBF2FC' }}
+                >
                   Kustomisasi Sungai &amp; Air
                 </span>
               </div>
@@ -915,9 +1003,11 @@ export const NewMapCustomizerModal: React.FC = () => {
                       onClick={() => setRiverMode(opt.id as RiverPatternMode)}
                       className="py-2 px-2.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer"
                       style={{
-                        background: active ? '#FD6E8E' : '#FFFFFF',
-                        color: '#072D59',
-                        border: active ? '1px solid #F45579' : '1px solid rgba(7, 45, 89, 0.16)',
+                        background: active ? '#FD6E8E' : 'rgba(7, 22, 46, 0.62)',
+                        color: active ? '#072D59' : '#DBF2FC',
+                        border: active
+                          ? '1px solid #FD6E8E'
+                          : '1px solid rgba(211, 239, 250, 0.14)',
                       }}
                     >
                       {opt.label}
@@ -929,9 +1019,17 @@ export const NewMapCustomizerModal: React.FC = () => {
               {riverMode !== 'none' && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
                   <div>
-                    <div className="flex justify-between text-xs font-bold mb-1">
-                      <span>Lebar Sungai</span>
-                      <span className="font-mono text-[#072D59]">{riverWidth} m</span>
+                    <div className="flex justify-between text-xs font-semibold mb-1">
+                      <span style={{ color: 'rgba(211, 239, 250, 0.85)' }}>Lebar Sungai</span>
+                      <span
+                        style={{
+                          fontFamily: "'JetBrains Mono', monospace",
+                          fontVariantNumeric: 'tabular-nums',
+                          color: '#FC8296',
+                        }}
+                      >
+                        {riverWidth} m
+                      </span>
                     </div>
                     <input
                       type="range"
@@ -945,9 +1043,19 @@ export const NewMapCustomizerModal: React.FC = () => {
                     />
                   </div>
                   <div>
-                    <div className="flex justify-between text-xs font-bold mb-1">
-                      <span>Sudut Aliran Sungai</span>
-                      <span className="font-mono text-[#072D59]">{riverAngleDeg}°</span>
+                    <div className="flex justify-between text-xs font-semibold mb-1">
+                      <span style={{ color: 'rgba(211, 239, 250, 0.85)' }}>
+                        Sudut Aliran Sungai
+                      </span>
+                      <span
+                        style={{
+                          fontFamily: "'JetBrains Mono', monospace",
+                          fontVariantNumeric: 'tabular-nums',
+                          color: '#FC8296',
+                        }}
+                      >
+                        {riverAngleDeg}°
+                      </span>
                     </div>
                     <input
                       type="range"
@@ -965,16 +1073,13 @@ export const NewMapCustomizerModal: React.FC = () => {
             </div>
 
             {/* d. Kontur Tanah & Elevasi */}
-            <div
-              className="p-4 rounded-2xl space-y-3"
-              style={{
-                background: 'rgba(219, 242, 252, 0.55)',
-                border: '1px solid rgba(7, 45, 89, 0.14)',
-              }}
-            >
+            <div className="p-4 space-y-3" style={sectionCardStyle}>
               <div className="flex items-center gap-2">
-                <Mountain className="w-4 h-4 text-[#FD6E8E]" />
-                <span className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#072D59' }}>
+                <Mountain className="w-4 h-4" style={{ color: '#FC8296' }} />
+                <span
+                  className="text-[11px] font-bold uppercase tracking-wider"
+                  style={{ color: '#DBF2FC' }}
+                >
                   Kontur Tanah &amp; Elevasi
                 </span>
               </div>
@@ -993,12 +1098,17 @@ export const NewMapCustomizerModal: React.FC = () => {
                       onClick={() => setTopography(opt.id as TerrainContourMode)}
                       className="py-2 px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer"
                       style={{
-                        background: active ? '#072D59' : '#FFFFFF',
-                        color: active ? '#DBF2FC' : '#072D59',
-                        border: active ? '1px solid #FD6E8E' : '1px solid rgba(7, 45, 89, 0.16)',
+                        background: active ? '#FD6E8E' : 'rgba(7, 22, 46, 0.62)',
+                        color: active ? '#072D59' : '#DBF2FC',
+                        border: active
+                          ? '1px solid #FD6E8E'
+                          : '1px solid rgba(211, 239, 250, 0.14)',
                       }}
                     >
-                      <Icon className="w-3.5 h-3.5" style={{ color: active ? '#FD6E8E' : '#072D59' }} />
+                      <Icon
+                        className="w-3.5 h-3.5"
+                        style={{ color: active ? '#072D59' : '#FC8296' }}
+                      />
                       <span>{opt.label}</span>
                     </button>
                   );
@@ -1007,9 +1117,17 @@ export const NewMapCustomizerModal: React.FC = () => {
 
               {topography === 'hills' && (
                 <div>
-                  <div className="flex justify-between text-xs font-bold mb-1">
-                    <span>Tinggi Bukit</span>
-                    <span className="font-mono text-[#072D59]">{hillHeight} m</span>
+                  <div className="flex justify-between text-xs font-semibold mb-1">
+                    <span style={{ color: 'rgba(211, 239, 250, 0.85)' }}>Tinggi Bukit</span>
+                    <span
+                      style={{
+                        fontFamily: "'JetBrains Mono', monospace",
+                        fontVariantNumeric: 'tabular-nums',
+                        color: '#FC8296',
+                      }}
+                    >
+                      {hillHeight} m
+                    </span>
                   </div>
                   <input
                     type="range"
@@ -1027,19 +1145,25 @@ export const NewMapCustomizerModal: React.FC = () => {
 
             {/* e. Kerapatan Pohon (0% - 100%) & Gaya Arsitektur Dominan */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div
-                className="p-4 rounded-2xl"
-                style={{
-                  background: 'rgba(219, 242, 252, 0.55)',
-                  border: '1px solid rgba(7, 45, 89, 0.14)',
-                }}
-              >
+              <div className="p-4" style={sectionCardStyle}>
                 <div className="flex items-center justify-between mb-2">
-                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider">
-                    <Trees className="w-3.5 h-3.5 text-[#FD6E8E]" />
+                  <span
+                    className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider"
+                    style={{ color: '#DBF2FC' }}
+                  >
+                    <Trees className="w-3.5 h-3.5" style={{ color: '#FC8296' }} />
                     Kerapatan Pohon Awal
                   </span>
-                  <span className="font-mono text-xs font-bold">{treeDensityPercent}%</span>
+                  <span
+                    className="text-xs font-bold"
+                    style={{
+                      fontFamily: "'JetBrains Mono', monospace",
+                      fontVariantNumeric: 'tabular-nums',
+                      color: '#FC8296',
+                    }}
+                  >
+                    {treeDensityPercent}%
+                  </span>
                 </div>
                 <input
                   type="range"
@@ -1051,21 +1175,28 @@ export const NewMapCustomizerModal: React.FC = () => {
                   aria-label="Kerapatan Pohon Awal"
                   className="w-full accent-[#FD6E8E] cursor-pointer"
                 />
-                <div className="flex justify-between text-[10px] font-medium opacity-75 mt-1">
+                <div
+                  className="flex justify-between text-[10.5px] font-medium mt-1"
+                  style={{ color: 'rgba(211, 239, 250, 0.68)' }}
+                >
                   <span>0% Terbuka</span>
-                  <span>~{Math.round((treeDensityPercent / 100) * 85)} Pohon</span>
+                  <span
+                    style={{
+                      fontFamily: "'JetBrains Mono', monospace",
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    ~{Math.round((treeDensityPercent / 100) * 85)} Pohon
+                  </span>
                   <span>100% Rimbun</span>
                 </div>
               </div>
 
-              <div
-                className="p-4 rounded-2xl"
-                style={{
-                  background: 'rgba(219, 242, 252, 0.55)',
-                  border: '1px solid rgba(7, 45, 89, 0.14)',
-                }}
-              >
-                <label className="block text-[11px] font-bold uppercase tracking-wider mb-2">
+              <div className="p-4" style={sectionCardStyle}>
+                <label
+                  className="block text-[11px] font-bold uppercase tracking-wider mb-2"
+                  style={{ color: '#DBF2FC' }}
+                >
                   Gaya Arsitektur Dominan
                 </label>
                 <div className="grid grid-cols-2 gap-1.5">
@@ -1081,11 +1212,13 @@ export const NewMapCustomizerModal: React.FC = () => {
                         key={st.id}
                         type="button"
                         onClick={() => setArchitecturalStyle(st.id as DominantArchitectureStyle)}
-                        className="py-1.5 px-2 rounded-lg text-[11px] font-bold truncate cursor-pointer"
+                        className="py-1.5 px-2.5 rounded-lg text-[11px] font-bold truncate cursor-pointer"
                         style={{
-                          background: active ? '#072D59' : '#FFFFFF',
-                          color: active ? '#DBF2FC' : '#072D59',
-                          border: active ? '1px solid #FD6E8E' : '1px solid rgba(7, 45, 89, 0.16)',
+                          background: active ? '#FD6E8E' : 'rgba(7, 22, 46, 0.62)',
+                          color: active ? '#072D59' : '#DBF2FC',
+                          border: active
+                            ? '1px solid #FD6E8E'
+                            : '1px solid rgba(211, 239, 250, 0.14)',
                         }}
                       >
                         {st.label}
@@ -1097,13 +1230,18 @@ export const NewMapCustomizerModal: React.FC = () => {
             </div>
 
             {/* Waktu Mulai */}
-            <div className="flex items-center justify-between gap-3 pt-1">
-              <span className="text-[11px] font-bold uppercase tracking-wider">Waktu Simulasi Awal</span>
-              <div className="flex items-center gap-2">
+            <div className="flex items-center justify-between gap-3 pt-1 flex-wrap">
+              <span
+                className="text-[11px] font-bold uppercase tracking-wider"
+                style={{ color: 'rgba(211, 239, 250, 0.80)' }}
+              >
+                Waktu Simulasi Awal
+              </span>
+              <div className="flex items-center gap-2 flex-wrap">
                 {[
                   { time: 8.5, label: '08:30 WIB', icon: Sunrise },
                   { time: 12.0, label: '12:00 WIB', icon: Sun },
-                  { time: 16.25, label: '16:15 WIB', icon: Sunset },
+                  { time: 17.25, label: '17:15 WIB', icon: Sunset },
                 ].map((opt) => {
                   const Icon = opt.icon;
                   const active = startTime === opt.time;
@@ -1114,9 +1252,13 @@ export const NewMapCustomizerModal: React.FC = () => {
                       onClick={() => setStartTime(opt.time)}
                       className="px-3 py-1.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
                       style={{
-                        background: active ? '#FD6E8E' : '#FFFFFF',
-                        color: '#072D59',
-                        border: '1px solid rgba(7, 45, 89, 0.18)',
+                        background: active ? '#FD6E8E' : 'rgba(7, 22, 46, 0.68)',
+                        color: active ? '#072D59' : '#DBF2FC',
+                        border: active
+                          ? '1px solid #FD6E8E'
+                          : '1px solid rgba(211, 239, 250, 0.16)',
+                        fontFamily: "'JetBrains Mono', monospace",
+                        fontVariantNumeric: 'tabular-nums',
                       }}
                     >
                       <Icon className="w-3.5 h-3.5" />
@@ -1132,21 +1274,29 @@ export const NewMapCustomizerModal: React.FC = () => {
           <div
             className="lg:col-span-5 p-6 flex flex-col justify-between border-t lg:border-t-0 lg:border-l"
             style={{
-              background: '#072D59',
-              borderColor: 'rgba(219, 242, 252, 0.18)',
+              background: 'rgba(5, 16, 36, 0.72)',
+              borderColor: 'rgba(211, 239, 250, 0.12)',
               color: '#DBF2FC',
             }}
           >
-            <div className="flex items-center justify-between mb-3">
-              <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider" style={{ color: '#FD6E8E' }}>
+            <div className="flex items-center justify-between mb-3 gap-2">
+              <div className="min-w-0">
+                <div
+                  className="text-[10.5px] font-bold uppercase tracking-wider"
+                  style={{ fontFamily: "'JetBrains Mono', monospace", color: '#FC8296' }}
+                >
                   Live Map Preview
                 </div>
-                <div className="text-sm font-bold truncate max-w-[210px]">{cityName || 'Kota Baru'}</div>
+                <div className="text-sm font-bold truncate max-w-[210px]" style={{ color: '#EFF8FD' }}>
+                  {cityName || 'Kota Baru'}
+                </div>
               </div>
               <div
                 className="flex p-1 rounded-full gap-1"
-                style={{ background: 'rgba(219, 242, 252, 0.12)' }}
+                style={{
+                  background: 'rgba(10, 46, 91, 0.55)',
+                  border: '1px solid rgba(211, 239, 250, 0.14)',
+                }}
               >
                 <button
                   type="button"
@@ -1155,8 +1305,7 @@ export const NewMapCustomizerModal: React.FC = () => {
                   style={{
                     background: previewProjection === 'isometric' ? '#FD6E8E' : 'transparent',
                     color: previewProjection === 'isometric' ? '#072D59' : '#DBF2FC',
-                    border: previewProjection === 'isometric' ? '1.5px solid #072D59' : '1.5px solid transparent',
-                    boxShadow: previewProjection === 'isometric' ? '2px 2px 0px #8CD3F5' : 'none',
+                    border: 'none',
                   }}
                 >
                   Isometrik
@@ -1168,8 +1317,7 @@ export const NewMapCustomizerModal: React.FC = () => {
                   style={{
                     background: previewProjection === 'plan2d' ? '#FD6E8E' : 'transparent',
                     color: previewProjection === 'plan2d' ? '#072D59' : '#DBF2FC',
-                    border: previewProjection === 'plan2d' ? '1.5px solid #072D59' : '1.5px solid transparent',
-                    boxShadow: previewProjection === 'plan2d' ? '2px 2px 0px #8CD3F5' : 'none',
+                    border: 'none',
                   }}
                 >
                   Denah 2D
@@ -1180,60 +1328,93 @@ export const NewMapCustomizerModal: React.FC = () => {
             <div
               className="rounded-2xl overflow-hidden flex-1 flex items-center justify-center relative"
               style={{
-                border: '1px solid rgba(219, 242, 252, 0.24)',
-                background: '#083263',
-                minHeight: '320px',
+                border: '1px solid rgba(211, 239, 250, 0.16)',
+                background: 'linear-gradient(180deg, #061327 0%, #0D2A52 60%, #12325C 100%)',
+                minHeight: '300px',
               }}
             >
               <canvas
                 ref={canvasRef}
                 aria-label="Pratinjau Peta Kota Real-Time"
                 className="w-full h-full object-contain block"
-                style={{ maxHeight: '410px' }}
+                style={{ maxHeight: '400px' }}
               />
             </div>
 
             <div className="mt-3 grid grid-cols-3 gap-2 text-center">
-              <div className="p-2 rounded-xl" style={{ background: 'rgba(219, 242, 252, 0.10)' }}>
-                <div className="text-[10px] opacity-75">Ukuran &amp; Mode</div>
-                <div className="text-xs font-bold font-mono">
-                  {mapSize}m • {gameMode === 'sandbox' ? 'Sandbox' : 'Simulasi'}
+              <div
+                className="p-2.5 rounded-xl"
+                style={{
+                  background: 'rgba(10, 46, 91, 0.44)',
+                  border: '1px solid rgba(211, 239, 250, 0.12)',
+                }}
+              >
+                <div className="text-[10px]" style={{ color: 'rgba(211, 239, 250, 0.68)' }}>
+                  Ukuran &amp; Mode
+                </div>
+                <div
+                  className="text-xs font-bold mt-0.5"
+                  style={{
+                    fontFamily: "'JetBrains Mono', monospace",
+                    fontVariantNumeric: 'tabular-nums',
+                    color: '#EFF8FD',
+                  }}
+                >
+                  {mapSize}m · {gameMode === 'sandbox' ? 'Sandbox' : 'Simulasi'}
                 </div>
               </div>
-              <div className="p-2 rounded-xl" style={{ background: 'rgba(219, 242, 252, 0.10)' }}>
-                <div className="text-[10px] opacity-75">Geografi</div>
-                <div className="text-xs font-bold truncate">
-                  {INITIAL_GEOGRAPHY_PRESETS.find((g) => g.id === geographicPreset)?.label ?? 'Daratan'}
+              <div
+                className="p-2.5 rounded-xl"
+                style={{
+                  background: 'rgba(10, 46, 91, 0.44)',
+                  border: '1px solid rgba(211, 239, 250, 0.12)',
+                }}
+              >
+                <div className="text-[10px]" style={{ color: 'rgba(211, 239, 250, 0.68)' }}>
+                  Geografi
+                </div>
+                <div className="text-xs font-bold truncate mt-0.5" style={{ color: '#EFF8FD' }}>
+                  {INITIAL_GEOGRAPHY_PRESETS.find((g) => g.id === geographicPreset)?.label ??
+                    'Daratan'}
                 </div>
               </div>
-              <div className="p-2 rounded-xl" style={{ background: 'rgba(219, 242, 252, 0.10)' }}>
-                <div className="text-[10px] opacity-75">Sungai &amp; Pohon</div>
-                <div className="text-xs font-bold font-mono">
-                  {riverMode === 'none' ? '0m' : `${riverWidth}m`} • {treeDensityPercent}%
+              <div
+                className="p-2.5 rounded-xl"
+                style={{
+                  background: 'rgba(10, 46, 91, 0.44)',
+                  border: '1px solid rgba(211, 239, 250, 0.12)',
+                }}
+              >
+                <div className="text-[10px]" style={{ color: 'rgba(211, 239, 250, 0.68)' }}>
+                  Sungai &amp; Pohon
+                </div>
+                <div
+                  className="text-xs font-bold mt-0.5"
+                  style={{
+                    fontFamily: "'JetBrains Mono', monospace",
+                    fontVariantNumeric: 'tabular-nums',
+                    color: '#EFF8FD',
+                  }}
+                >
+                  {riverMode === 'none' ? '0m' : `${riverWidth}m`} · {treeDensityPercent}%
                 </div>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Footer Actions (3D Pastel Buttons) */}
+        {/* Footer Actions (Unified Dark Navy Archviz Glass — Zero Comic Offset Shadows) */}
         <div
-          className="flex items-center justify-between px-7 py-4 border-t"
+          className="flex items-center justify-between px-6 py-4"
           style={{
-            background: 'rgba(219, 242, 252, 0.85)',
-            borderColor: 'rgba(7, 45, 89, 0.14)',
+            background: 'rgba(7, 22, 46, 0.88)',
+            borderTop: '1px solid rgba(211, 239, 250, 0.12)',
           }}
         >
           <button
             type="button"
             onClick={closeNewMapCustomizer}
-            className="px-6 py-2.5 rounded-full font-bold text-sm cursor-pointer transition-all active:translate-x-[2px] active:translate-y-[3px] active:shadow-[1px_1px_0px_#072D59]"
-            style={{
-              color: '#072D59',
-              background: '#FFFFFF',
-              border: '2px solid #072D59',
-              boxShadow: '3px 4px 0px #072D59',
-            }}
+            className="arscity-hud-btn px-6 py-2.5 rounded-full text-sm font-bold"
           >
             Batal
           </button>
@@ -1242,13 +1423,7 @@ export const NewMapCustomizerModal: React.FC = () => {
             type="button"
             onClick={handleBuildCity}
             disabled={isSubmitting}
-            className="flex items-center gap-2.5 px-7 py-3 rounded-full font-extrabold text-sm transition-all cursor-pointer active:translate-x-[3px] active:translate-y-[4px] active:shadow-[1px_1px_0px_#072D59] disabled:opacity-50 hover:brightness-103"
-            style={{
-              background: '#FD6E8E',
-              color: '#072D59',
-              border: '2.5px solid #072D59',
-              boxShadow: '4px 5px 0px #072D59',
-            }}
+            className="arscity-hud-btn arscity-hud-btn-accent flex items-center gap-2.5 px-7 py-2.5 rounded-full font-extrabold text-sm disabled:opacity-50"
           >
             <span>{isSubmitting ? 'Membangun Distrik...' : 'Bangun & Masuk ke Kota'}</span>
             <ArrowRight className="w-4 h-4 stroke-[2.5]" />

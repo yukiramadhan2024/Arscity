@@ -57,4 +57,6 @@ contextBridge.exposeInMainWorld('arscityDesktop', {
       ipcRenderer.removeListener('desktop:mods-changed', handler);
     };
   },
+
+  quitApp: () => ipcRenderer.invoke('desktop:quit-app'),
 });

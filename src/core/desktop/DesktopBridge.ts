@@ -100,6 +100,7 @@ export interface ArscityDesktopAPI {
   listModGlbs(): Promise<DesktopModGlbEntry[]>;
   readModGlb(relativePath: string): Promise<ArrayBuffer | null>;
   onModsChanged?: (callback: (payload: DesktopModsChangedPayload) => void) => () => void;
+  quitApp?: () => Promise<{ ok: boolean }>;
 }
 
 declare global {

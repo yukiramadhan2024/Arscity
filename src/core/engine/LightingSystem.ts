@@ -1566,18 +1566,25 @@ export class LightingSystem {
     }
 
     // Streetlight & interior dusk-to-dawn schedule: 17:40 (17.667) to 05:45 (5.75) WIB or dark overcast
+    // Plus gentle Golden-Hour early dusk warm-up (17:05 - 17:40 WIB) so 17:15 Senja glows warmly
     const isStreetlightHours = h >= 17 + 40 / 60 - 1e-4 || h <= 5 + 45 / 60 + 1e-4;
+    const isGoldenDuskRamp = h >= 17.08 && h < 17 + 40 / 60 - 1e-4;
     let streetlightGlow = 0;
     if (this.isWeatherOvercast) {
       streetlightGlow = Math.max(nightGlowFactor, 0.9);
     } else if (isStreetlightHours) {
       streetlightGlow = Math.max(nightGlowFactor, 0.75);
+    } else if (isGoldenDuskRamp) {
+      const rampT = THREE.MathUtils.clamp((h - 17.08) / (17 + 40 / 60 - 17.08), 0, 1);
+      streetlightGlow = THREE.MathUtils.lerp(0.38, 0.74, rampT);
     }
 
     this.currentNightGlowFactor = nightGlowFactor;
     this.currentStreetlightGlowFactor = streetlightGlow;
     this.updateStarOcclusionOpacity();
-    MaterialLibrary.getInstance().setNightGlow(Math.max(nightGlowFactor, isStreetlightHours || this.isWeatherOvercast ? streetlightGlow : 0));
+    MaterialLibrary.getInstance().setNightGlow(
+      Math.max(nightGlowFactor, isStreetlightHours || isGoldenDuskRamp || this.isWeatherOvercast ? streetlightGlow : 0)
+    );
     RoadPropPlacer.setNightGlow(streetlightGlow);
     LandscapeManager.setNightGlow(streetlightGlow);
 
