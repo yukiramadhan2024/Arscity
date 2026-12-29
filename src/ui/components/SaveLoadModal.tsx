@@ -418,17 +418,19 @@ export const SaveLoadModal: React.FC<SaveLoadModalProps> = ({ isOpen, onClose })
             {desktopBridge && (
               <div
                 className="inset-row inset-row-clickable"
+                data-testid="saveload-open-saves-folder"
                 onClick={async () => {
                   proceduralAudio.playClick();
-                  const res = await desktopBridge.openProjectFolder();
-                  showNotification(res.ok ? `Folder dibuka: ${res.path}` : (res.error || 'Gagal membuka folder'));
+                  const openFn = desktopBridge.openSavesFolder || desktopBridge.openProjectFolder;
+                  const res = await openFn();
+                  showNotification(res.ok ? `Folder Save dibuka: ${res.path}` : (res.error || 'Gagal membuka folder'));
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                   <FolderOpen size={15} strokeWidth={1.75} style={{ color: 'var(--info-ink)' }} />
                   <div>
-                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Buka Folder Proyek (.arscity)</div>
-                    <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>Documents/Arscity/Saves — cadangan disk otomatis aktif</div>
+                    <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--label)' }}>Buka Folder Save (.arscity)</div>
+                    <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>Documents/Arscity/Saves — autosave atomik &amp; backup otomatis aktif</div>
                   </div>
                 </div>
               </div>

@@ -72,6 +72,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const [desktopPaths, setDesktopPaths] = useState<DesktopPathsInfo | null>(null);
   const desktopBridge = getDesktopBridge();
   const runtimeModeLabel = getRuntimeModeLabel();
+  const isAutoHotReloadModsActive = blenderAssetManager.isAutoHotReloadActive();
 
   useEffect(() => {
     if (!isOpen || !desktopBridge) return;
@@ -87,17 +88,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
   const handleOpenProjectFolder = async () => {
     proceduralAudio.playClick();
     if (desktopBridge) {
-      const res = await desktopBridge.openProjectFolder();
+      const openFn = desktopBridge.openSavesFolder || desktopBridge.openProjectFolder;
+      const res = await openFn();
       if (res.ok) {
         showSnackbar({
           variant: 'info',
-          title: 'Folder Proyek Dibuka',
+          title: 'Folder Save Dibuka',
           detail: res.path,
         });
       } else {
         showSnackbar({
           variant: 'warning',
-          title: 'Gagal Membuka Folder Proyek',
+          title: 'Gagal Membuka Folder Save',
           detail: res.error || res.path,
         });
       }
@@ -751,14 +753,46 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 }}
               >
                 <div>
-                  <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
-                    Penyimpanan Proyek &amp; Mod Blender (.glb)
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
+                    <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--label)' }}>
+                      Penyimpanan Proyek &amp; Mod Blender (.glb)
+                    </div>
+                    <span
+                      data-testid="settings-mods-hotreload-badge"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '5px',
+                        padding: '2px 8px',
+                        borderRadius: '9999px',
+                        background: isAutoHotReloadModsActive ? '#072D59' : '#EFF7FF',
+                        color: isAutoHotReloadModsActive ? '#DBF2FC' : '#072D59',
+                        border: '1px solid rgba(7, 45, 89, 0.22)',
+                        fontSize: '10px',
+                        fontWeight: 800,
+                        fontFamily: 'var(--font-mono)',
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: '6px',
+                          height: '6px',
+                          borderRadius: '50%',
+                          background: isAutoHotReloadModsActive ? '#FC8296' : '#64748B',
+                        }}
+                      />
+                      <span>
+                        {isAutoHotReloadModsActive
+                          ? 'Auto Hot-Reload Mods Aktif'
+                          : 'Hot-Reload Mods (Desktop)'}
+                      </span>
+                    </span>
                   </div>
                   <div
                     style={{
                       fontSize: '11px',
                       color: 'var(--label-secondary)',
-                      marginTop: '2px',
+                      marginTop: '3px',
                       fontWeight: 500,
                       fontFamily: desktopPaths ? 'var(--font-mono)' : 'var(--font-sans)'
                     }}
@@ -771,6 +805,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                 <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
                   <button
                     type="button"
+                    data-testid="settings-open-saves-btn"
                     onClick={handleOpenProjectFolder}
                     style={{
                       flex: 1,
@@ -790,10 +825,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({ isOpen, onClose })
                     }}
                   >
                     <FolderOpen size={14} strokeWidth={2.2} />
-                    <span>Buka Folder Proyek</span>
+                    <span>Buka Folder Proyek / Save</span>
                   </button>
                   <button
                     type="button"
+                    data-testid="settings-open-mods-btn"
                     onClick={handleOpenModsFolder}
                     style={{
                       flex: 1,

@@ -21,6 +21,7 @@ import {
   Castle,
   Footprints,
   Sun,
+  Coffee,
   X,
   LucideIcon
 } from 'lucide-react';
@@ -163,6 +164,26 @@ export const LANDSCAPE_CATALOG: LandscapeItemOption[] = [
 
   // --- Category 2: Patung & Monumen ---
   {
+    type: 'hero_tugu_nusantara',
+    category: 'monument',
+    label: 'Tugu Nusantara AAA',
+    sublabel: 'Hero Landmark 3D',
+    icon: Landmark,
+    badge: 'Blender GLB',
+    badgeColor: '#f59e0b',
+    desc: 'Monumen Tugu Nusantara bertingkat dengan batu andesit ukir, puncak emas, dan uplight malam hangat'
+  },
+  {
+    type: 'hero_gapura_nusantara',
+    category: 'monument',
+    label: 'Gapura Nusantara',
+    sublabel: 'Gerbang Malioboro',
+    icon: Castle,
+    badge: 'Blender GLB',
+    badgeColor: '#d97706',
+    desc: 'Gerbang pilar batu kembar bermahkota atap tajug, lengkungan batu, papan nama distrik, dan lentera'
+  },
+  {
     type: 'monument_tugu_jogja',
     category: 'monument',
     label: 'Tugu Pal Putih',
@@ -224,6 +245,26 @@ export const LANDSCAPE_CATALOG: LandscapeItemOption[] = [
   },
 
   // --- Category 3: Furnitur & Lampu ---
+  {
+    type: 'hero_kios_angkringan',
+    category: 'furniture',
+    label: 'Kios Kopi & Angkringan',
+    sublabel: 'Gerobak Kuliner',
+    icon: Coffee,
+    badge: 'Blender GLB',
+    badgeColor: '#b45309',
+    desc: 'Gerobak angkringan kayu jati berkanopi, ceret tembaga, bangku panjang, dan lentera gantung 2700K'
+  },
+  {
+    type: 'hero_ornate_street_lamp',
+    category: 'furniture',
+    label: 'Lampu Klasik Malioboro',
+    sublabel: 'Besi Tempa Ornamen',
+    icon: Lamp,
+    badge: 'Blender GLB',
+    badgeColor: '#10b981',
+    desc: 'Tiang lampu jalan klasik hijau gelap beralur dengan braket gulung dan lentera kaca hangat'
+  },
   {
     type: 'street_malioboro_bollards',
     category: 'furniture',

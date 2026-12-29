@@ -6,7 +6,7 @@ import { normalizeGeometryForBatch } from '../core/engine/BatchGeometryHelper';
 import { PolygonMath, Vec2D } from '../core/math/PolygonMath';
 import { LotParcel } from '../zones/ZoneTypes';
 import { applyFoliageSubsurfaceShader, applyWindShader } from '../materials/WindShader';
-import { AestheticLandscapeBuilder } from './AestheticLandscapeBuilder';
+import { AestheticLandscapeBuilder, HERO_LANDMARK_SLOTS } from './AestheticLandscapeBuilder';
 import { InstancedWorldBatcher, InstancedPartSpec } from './InstancedWorldBatcher';
 import { blenderAssetManager } from '../assets/BlenderAssetManager';
 import { ROAD_PROFILES } from '../roads/RoadTypes';
@@ -66,7 +66,12 @@ export type LandscapeType =
   | 'plaza_mini_amphitheater'
   | 'waterfront_wood_deck'
   | 'bridge_green_pedestrian'
-  | 'pavilion_garden_gazebo';
+  | 'pavilion_garden_gazebo'
+  // Kategori 5: Arscity v11.0 Hero Landmarks (Blender 4.2 Draco .GLB + PBR Fallback)
+  | 'hero_tugu_nusantara'
+  | 'hero_gapura_nusantara'
+  | 'hero_kios_angkringan'
+  | 'hero_ornate_street_lamp';
 
 export interface LandscapeItem {
   id: string;
@@ -333,6 +338,9 @@ export class LandscapeManager {
     this.masterGroup.add(group);
     this.masterGroup.userData._cachedBoundingSphere = undefined;
     this.itemGroups.set(item.id, group);
+    if (this.lastNightGlowFactor > 0.001) {
+      this.applyNightGlowToGroup(group, this.lastNightGlowFactor);
+    }
     this.orbitFullDetailApplied = false;
     this.firstPersonFullDetailApplied = false;
 
@@ -511,6 +519,18 @@ export class LandscapeManager {
     } else if (type === 'pavilion_garden_gazebo') {
       defaultWidth = 3.6;
       defaultLength = 3.6;
+    } else if (type === 'hero_tugu_nusantara') {
+      defaultWidth = 5.6;
+      defaultLength = 5.6;
+    } else if (type === 'hero_gapura_nusantara') {
+      defaultWidth = 8.6;
+      defaultLength = 3.0;
+    } else if (type === 'hero_kios_angkringan') {
+      defaultWidth = 4.2;
+      defaultLength = 2.6;
+    } else if (type === 'hero_ornate_street_lamp') {
+      defaultWidth = 2.4;
+      defaultLength = 0.8;
     }
 
     const item: LandscapeItem = {
@@ -565,7 +585,8 @@ export class LandscapeManager {
       item.type.startsWith('plaza_') ||
       item.type.startsWith('waterfront_') ||
       item.type.startsWith('bridge_') ||
-      item.type.startsWith('pavilion_');
+      item.type.startsWith('pavilion_') ||
+      item.type.startsWith('hero_');
 
     if (isAesthetic) {
       return AestheticLandscapeBuilder.buildMesh(item, matLib);
@@ -1049,20 +1070,31 @@ export class LandscapeManager {
     return Math.min(lot.areaM2, Math.round(greenArea * 10) / 10);
   }
 
-  public updateNightGlow(factor: number): void {
-    const clamped = THREE.MathUtils.clamp(factor, 0, 1);
-    for (const group of this.itemGroups.values()) {
-      group.traverse((child) => {
-        if ((child as THREE.Mesh).isMesh) {
-          const m = child as THREE.Mesh;
-          const mat = m.material as THREE.MeshStandardMaterial;
-          if (mat && (mat.userData?.isNightGlow || m.userData?.isNightGlow)) {
+  private lastNightGlowFactor: number = 0;
+
+  private applyNightGlowToGroup(group: THREE.Group, clamped: number): void {
+    group.traverse((child) => {
+      if ((child as THREE.Mesh).isMesh) {
+        const m = child as THREE.Mesh;
+        const mats = Array.isArray(m.material) ? m.material : m.material ? [m.material] : [];
+        for (const rawMat of mats) {
+          const mat = rawMat as THREE.MeshStandardMaterial;
+          if (mat && 'emissive' in mat && (mat.userData?.isNightGlow || m.userData?.isNightGlow)) {
             const hexColor = mat.userData?.nightColor || m.userData?.nightColor || 0xffb347;
             mat.emissive.setHex(hexColor);
-            mat.emissiveIntensity = clamped * 1.8;
+            const intensityScale = mat.userData?.isBlenderHeroLamp ? 2.6 : 1.8;
+            mat.emissiveIntensity = clamped * intensityScale;
           }
         }
-      });
+      }
+    });
+  }
+
+  public updateNightGlow(factor: number): void {
+    const clamped = THREE.MathUtils.clamp(factor, 0, 1);
+    this.lastNightGlowFactor = clamped;
+    for (const group of this.itemGroups.values()) {
+      this.applyNightGlowToGroup(group, clamped);
     }
   }
 
@@ -1070,7 +1102,9 @@ export class LandscapeManager {
     group.traverse((child) => {
       if ((child as THREE.Mesh).isMesh) {
         const mesh = child as THREE.Mesh;
-        mesh.geometry?.dispose();
+        if (!mesh.userData?.isSharedGeometry) {
+          mesh.geometry?.dispose();
+        }
         if (mesh.material) {
           if (Array.isArray(mesh.material)) {
             mesh.material.forEach((m) => {
@@ -1450,9 +1484,11 @@ export class LandscapeManager {
         continue;
       }
 
+      const tStrInit = String(item.type || '');
+      const isTreeInit = tStrInit.includes('tree') || tStrInit.includes('palm') || tStrInit.includes('pine');
       let nx = item.position.x;
       let nz = item.position.z;
-      let ny = resolveDesignTerrainY(nx, nz);
+      let ny = isTreeInit ? terrain.getHeightAt(nx, nz) : resolveDesignTerrainY(nx, nz);
 
       if (item.type === 'bridge_green_pedestrian') {
         ny = Math.max(0.4, terrain.getHeightAt(nx, nz));
@@ -1527,10 +1563,10 @@ export class LandscapeManager {
             ny = landedOnSidewalk ? Math.max(pushedTerrainY, sidewalkSurfaceY) : pushedTerrainY;
             relocatedCount++;
           } else {
-            if (!beyondDeadEnd && swWidth > 0 && sample.distance <= sample.corridorHalfWidth + 0.15) {
-              ny = Math.max(resolveDesignTerrainY(nx, nz), sidewalkSurfaceY);
+            if (!beyondDeadEnd && swWidth > 0 && sample.distance <= sample.corridorHalfWidth + 0.05) {
+              ny = Math.max(isTreeInit ? terrain.getHeightAt(nx, nz) : resolveDesignTerrainY(nx, nz), sidewalkSurfaceY);
             } else {
-              ny = terrain.getHeightAt(nx, nz);
+              ny = isTreeInit ? terrain.getHeightAt(nx, nz) : resolveDesignTerrainY(nx, nz);
             }
             break;
           }
@@ -2305,5 +2341,73 @@ export class LandscapeManager {
       }
     }
     return applied;
+  }
+
+  /**
+   * Loads bundled or custom-overridden Blender 4.2 Draco `.glb` Nusantara Hero Landmarks
+   * (`tugu_nusantara`, `gapura_nusantara`, `kios_angkringan`, `ornate_street_lamp`) and
+   * hot-swaps any placed hero items in-place (preserving procedural PBR fallback when absent).
+   */
+  public async tryApplyBlenderHeroOverrides(): Promise<number> {
+    let loadedSlots = 0;
+    const heroEntries = Object.entries(HERO_LANDMARK_SLOTS) as Array<
+      [LandscapeType, { slotKey: string; nightColor: number }]
+    >;
+
+    for (const [, cfg] of heroEntries) {
+      const gltf = await blenderAssetManager.loadSlot('props', cfg.slotKey);
+      if (gltf) loadedSlots++;
+    }
+
+    // Refresh placed hero landmark groups whenever GLTF instance, calibration, or GLB/procedural mode changes
+    let swappedItems = 0;
+    for (const [id, item] of this.items.entries()) {
+      const cfg = HERO_LANDMARK_SLOTS[item.type];
+      if (!cfg) continue;
+      const cachedGltf = blenderAssetManager.getCachedSlot('props', cfg.slotKey);
+      const hasGlb = cachedGltf !== null;
+      const existingGroup = this.itemGroups.get(id);
+      const currentlyGlb = Boolean(existingGroup?.userData?.isBlenderHero);
+      const cal = blenderAssetManager.getSlotCalibration('props', cfg.slotKey);
+      const calSig = `${cal.yawDeg}:${cal.scaleMultiplier.toFixed(3)}:${cal.autoFit ? 1 : 0}`;
+
+      if (existingGroup) {
+        if (!hasGlb && !currentlyGlb) continue;
+        if (
+          hasGlb &&
+          currentlyGlb &&
+          existingGroup.userData?.blenderHeroSourceGltf === cachedGltf &&
+          existingGroup.userData?.blenderHeroCalibrationSig === calSig
+        ) {
+          continue;
+        }
+      }
+
+      if (this.staticLandscapeBatches.length > 0) {
+        this.restoreStaticLandscapeSourceMeshes();
+        this.staticLandscapeBatchDirty = true;
+      }
+
+      if (existingGroup) {
+        constructionAnimator.cancelAnimation(existingGroup);
+        this.masterGroup.remove(existingGroup);
+        this.disposeGroup(existingGroup);
+      }
+
+      const rebuilt = this.buildMeshForItem(item);
+      freezeStaticHierarchy(rebuilt);
+      rebuilt.matrixAutoUpdate = false;
+      this.masterGroup.add(rebuilt);
+      this.itemGroups.set(id, rebuilt);
+      if (this.lastNightGlowFactor > 0.001) {
+        this.applyNightGlowToGroup(rebuilt, this.lastNightGlowFactor);
+      }
+      swappedItems++;
+    }
+
+    if (swappedItems > 0) {
+      this.masterGroup.userData._cachedBoundingSphere = undefined;
+    }
+    return loadedSlots;
   }
 }

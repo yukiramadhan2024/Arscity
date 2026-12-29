@@ -9,6 +9,8 @@ export interface DesktopPathsInfo {
   rootDir: string;
   savesDir: string;
   modsDir: string;
+  picturesDir?: string;
+  gpuShaderCacheDir?: string;
 }
 
 export interface DesktopRuntimeInfo {
@@ -18,6 +20,8 @@ export interface DesktopRuntimeInfo {
   appVersion: string;
   electronVersion: string;
   gpuSwitches: string[];
+  gpuShaderCacheDir?: string;
+  modsHotReloadActive?: boolean;
   fpsCap: FpsCapOption;
   isFullscreen: boolean;
   paths: DesktopPathsInfo;
@@ -43,6 +47,21 @@ export interface DesktopModGlbEntry {
   updatedAt: number;
 }
 
+export interface DesktopModsChangedPayload {
+  mods: DesktopModGlbEntry[];
+  changedFile?: string;
+  timestamp: number;
+}
+
+export interface SaveScreenshotResult {
+  success: boolean;
+  filePath?: string;
+  fileName?: string;
+  folderPath?: string;
+  sizeBytes?: number;
+  error?: string;
+}
+
 export interface ArscityDesktopAPI {
   isDesktop: true;
   platform: string;
@@ -61,7 +80,13 @@ export interface ArscityDesktopAPI {
   setFpsCap(cap: FpsCapOption): Promise<{ cap: FpsCapOption; restartRequiredForUnlimited: boolean }>;
   getPaths(): Promise<DesktopPathsInfo>;
   openProjectFolder(): Promise<{ ok: boolean; path: string; error?: string }>;
+  openSavesFolder?: () => Promise<{ ok: boolean; path: string; error?: string }>;
   openModsFolder(): Promise<{ ok: boolean; path: string; error?: string }>;
+  openScreenshotsFolder?: () => Promise<{ ok: boolean; path: string; error?: string }>;
+  saveScreenshot?: (
+    dataUrl: string,
+    options?: { prefix?: string; openInExplorer?: boolean }
+  ) => Promise<SaveScreenshotResult>;
   listNativeSaves(): Promise<NativeSaveEntry[]>;
   saveNativeCity(
     id: string,
@@ -74,6 +99,7 @@ export interface ArscityDesktopAPI {
   deleteNativeCity(id: string): Promise<{ success: boolean; error?: string }>;
   listModGlbs(): Promise<DesktopModGlbEntry[]>;
   readModGlb(relativePath: string): Promise<ArrayBuffer | null>;
+  onModsChanged?: (callback: (payload: DesktopModsChangedPayload) => void) => () => void;
 }
 
 declare global {

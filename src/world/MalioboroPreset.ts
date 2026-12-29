@@ -534,9 +534,35 @@ export function createMalioboroMapData(
   // All items placed strictly on the pedestrian sidewalks (x = -16 and x = 16) or dedicated plazas
   const landscape: SerializedLandscapeItem[] = [
     // ----------------------------------------------------
-    // NORTH CORRIDOR APEX: TUGU PAL PUTIH YOGYAKARTA (Placed outside road node at z = -185)
+    // NORTH CORRIDOR APEX: TUGU PAL PUTIH YOGYAKARTA (HISTORIC LANDMARK)
     // ----------------------------------------------------
-    { id: 'land_tugu_jogja', type: 'monument_tugu_jogja', position: [0, 0, -185], width: 4.5, length: 4.5, radius: 2.5 },
+    { id: 'land_tugu_jogja', type: 'monument_tugu_jogja', position: [0, 0, -185], width: 4.5, length: 4.5 },
+
+    // ----------------------------------------------------
+    // ARSCITY v11.0 HERO LANDMARKS: ALUN-ALUN & PLAZA NUSANTARA (TIMUR JL. KEPATIHAN, 100% ON-TERRAIN),
+    // KIOS ANGKRINGAN TROTOAR & LAMPU JALAN ORNAMEN KLASIK MALIOBORO (Blender 4.2 AAA)
+    // ----------------------------------------------------
+    // Alun-Alun Nusantara Plaza (x = 92..131, z = 19..41 — strictly inside 400x400m terrain [-200..200],
+    // directly aligned with Jl. Kepatihan z = 30 eastern gateway & south of Kompleks Kepatihan Joglo)
+    { id: 'land_plaza_gapura_nusantara', type: 'paving_block', position: [96, 0, 30], width: 12.0, length: 14.0 },
+    { id: 'land_hero_gapura_nusantara', type: 'hero_gapura_nusantara', position: [96, 0, 30], rotationY: Math.PI / 2, width: 8.6, length: 3.0 },
+    { id: 'land_plaza_walkway_nusantara', type: 'paving_block', position: [108, 0, 30], width: 14.0, length: 8.0 },
+    { id: 'land_plaza_tugu_nusantara', type: 'paving_block', position: [122, 0, 30], width: 18.0, length: 18.0 },
+    { id: 'land_hero_tugu_nusantara', type: 'hero_tugu_nusantara', position: [122, 0, 30], width: 5.6, length: 5.6 },
+    { id: 'land_hero_lamp_gapura_w', type: 'hero_ornate_street_lamp', position: [92.5, 0, 23.0], rotationY: Math.PI / 2, width: 2.4, length: 0.8 },
+    { id: 'land_hero_lamp_gapura_e', type: 'hero_ornate_street_lamp', position: [92.5, 0, 37.0], rotationY: Math.PI / 2, width: 2.4, length: 0.8 },
+    { id: 'land_hero_lamp_tugu_n', type: 'hero_ornate_street_lamp', position: [115.0, 0, 22.5], width: 2.4, length: 0.8 },
+    { id: 'land_hero_lamp_tugu_s', type: 'hero_ornate_street_lamp', position: [115.0, 0, 37.5], width: 2.4, length: 0.8 },
+    // Kios Kopi & Angkringan seated on outer sidewalk (|x| = 17.55 keeps yellow tactile strip at |x| = 16.3 unobstructed)
+    { id: 'land_hero_kios_angkringan_w', type: 'hero_kios_angkringan', position: [-17.55, 0, 32], rotationY: -Math.PI / 2, width: 4.2, length: 2.6 },
+    { id: 'land_hero_kios_angkringan_e', type: 'hero_kios_angkringan', position: [17.55, 0, 56], rotationY: Math.PI / 2, width: 4.2, length: 2.6 },
+    // Symmetric Malioboro Ornate Cast-Iron Street Lamps along clear sidewalk bays (away from side-road trenches)
+    { id: 'land_hero_lamp_w_1', type: 'hero_ornate_street_lamp', position: [-14.25, 0, -160], width: 2.4, length: 0.8 },
+    { id: 'land_hero_lamp_e_1', type: 'hero_ornate_street_lamp', position: [14.25, 0, -160], width: 2.4, length: 0.8 },
+    { id: 'land_hero_lamp_w_2', type: 'hero_ornate_street_lamp', position: [-14.25, 0, -64], width: 2.4, length: 0.8 },
+    { id: 'land_hero_lamp_e_2', type: 'hero_ornate_street_lamp', position: [14.25, 0, -64], width: 2.4, length: 0.8 },
+    { id: 'land_hero_lamp_w_3', type: 'hero_ornate_street_lamp', position: [-14.25, 0, 120], width: 2.4, length: 0.8 },
+    { id: 'land_hero_lamp_e_3', type: 'hero_ornate_street_lamp', position: [14.25, 0, 120], width: 2.4, length: 0.8 },
 
     // ----------------------------------------------------
     // MALIOBORO PEDESTRIAN SIDEWALK FLANKS (x = -14.25 and x = 14.25 curbside furnishing zone)

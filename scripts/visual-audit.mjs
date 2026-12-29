@@ -1877,6 +1877,148 @@ async function runGateV100(page, report) {
   console.log('[visual-audit] Gate v100 Telemetry:', JSON.stringify(report.gateV100, null, 2));
 }
 
+async function runGateV110(page, report) {
+  console.log('\n--- Running GATE v110 (Arscity v11.0 Boost Visual QA) ---');
+  await page.evaluate(async () => {
+    await window.__arscityDebug.loadMap('malioboro');
+    window.__arscityDebug.clearSelection();
+    window.__arscityDebug.setGraphicsQuality('ultra');
+    const eng = window.__arscityDebug.getEngine();
+    // Ensure Blender 4.2 Hero Landmarks (.glb) have finished loading & hot-swapping
+    if (eng?.landscapeManager?.tryApplyBlenderHeroOverrides) {
+      await eng.landscapeManager.tryApplyBlenderHeroOverrides();
+    }
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setTimeOfDay(16.4);
+  });
+  await waitFrames(page, 20);
+
+  const heroStats = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const land = eng.landscapeManager;
+    const heroes = [];
+    for (const [id, item] of land.items.entries()) {
+      if (String(item.type).startsWith('hero_')) {
+        const grp = land.getItemMesh(id);
+        heroes.push({
+          id,
+          type: item.type,
+          isBlenderHero: Boolean(grp?.userData?.isBlenderHero),
+          x: Number(item.position.x.toFixed(2)),
+          y: Number(item.position.y.toFixed(2)),
+          z: Number(item.position.z.toFixed(2)),
+        });
+      }
+    }
+    return {
+      heroCount: heroes.length,
+      blenderHeroCount: heroes.filter((h) => h.isBlenderHero).length,
+      heroes,
+      drawCalls: eng.renderer?.info?.render?.calls ?? 0,
+    };
+  });
+
+  // 1. Hero Landmarks Daytime Close-Up (Tugu Nusantara on Alun-Alun Plaza Nusantara, 100% on-terrain)
+  await page.evaluate(() => {
+    window.__arscityDebug.setOrbitCamera([108.5, 6.8, 16.5], [122, 5.2, 30]);
+  });
+  await snap(page, 'v110_01_hero_tugu_day.png');
+
+  // 2. Hero Kios Angkringan + Ornate Street Lamp + Wet Asphalt Rainy Night Sheen
+  await page.evaluate(() => {
+    window.__arscityDebug.setTimeOfDay(21.2);
+    window.__arscityDebug.setWeather('rain', true);
+    const eng = window.__arscityDebug.getEngine();
+    eng.floodSimulationSystem?.seedFloodPuddle(-10, 32, 14, 0.08);
+    // Frame wet asphalt street reflection + glowing Kios Angkringan facing street (clear of tactile strip)
+    window.__arscityDebug.setOrbitCamera([-8.0, 2.35, 39.2], [-17.55, 1.35, 32.0]);
+  });
+  await waitFrames(page, 18);
+  await snap(page, 'v110_02_rainy_night_wet_asphalt_angkringan.png');
+
+  // 2b. Gapura Nusantara Night Illuminated Ceremonial Gateway framing Tugu Nusantara in Alun-Alun Plaza
+  await page.evaluate(() => {
+    window.__arscityDebug.setOrbitCamera([81.5, 4.6, 23.5], [104, 3.8, 30]);
+  });
+  await waitFrames(page, 10);
+  await snap(page, 'v110_03_hero_gapura_night.png');
+
+  // 3. New Studio-Grade Driving HUD (SVG Speedometer + P/R/N/D + Live DRIFT [Space] + KLAKSON [G])
+  await page.evaluate(() => {
+    window.__arscityDebug.setWeather('clear', true);
+    window.__arscityDebug.setTimeOfDay(16.6);
+    window.__arscityDebug.setTrafficEnabled(false);
+    const eng = window.__arscityDebug.getEngine();
+    const y = eng.terrain.getExactGroundSupportY(3.2, -135, 'asphalt');
+    window.__arscityDebug.mountVehicle('sedan', [3.2, y, -135], 0, 0x23395b);
+  });
+  // Wait for lazy-loaded FirstPersonHUD + VehicleDrivingHUD to mount cleanly before stepping active drift
+  await page.waitForSelector('[data-testid="driving-speedometer-dial"]', { timeout: 10000 });
+  await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    window.__arscityDebug.stepDriving({ throttle: 1, boost: true, steer: 0 }, 40, 0.025);
+    window.__arscityDebug.stepDriving({ throttle: 1, steer: 0.9, handbrake: true }, 14, 0.02);
+    // Keep drift keys engaged while snapshot captures live DRIFT AKTIF state cleanly on Malioboro avenue
+    eng.firstPersonController.keysDown.add('KeyW');
+    eng.firstPersonController.keysDown.add('KeyA');
+    eng.firstPersonController.keysDown.add('Space');
+    eng.firstPersonController.emitState();
+  });
+  await waitFrames(page, 4);
+  const drivingMetrics = await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    const phys = eng.firstPersonController.activeVehiclePhysics;
+    return {
+      speedKmh: phys.getSpeedKmh(),
+      gear: phys.gear,
+      driftIntensity: Number(phys.driftIntensity.toFixed(2)),
+      isDrifting: phys.isDrifting,
+      fov: Number(eng.cameraController.camera.fov.toFixed(2)),
+      hasSpeedometerDial: Boolean(document.querySelector('[data-testid="driving-speedometer-dial"]')),
+      hasGearStrip: Boolean(document.querySelector('[data-testid="driving-gear-strip"]')),
+      hasDriftMeter: Boolean(document.querySelector('[data-testid="driving-drift-meter"]')),
+      hasHornIndicator: Boolean(document.querySelector('[data-testid="driving-horn-indicator"]')),
+    };
+  });
+  await snap(page, 'v110_04_driving_hud_drift.png');
+
+  // Return cleanly to Orbit mode
+  await page.evaluate(() => {
+    const eng = window.__arscityDebug.getEngine();
+    eng.firstPersonController.keysDown.clear();
+    window.__arscityDebug.exitVehicle();
+    window.__arscityDebug.setTrafficEnabled(true);
+    window.__arscityDebug.setCameraMode('orbit');
+  });
+
+  // 4. Photo Mode Studio Overlay framing Malioboro Tugu Nusantara Hero on solid green terrain
+  await page.evaluate(() => {
+    window.__arscityDebug.setTimeOfDay(16.8);
+    window.__arscityDebug.setOrbitCamera([103, 8.8, 12], [122, 5.2, 30]);
+    window.__ARSCITY_UI_STORE__.getState().setIsPhotoMode(true);
+  });
+  await page.waitForSelector('[data-testid="photo-mode-studio-overlay"]', { timeout: 10000 });
+  await waitFrames(page, 8);
+  await snap(page, 'v110_05_photo_mode_studio.png');
+
+  // Close Photo Mode & open World Hub Modal
+  await page.evaluate(() => {
+    const store = window.__ARSCITY_UI_STORE__.getState();
+    store.setIsPhotoMode(false);
+    store.openMapHub();
+  });
+  await page.waitForSelector('[data-testid="worldhub-preset-cards"]', { timeout: 10000 });
+  await waitFrames(page, 8);
+  await snap(page, 'v110_06_world_hub_studio.png');
+
+  await page.evaluate(() => {
+    window.__ARSCITY_UI_STORE__.getState().closeMapHub();
+  });
+
+  report.gateV110 = { heroStats, drivingMetrics };
+  console.log('[visual-audit] Gate v110 Telemetry:', JSON.stringify(report.gateV110, null, 2));
+}
+
 async function main() {
   fs.mkdirSync(OUT_DIR, { recursive: true });
   const executablePath = findLocalBrowserExecutable();
@@ -1956,6 +2098,9 @@ async function main() {
     }
     if (SELECTED_GATE === 'v100' || SELECTED_GATE === 'all') {
       await runGateV100(page, report);
+    }
+    if (SELECTED_GATE === 'v110' || SELECTED_GATE === 'all') {
+      await runGateV110(page, report);
     }
 
     report.consoleErrors = consoleErrors;

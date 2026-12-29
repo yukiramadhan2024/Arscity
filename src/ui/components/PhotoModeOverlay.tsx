@@ -24,8 +24,11 @@ import {
   Play,
   Box,
   Rainbow,
+  FolderOpen,
 } from 'lucide-react';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
+import { getDesktopBridge } from '../../core/desktop/DesktopBridge';
+import { showSnackbar } from '../state/useSnackbarStore';
 
 const LENS_ORDER: PhotoLensId[] = ['24mm', '35mm', '50mm', '85mm'];
 
@@ -85,6 +88,8 @@ export const PhotoModeOverlay: React.FC = () => {
   const [isTimelapseActive, setIsTimelapseActive] = useState<boolean>(false);
   const [keyframeCount, setKeyframeCount] = useState<number>(0);
   const [isRecordingWebm, setIsRecordingWebm] = useState<boolean>(false);
+  const [lastSavedPhotoPath, setLastSavedPhotoPath] = useState<string | null>(null);
+  const desktopBridge = getDesktopBridge();
 
   // Enter / exit camera optical photo mode with exact FOV, exposure & maquette restoration
   useEffect(() => {
@@ -198,19 +203,40 @@ export const PhotoModeOverlay: React.FC = () => {
     proceduralAudio.playClick();
   };
 
-  const handleCapture4K = () => {
+  const handleCapture4K = async () => {
     if (!engine || isCapturing) return;
     setIsCapturing(true);
     try {
-      ScreenshotExporter.captureHighResPhoto(engine, {
+      const { nativeResult } = await ScreenshotExporter.captureHighResPhotoNative(engine, {
         resolution: '4k',
         enableTiltShift: enableDepthVignette,
         enableDepthVignette,
         showWatermark: false,
         accumulationPasses: 2,
       });
+      if (nativeResult?.success && nativeResult.filePath) {
+        setLastSavedPhotoPath(nativeResult.filePath);
+        showSnackbar({
+          variant: 'success',
+          title: 'Foto 4K Disimpan ke Pictures\\Arscity',
+          detail: nativeResult.fileName || nativeResult.filePath,
+        });
+      } else if (nativeResult && !nativeResult.success) {
+        showSnackbar({
+          variant: 'warning',
+          title: 'Gagal Menyimpan Foto 4K',
+          detail: nativeResult.error || 'Terjadi kesalahan saat menulis berkas PNG',
+        });
+      }
     } finally {
       setIsCapturing(false);
+    }
+  };
+
+  const handleOpenPicturesFolder = async () => {
+    proceduralAudio.playClick();
+    if (desktopBridge?.openScreenshotsFolder) {
+      await desktopBridge.openScreenshotsFolder();
     }
   };
 
@@ -657,28 +683,76 @@ export const PhotoModeOverlay: React.FC = () => {
               <span>Tilt-Shift &amp; Vignette</span>
             </button>
 
-            {/* Primary 4K PNG Shutter Button */}
-            <button
-              type="button"
-              onClick={handleCapture4K}
-              disabled={isCapturing}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '8px 16px',
-                borderRadius: '12px',
-                border: '2px solid #0A2E5B',
-                background: '#FC8296',
-                color: '#0A2E5B',
-                fontSize: '12px',
-                fontWeight: 800,
-                cursor: isCapturing ? 'wait' : 'pointer',
-              }}
-            >
-              <Camera size={15} strokeWidth={2.3} />
-              <span>Potret Resolusi Tinggi (4K PNG)</span>
-            </button>
+            {/* Primary 4K PNG Shutter Button (saves directly to Pictures\Arscity on Desktop) */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                data-testid="photo-capture-4k-btn"
+                onClick={() => void handleCapture4K()}
+                disabled={isCapturing}
+                title={
+                  desktopBridge
+                    ? 'Simpan Foto 4K (Pictures\\Arscity)'
+                    : 'Unduh Foto 4K PNG'
+                }
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '8px',
+                  padding: '8px 16px',
+                  borderRadius: '12px',
+                  border: '2px solid #0A2E5B',
+                  background: '#FC8296',
+                  color: '#0A2E5B',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: isCapturing ? 'wait' : 'pointer',
+                }}
+              >
+                <Camera size={15} strokeWidth={2.3} />
+                <span>Potret Resolusi Tinggi (4K PNG)</span>
+                {desktopBridge && (
+                  <span
+                    style={{
+                      fontFamily: '"JetBrains Mono", monospace',
+                      fontSize: '9.5px',
+                      fontWeight: 800,
+                      padding: '2px 6px',
+                      borderRadius: '6px',
+                      background: '#0A2E5B',
+                      color: '#D3EFFA',
+                    }}
+                  >
+                    Pictures\Arscity
+                  </span>
+                )}
+              </button>
+
+              {desktopBridge && (
+                <button
+                  type="button"
+                  data-testid="photo-open-pictures-folder-btn"
+                  onClick={() => void handleOpenPicturesFolder()}
+                  title={lastSavedPhotoPath || 'Buka Folder Pictures\\Arscity'}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '8px 11px',
+                    borderRadius: '12px',
+                    border: '1.5px solid #0A2E5B',
+                    background: '#FFFFFF',
+                    color: '#0A2E5B',
+                    fontSize: '11px',
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <FolderOpen size={13} strokeWidth={2.2} />
+                  <span>Folder Foto</span>
+                </button>
+              )}
+            </div>
           </div>
 
           {/* Row 3: Living Sky Controls (Kerapatan Awan + Pelangi), Maquette, Shadow Timelapse, Keyframe & WebM Recorder */}

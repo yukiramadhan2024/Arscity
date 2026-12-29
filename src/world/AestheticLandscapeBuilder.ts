@@ -5,7 +5,17 @@ import { ProceduralTextureGen } from '../materials/ProceduralTextureGen';
 import { applyFoliageSubsurfaceShader, applyWindShader } from '../materials/WindShader';
 import { WasmCoreBridge } from '../wasm/WasmCoreBridge';
 import { WasmGeometryBridge, ArenaBufferViews } from '../wasm/WasmGeometryBridge';
-import type { LandscapeItem } from './LandscapeManager';
+import { blenderAssetManager } from '../assets/BlenderAssetManager';
+import type { LandscapeItem, LandscapeType } from './LandscapeManager';
+
+export const HERO_LANDMARK_SLOTS: Partial<Record<LandscapeType, { slotKey: string; nightColor: number }>> = {
+  hero_tugu_nusantara: { slotKey: 'tugu_nusantara', nightColor: 0xffc66d },
+  hero_gapura_nusantara: { slotKey: 'gapura_nusantara', nightColor: 0xffb84d },
+  hero_kios_angkringan: { slotKey: 'kios_angkringan', nightColor: 0xffae42 },
+  hero_ornate_street_lamp: { slotKey: 'ornate_street_lamp', nightColor: 0xffcf7a },
+};
+
+const HERO_EMISSIVE_NAME_RE = /warmlamp|lantern|uplight|emissive|glow|glasslantern|bulb/i;
 
 /**
  * AestheticLandscapeBuilder
@@ -552,6 +562,19 @@ export class AestheticLandscapeBuilder {
         break;
       case 'pavilion_garden_gazebo':
         this.buildGardenGazebo(group, item, matLib);
+        break;
+
+      case 'hero_tugu_nusantara':
+        this.buildHeroTuguNusantara(group, item, matLib);
+        break;
+      case 'hero_gapura_nusantara':
+        this.buildHeroGapuraNusantara(group, item, matLib);
+        break;
+      case 'hero_kios_angkringan':
+        this.buildHeroKiosAngkringan(group, item, matLib);
+        break;
+      case 'hero_ornate_street_lamp':
+        this.buildHeroOrnateStreetLamp(group, item, matLib);
         break;
     }
 
@@ -2780,5 +2803,380 @@ export class AestheticLandscapeBuilder {
       }
     }
     return group.children.length > 0 ? group : null;
+  }
+
+  // =========================================================================
+  // 5. ARSCITY v11.0 HERO LANDMARKS (Blender 4.2 Draco .GLB + Crisp PBR Fallbacks)
+  // =========================================================================
+
+  private static tryAttachBlenderHero(
+    group: THREE.Group,
+    slotKey: string,
+    nightColorHex: number
+  ): boolean {
+    const cachedGltf = blenderAssetManager.getCachedSlot('props', slotKey);
+    if (!cachedGltf) return false;
+    const clone = blenderAssetManager.buildCalibratedSceneClone('props', slotKey);
+    if (!clone) return false;
+    const cal = blenderAssetManager.getSlotCalibration('props', slotKey);
+    const calSig = `${cal.yawDeg}:${cal.scaleMultiplier.toFixed(3)}:${cal.autoFit ? 1 : 0}`;
+
+    clone.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      // Preserve shared BufferGeometry owned by BlenderAssetManager cache against per-instance disposeGroup()
+      mesh.userData = { ...(mesh.userData || {}), skipBatching: true, isSharedGeometry: true };
+
+      const matName = Array.isArray(mesh.material)
+        ? mesh.material.map((m) => m.name || '').join(' ')
+        : mesh.material?.name || '';
+      const isWarmLamp = HERO_EMISSIVE_NAME_RE.test(`${mesh.name || ''} ${matName}`);
+      if (isWarmLamp && mesh.material) {
+        const cloneLampMat = (m: THREE.Material): THREE.Material => {
+          const clonedMat = m.clone() as THREE.MeshStandardMaterial;
+          if ('emissive' in clonedMat) {
+            clonedMat.emissive = new THREE.Color(nightColorHex);
+            clonedMat.emissiveIntensity = 0.25;
+          }
+          clonedMat.userData = {
+            ...(clonedMat.userData || {}),
+            isNightGlow: true,
+            isBlenderHeroLamp: true,
+            nightColor: nightColorHex,
+            isInstanceMaterial: true,
+          };
+          return clonedMat;
+        };
+        mesh.material = Array.isArray(mesh.material)
+          ? mesh.material.map(cloneLampMat)
+          : cloneLampMat(mesh.material);
+        mesh.userData.isNightGlow = true;
+        mesh.userData.nightColor = nightColorHex;
+        mesh.castShadow = false;
+      }
+    });
+
+    // Double-check strict min.y = 0 grounding
+    clone.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(clone);
+    if (!box.isEmpty() && Math.abs(box.min.y) > 1e-4) {
+      clone.position.y -= box.min.y;
+      clone.updateMatrixWorld(true);
+    }
+
+    group.userData.isBlenderHero = true;
+    group.userData.heroSlotKey = slotKey;
+    group.userData.blenderHeroSourceGltf = cachedGltf;
+    group.userData.blenderHeroCalibrationSig = calSig;
+    group.add(clone);
+    return true;
+  }
+
+  private static createHeroLampMaterial(
+    matLib: MaterialLibrary,
+    cacheKey: string,
+    colorHex: number,
+    nightColorHex: number
+  ): THREE.MeshStandardMaterial {
+    return matLib.getPooledStandardMaterial(cacheKey, () => {
+      const mat = new THREE.MeshStandardMaterial({
+        color: colorHex,
+        emissive: new THREE.Color(nightColorHex),
+        emissiveIntensity: 0.15,
+        roughness: 0.22,
+        metalness: 0.05,
+      });
+      mat.userData = { isNightGlow: true, nightColor: nightColorHex, isSharedMaterial: true };
+      return mat;
+    });
+  }
+
+  private static buildHeroTuguNusantara(
+    group: THREE.Group,
+    _item: LandscapeItem,
+    matLib: MaterialLibrary
+  ): void {
+    if (this.tryAttachBlenderHero(group, 'tugu_nusantara', 0xffc66d)) return;
+
+    // Crisp procedural PBR fallback matching tugu_nusantara.glb (~12.5m tall, min.y = 0)
+    const stoneParts: THREE.BufferGeometry[] = [];
+    const oct1 = new THREE.CylinderGeometry(2.95, 3.05, 0.34, 8);
+    oct1.translate(0, 0.17, 0);
+    const oct2 = new THREE.CylinderGeometry(2.55, 2.65, 0.36, 8);
+    oct2.translate(0, 0.52, 0);
+    const pedBase = new THREE.BoxGeometry(3.3, 0.52, 3.3);
+    pedBase.translate(0, 0.96, 0);
+    const pedCore = new THREE.BoxGeometry(2.72, 1.38, 2.72);
+    pedCore.translate(0, 1.91, 0);
+    const pedCap = new THREE.BoxGeometry(3.02, 0.30, 3.02);
+    pedCap.translate(0, 2.75, 0);
+    stoneParts.push(oct1, oct2, pedBase, pedCore, pedCap);
+    for (const sx of [-1.22, 1.22]) {
+      for (const sz of [-1.22, 1.22]) {
+        const pil = new THREE.BoxGeometry(0.42, 1.48, 0.42);
+        pil.translate(sx, 1.90, sz);
+        stoneParts.push(pil);
+      }
+    }
+    const stoneMesh = new THREE.Mesh(this.safeMerge(stoneParts), matLib.getMaterial('stone_candi'));
+    stoneMesh.castShadow = true;
+    stoneMesh.receiveShadow = true;
+    group.add(stoneMesh);
+
+    const shaftParts: THREE.BufferGeometry[] = [];
+    const shaftPlinth = new THREE.BoxGeometry(1.85, 0.54, 1.85);
+    shaftPlinth.translate(0, 3.17, 0);
+    const obelisk = new THREE.CylinderGeometry(0.66, 0.98, 5.45, 8);
+    obelisk.translate(0, 6.16, 0);
+    const crownBox = new THREE.BoxGeometry(1.62, 0.38, 1.62);
+    crownBox.translate(0, 9.08, 0);
+    const neck = new THREE.CylinderGeometry(0.44, 0.62, 0.78, 12);
+    neck.translate(0, 9.66, 0);
+    shaftParts.push(shaftPlinth, obelisk, crownBox, neck);
+    const shaftMesh = new THREE.Mesh(
+      this.safeMerge(shaftParts),
+      matLib.getMaterial('plaster', { color: 0xf4f0e6, roughness: 0.78 })
+    );
+    shaftMesh.castShadow = true;
+    shaftMesh.receiveShadow = true;
+    group.add(shaftMesh);
+
+    const goldParts: THREE.BufferGeometry[] = [];
+    for (const [ry, rr] of [[3.55, 0.98], [5.40, 0.88], [7.25, 0.78], [8.85, 0.72]]) {
+      const ring = new THREE.TorusGeometry(rr, 0.055, 8, 20);
+      ring.rotateX(Math.PI / 2);
+      ring.translate(0, ry, 0);
+      goldParts.push(ring);
+    }
+    const lotus = new THREE.SphereGeometry(0.46, 14, 10);
+    lotus.scale(1, 1.25, 1);
+    lotus.translate(0, 10.60, 0);
+    const spire = new THREE.ConeGeometry(0.26, 1.42, 12);
+    spire.translate(0, 11.79, 0);
+    goldParts.push(lotus, spire);
+    const goldMat = matLib.getMaterial('gold_leaf', { color: 0xd9a83c, roughness: 0.28, metalness: 0.85 });
+    const goldMesh = new THREE.Mesh(this.safeMerge(goldParts), goldMat);
+    goldMesh.castShadow = true;
+    group.add(goldMesh);
+
+    const lampParts: THREE.BufferGeometry[] = [];
+    for (const deg of [45, 135, 225, 315]) {
+      const a = THREE.MathUtils.degToRad(deg);
+      const lens = new THREE.CylinderGeometry(0.14, 0.14, 0.08, 10);
+      lens.translate(Math.cos(a) * 2.15, 0.98, Math.sin(a) * 2.15);
+      lampParts.push(lens);
+    }
+    const uplightMesh = new THREE.Mesh(
+      this.safeMerge(lampParts),
+      this.createHeroLampMaterial(matLib, 'hero_tugu_uplight_mat', 0xffe2a8, 0xffc66d)
+    );
+    uplightMesh.userData = { isNightGlow: true, nightColor: 0xffc66d };
+    group.add(uplightMesh);
+  }
+
+  private static buildHeroGapuraNusantara(
+    group: THREE.Group,
+    _item: LandscapeItem,
+    matLib: MaterialLibrary
+  ): void {
+    if (this.tryAttachBlenderHero(group, 'gapura_nusantara', 0xffb84d)) return;
+
+    const stoneParts: THREE.BufferGeometry[] = [];
+    const brickParts: THREE.BufferGeometry[] = [];
+    const goldParts: THREE.BufferGeometry[] = [];
+    const lampParts: THREE.BufferGeometry[] = [];
+
+    for (const sx of [-3.25, 3.25]) {
+      const p1 = new THREE.BoxGeometry(1.95, 0.44, 1.95);
+      p1.translate(sx, 0.22, 0);
+      const p2 = new THREE.BoxGeometry(1.65, 0.52, 1.65);
+      p2.translate(sx, 0.70, 0);
+      const cap = new THREE.BoxGeometry(1.85, 0.42, 1.80);
+      cap.translate(sx, 4.32, 0);
+      stoneParts.push(p1, p2, cap);
+
+      const core = new THREE.BoxGeometry(1.32, 3.16, 1.32);
+      core.translate(sx, 2.54, 0);
+      brickParts.push(core);
+
+      const lx = sx + (sx > 0 ? -0.80 : 0.80);
+      const lan = new THREE.CylinderGeometry(0.15, 0.17, 0.36, 6);
+      lan.translate(lx, 3.16, 0);
+      lampParts.push(lan);
+    }
+
+    const lintel = new THREE.BoxGeometry(8.4, 0.52, 1.35);
+    lintel.translate(0, 4.82, 0);
+    stoneParts.push(lintel);
+
+    const roofLower = new THREE.CylinderGeometry(2.8, 4.85, 0.94, 4);
+    roofLower.rotateY(Math.PI / 4);
+    roofLower.translate(0, 5.62, 0);
+    const roofUpper = new THREE.ConeGeometry(2.65, 1.12, 4);
+    roofUpper.rotateY(Math.PI / 4);
+    roofUpper.translate(0, 6.65, 0);
+    const roofMesh = new THREE.Mesh(
+      this.safeMerge([roofLower, roofUpper]),
+      matLib.getMaterial('roof_tile')
+    );
+    roofMesh.castShadow = true;
+    roofMesh.receiveShadow = true;
+    group.add(roofMesh);
+
+    const signBoard = new THREE.Mesh(
+      new THREE.BoxGeometry(3.52, 0.68, 1.42),
+      matLib.getMaterial('dark_metal', { color: 0x0a2e5b, roughness: 0.40, metalness: 0.55 })
+    );
+    signBoard.position.set(0, 4.86, 0);
+    signBoard.castShadow = true;
+    group.add(signBoard);
+
+    const finial = new THREE.ConeGeometry(0.16, 0.62, 10);
+    finial.translate(0, 7.52, 0);
+    goldParts.push(finial);
+    const goldMesh = new THREE.Mesh(
+      this.safeMerge(goldParts),
+      matLib.getMaterial('gold_leaf', { color: 0xd9a83c, roughness: 0.28, metalness: 0.85 })
+    );
+    goldMesh.castShadow = true;
+    group.add(goldMesh);
+
+    const stoneMesh = new THREE.Mesh(this.safeMerge(stoneParts), matLib.getMaterial('stone_candi'));
+    stoneMesh.castShadow = true;
+    stoneMesh.receiveShadow = true;
+    group.add(stoneMesh);
+
+    const brickMesh = new THREE.Mesh(this.safeMerge(brickParts), matLib.getMaterial('brick'));
+    brickMesh.castShadow = true;
+    brickMesh.receiveShadow = true;
+    group.add(brickMesh);
+
+    const lampMesh = new THREE.Mesh(
+      this.safeMerge(lampParts),
+      this.createHeroLampMaterial(matLib, 'hero_gapura_lamp_mat', 0xffe4ad, 0xffb84d)
+    );
+    lampMesh.userData = { isNightGlow: true, nightColor: 0xffb84d };
+    group.add(lampMesh);
+  }
+
+  private static buildHeroKiosAngkringan(
+    group: THREE.Group,
+    _item: LandscapeItem,
+    matLib: MaterialLibrary
+  ): void {
+    if (this.tryAttachBlenderHero(group, 'kios_angkringan', 0xffae42)) return;
+
+    const woodParts: THREE.BufferGeometry[] = [];
+    const cartBody = new THREE.BoxGeometry(2.05, 0.68, 0.92);
+    cartBody.translate(-0.35, 0.78, 0);
+    const counterTop = new THREE.BoxGeometry(2.25, 0.08, 1.12);
+    counterTop.translate(-0.35, 1.15, 0);
+    const benchSeat = new THREE.BoxGeometry(2.35, 0.06, 0.36);
+    benchSeat.translate(-0.22, 0.46, 0.96);
+    woodParts.push(cartBody, counterTop, benchSeat);
+    for (const lx of [-1.22, 0.0, 0.78]) {
+      const leg = new THREE.BoxGeometry(0.07, 0.44, 0.32);
+      leg.translate(lx, 0.22, 0.96);
+      woodParts.push(leg);
+    }
+    for (const px of [-1.9, 1.85]) {
+      for (const pz of [-0.98, 1.18]) {
+        const post = new THREE.CylinderGeometry(0.04, 0.045, 2.34, 8);
+        post.translate(px, 1.17, pz);
+        woodParts.push(post);
+      }
+    }
+    const woodMesh = new THREE.Mesh(this.safeMerge(woodParts), matLib.getMaterial('wood'));
+    woodMesh.castShadow = true;
+    woodMesh.receiveShadow = true;
+    group.add(woodMesh);
+
+    const tarpParts: THREE.BufferGeometry[] = [];
+    const roofFront = new THREE.BoxGeometry(4.16, 0.06, 1.45);
+    roofFront.rotateX(0.32);
+    roofFront.translate(0, 2.42, 0.62);
+    const roofBack = new THREE.BoxGeometry(4.16, 0.06, 1.35);
+    roofBack.rotateX(-0.26);
+    roofBack.translate(0, 2.48, -0.46);
+    tarpParts.push(roofFront, roofBack);
+    const tarpMesh = new THREE.Mesh(
+      this.safeMerge(tarpParts),
+      matLib.getMaterial('fabric', { color: 0x1e4072, roughness: 0.85 })
+    );
+    tarpMesh.castShadow = true;
+    tarpMesh.receiveShadow = true;
+    group.add(tarpMesh);
+
+    const metalParts: THREE.BufferGeometry[] = [];
+    for (const wz of [-0.54, 0.54]) {
+      const wheel = new THREE.TorusGeometry(0.41, 0.032, 8, 16);
+      wheel.translate(-0.73, 0.44, wz);
+      metalParts.push(wheel);
+    }
+    const kettle = new THREE.CylinderGeometry(0.11, 0.14, 0.24, 12);
+    kettle.translate(0.28, 1.38, 0.05);
+    metalParts.push(kettle);
+    const metalMesh = new THREE.Mesh(
+      this.safeMerge(metalParts),
+      matLib.getMaterial('dark_metal', { color: 0x8f5633, roughness: 0.35, metalness: 0.78 })
+    );
+    metalMesh.castShadow = true;
+    group.add(metalMesh);
+
+    const lampParts: THREE.BufferGeometry[] = [];
+    for (const lx of [-0.55, 0.95]) {
+      const bulb = new THREE.SphereGeometry(0.12, 10, 8);
+      bulb.scale(1, 1.2, 1);
+      bulb.translate(lx, 2.04, 0.22);
+      lampParts.push(bulb);
+    }
+    const lampMesh = new THREE.Mesh(
+      this.safeMerge(lampParts),
+      this.createHeroLampMaterial(matLib, 'hero_angkringan_lamp_mat', 0xffe2a2, 0xffae42)
+    );
+    lampMesh.userData = { isNightGlow: true, nightColor: 0xffae42 };
+    group.add(lampMesh);
+  }
+
+  private static buildHeroOrnateStreetLamp(
+    group: THREE.Group,
+    _item: LandscapeItem,
+    matLib: MaterialLibrary
+  ): void {
+    if (this.tryAttachBlenderHero(group, 'ornate_street_lamp', 0xffcf7a)) return;
+
+    const ironParts: THREE.BufferGeometry[] = [];
+    const base = new THREE.CylinderGeometry(0.24, 0.34, 0.62, 8);
+    base.translate(0, 0.31, 0);
+    const shaft = new THREE.CylinderGeometry(0.085, 0.13, 3.72, 12);
+    shaft.translate(0, 2.48, 0);
+    const cap = new THREE.CylinderGeometry(0.18, 0.095, 0.28, 12);
+    cap.translate(0, 4.46, 0);
+    const arm = new THREE.BoxGeometry(1.94, 0.06, 0.06);
+    arm.translate(0, 4.68, 0);
+    ironParts.push(base, shaft, cap, arm);
+    const ironMat = matLib.getMaterial('dark_metal', { color: 0x163829, roughness: 0.42, metalness: 0.72 });
+    const ironMesh = new THREE.Mesh(this.safeMerge(ironParts), ironMat);
+    ironMesh.castShadow = true;
+    ironMesh.receiveShadow = true;
+    group.add(ironMesh);
+
+    const lampParts: THREE.BufferGeometry[] = [];
+    for (const lx of [-0.94, 0.94]) {
+      const glass = new THREE.CylinderGeometry(0.20, 0.15, 0.38, 6);
+      glass.translate(lx, 4.34, 0);
+      lampParts.push(glass);
+    }
+    const centerGlass = new THREE.CylinderGeometry(0.19, 0.14, 0.34, 6);
+    centerGlass.translate(0, 5.02, 0);
+    lampParts.push(centerGlass);
+    const lampMesh = new THREE.Mesh(
+      this.safeMerge(lampParts),
+      this.createHeroLampMaterial(matLib, 'hero_ornate_lamp_mat', 0xffe8b6, 0xffcf7a)
+    );
+    lampMesh.userData = { isNightGlow: true, nightColor: 0xffcf7a };
+    group.add(lampMesh);
   }
 }

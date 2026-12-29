@@ -114,6 +114,7 @@ import { RiverTool } from '../../tools/RiverTool';
 import { TerraformTool } from '../../tools/TerraformTool';
 import { DemolishTool } from '../../tools/DemolishTool';
 import { useUIStore } from '../../ui/state/useUIStore';
+import { showSnackbar } from '../../ui/state/useSnackbarStore';
 import { analyzeStreetCorridor } from '../../aesthetics';
 import { ROAD_PROFILES } from '../../roads/RoadTypes';
 
@@ -236,6 +237,9 @@ export class Engine {
   private shadeSyncAccumS: number = 0;
   public readonly simulationWorkerBridge = simulationWorkerBridge;
   public wasmCore: WasmCoreInstance | null = null;
+  private unsubscribeDesktopModsHotReload: (() => void) | null = null;
+  private blenderReloadInFlight: Promise<BlenderAssetStatusSummary> | null = null;
+  private blenderReloadQueued: boolean = false;
   private isDisposed: boolean = false;
 
   // Interactive 3D Handles, Highlights & Celestial Visualizer
@@ -695,12 +699,30 @@ export class Engine {
         } else if (typeof window !== 'undefined' && typeof document !== 'undefined' && typeof fetch === 'function') {
           await blenderAssetManager.loadManifest();
           if (!this.isDisposed) {
-            await this.ambientTrafficSystem?.tryApplyBlenderVehicleOverrides();
+            await Promise.all([
+              this.ambientTrafficSystem?.tryApplyBlenderVehicleOverrides(),
+              this.landscapeManager?.tryApplyBlenderHeroOverrides(),
+            ]);
             this.brtTransitManager?.refreshVehicleVisuals();
           }
         }
       })
       .catch(() => {});
+
+    // Auto Hot-Reload watcher subscription for native Desktop `Documents\Arscity\Mods\*.glb`
+    this.unsubscribeDesktopModsHotReload = blenderAssetManager.subscribeDesktopModsHotReload(
+      async (payload) => {
+        if (this.isDisposed) return;
+        const summary = await this.reloadBlenderAssets();
+        const changedName = payload?.changedFile ? ` (${payload.changedFile})` : '';
+        showSnackbar({
+          variant: 'success',
+          title: 'Mod Blender Diperbarui Otomatis',
+          detail: `${summary.customLoadedCount} slot GLB aktif${changedName}`,
+          groupKey: 'desktop_mods_hot_reload',
+        });
+      }
+    );
 
     // Non-blocking C++20/WASM SIMD128 Core attachment (falls back transparently to TS until loaded)
     WasmCoreBridge.init().then((ready) => {
@@ -2124,7 +2146,11 @@ export class Engine {
     const coupledWindStr = this.venturiWindCorridorSystem
       ? this.venturiWindCorridorSystem.getCoupledWindShaderStrength(baseWindStr, activeCam.position)
       : baseWindStr;
-    updateWindTime(deltaTime, coupledWindStr);
+    updateWindTime(deltaTime, coupledWindStr, {
+      rainIntensity: curWetness,
+      sunDirection: this.lightingSystem?.sunLight?.position,
+      nightFactor: this.lightingSystem?.currentNightGlowFactor ?? 0,
+    });
     this.venturiWindCorridorSystem?.update(deltaTime, baseWindStr, activeCam.position);
     const matLib = MaterialLibrary.getInstance();
     matLib.updateWaterTime(deltaTime);
@@ -2600,16 +2626,35 @@ export class Engine {
   }
 
   public async reloadBlenderAssets(): Promise<BlenderAssetStatusSummary> {
-    const summary = await blenderAssetManager.reloadAll();
-    await Promise.all([
-      this.ambientTrafficSystem?.tryApplyBlenderVehicleOverrides(),
-      this.ambientPedestrianSystem?.tryApplyBlenderNpcOverrides(),
-      this.landscapeManager?.tryApplyBlenderTreeOverrides(),
-      RoadPropPlacer.tryApplyBlenderPropOverrides(this.roadManager?.propBatcher ?? null),
-      this.buildingManager?.tryApplyBlenderBuildingOverrides(),
-    ]);
-    this.brtTransitManager?.refreshVehicleVisuals();
-    return blenderAssetManager.getStatusSummary() ?? summary;
+    if (this.blenderReloadInFlight) {
+      this.blenderReloadQueued = true;
+      return this.blenderReloadInFlight;
+    }
+    const runReload = async (): Promise<BlenderAssetStatusSummary> => {
+      let latestSummary: BlenderAssetStatusSummary;
+      do {
+        this.blenderReloadQueued = false;
+        const summary = await blenderAssetManager.reloadAll();
+        if (this.isDisposed) return summary;
+        await Promise.all([
+          this.ambientTrafficSystem?.tryApplyBlenderVehicleOverrides(),
+          this.ambientPedestrianSystem?.tryApplyBlenderNpcOverrides(),
+          this.landscapeManager?.tryApplyBlenderTreeOverrides(),
+          this.landscapeManager?.tryApplyBlenderHeroOverrides(),
+          RoadPropPlacer.tryApplyBlenderPropOverrides(this.roadManager?.propBatcher ?? null),
+          this.buildingManager?.tryApplyBlenderBuildingOverrides(),
+        ]);
+        this.brtTransitManager?.refreshVehicleVisuals();
+        latestSummary = blenderAssetManager.getStatusSummary() ?? summary;
+      } while (this.blenderReloadQueued && !this.isDisposed);
+      return latestSummary;
+    };
+
+    const promise = runReload().finally(() => {
+      this.blenderReloadInFlight = null;
+    });
+    this.blenderReloadInFlight = promise;
+    return promise;
   }
 
   public syncUrbanV6Systems(): void {
@@ -4275,6 +4320,8 @@ export class Engine {
 
   public dispose(): void {
     this.isDisposed = true;
+    this.unsubscribeDesktopModsHotReload?.();
+    this.unsubscribeDesktopModsHotReload = null;
     this.stop();
     this.setMaquetteDataLens('none');
     this.renderer.domElement.removeEventListener('click', this.onCanvasClick);

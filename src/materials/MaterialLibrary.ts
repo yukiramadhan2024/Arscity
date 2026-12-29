@@ -59,6 +59,9 @@ export class MaterialLibrary {
   private readonly wetPuddleUniforms = {
     uWetnessFactor: { value: 0.0 },
     uNightStreetlightBoost: { value: 0.0 },
+    uRainTime: { value: 0.0 },
+    uMicroPuddleRoughMin: { value: 0.08 },
+    uMicroPuddleRoughMax: { value: 0.15 },
   };
   private readonly waterUniforms = {
     uWaterTime: { value: 0.0 },
@@ -556,6 +559,17 @@ export class MaterialLibrary {
   public updateWaterTime(deltaTime: number): void {
     const dt = Math.min(Math.max(deltaTime, 0), 0.1);
     this.waterUniforms.uWaterTime.value += dt;
+    this.wetPuddleUniforms.uRainTime.value += dt;
+  }
+
+  public getWetPuddleUniforms(): {
+    uWetnessFactor: { value: number };
+    uNightStreetlightBoost: { value: number };
+    uRainTime: { value: number };
+    uMicroPuddleRoughMin: { value: number };
+    uMicroPuddleRoughMax: { value: number };
+  } {
+    return this.wetPuddleUniforms;
   }
 
   /**
@@ -750,7 +764,7 @@ export class MaterialLibrary {
     }
     const prevOnBeforeCompile = mat.onBeforeCompile;
     mat.customProgramCacheKey = () =>
-      `arscity_archviz_pbr_v6_${wettable ? 'w' : 'd'}_${antiTiling ? 't' : 'n'}_${groundWeathering ? 'g' : '0'}_${minDryRough.toFixed(2)}`;
+      `arscity_archviz_pbr_v11_${wettable ? 'w' : 'd'}_${antiTiling ? 't' : 'n'}_${groundWeathering ? 'g' : '0'}_${minDryRough.toFixed(2)}`;
 
     mat.onBeforeCompile = (shader, renderer) => {
       if (prevOnBeforeCompile) {
@@ -758,6 +772,9 @@ export class MaterialLibrary {
       }
       shader.uniforms.uWetnessFactor = this.wetPuddleUniforms.uWetnessFactor;
       shader.uniforms.uNightStreetlightBoost = this.wetPuddleUniforms.uNightStreetlightBoost;
+      shader.uniforms.uRainTime = this.wetPuddleUniforms.uRainTime;
+      shader.uniforms.uMicroPuddleRoughMin = this.wetPuddleUniforms.uMicroPuddleRoughMin;
+      shader.uniforms.uMicroPuddleRoughMax = this.wetPuddleUniforms.uMicroPuddleRoughMax;
 
       shader.vertexShader = shader.vertexShader.replace(
         '#include <common>',
@@ -782,6 +799,26 @@ export class MaterialLibrary {
         varying vec3 vRealWorldPos;
         uniform float uWetnessFactor;
         uniform float uNightStreetlightBoost;
+        uniform float uRainTime;
+        uniform float uMicroPuddleRoughMin;
+        uniform float uMicroPuddleRoughMax;
+
+        float arscityHash21(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
+
+        float arscityValueNoise2D(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          float a = arscityHash21(i);
+          float b = arscityHash21(i + vec2(1.0, 0.0));
+          float c = arscityHash21(i + vec2(0.0, 1.0));
+          float d = arscityHash21(i + vec2(1.0, 1.0));
+          return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+        }
 
         float arscityMacroAntiTile(vec2 wp) {
           float a = sin(wp.x * 0.21 + wp.y * 0.14);
@@ -791,12 +828,15 @@ export class MaterialLibrary {
           return mix(0.91, 1.07, mixVal);
         }
 
-        float smoothOrganicPuddleMask(vec2 wp) {
-          float w1 = sin(wp.x * 0.42 + cos(wp.y * 0.36) * 1.15);
-          float w2 = cos(wp.y * 0.48 - sin(wp.x * 0.31) * 1.10);
-          float w3 = sin((wp.x + wp.y) * 0.27);
-          float field = (w1 * 0.45 + w2 * 0.35 + w3 * 0.20) * 0.5 + 0.5;
-          return smoothstep(0.42, 0.78, field);
+        // Arscity v11.0 AAA Procedural 2-Octave Micro-Puddle & Rain-Sheen Mask
+        // Returns x = broad damp rain-sheen film, y = glossy micro-puddle core (0..1)
+        vec2 arscityMicroPuddleMask(vec2 wp) {
+          float macroN = arscityValueNoise2D(wp * 0.14) * 0.62 + arscityValueNoise2D(wp * 0.33 + vec2(7.3, -4.1)) * 0.38;
+          float microN = arscityValueNoise2D(wp * 0.85 + vec2(-3.7, 9.2)) * 0.65 + arscityValueNoise2D(wp * 2.15) * 0.35;
+          float combined = macroN * 0.66 + microN * 0.34;
+          float broadSheen = smoothstep(0.32, 0.68, combined);
+          float puddleCore = smoothstep(0.50, 0.78, combined);
+          return vec2(broadSheen, puddleCore);
         }
         `
       );
@@ -813,8 +853,10 @@ export class MaterialLibrary {
           : '',
         wettable
           ? `if (uWetnessFactor > 0.001) {
-               float pMask = smoothOrganicPuddleMask(vRealWorldPos.xz);
-               diffuseColor.rgb *= (1.0 - pMask * 0.14 * uWetnessFactor);
+               vec2 pMask = arscityMicroPuddleMask(vRealWorldPos.xz);
+               // Porous asphalt darkens subtly in damp sheen and deepest inside pooled micro-puddles
+               float wetDarken = 1.0 - (pMask.x * 0.10 + pMask.y * 0.16) * uWetnessFactor;
+               diffuseColor.rgb *= wetDarken;
              }`
           : '',
       ]
@@ -825,12 +867,15 @@ export class MaterialLibrary {
 
       const roughPatch = [
         '#include <roughnessmap_fragment>',
-        `float minCalibratedRough = mix(${minDryRough.toFixed(2)}, 0.16, uWetnessFactor);
+        `float minCalibratedRough = mix(${minDryRough.toFixed(2)}, uMicroPuddleRoughMin, uWetnessFactor);
          roughnessFactor = clamp(roughnessFactor, minCalibratedRough, 0.98);`,
         wettable
           ? `if (uWetnessFactor > 0.001) {
-               float pMask = smoothOrganicPuddleMask(vRealWorldPos.xz);
-               roughnessFactor = mix(roughnessFactor, max(0.14, roughnessFactor * 0.54), pMask * uWetnessFactor);
+               vec2 pMask = arscityMicroPuddleMask(vRealWorldPos.xz);
+               // Micro-puddle patches drop roughness smoothly into 0.08..0.15 mirror-sheen band
+               float puddleRough = mix(uMicroPuddleRoughMax, uMicroPuddleRoughMin, pMask.y);
+               float dampFilmRough = mix(roughnessFactor, max(0.22, roughnessFactor * 0.42), pMask.x * uWetnessFactor);
+               roughnessFactor = mix(dampFilmRough, puddleRough, pMask.y * uWetnessFactor);
              }`
           : '',
       ]
@@ -843,9 +888,15 @@ export class MaterialLibrary {
         shader.fragmentShader = shader.fragmentShader.replace(
           '#include <dithering_fragment>',
           `#include <dithering_fragment>
-          if (uNightStreetlightBoost > 0.001) {
-            float pMask = smoothOrganicPuddleMask(vRealWorldPos.xz);
-            gl_FragColor.rgb += vec3(0.06, 0.045, 0.022) * pMask * uNightStreetlightBoost;
+          if (uWetnessFactor > 0.001) {
+            vec2 pMask = arscityMicroPuddleMask(vRealWorldPos.xz);
+            vec3 viewVec = normalize(cameraPosition - vRealWorldPos);
+            float grazing = pow(1.0 - clamp(abs(viewVec.y), 0.0, 1.0), 3.0);
+            float rainRipple = 0.92 + 0.08 * sin(vRealWorldPos.x * 6.5 + uRainTime * 5.0) * cos(vRealWorldPos.z * 6.5 - uRainTime * 4.2);
+            // Subtle cool sky rain-sheen at grazing angle during wet daytime & rich amber streetlight reflection at night
+            vec3 skySheen = vec3(0.032, 0.045, 0.062) * grazing * pMask.y * uWetnessFactor * (1.0 - 0.65 * uNightStreetlightBoost);
+            vec3 nightReflect = vec3(0.11, 0.078, 0.038) * (0.35 + 0.65 * grazing) * pMask.y * rainRipple * uNightStreetlightBoost;
+            gl_FragColor.rgb += skySheen + nightReflect;
           }
           `
         );

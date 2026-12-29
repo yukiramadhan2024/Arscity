@@ -13,7 +13,58 @@ import {
 } from '../assets/VehiclePaintTintShader';
 
 export type VehicleCameraMode = 'chase' | 'hood';
-export type VehicleGear = 'P' | 'R' | 'D';
+export type VehicleGear = 'P' | 'R' | 'N' | 'D';
+
+/**
+ * Analytical critically-damped spring integrator (frame-rate independent, zero overshoot).
+ * Used for chase camera follow, look-ahead, and suspension smoothing.
+ */
+export function smoothDampScalar(
+  current: number,
+  target: number,
+  velocityRef: { value: number },
+  smoothTime: number,
+  dt: number,
+  maxSpeed: number = Infinity
+): number {
+  const safeDt = Math.max(0, dt);
+  if (safeDt <= 1e-6) return current;
+  const st = Math.max(0.0001, smoothTime);
+  const omega = 2.0 / st;
+  const x = omega * safeDt;
+  const exp = 1.0 / (1.0 + x + 0.48 * x * x + 0.235 * x * x * x);
+  let change = current - target;
+  const originalTarget = target;
+  const maxChange = maxSpeed * st;
+  change = THREE.MathUtils.clamp(change, -maxChange, maxChange);
+  const clampedTarget = current - change;
+  const temp = (velocityRef.value + omega * change) * safeDt;
+  velocityRef.value = (velocityRef.value - omega * temp) * exp;
+  let output = clampedTarget + (change + temp) * exp;
+  if ((originalTarget - current > 0) === (output > originalTarget)) {
+    output = originalTarget;
+    velocityRef.value = (output - originalTarget) / safeDt;
+  }
+  return output;
+}
+
+export function smoothDampVec3(
+  current: THREE.Vector3,
+  target: THREE.Vector3,
+  velocity: THREE.Vector3,
+  smoothTime: number,
+  dt: number,
+  maxSpeed: number = Infinity
+): THREE.Vector3 {
+  const vx = { value: velocity.x };
+  const vy = { value: velocity.y };
+  const vz = { value: velocity.z };
+  current.x = smoothDampScalar(current.x, target.x, vx, smoothTime, dt, maxSpeed);
+  current.y = smoothDampScalar(current.y, target.y, vy, smoothTime, dt, maxSpeed);
+  current.z = smoothDampScalar(current.z, target.z, vz, smoothTime, dt, maxSpeed);
+  velocity.set(vx.value, vy.value, vz.value);
+  return current;
+}
 
 export interface VehicleDriveSpec {
   label: string;
@@ -653,19 +704,49 @@ export function computeSafeVehicleExitPoint(
 }
 
 /**
- * Arcade-simulation GTA-style vehicle dynamics controller supporting hill axle pitch,
- * speed-sensitive Ackerman steering, braking/reverse, handbrake drift, and suspension lean.
+ * Arcade-simulation GTA-style vehicle dynamics controller (Arscity v11.0 Simcade):
+ * - Fixed-timestep (1/60s) physics accumulator with clamped max substeps & render interpolation
+ * - Swept CCD anti-tunneling collision against walls, bridges, and steep terrain
+ * - Second-order spring-damper 4-wheel / scooter suspension (squat, nose-dive, roll, bump heave)
+ * - Trauma-based camera micro-shake (trauma^2) on drift, impacts, splashes, and curb kicks
  */
 export class DrivableVehiclePhysics {
+  public static readonly FIXED_STEP_SEC = 1 / 60;
+  public static readonly MAX_FIXED_SUBSTEPS = 6;
+  public static readonly CCD_MAX_SWEEP_STEP_M = 0.28;
+
   public archetype: VehicleArchetype = 'mpv';
   public colorHex: number = VEHICLE_PAINT_PALETTE[0];
   public label: string = VEHICLE_DRIVE_SPECS.mpv.label;
   public position: THREE.Vector3 = new THREE.Vector3();
+  public prevPosition: THREE.Vector3 = new THREE.Vector3();
   public headingYaw: number = 0;
+  public prevHeadingYaw: number = 0;
   public hillPitch: number = 0;
   public smoothedCameraPitch: number = 0;
+
+  // Second-order spring-damper suspension state
   public suspensionPitch: number = 0;
+  public suspensionPitchVel: number = 0;
   public suspensionRoll: number = 0;
+  public suspensionRollVel: number = 0;
+  public suspensionHeave: number = 0;
+  public suspensionHeaveVel: number = 0;
+  private lastGroundY: number = 0;
+  private hasLastGroundY: boolean = false;
+
+  // Trauma-based micro-shake state (shake = trauma^2, decays cleanly to 0)
+  public cameraTrauma: number = 0;
+  public cameraShakeOffset: THREE.Vector3 = new THREE.Vector3();
+  public cameraShakeRoll: number = 0;
+  private cameraShakePhase: number = 0;
+  public lastImpactStrength: number = 0;
+
+  // Fixed-timestep accumulator & interpolation state
+  private stepAccumulator: number = 0;
+  public renderInterpolationAlpha: number = 1.0;
+  public totalFixedStepsRun: number = 0;
+
   public driftSlipAngle: number = 0;
   public driftIntensity: number = 0;
   public isDrifting: boolean = false;
@@ -688,11 +769,27 @@ export class DrivableVehiclePhysics {
     this.colorHex = spec.colorHex;
     this.label = getVehicleArchetypeLabel(spec.kind);
     this.position.copy(spec.position);
+    this.prevPosition.copy(spec.position);
     this.headingYaw = spec.headingYaw;
+    this.prevHeadingYaw = spec.headingYaw;
     this.hillPitch = spec.pitch ?? 0;
     this.smoothedCameraPitch = spec.pitch ?? 0;
     this.suspensionPitch = 0;
+    this.suspensionPitchVel = 0;
     this.suspensionRoll = 0;
+    this.suspensionRollVel = 0;
+    this.suspensionHeave = 0;
+    this.suspensionHeaveVel = 0;
+    this.lastGroundY = spec.position.y;
+    this.hasLastGroundY = true;
+    this.cameraTrauma = 0;
+    this.cameraShakeOffset.set(0, 0, 0);
+    this.cameraShakeRoll = 0;
+    this.cameraShakePhase = 0;
+    this.lastImpactStrength = 0;
+    this.stepAccumulator = 0;
+    this.renderInterpolationAlpha = 1.0;
+    this.totalFixedStepsRun = 0;
     this.driftSlipAngle = 0;
     this.driftIntensity = 0;
     this.isDrifting = false;
@@ -718,6 +815,15 @@ export class DrivableVehiclePhysics {
     return Math.round(Math.abs(this.forwardSpeed) * 3.6);
   }
 
+  public addCameraTrauma(amount: number): void {
+    if (!Number.isFinite(amount) || amount <= 0) return;
+    this.cameraTrauma = Math.min(1.0, this.cameraTrauma + amount);
+  }
+
+  public getCameraShakeIntensity(): number {
+    return this.cameraTrauma * this.cameraTrauma;
+  }
+
   public addFreelookDelta(deltaYaw: number, deltaPitch: number): void {
     this.chaseOrbitYawOffset += deltaYaw;
     // Wrap yaw offset cleanly into [-PI, PI]
@@ -732,17 +838,101 @@ export class DrivableVehiclePhysics {
     this.freelookIdleTimer = 0;
   }
 
+  /**
+   * Swept segment CCD check so high-speed vehicles (> 90 km/h) never skip across thin walls.
+   */
+  private sweepCanMoveTo(
+    fromX: number,
+    fromZ: number,
+    toX: number,
+    toZ: number,
+    halfW: number,
+    halfL: number,
+    yaw: number,
+    env: VehicleStepEnvironment
+  ): { clear: boolean; safeX: number; safeZ: number } {
+    const segDx = toX - fromX;
+    const segDz = toZ - fromZ;
+    const dist = Math.hypot(segDx, segDz);
+    const steps = Math.max(1, Math.min(20, Math.ceil(dist / DrivableVehiclePhysics.CCD_MAX_SWEEP_STEP_M)));
+    let safeX = fromX;
+    let safeZ = fromZ;
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const nx = fromX + segDx * t;
+      const nz = fromZ + segDz * t;
+      if (!env.canMoveTo(safeX, safeZ, nx, nz, halfW, halfL, yaw)) {
+        return { clear: false, safeX, safeZ };
+      }
+      safeX = nx;
+      safeZ = nz;
+    }
+    return { clear: true, safeX: toX, safeZ: toZ };
+  }
+
   public step(
     dt: number,
     controls: VehicleStepControls,
     env: VehicleStepEnvironment
   ): void {
-    const safeDt = Math.min(Math.max(dt, 0), 0.05);
+    const safeDt = Math.min(Math.max(dt, 0), 0.10);
     if (safeDt <= 0) return;
 
+    const fixedDt = DrivableVehiclePhysics.FIXED_STEP_SEC;
+    this.stepAccumulator += safeDt;
+
+    let substeps = 0;
+    while (this.stepAccumulator >= fixedDt - 1e-6 && substeps < DrivableVehiclePhysics.MAX_FIXED_SUBSTEPS) {
+      this.prevPosition.copy(this.position);
+      this.prevHeadingYaw = this.headingYaw;
+      this.stepFixedSubstep(fixedDt, controls, env);
+      this.stepAccumulator = Math.max(0, this.stepAccumulator - fixedDt);
+      this.totalFixedStepsRun++;
+      substeps++;
+    }
+    if (substeps >= DrivableVehiclePhysics.MAX_FIXED_SUBSTEPS) {
+      this.stepAccumulator = Math.min(this.stepAccumulator, fixedDt * 0.99);
+    }
+    this.renderInterpolationAlpha =
+      this.totalFixedStepsRun > 0
+        ? THREE.MathUtils.clamp(this.stepAccumulator / fixedDt, 0, 1)
+        : 1.0;
+
+    // Update trauma-based micro-shake smoothly on render delta time (decays cleanly to 0 during cruising)
+    this.updateCameraShake(safeDt);
+  }
+
+  private updateCameraShake(dt: number): void {
+    // Smooth exponential decay with crisp zero cutoff so trauma decays cleanly to 0 during cruising
+    this.cameraTrauma *= Math.exp(-3.6 * dt);
+    if (this.cameraTrauma <= 0.008) {
+      this.cameraTrauma = 0;
+      this.cameraShakeOffset.set(0, 0, 0);
+      this.cameraShakeRoll = 0;
+      return;
+    }
+    const shake = this.cameraTrauma * this.cameraTrauma;
+    this.cameraShakePhase += dt * 34.0;
+    const t = this.cameraShakePhase;
+    const maxOffsetXY = 0.14;
+    const maxRollRad = 0.028;
+    this.cameraShakeOffset.set(
+      Math.sin(t * 1.73 + 0.4) * maxOffsetXY * shake,
+      Math.sin(t * 2.31 + 1.1) * (maxOffsetXY * 0.72) * shake,
+      Math.cos(t * 1.37) * (maxOffsetXY * 0.35) * shake
+    );
+    this.cameraShakeRoll = Math.sin(t * 1.19 + 0.7) * maxRollRad * shake;
+  }
+
+  private stepFixedSubstep(
+    safeDt: number,
+    controls: VehicleStepControls,
+    env: VehicleStepEnvironment
+  ): void {
     const spec = this.getSpec();
     const bodySpec = ProceduralVehicleBuilder.getArchetype(this.archetype).spec;
     const prevSpeed = this.forwardSpeed;
+    this.lastImpactStrength = 0;
 
     // 1. Smooth steering response
     this.steerInputSmoothed = THREE.MathUtils.damp(
@@ -820,6 +1010,14 @@ export class DrivableVehiclePhysics {
     this.driftIntensity = THREE.MathUtils.clamp(Math.abs(this.driftSlipAngle) / Math.max(0.05, maxDriftSlipRad), 0, 1);
     this.isDrifting = this.driftIntensity > 0.14 && this.forwardSpeed > 3.5;
 
+    // Sustained drift induces gentle tactile tire-scrubbing trauma tremor
+    if (this.isDrifting) {
+      const driftFloor = 0.20 + this.driftIntensity * 0.18;
+      if (this.cameraTrauma < driftFloor) {
+        this.cameraTrauma = Math.min(driftFloor, this.cameraTrauma + 4.4 * safeDt);
+      }
+    }
+
     // 3. Speed-sensitive Ackerman steering (reverses sign naturally when driving in reverse)
     const absSpeed = Math.abs(this.forwardSpeed);
     const speedRatio = THREE.MathUtils.clamp(absSpeed / 3.8, 0, 1);
@@ -848,7 +1046,7 @@ export class DrivableVehiclePhysics {
     this.visualSteerAngle = THREE.MathUtils.damp(this.visualSteerAngle, targetVisualSteer, 12.0, safeDt);
     this.wheelSpinAngle = (this.wheelSpinAngle + (this.forwardSpeed * safeDt) / Math.max(0.18, bodySpec.tireRadius)) % (Math.PI * 200);
 
-    // 4. World horizontal displacement with wall/water collision & slide recovery
+    // 4. Swept CCD horizontal displacement with wall/water anti-tunneling & slide recovery
     const fwdX = Math.sin(this.headingYaw);
     const fwdZ = Math.cos(this.headingYaw);
     const leftX = Math.cos(this.headingYaw);
@@ -862,48 +1060,80 @@ export class DrivableVehiclePhysics {
     if (Math.abs(dx) > 1e-5 || Math.abs(dz) > 1e-5) {
       const fromX = this.position.x;
       const fromZ = this.position.z;
-      if (env.canMoveTo(fromX, fromZ, fromX + dx, fromZ + dz, halfW, halfL, this.headingYaw)) {
-        this.position.x += dx;
-        this.position.z += dz;
-      } else if (
-        Math.abs(dx) > 1e-5 &&
-        env.canMoveTo(fromX, fromZ, fromX + dx, fromZ, halfW, halfL, this.headingYaw)
-      ) {
-        this.position.x += dx;
-        this.forwardSpeed *= 0.55;
-      } else if (
-        Math.abs(dz) > 1e-5 &&
-        env.canMoveTo(fromX, fromZ, fromX, fromZ + dz, halfW, halfL, this.headingYaw)
-      ) {
-        this.position.z += dz;
-        this.forwardSpeed *= 0.55;
+      const fullSweep = this.sweepCanMoveTo(fromX, fromZ, fromX + dx, fromZ + dz, halfW, halfL, this.headingYaw, env);
+      if (fullSweep.clear) {
+        this.position.x = fullSweep.safeX;
+        this.position.z = fullSweep.safeZ;
       } else {
-        // Damped elastic building-wall rebound (prevents sticking/tunneling inside walls)
-        const nudgeX = fromX - fwdX * 0.14;
-        const nudgeZ = fromZ - fwdZ * 0.14;
-        if (
-          Math.abs(this.forwardSpeed) > 1.2 &&
-          env.canMoveTo(fromX, fromZ, nudgeX, nudgeZ, halfW, halfL, this.headingYaw)
-        ) {
-          this.position.x = nudgeX;
-          this.position.z = nudgeZ;
+        // Move up to safe contact point first, then try axis-aligned slide
+        this.position.x = fullSweep.safeX;
+        this.position.z = fullSweep.safeZ;
+        const remDx = (fromX + dx) - this.position.x;
+        const remDz = (fromZ + dz) - this.position.z;
+        const slideX =
+          Math.abs(remDx) > 1e-4
+            ? this.sweepCanMoveTo(this.position.x, this.position.z, this.position.x + remDx, this.position.z, halfW, halfL, this.headingYaw, env)
+            : { clear: false, safeX: this.position.x, safeZ: this.position.z };
+        const slideZ =
+          Math.abs(remDz) > 1e-4
+            ? this.sweepCanMoveTo(this.position.x, this.position.z, this.position.x, this.position.z + remDz, halfW, halfL, this.headingYaw, env)
+            : { clear: false, safeX: this.position.x, safeZ: this.position.z };
+
+        if (slideX.clear) {
+          this.position.x = slideX.safeX;
+          this.forwardSpeed *= 0.55;
+          if (Math.abs(prevSpeed) > 5.0) {
+            this.addCameraTrauma(THREE.MathUtils.clamp(Math.abs(prevSpeed) / 36.0, 0.14, 0.36));
+          }
+        } else if (slideZ.clear) {
+          this.position.z = slideZ.safeZ;
+          this.forwardSpeed *= 0.55;
+          if (Math.abs(prevSpeed) > 5.0) {
+            this.addCameraTrauma(THREE.MathUtils.clamp(Math.abs(prevSpeed) / 36.0, 0.14, 0.36));
+          }
+        } else {
+          // Damped elastic building-wall rebound (prevents sticking/tunneling inside walls)
+          const nudgeX = this.position.x - fwdX * 0.14;
+          const nudgeZ = this.position.z - fwdZ * 0.14;
+          if (
+            Math.abs(this.forwardSpeed) > 1.2 &&
+            env.canMoveTo(this.position.x, this.position.z, nudgeX, nudgeZ, halfW, halfL, this.headingYaw)
+          ) {
+            this.position.x = nudgeX;
+            this.position.z = nudgeZ;
+          }
+          const impactNorm = THREE.MathUtils.clamp(Math.abs(prevSpeed) / 22.0, 0.18, 1.0);
+          if (Math.abs(prevSpeed) > 2.2) {
+            this.lastImpactStrength = impactNorm;
+            this.addCameraTrauma(0.24 + impactNorm * 0.44);
+            this.suspensionPitchVel += impactNorm * 1.45;
+            this.suspensionHeaveVel -= impactNorm * 0.45;
+          }
+          this.forwardSpeed = THREE.MathUtils.clamp(-this.forwardSpeed * 0.22, -2.5, 2.5);
+          this.lateralSpeed *= 0.3;
         }
-        this.forwardSpeed = THREE.MathUtils.clamp(-this.forwardSpeed * 0.22, -2.5, 2.5);
-        this.lateralSpeed *= 0.3;
       }
     }
 
-    // 5. Soft elastic bump against AI traffic & parked cars (directional rebound & speed damping)
+    // 5. Soft elastic bump against AI traffic & parked cars (directional rebound, trauma & suspension kick)
     if (env.checkTrafficBump) {
       const push = env.checkTrafficBump(this.position.x, this.position.z);
       if (push) {
-        this.position.x += push.x;
-        this.position.z += push.z;
+        const pushedX = this.position.x + push.x;
+        const pushedZ = this.position.z + push.z;
+        if (env.canMoveTo(this.position.x, this.position.z, pushedX, pushedZ, halfW, halfL, this.headingYaw)) {
+          this.position.x = pushedX;
+          this.position.z = pushedZ;
+        }
         const impactDot = push.x * fwdX + push.z * fwdZ;
         if (
           (this.forwardSpeed > 0 && impactDot < -0.02) ||
           (this.forwardSpeed < 0 && impactDot > 0.02)
         ) {
+          const bumpStrength = THREE.MathUtils.clamp(Math.abs(prevSpeed) / 20.0, 0.2, 0.9);
+          this.lastImpactStrength = Math.max(this.lastImpactStrength, bumpStrength);
+          this.addCameraTrauma(0.22 + bumpStrength * 0.36);
+          this.suspensionPitchVel += bumpStrength * 1.1;
           if (Math.abs(prevSpeed) > 4.0) {
             this.forwardSpeed = THREE.MathUtils.clamp(-prevSpeed * 0.18, -2.2, 2.2);
           } else {
@@ -913,15 +1143,26 @@ export class DrivableVehiclePhysics {
       }
     }
 
-    // 6. Front & rear axle ground sampling for realistic hill pitch alignment + critically-damped camera pitch
+    // 6. Front & rear axle ground sampling for realistic hill pitch alignment + flood hydroplaning + curb kick
+    const prevFlood = this.currentFloodDepthM;
     this.currentFloodDepthM = env.sampleFloodDepth
       ? Math.max(0, env.sampleFloodDepth(this.position.x, this.position.z))
       : 0;
     if (this.currentFloodDepthM > 0.035) {
-      // Realistic shallow-water hydroplaning drag + subtle steering pull in deeper puddles (0.04m - 0.45m)
+      // Realistic shallow-water hydroplaning drag + subtle steering pull + splash trauma kick
       const depthNorm = THREE.MathUtils.clamp((this.currentFloodDepthM - 0.035) / 0.38, 0, 1);
       const hydroDrag = Math.max(0.76, 1.0 - (0.9 + depthNorm * 2.4) * safeDt);
       this.forwardSpeed *= hydroDrag;
+      if (Math.abs(this.forwardSpeed) > 3.5) {
+        const splashFloor = 0.18 + depthNorm * 0.22;
+        if (prevFlood <= 0.035) {
+          // Entry splash hit
+          this.addCameraTrauma(0.26 + depthNorm * 0.18);
+          this.suspensionHeaveVel += 0.35 + depthNorm * 0.35;
+        } else if (this.cameraTrauma < splashFloor) {
+          this.cameraTrauma = Math.min(splashFloor, this.cameraTrauma + 3.6 * safeDt);
+        }
+      }
       if (Math.abs(this.forwardSpeed) > 6.5 && depthNorm > 0.15) {
         this.driftSlipAngle = THREE.MathUtils.damp(
           this.driftSlipAngle,
@@ -935,8 +1176,31 @@ export class DrivableVehiclePhysics {
     const halfWb = bodySpec.wheelbase * 0.5;
     const yFront = env.sampleGroundY(this.position.x + fwdX * halfWb, this.position.z + fwdZ * halfWb);
     const yRear = env.sampleGroundY(this.position.x - fwdX * halfWb, this.position.z - fwdZ * halfWb);
+    const nextGroundY = (yFront + yRear) * 0.5;
+    // Detect sudden curb / elevation bump steps for vertical suspension kick & subtle trauma
+    const prevGroundY = this.hasLastGroundY ? this.lastGroundY : nextGroundY;
+    const rawStepY = nextGroundY - prevGroundY;
+    const expectedSlopeStepY = Math.sin(this.hillPitch) * (this.forwardSpeed * safeDt);
+    const bumpDeltaY = rawStepY - expectedSlopeStepY;
+    if (Math.abs(bumpDeltaY) > 0.03 && Math.abs(this.forwardSpeed) > 1.2) {
+      // Wheel axle rises instantaneously by bumpDeltaY -> chassis inertia compresses suspension springs
+      this.suspensionHeave = THREE.MathUtils.clamp(
+        this.suspensionHeave - bumpDeltaY * 0.52,
+        -0.14,
+        0.12
+      );
+      const kick = THREE.MathUtils.clamp(bumpDeltaY * 4.8, -2.2, 2.2);
+      this.suspensionHeaveVel -= kick;
+      this.suspensionPitchVel += THREE.MathUtils.clamp(bumpDeltaY * 1.8, -0.8, 0.8);
+      if (Math.abs(bumpDeltaY) > 0.06) {
+        this.addCameraTrauma(THREE.MathUtils.clamp(Math.abs(bumpDeltaY) * 2.2, 0.14, 0.34));
+      }
+    }
+    this.lastGroundY = nextGroundY;
+    this.hasLastGroundY = true;
+
     // Vehicle tire meshes are ground-calibrated to min.y === 0.000m -> zero float offset
-    this.position.y = (yFront + yRear) * 0.5;
+    this.position.y = nextGroundY;
     const rawHillPitch = THREE.MathUtils.clamp(
       Math.atan2(yFront - yRear, Math.max(0.5, bodySpec.wheelbase)),
       -0.42,
@@ -945,25 +1209,45 @@ export class DrivableVehiclePhysics {
     this.hillPitch = THREE.MathUtils.damp(this.hillPitch, rawHillPitch, 8.5, safeDt);
     this.smoothedCameraPitch = THREE.MathUtils.damp(this.smoothedCameraPitch, this.hillPitch, 5.5, safeDt);
 
-    // 7. Dynamic chassis squat/dive & cornering body roll
+    // 7. Second-order spring-damper 4-wheel / scooter body dynamics (squat, nose-dive, roll, heave)
     // Semantic convention: positive suspensionRoll = lean LEFT (+X), negative = lean RIGHT (-X).
-    // Centripetal acceleration points along steer direction in BOTH forward & reverse (v * omega ~ steer * |v|).
     const longAccel = (this.forwardSpeed - prevSpeed) / safeDt;
-    const brakeBoost = controls.handbrake || this.isBraking ? 0.022 : 0;
-    const targetSuspPitch = THREE.MathUtils.clamp(-longAccel * 0.0028 + brakeBoost, -0.032, 0.055);
-    const speedMagFactor = THREE.MathUtils.clamp(Math.abs(this.forwardSpeed) / 16.0, 0, 1);
-    const driftRollBoost = this.isDrifting ? (isScooter ? 1.08 : 1.35) : 1.0;
+    const brakeBoost = controls.handbrake || this.isBraking ? 0.026 : 0;
+    const targetSuspPitch = THREE.MathUtils.clamp(-longAccel * 0.0030 + brakeBoost, -0.042, 0.068);
+    const speedMagFactor = THREE.MathUtils.clamp(Math.abs(this.forwardSpeed) / 15.5, 0, 1);
+    const driftRollBoost = this.isDrifting ? (isScooter ? 1.12 : 1.42) : 1.0;
     const targetSuspRoll = isScooter
-      ? this.steerInputSmoothed * speedMagFactor * 0.244 * driftRollBoost
-      : -this.steerInputSmoothed * speedMagFactor * 0.065 * driftRollBoost;
-    this.suspensionPitch = THREE.MathUtils.damp(this.suspensionPitch, targetSuspPitch, 10.0, safeDt);
-    this.suspensionRoll = THREE.MathUtils.damp(this.suspensionRoll, targetSuspRoll, 10.0, safeDt);
+      ? this.steerInputSmoothed * speedMagFactor * 0.255 * driftRollBoost
+      : -this.steerInputSmoothed * speedMagFactor * 0.078 * driftRollBoost;
 
-    // 8. Gear readout
-    if (Math.abs(this.forwardSpeed) < 0.25 && controls.throttle < 0.01 && controls.brakeReverse < 0.01) {
+    // Semi-implicit Euler spring-damper ODE (stable at fixed 1/60s step)
+    const kPitch = isScooter ? 95.0 : 78.0;
+    const cPitch = isScooter ? 16.5 : 14.2;
+    this.suspensionPitchVel += ((targetSuspPitch - this.suspensionPitch) * kPitch - this.suspensionPitchVel * cPitch) * safeDt;
+    this.suspensionPitch = THREE.MathUtils.clamp(this.suspensionPitch + this.suspensionPitchVel * safeDt, -0.065, 0.095);
+
+    const kRoll = isScooter ? 88.0 : 72.0;
+    const cRoll = isScooter ? 15.5 : 13.5;
+    this.suspensionRollVel += ((targetSuspRoll - this.suspensionRoll) * kRoll - this.suspensionRollVel * cRoll) * safeDt;
+    this.suspensionRoll = THREE.MathUtils.clamp(this.suspensionRoll + this.suspensionRollVel * safeDt, -0.32, 0.32);
+
+    const kHeave = 64.0;
+    const cHeave = 11.8;
+    this.suspensionHeaveVel += ((0 - this.suspensionHeave) * kHeave - this.suspensionHeaveVel * cHeave) * safeDt;
+    this.suspensionHeave = THREE.MathUtils.clamp(this.suspensionHeave + this.suspensionHeaveVel * safeDt, -0.14, 0.12);
+
+    // 8. Gear readout (P / R / N / D)
+    if (Math.abs(this.forwardSpeed) < 0.12 && controls.throttle < 0.01 && controls.brakeReverse < 0.01) {
       this.gear = 'P';
     } else if (this.forwardSpeed < -0.15) {
       this.gear = 'R';
+    } else if (
+      Math.abs(this.forwardSpeed) < 0.45 &&
+      controls.throttle < 0.01 &&
+      controls.brakeReverse < 0.01 &&
+      !controls.handbrake
+    ) {
+      this.gear = 'N';
     } else {
       this.gear = 'D';
     }
@@ -978,15 +1262,33 @@ export class DrivableVehiclePhysics {
     }
   }
 
+  /**
+   * Computes the frame-interpolated render pose (position & yaw) from the fixed-timestep
+   * physics accumulator so both vehicle mesh and chase/cockpit cameras move in lockstep at any refresh rate.
+   */
+  public getInterpolatedPose(outPosition: THREE.Vector3): { position: THREE.Vector3; headingYaw: number } {
+    if (this.totalFixedStepsRun > 0) {
+      const a = this.renderInterpolationAlpha;
+      outPosition.lerpVectors(this.prevPosition, this.position, a);
+      let dYaw = this.headingYaw - this.prevHeadingYaw;
+      while (dYaw > Math.PI) dYaw -= Math.PI * 2;
+      while (dYaw < -Math.PI) dYaw += Math.PI * 2;
+      return { position: outPosition, headingYaw: this.prevHeadingYaw + dYaw * a };
+    }
+    outPosition.copy(this.position);
+    return { position: outPosition, headingYaw: this.headingYaw };
+  }
+
   public applyToVisual(visual: VehicleVisualHandle | null, headlightsOn: boolean): void {
     if (!visual) return;
-    visual.root.position.copy(this.position);
+    const { headingYaw: renderYaw } = this.getInterpolatedPose(visual.root.position);
     visual.root.rotation.order = 'YXZ';
+    visual.root.rotation.set(-this.hillPitch, renderYaw, 0);
     // Right-handed Three.js (+Z forward, +Y up, +X left):
     // - Positive hillPitch (nose up) tilts +Z upward via negative X rotation.
     // - Positive suspensionRoll (lean LEFT toward +X) tilts top (+Y) toward +X via NEGATIVE Z rotation!
     // - Positive driftSlipAngle (left oversteer) yaws nose extra LEFT (+Y) while tail swings RIGHT (-X).
-    visual.root.rotation.set(-this.hillPitch, this.headingYaw, 0);
+    visual.chassisPivot.position.y = this.suspensionHeave;
     visual.chassisPivot.rotation.order = 'YXZ';
     visual.chassisPivot.rotation.set(this.suspensionPitch, this.driftSlipAngle, -this.suspensionRoll);
     visual.updateDynamicParts?.(this.wheelSpinAngle, this.visualSteerAngle);

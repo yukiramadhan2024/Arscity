@@ -3,7 +3,7 @@ import { GLTFLoader, type GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js'
 import { DRACOLoader } from 'three/examples/jsm/loaders/DRACOLoader.js';
 import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { applyWindShader } from '../materials/WindShader';
-import { getDesktopBridge } from '../core/desktop/DesktopBridge';
+import { getDesktopBridge, type DesktopModsChangedPayload } from '../core/desktop/DesktopBridge';
 
 export type BlenderAssetCategory =
   | 'vehicles'
@@ -138,6 +138,10 @@ const DEFAULT_MANIFEST_SLOTS: Record<BlenderAssetCategory, Record<string, Blende
     street_lamp: { path: null, label: 'Tiang Lampu Jalan', targetHeightM: 5.4, isFoliage: false },
     bench: { path: null, label: 'Bangku Trotoar', targetLengthM: 1.6, isFoliage: false },
     trash_bin: { path: null, label: 'Tempat Sampah Kota', targetHeightM: 0.95, isFoliage: false },
+    tugu_nusantara: { path: null, label: 'Tugu Monumental Nusantara', targetHeightM: 12.5, isFoliage: false },
+    gapura_nusantara: { path: null, label: 'Gapura Nusantara / Malioboro', targetHeightM: 7.83, isFoliage: false },
+    kios_angkringan: { path: null, label: 'Kios Kopi & Gerobak Angkringan', targetLengthM: 4.18, isFoliage: false },
+    ornate_street_lamp: { path: null, label: 'Lampu Jalan Ornamen Klasik Malioboro', targetHeightM: 5.43, isFoliage: false },
   },
   furniture: {
     sofa_l: { path: null, label: 'Sofa Sudut L', targetLengthM: 2.4, isFoliage: false },
@@ -245,6 +249,8 @@ export class BlenderAssetManager {
   private missedKeys: Set<string> = new Set();
   private reloadListeners: Set<() => void> = new Set();
   private rendererMaxAnisotropy: number = 16;
+  private desktopHotReloadActive: boolean = false;
+  private lastHotReloadAt: number = 0;
 
   // In-memory IndexedDB fallback for headless Node/Vitest environments
   private memoryStore: Map<string, StoredGlbRecord> = new Map();
@@ -1029,6 +1035,43 @@ export class BlenderAssetManager {
       return loaded;
     }
     return loaded;
+  }
+
+  public isAutoHotReloadActive(): boolean {
+    const desktop = getDesktopBridge();
+    return Boolean(this.desktopHotReloadActive || (desktop && typeof desktop.onModsChanged === 'function'));
+  }
+
+  public getLastHotReloadTimestamp(): number {
+    return this.lastHotReloadAt;
+  }
+
+  /**
+   * Subscribes to native Electron `desktop:mods-changed` push events so adding or updating
+   * `.glb` files in `Documents\Arscity\Mods\` triggers automatic live hot-reload without clicks.
+   */
+  public subscribeDesktopModsHotReload(
+    onHotReload?: (payload: DesktopModsChangedPayload) => Promise<void> | void
+  ): () => void {
+    const desktop = getDesktopBridge();
+    if (!desktop || typeof desktop.onModsChanged !== 'function') {
+      return () => {};
+    }
+    this.desktopHotReloadActive = true;
+    const unsubscribe = desktop.onModsChanged((payload) => {
+      this.lastHotReloadAt = payload?.timestamp || Date.now();
+      if (onHotReload) {
+        Promise.resolve(onHotReload(payload)).catch(() => {});
+      } else {
+        this.reloadAll().catch(() => {});
+      }
+    });
+    return () => {
+      this.desktopHotReloadActive = false;
+      try {
+        unsubscribe();
+      } catch {}
+    };
   }
 
   public async reloadAll(): Promise<BlenderAssetStatusSummary> {

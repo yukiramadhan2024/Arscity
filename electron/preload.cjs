@@ -30,7 +30,16 @@ contextBridge.exposeInMainWorld('arscityDesktop', {
 
   getPaths: () => ipcRenderer.invoke('desktop:get-paths'),
   openProjectFolder: () => ipcRenderer.invoke('desktop:open-project-folder'),
+  openSavesFolder: () => ipcRenderer.invoke('desktop:open-saves-folder'),
   openModsFolder: () => ipcRenderer.invoke('desktop:open-mods-folder'),
+  openScreenshotsFolder: () => ipcRenderer.invoke('desktop:open-screenshots-folder'),
+
+  saveScreenshot: (dataUrl, options) =>
+    ipcRenderer.invoke('desktop:save-screenshot', {
+      dataUrl: String(dataUrl || ''),
+      prefix: options && options.prefix ? String(options.prefix) : 'Arscity',
+      openInExplorer: Boolean(options && options.openInExplorer),
+    }),
 
   listNativeSaves: () => ipcRenderer.invoke('desktop:list-saves'),
   saveNativeCity: (id, name, jsonString) =>
@@ -40,4 +49,12 @@ contextBridge.exposeInMainWorld('arscityDesktop', {
 
   listModGlbs: () => ipcRenderer.invoke('desktop:list-mod-glbs'),
   readModGlb: (relativePath) => ipcRenderer.invoke('desktop:read-mod-glb', relativePath),
+  onModsChanged: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const handler = (_event, payload) => callback(payload);
+    ipcRenderer.on('desktop:mods-changed', handler);
+    return () => {
+      ipcRenderer.removeListener('desktop:mods-changed', handler);
+    };
+  },
 });

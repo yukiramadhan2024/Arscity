@@ -129,6 +129,18 @@ export class LandscapeTool {
     } else if (type === 'pavilion_garden_gazebo') {
       this.itemWidth = 3.6;
       this.itemLength = 3.6;
+    } else if (type === 'hero_tugu_nusantara') {
+      this.itemWidth = 5.6;
+      this.itemLength = 5.6;
+    } else if (type === 'hero_gapura_nusantara') {
+      this.itemWidth = 8.6;
+      this.itemLength = 3.0;
+    } else if (type === 'hero_kios_angkringan') {
+      this.itemWidth = 4.2;
+      this.itemLength = 2.6;
+    } else if (type === 'hero_ornate_street_lamp') {
+      this.itemWidth = 2.4;
+      this.itemLength = 0.8;
     } else {
       this.itemWidth = 4;
       this.itemLength = 4;
@@ -269,7 +281,11 @@ export class LandscapeTool {
       this.activeType === 'street_garden_lanterns' ||
       this.activeType === 'waterfront_wood_deck' ||
       this.activeType === 'bridge_green_pedestrian' ||
-      this.activeType === 'pavilion_garden_gazebo';
+      this.activeType === 'pavilion_garden_gazebo' ||
+      this.activeType === 'hero_tugu_nusantara' ||
+      this.activeType === 'hero_gapura_nusantara' ||
+      this.activeType === 'hero_kios_angkringan' ||
+      this.activeType === 'hero_ornate_street_lamp';
 
     const item: LandscapeItem = {
       id: nextId,

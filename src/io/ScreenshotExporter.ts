@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { Engine } from '../core/engine/Engine';
 import { proceduralAudio } from '../audio/ProceduralAudio';
+import { getDesktopBridge, type SaveScreenshotResult } from '../core/desktop/DesktopBridge';
 
 export interface PhotoExportOptions {
   resolution?: '1080p' | '1440p' | '4k';
@@ -10,6 +11,8 @@ export interface PhotoExportOptions {
   accumulationPasses?: number; // 1 to 4
   showWatermark?: boolean;
   filename?: string;
+  skipBrowserDownload?: boolean;
+  openInExplorer?: boolean;
 }
 
 export class ScreenshotExporter {
@@ -181,14 +184,25 @@ export class ScreenshotExporter {
       const dateStr = now.toISOString().slice(0, 10).replace(/-/g, '');
       const actualFilename = filename || `arscity_photo_${resolution}_${dateStr}.png`;
 
-      if (typeof document !== 'undefined') {
-        const a = document.createElement('a');
-        a.href = dataUrl;
-        a.download = actualFilename;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        proceduralAudio.playCameraSnap();
+      if (!options.skipBrowserDownload) {
+        const desktop = getDesktopBridge();
+        if (desktop && typeof desktop.saveScreenshot === 'function') {
+          desktop
+            .saveScreenshot(dataUrl, {
+              prefix: 'Arscity',
+              openInExplorer: Boolean(options.openInExplorer),
+            })
+            .catch(() => {});
+          proceduralAudio.playCameraSnap();
+        } else if (typeof document !== 'undefined') {
+          const a = document.createElement('a');
+          a.href = dataUrl;
+          a.download = actualFilename;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          proceduralAudio.playCameraSnap();
+        }
       }
       return dataUrl;
     } finally {
@@ -204,6 +218,37 @@ export class ScreenshotExporter {
         renderer.render(engine.scene, camera);
       }
     }
+  }
+
+  /**
+   * Captures a high-resolution PNG photo and saves it directly into native Windows
+   * `Pictures\Arscity\Arscity_YYYYMMDD_HHMMSS.png` when running in Arscity Desktop,
+   * returning exact file path metadata (falls back to clean browser PNG download on Web).
+   */
+  public static async captureHighResPhotoNative(
+    engine: Engine,
+    options: PhotoExportOptions = {}
+  ): Promise<{ dataUrl: string | null; nativeResult: SaveScreenshotResult | null }> {
+    const desktop = getDesktopBridge();
+    if (desktop && typeof desktop.saveScreenshot === 'function') {
+      const dataUrl = this.captureHighResPhoto(engine, {
+        ...options,
+        skipBrowserDownload: true,
+      });
+      if (!dataUrl) {
+        return { dataUrl: null, nativeResult: { success: false, error: 'Gagal merender foto kanvas.' } };
+      }
+      const nativeResult = await desktop.saveScreenshot(dataUrl, {
+        prefix: 'Arscity',
+        openInExplorer: Boolean(options.openInExplorer),
+      });
+      if (nativeResult.success) {
+        proceduralAudio.playCameraSnap();
+      }
+      return { dataUrl, nativeResult };
+    }
+    const dataUrl = this.captureHighResPhoto(engine, options);
+    return { dataUrl, nativeResult: null };
   }
 
   public static exportFloorPlanToSvg(engine: Engine): void {

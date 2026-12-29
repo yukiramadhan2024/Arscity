@@ -50,6 +50,7 @@ import {
   DrivableVehiclePhysics,
   SkidmarkPool,
   TireSmokePool,
+  smoothDampVec3,
   type EnterableVehicleCandidate,
   type VehicleCameraMode,
   type VehicleGear,
@@ -131,6 +132,10 @@ export interface FirstPersonState {
   vehicleSpeedKmh?: number;
   vehicleGear?: VehicleGear;
   vehicleCameraMode?: VehicleCameraMode;
+  vehicleDriftIntensity?: number;
+  vehicleIsDrifting?: boolean;
+  vehicleTrauma?: number;
+  vehicleHornActive?: boolean;
   perspectiveMode?: PlayerPerspectiveMode;
   isRidingTrain?: boolean;
   nearbyTrainLabel?: string | null;
@@ -180,8 +185,22 @@ export class FirstPersonController {
   private manualHeadlightOverride: boolean | null = null;
   private hasActiveRealWorldVehicle: boolean = false;
   private drivingCameraPos: THREE.Vector3 = new THREE.Vector3();
+  private drivingCameraVel: THREE.Vector3 = new THREE.Vector3();
+  private chaseLookAheadOffset: THREE.Vector3 = new THREE.Vector3();
   private lastVehicleObstacleSyncPos: THREE.Vector3 = new THREE.Vector3(Infinity, Infinity, Infinity);
-  private baselineDrivingFov: number = 55;
+  private baselineDrivingFov: number = 60;
+  public static readonly DRIVING_REST_FOV = 60;
+  public static readonly DRIVING_MAX_FOV = 72;
+  public isVehicleHornActive: boolean = false;
+  private isVehicleHornHeld: boolean = false;
+  private hornPulseTimer: number = 0;
+  private readonly _scratchInterpCarPos = new THREE.Vector3();
+  private readonly _scratchShakeRight = new THREE.Vector3();
+  private readonly _scratchShakeUp = new THREE.Vector3();
+  private readonly _scratchShakeFwd = new THREE.Vector3();
+  private readonly _scratchProbeOrigin = new THREE.Vector3();
+  private readonly _scratchProbeDir = new THREE.Vector3();
+  private readonly _scratchProbeTarget = new THREE.Vector3();
 
   // Urban Rail Boarding / Riding Mode ([F] Board/Follow KRL & LRT Train — Arscity v8.5 Gate 2)
   public isRidingTrain: boolean = false;
@@ -1497,7 +1516,7 @@ export class FirstPersonController {
     }
 
     if (this.isDrivingMode) {
-      this.updateDriving(dt);
+      this.updateDriving(Math.min(Math.max(deltaTime, 0), 0.10));
       return;
     }
 
@@ -1708,56 +1727,66 @@ export class FirstPersonController {
     const dz = this.currentVelocityZ * dt;
 
     if (Math.abs(dx) > 0.00001 || Math.abs(dz) > 0.00001) {
-      if (this.fpGhostWalkXRay) {
-        // X-Ray ("Tembus Gedung") bypasses building wall colliders, but NEVER lets the player stroll off-map into deep open ocean!
-        const nx = this.position.x + dx;
-        const nz = this.position.z + dz;
-        if (!this.isDeepUnbridgedWater(nx, nz)) {
-          this.position.x = nx;
-          this.position.z = nz;
-        } else {
-          if (Math.abs(dx) > 0.00001 && !this.isDeepUnbridgedWater(this.position.x + dx, this.position.z)) {
-            this.position.x += dx;
-            this.currentVelocityZ = 0;
-          } else if (Math.abs(dz) > 0.00001 && !this.isDeepUnbridgedWater(this.position.x, this.position.z + dz)) {
-            this.position.z += dz;
-            this.currentVelocityX = 0;
+      // Arscity v11.0 Swept CCD horizontal movement slices (<= 0.25m per substep) so sprinting or frame spikes never tunnel through thin walls
+      const totalStepDist = Math.hypot(dx, dz);
+      const ccdSlices = Math.max(1, Math.min(12, Math.ceil(totalStepDist / 0.25)));
+      const sliceDx = dx / ccdSlices;
+      const sliceDz = dz / ccdSlices;
+
+      for (let s = 0; s < ccdSlices; s++) {
+        if (this.fpGhostWalkXRay) {
+          // X-Ray ("Tembus Gedung") bypasses building wall colliders, but NEVER lets the player stroll off-map into deep open ocean!
+          const nx = this.position.x + sliceDx;
+          const nz = this.position.z + sliceDz;
+          if (!this.isDeepUnbridgedWater(nx, nz)) {
+            this.position.x = nx;
+            this.position.z = nz;
           } else {
-            this.currentVelocityX = 0;
-            this.currentVelocityZ = 0;
+            if (Math.abs(sliceDx) > 0.00001 && !this.isDeepUnbridgedWater(this.position.x + sliceDx, this.position.z)) {
+              this.position.x += sliceDx;
+              this.currentVelocityZ = 0;
+            } else if (Math.abs(sliceDz) > 0.00001 && !this.isDeepUnbridgedWater(this.position.x, this.position.z + sliceDz)) {
+              this.position.z += sliceDz;
+              this.currentVelocityX = 0;
+            } else {
+              this.currentVelocityX = 0;
+              this.currentVelocityZ = 0;
+              break;
+            }
           }
-        }
-      } else {
-        const stepUp = this.evaluatePredictiveStepUp(dx, dz);
-        const canMove =
-          !stepUp.blocked &&
-          this.testWallCollision(dx, dz) &&
-          !this.isDeepUnbridgedWater(this.position.x + dx, this.position.z + dz);
-        if (canMove) {
-          this.position.x += dx;
-          this.position.z += dz;
         } else {
-          const stepX = this.evaluatePredictiveStepUp(dx, 0);
-          const stepZ = this.evaluatePredictiveStepUp(0, dz);
-          if (
-            Math.abs(dx) > 0.00001 &&
-            !stepX.blocked &&
-            this.testWallCollision(dx, 0) &&
-            !this.isDeepUnbridgedWater(this.position.x + dx, this.position.z)
-          ) {
-            this.position.x += dx;
-            this.currentVelocityZ = 0;
-          } else if (
-            Math.abs(dz) > 0.00001 &&
-            !stepZ.blocked &&
-            this.testWallCollision(0, dz) &&
-            !this.isDeepUnbridgedWater(this.position.x, this.position.z + dz)
-          ) {
-            this.position.z += dz;
-            this.currentVelocityX = 0;
+          const stepUp = this.evaluatePredictiveStepUp(sliceDx, sliceDz);
+          const canMove =
+            !stepUp.blocked &&
+            this.testWallCollision(sliceDx, sliceDz) &&
+            !this.isDeepUnbridgedWater(this.position.x + sliceDx, this.position.z + sliceDz);
+          if (canMove) {
+            this.position.x += sliceDx;
+            this.position.z += sliceDz;
           } else {
-            this.currentVelocityX = 0;
-            this.currentVelocityZ = 0;
+            const stepX = this.evaluatePredictiveStepUp(sliceDx, 0);
+            const stepZ = this.evaluatePredictiveStepUp(0, sliceDz);
+            if (
+              Math.abs(sliceDx) > 0.00001 &&
+              !stepX.blocked &&
+              this.testWallCollision(sliceDx, 0) &&
+              !this.isDeepUnbridgedWater(this.position.x + sliceDx, this.position.z)
+            ) {
+              this.position.x += sliceDx;
+              this.currentVelocityZ = 0;
+            } else if (
+              Math.abs(sliceDz) > 0.00001 &&
+              !stepZ.blocked &&
+              this.testWallCollision(0, sliceDz) &&
+              !this.isDeepUnbridgedWater(this.position.x, this.position.z + sliceDz)
+            ) {
+              this.position.z += sliceDz;
+              this.currentVelocityX = 0;
+            } else {
+              this.currentVelocityX = 0;
+              this.currentVelocityZ = 0;
+              break;
+            }
           }
         }
       }
@@ -4773,6 +4802,17 @@ export class FirstPersonController {
       spec.position.y + driveSpec.chaseHeight,
       spec.position.z - fwdZ * driveSpec.chaseDist
     );
+    const initGroundUnderCam = this.sampleDriveGroundY(this.drivingCameraPos.x, this.drivingCameraPos.z);
+    if (this.drivingCameraPos.y < initGroundUnderCam + 0.85) {
+      this.drivingCameraPos.y = initGroundUnderCam + 0.85;
+    }
+    this.resolveChaseCameraObstruction(spec.position, this.drivingCameraPos);
+    this.drivingCameraVel.set(0, 0, 0);
+    this.chaseLookAheadOffset.set(0, 0, 0);
+    if (this.camera && !this.hasCapturedDrivingFov) {
+      this.baselineDrivingFov = this.camera.fov;
+      this.hasCapturedDrivingFov = true;
+    }
 
     this.lastVehicleObstacleSyncPos.copy(spec.position);
     const bodySpec = ProceduralVehicleBuilder.getArchetype(spec.kind).spec;
@@ -5307,26 +5347,39 @@ export class FirstPersonController {
 
   public startVehicleHorn(): void {
     if (!this.isDrivingMode) return;
+    this.isVehicleHornActive = true;
+    this.isVehicleHornHeld = true;
+    this.hornPulseTimer = 0.28;
     const isScooter = isScooterArchetype(this.activeVehiclePhysics.archetype);
     try {
       proceduralAudio.startVehicleHorn(isScooter);
       // Preserves spy compatibility while remaining a strict no-op when hornActive is already true
       proceduralAudio.playVehicleHorn(isScooter);
     } catch { }
+    this.emitState();
   }
 
   public stopVehicleHorn(): void {
+    const wasActive = this.isVehicleHornActive || this.isVehicleHornHeld;
+    this.isVehicleHornActive = false;
+    this.isVehicleHornHeld = false;
+    this.hornPulseTimer = 0;
     try {
       proceduralAudio.stopVehicleHorn();
     } catch { }
+    if (wasActive) this.emitState();
   }
 
   public honkVehicleHorn(): void {
     if (!this.isDrivingMode) return;
+    this.isVehicleHornActive = true;
+    this.isVehicleHornHeld = false;
+    this.hornPulseTimer = 0.30;
     const isScooter = isScooterArchetype(this.activeVehiclePhysics.archetype);
     try {
       proceduralAudio.playVehicleHorn(isScooter);
     } catch { }
+    this.emitState();
   }
 
   private sampleDriveGroundY(x: number, z: number): number {
@@ -5375,38 +5428,147 @@ export class FirstPersonController {
   }
 
   private canVehicleMoveTo(
-    _fromX: number,
-    _fromZ: number,
+    fromX: number,
+    fromZ: number,
     toX: number,
     toZ: number,
     halfW: number,
     halfL: number,
     yaw: number
   ): boolean {
-    // Never allow driving out into deep unbridged ocean/lake water even while X-Ray building walkthrough is enabled!
-    if (this.isDeepUnbridgedWater(toX, toZ)) return false;
-    if (this.fpGhostWalkXRay) return true;
+    const segDx = toX - fromX;
+    const segDz = toZ - fromZ;
+    const segDist = Math.hypot(segDx, segDz);
+    const sweepSteps = Math.max(1, Math.min(16, Math.ceil(segDist / 0.30)));
 
     const fwdX = Math.sin(yaw);
     const fwdZ = Math.cos(yaw);
     const leftX = Math.cos(yaw);
     const leftZ = -Math.sin(yaw);
 
-    // Sample 4 corners + front/rear bumpers against building footprints
-    const samples: Array<[number, number]> = [
-      [toX + fwdX * halfL + leftX * halfW, toZ + fwdZ * halfL + leftZ * halfW],
-      [toX + fwdX * halfL - leftX * halfW, toZ + fwdZ * halfL - leftZ * halfW],
-      [toX - fwdX * halfL + leftX * halfW, toZ - fwdZ * halfL + leftZ * halfW],
-      [toX - fwdX * halfL - leftX * halfW, toZ - fwdZ * halfL - leftZ * halfW],
-      [toX + fwdX * halfL, toZ + fwdZ * halfL],
-      [toX - fwdX * halfL, toZ - fwdZ * halfL],
-    ];
-    for (const [sx, sz] of samples) {
-      if (!this.isPointClearOfBuildingWalls(sx, sz, 0.25)) {
-        return false;
+    for (let stepIdx = 1; stepIdx <= sweepSteps; stepIdx++) {
+      const t = stepIdx / sweepSteps;
+      const cx = fromX + segDx * t;
+      const cz = fromZ + segDz * t;
+
+      // Never allow driving out into deep unbridged ocean/lake water even while X-Ray walkthrough is enabled!
+      if (this.isDeepUnbridgedWater(cx, cz)) return false;
+      if (this.fpGhostWalkXRay) continue;
+
+      // Sample 4 corners + front/rear bumpers + center against building OBBs at every swept CCD slice
+      const samples: Array<[number, number]> = [
+        [cx, cz],
+        [cx + fwdX * halfL + leftX * halfW, cz + fwdZ * halfL + leftZ * halfW],
+        [cx + fwdX * halfL - leftX * halfW, cz + fwdZ * halfL - leftZ * halfW],
+        [cx - fwdX * halfL + leftX * halfW, cz - fwdZ * halfL + leftZ * halfW],
+        [cx - fwdX * halfL - leftX * halfW, cz - fwdZ * halfL - leftZ * halfW],
+        [cx + fwdX * halfL, cz + fwdZ * halfL],
+        [cx - fwdX * halfL, cz - fwdZ * halfL],
+      ];
+      for (const [sx, sz] of samples) {
+        if (!this.isPointClearOfBuildingWalls(sx, sz, 0.25)) {
+          return false;
+        }
       }
     }
     return true;
+  }
+
+  /**
+   * Resolves wall anti-clipping for the 3rd-person chase camera using multi-probe frustum margin
+   * raycasting + analytical building OBB sweep along the camera arm. Mutates `idealPos` in-place
+   * when obstructed so the chase camera never penetrates building walls.
+   */
+  private resolveChaseCameraObstruction(
+    carPos: THREE.Vector3,
+    idealPos: THREE.Vector3
+  ): { obstructed: boolean; resolvedDist: number; targetDist: number } {
+    if (this.fpGhostWalkXRay) {
+      return { obstructed: false, resolvedDist: 0, targetDist: 0 };
+    }
+    this._scratchCamOrigin.set(carPos.x, carPos.y + 1.35, carPos.z);
+    this._scratchCamDir.subVectors(idealPos, this._scratchCamOrigin);
+    const targetDist = this._scratchCamDir.length();
+    if (targetDist <= 0.5) {
+      return { obstructed: false, resolvedDist: targetDist, targetDist };
+    }
+
+    this._scratchCamDir.multiplyScalar(1 / targetDist);
+    let resolvedDist = targetDist;
+
+    // 1. Multi-probe mesh raycast (center + 4 near-plane margin offsets)
+    if (this.buildingManager?.masterGroup && this.buildingManager.masterGroup.children.length > 0) {
+      this._scratchShakeRight.crossVectors(this._scratchCamDir, this._scratchUpDir);
+      if (this._scratchShakeRight.lengthSq() > 1e-6) {
+        this._scratchShakeRight.normalize();
+      } else {
+        this._scratchShakeRight.set(1, 0, 0);
+      }
+      this._scratchShakeUp.crossVectors(this._scratchShakeRight, this._scratchCamDir).normalize();
+
+      const probeOffsets: Array<[number, number]> = [
+        [0, 0],
+        [0.30, 0],
+        [-0.30, 0],
+        [0, 0.24],
+        [0, -0.18],
+      ];
+      this.horizontalRaycaster.set(this._scratchCamOrigin, this._scratchCamDir);
+      this.horizontalRaycaster.far = targetDist;
+      const nearbyBlds = this.filterNearbyRayTargets(
+        this.buildingManager.masterGroup.children,
+        this._scratchCamOrigin,
+        targetDist + 2.5,
+        this._nearbyTargetsScratch,
+        this.horizontalRaycaster.ray
+      );
+      if (nearbyBlds.length > 0) {
+        for (const [ox, oy] of probeOffsets) {
+          this._scratchProbeOrigin
+            .copy(this._scratchCamOrigin)
+            .addScaledVector(this._scratchShakeRight, ox)
+            .addScaledVector(this._scratchShakeUp, oy);
+          this._scratchProbeTarget
+            .copy(idealPos)
+            .addScaledVector(this._scratchShakeRight, ox)
+            .addScaledVector(this._scratchShakeUp, oy);
+          this._scratchProbeDir.subVectors(this._scratchProbeTarget, this._scratchProbeOrigin);
+          const probeLen = this._scratchProbeDir.length();
+          if (probeLen < 0.4) continue;
+          this._scratchProbeDir.multiplyScalar(1 / probeLen);
+          this.horizontalRaycaster.set(this._scratchProbeOrigin, this._scratchProbeDir);
+          this.horizontalRaycaster.far = Math.min(resolvedDist, probeLen);
+          const hits = this.horizontalRaycaster.intersectObjects(nearbyBlds, true);
+          for (const hit of hits) {
+            if (!hit.object.userData?.isPlayerVehicle && hit.distance > 0.65 && hit.distance < resolvedDist) {
+              resolvedDist = Math.max(1.15, hit.distance - 0.38);
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // 2. Analytical building OBB sweep along camera arm (guarantees zero wall clipping even without ray triangles)
+    if (this.buildingManager?.buildings && this.buildingManager.buildings.size > 0) {
+      const sweepSamples = 16;
+      for (let s = 1; s <= sweepSamples; s++) {
+        const frac = s / sweepSamples;
+        const d = resolvedDist * frac;
+        const px = this._scratchCamOrigin.x + this._scratchCamDir.x * d;
+        const pz = this._scratchCamOrigin.z + this._scratchCamDir.z * d;
+        if (!this.isPointClearOfBuildingWalls(px, pz, 0.42)) {
+          resolvedDist = Math.max(1.15, resolvedDist * ((s - 1) / sweepSamples) - 0.25);
+          break;
+        }
+      }
+    }
+
+    const obstructed = resolvedDist < targetDist - 1e-3;
+    if (obstructed) {
+      idealPos.copy(this._scratchCamOrigin).addScaledVector(this._scratchCamDir, resolvedDist);
+    }
+    return { obstructed, resolvedDist, targetDist };
   }
 
   private updateDriving(dt: number): void {
@@ -5440,10 +5602,23 @@ export class FirstPersonController {
       }
     );
 
-    // Dynamic speed-reactive FOV (55 -> 65 deg) while driving & not in Photo Mode
+    // Maintain horn pulse indicator for one-shot taps while keeping continuous hold active for [G]/[E]/HUD hold
+    if (
+      this.hornPulseTimer > 0 &&
+      !this.isVehicleHornHeld &&
+      !this.keysDown.has('KeyG') &&
+      !this.keysDown.has('KeyE')
+    ) {
+      this.hornPulseTimer = Math.max(0, this.hornPulseTimer - dt);
+      if (this.hornPulseTimer === 0) {
+        this.isVehicleHornActive = false;
+      }
+    }
+
+    // Smooth Dynamic Speed-Reactive FOV (60° -> 72° with speed, converging cleanly to exact 60° at any refresh rate)
     if (!this.isPhotoModeOpen && this.camera) {
       if (!this.hasCapturedDrivingFov) {
-        this.baselineDrivingFov = 55;
+        this.baselineDrivingFov = this.camera.fov;
         this.hasCapturedDrivingFov = true;
       }
       const dSpec = this.activeVehiclePhysics.getSpec();
@@ -5452,9 +5627,16 @@ export class FirstPersonController {
         0,
         1
       );
-      const targetFov = THREE.MathUtils.lerp(this.baselineDrivingFov, 65, speedNorm);
-      const nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6.5, dt);
-      if (Math.abs(nextFov - this.camera.fov) > 0.04) {
+      const targetFov = THREE.MathUtils.lerp(
+        FirstPersonController.DRIVING_REST_FOV,
+        FirstPersonController.DRIVING_MAX_FOV,
+        speedNorm
+      );
+      let nextFov = THREE.MathUtils.damp(this.camera.fov, targetFov, 6.2, dt);
+      if (Math.abs(targetFov - nextFov) <= 0.025) {
+        nextFov = targetFov;
+      }
+      if (Math.abs(nextFov - this.camera.fov) > 1e-4) {
         this.camera.fov = nextFov;
         this.camera.updateProjectionMatrix();
       }
@@ -5483,22 +5665,24 @@ export class FirstPersonController {
     }
     this.updateDriftEffects(dt);
 
-    const carPos = this.activeVehiclePhysics.position;
-    this.yaw = this.activeVehiclePhysics.headingYaw;
+    // Use frame-interpolated pose in lockstep with applyToVisual() so 90/144Hz cameras have zero 60Hz judder
+    const { position: carPos, headingYaw: renderYaw } =
+      this.activeVehiclePhysics.getInterpolatedPose(this._scratchInterpCarPos);
+    this.yaw = renderYaw;
     this.position.set(carPos.x, carPos.y + 1.42, carPos.z);
     this.smoothedCameraY = this.position.y;
-    const fwdX = Math.sin(this.yaw);
-    const fwdZ = Math.cos(this.yaw);
+    const fwdX = Math.sin(renderYaw);
+    const fwdZ = Math.cos(renderYaw);
     this.currentVelocityX = fwdX * this.activeVehiclePhysics.forwardSpeed;
     this.currentVelocityZ = fwdZ * this.activeVehiclePhysics.forwardSpeed;
     this.isGrounded = true;
 
     if (traffic) {
       const bodySpec = ProceduralVehicleBuilder.getArchetype(this.activeVehiclePhysics.archetype).spec;
-      this.lastVehicleObstacleSyncPos.copy(carPos);
+      this.lastVehicleObstacleSyncPos.copy(this.activeVehiclePhysics.position);
       this._scratchCamDir.set(fwdX, 0, fwdZ);
       traffic.setPlayerVehicleObstacle({
-        position: carPos,
+        position: this.activeVehiclePhysics.position,
         forward: this._scratchCamDir,
         speed: this.activeVehiclePhysics.forwardSpeed,
         halfLength: bodySpec.length * 0.5,
@@ -5512,7 +5696,7 @@ export class FirstPersonController {
     // Update Chase vs Hood camera
     const driveSpec = this.activeVehiclePhysics.getSpec();
     if (this.activeVehiclePhysics.cameraMode === 'chase') {
-      const camYaw = this.yaw + this.activeVehiclePhysics.chaseOrbitYawOffset;
+      const camYaw = renderYaw + this.activeVehiclePhysics.chaseOrbitYawOffset;
       const camPitch = this.activeVehiclePhysics.chaseOrbitPitch;
       const speedPullback = THREE.MathUtils.clamp(
         Math.abs(this.activeVehiclePhysics.forwardSpeed) * 0.045,
@@ -5535,53 +5719,90 @@ export class FirstPersonController {
         this._scratchChaseIdeal.y = groundUnderCam + 0.85;
       }
 
-      // Camera wall avoidance pullback so buildings never block the car in 3rd-person
-      if (!this.fpGhostWalkXRay && this.buildingManager?.masterGroup && this.buildingManager.masterGroup.children.length > 0) {
-        this._scratchCamOrigin.set(carPos.x, carPos.y + 1.35, carPos.z);
-        this._scratchCamDir.subVectors(this._scratchChaseIdeal, this._scratchCamOrigin);
-        const targetDist = this._scratchCamDir.length();
-        if (targetDist > 0.5) {
-          this._scratchCamDir.multiplyScalar(1 / targetDist);
-          this.horizontalRaycaster.set(this._scratchCamOrigin, this._scratchCamDir);
-          this.horizontalRaycaster.far = targetDist;
-          const nearbyBlds = this.filterNearbyRayTargets(
-            this.buildingManager.masterGroup.children,
-            this._scratchCamOrigin,
-            targetDist + 2.0,
-            this._nearbyTargetsScratch,
-            this.horizontalRaycaster.ray
-          );
-          if (nearbyBlds.length > 0) {
-            const hits = this.horizontalRaycaster.intersectObjects(nearbyBlds, true);
-            for (const hit of hits) {
-              if (!hit.object.userData?.isPlayerVehicle && hit.distance > 1.2 && hit.distance < targetDist) {
-                this._scratchChaseIdeal.copy(this._scratchCamOrigin).addScaledVector(
-                  this._scratchCamDir,
-                  Math.max(1.2, hit.distance - 0.35)
-                );
-                break;
-              }
-            }
-          }
+      // Camera wall anti-clipping (snap INWARD immediately when obstructed, spring smoothly OUT when clear)
+      const { obstructed } = this.resolveChaseCameraObstruction(carPos, this._scratchChaseIdeal);
+
+      if (
+        obstructed ||
+        this.drivingCameraPos.distanceToSquared(this._scratchChaseIdeal) > 2500 ||
+        (!this.fpGhostWalkXRay && !this.isPointClearOfBuildingWalls(this.drivingCameraPos.x, this.drivingCameraPos.z, 0.36))
+      ) {
+        this.drivingCameraPos.copy(this._scratchChaseIdeal);
+        this.drivingCameraVel.set(0, 0, 0);
+      } else {
+        smoothDampVec3(this.drivingCameraPos, this._scratchChaseIdeal, this.drivingCameraVel, 0.11, dt);
+        if (!this.fpGhostWalkXRay && !this.isPointClearOfBuildingWalls(this.drivingCameraPos.x, this.drivingCameraPos.z, 0.34)) {
+          this.drivingCameraPos.copy(this._scratchChaseIdeal);
+          this.drivingCameraVel.set(0, 0, 0);
         }
       }
 
-      if (this.drivingCameraPos.distanceToSquared(this._scratchChaseIdeal) > 2500) {
-        this.drivingCameraPos.copy(this._scratchChaseIdeal);
-      } else {
-        this.drivingCameraPos.x = THREE.MathUtils.damp(this.drivingCameraPos.x, this._scratchChaseIdeal.x, 12.0, dt);
-        this.drivingCameraPos.y = THREE.MathUtils.damp(this.drivingCameraPos.y, this._scratchChaseIdeal.y, 12.0, dt);
-        this.drivingCameraPos.z = THREE.MathUtils.damp(this.drivingCameraPos.z, this._scratchChaseIdeal.z, 12.0, dt);
-      }
-
-      this.camera.position.copy(this.drivingCameraPos);
+      // Gentle turn & drift look-ahead eased cleanly so direction flips never whip
+      const leftX = Math.cos(renderYaw);
+      const leftZ = -Math.sin(renderYaw);
+      const speedLeadFactor = THREE.MathUtils.clamp(Math.abs(this.activeVehiclePhysics.forwardSpeed) / 18.0, 0, 1);
+      const lateralLead =
+        (this.activeVehiclePhysics.steerInputSmoothed * 1.45 + this.activeVehiclePhysics.driftSlipAngle * 3.6) *
+        speedLeadFactor;
+      const forwardLead = 2.4 + speedLeadFactor * 2.4;
       const dampedPitchY = Math.sin(this.activeVehiclePhysics.smoothedCameraPitch) * 2.4;
-      this._scratchLookTarget.set(
-        carPos.x + fwdX * 2.4,
-        carPos.y + 1.32 + dampedPitchY,
-        carPos.z + fwdZ * 2.4
+      const leadLerp = 1.0 - Math.exp(-7.5 * Math.max(0, dt));
+      this.chaseLookAheadOffset.x = THREE.MathUtils.lerp(
+        this.chaseLookAheadOffset.x,
+        fwdX * forwardLead + leftX * lateralLead,
+        leadLerp
       );
+      this.chaseLookAheadOffset.y = THREE.MathUtils.lerp(
+        this.chaseLookAheadOffset.y,
+        1.32 + dampedPitchY,
+        leadLerp
+      );
+      this.chaseLookAheadOffset.z = THREE.MathUtils.lerp(
+        this.chaseLookAheadOffset.z,
+        fwdZ * forwardLead + leftZ * lateralLead,
+        leadLerp
+      );
+
+      // Apply smooth follow FIRST, then layer trauma-based micro-shake ON TOP (never pushing into walls)
+      this.camera.position.copy(this.drivingCameraPos);
+      this._scratchLookTarget.set(
+        carPos.x + this.chaseLookAheadOffset.x,
+        carPos.y + this.chaseLookAheadOffset.y,
+        carPos.z + this.chaseLookAheadOffset.z
+      );
+      const shakeOff = this.activeVehiclePhysics.cameraShakeOffset;
+      if (shakeOff.lengthSq() > 1e-8) {
+        const shakeScale = obstructed ? 0.30 : 1.0;
+        this._scratchShakeFwd.subVectors(this._scratchLookTarget, this.camera.position).normalize();
+        this._scratchShakeRight.crossVectors(this._scratchShakeFwd, this._scratchUpDir);
+        if (this._scratchShakeRight.lengthSq() > 1e-6) this._scratchShakeRight.normalize();
+        this._scratchShakeUp.crossVectors(this._scratchShakeRight, this._scratchShakeFwd).normalize();
+        const candX =
+          this.camera.position.x +
+          (this._scratchShakeRight.x * shakeOff.x +
+            this._scratchShakeUp.x * shakeOff.y +
+            this._scratchShakeFwd.x * shakeOff.z) *
+            shakeScale;
+        const candY =
+          this.camera.position.y +
+          (this._scratchShakeRight.y * shakeOff.x +
+            this._scratchShakeUp.y * shakeOff.y +
+            this._scratchShakeFwd.y * shakeOff.z) *
+            shakeScale;
+        const candZ =
+          this.camera.position.z +
+          (this._scratchShakeRight.z * shakeOff.x +
+            this._scratchShakeUp.z * shakeOff.y +
+            this._scratchShakeFwd.z * shakeOff.z) *
+            shakeScale;
+        if (this.fpGhostWalkXRay || this.isPointClearOfBuildingWalls(candX, candZ, 0.30)) {
+          this.camera.position.set(candX, candY, candZ);
+        }
+      }
       this.camera.lookAt(this._scratchLookTarget);
+      if (Math.abs(this.activeVehiclePhysics.cameraShakeRoll) > 1e-5) {
+        this.camera.rotateZ(this.activeVehiclePhysics.cameraShakeRoll);
+      }
 
       // Show customizable player avatar riding scooter or seated inside vehicle in 3rd-person chase cam
       const driverAvatar = this.ensurePlayerAvatar();
@@ -5591,8 +5812,8 @@ export class FirstPersonController {
         const seatOffsetFwd = isScooter ? -0.18 : -0.05;
         const seatOffsetSide = isScooter ? 0.0 : -0.32;
         const seatBaseY = isScooter ? carPos.y + 0.24 : carPos.y + 0.14;
-        const rightX = -Math.cos(this.activeVehiclePhysics.headingYaw);
-        const rightZ = Math.sin(this.activeVehiclePhysics.headingYaw);
+        const rightX = -Math.cos(renderYaw);
+        const rightZ = Math.sin(renderYaw);
         this._tpFootPos.set(
           carPos.x + fwdX * seatOffsetFwd + rightX * seatOffsetSide,
           seatBaseY,
@@ -5603,21 +5824,22 @@ export class FirstPersonController {
           Math.abs(this.activeVehiclePhysics.forwardSpeed),
           dt,
           this._tpFootPos,
-          this.activeVehiclePhysics.headingYaw,
-          this.activeVehiclePhysics.headingYaw,
+          renderYaw,
+          renderYaw,
           0
         );
       }
     } else {
       if (this.playerAvatar) this.playerAvatar.setVisible(false);
-      const lookYaw = this.yaw + this.activeVehiclePhysics.chaseOrbitYawOffset;
+      const lookYaw = renderYaw + this.activeVehiclePhysics.chaseOrbitYawOffset;
       const lookPitch =
         -this.activeVehiclePhysics.chaseOrbitPitch * 0.65 +
         this.activeVehiclePhysics.smoothedCameraPitch * 0.85;
+      const shakeOff = this.activeVehiclePhysics.cameraShakeOffset;
       this.camera.position.set(
-        carPos.x + fwdX * driveSpec.hoodEyeZ,
-        carPos.y + driveSpec.hoodEyeY,
-        carPos.z + fwdZ * driveSpec.hoodEyeZ
+        carPos.x + fwdX * driveSpec.hoodEyeZ + shakeOff.x * 0.35,
+        carPos.y + driveSpec.hoodEyeY + this.activeVehiclePhysics.suspensionHeave * 0.55 + shakeOff.y * 0.45,
+        carPos.z + fwdZ * driveSpec.hoodEyeZ + shakeOff.z * 0.35
       );
       this._scratchLookTarget.set(
         this.camera.position.x + Math.sin(lookYaw) * Math.cos(lookPitch),
@@ -5625,6 +5847,9 @@ export class FirstPersonController {
         this.camera.position.z + Math.cos(lookYaw) * Math.cos(lookPitch)
       );
       this.camera.lookAt(this._scratchLookTarget);
+      if (Math.abs(this.activeVehiclePhysics.cameraShakeRoll) > 1e-5) {
+        this.camera.rotateZ(this.activeVehiclePhysics.cameraShakeRoll * 0.6);
+      }
     }
 
     if (this.fpGhostWalkXRay && this.buildingManager && typeof this.buildingManager.updateXRayMode === 'function') {
@@ -6003,6 +6228,10 @@ export class FirstPersonController {
       vehicleSpeedKmh: this.isDrivingMode ? this.activeVehiclePhysics.getSpeedKmh() : 0,
       vehicleGear: this.isDrivingMode ? this.activeVehiclePhysics.gear : 'P',
       vehicleCameraMode: this.vehicleCameraMode,
+      vehicleDriftIntensity: this.isDrivingMode ? this.activeVehiclePhysics.driftIntensity : 0,
+      vehicleIsDrifting: this.isDrivingMode ? this.activeVehiclePhysics.isDrifting : false,
+      vehicleTrauma: this.isDrivingMode ? this.activeVehiclePhysics.cameraTrauma : 0,
+      vehicleHornActive: this.isDrivingMode ? this.isVehicleHornActive : false,
       perspectiveMode: this.perspectiveMode,
       isRidingTrain: this.isRidingTrain,
       nearbyTrainLabel: this.nearbyTrainLabel,

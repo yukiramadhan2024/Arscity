@@ -9,6 +9,7 @@ import {
   Box,
   CheckCircle2,
   AlertCircle,
+  FolderOpen,
 } from 'lucide-react';
 import {
   blenderAssetManager,
@@ -17,6 +18,7 @@ import {
   type BlenderSlotView,
   type BlenderYawDeg,
 } from '../../assets/BlenderAssetManager';
+import { getDesktopBridge } from '../../core/desktop/DesktopBridge';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { proceduralAudio } from '../../audio/ProceduralAudio';
 
@@ -285,6 +287,8 @@ export const BlenderAssetStudioModal: React.FC<BlenderAssetStudioModalProps> = (
   const [isDragOver, setIsDragOver] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
+  const desktopBridge = getDesktopBridge();
+  const isHotReloadActive = blenderAssetManager.isAutoHotReloadActive();
 
   const slots = useMemo(
     () => blenderAssetManager.listCategorySlots(activeCategory),
@@ -431,14 +435,46 @@ export const BlenderAssetStudioModal: React.FC<BlenderAssetStudioModalProps> = (
           <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
             <Box size={20} color="#072D59" />
             <div>
-              <h2
-                id="blender-studio-title"
-                style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#072D59' }}
-              >
-                Blender 3D Asset Studio
-              </h2>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                <h2
+                  id="blender-studio-title"
+                  style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: '#072D59' }}
+                >
+                  Blender 3D Asset Studio
+                </h2>
+                <span
+                  data-testid="blender-studio-hotreload-badge"
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: '5px',
+                    padding: '2px 9px',
+                    borderRadius: '9999px',
+                    background: isHotReloadActive ? '#072D59' : '#DBF2FC',
+                    color: isHotReloadActive ? '#DBF2FC' : '#072D59',
+                    border: '1px solid rgba(7, 45, 89, 0.22)',
+                    fontSize: '10px',
+                    fontWeight: 800,
+                    fontFamily: FONT_MONO,
+                  }}
+                >
+                  <span
+                    style={{
+                      width: '6px',
+                      height: '6px',
+                      borderRadius: '50%',
+                      background: isHotReloadActive ? '#FC8296' : '#64748B',
+                    }}
+                  />
+                  <span>
+                    {isHotReloadActive
+                      ? 'Auto Hot-Reload Mods Aktif'
+                      : 'Hot-Reload Otomatis di Desktop'}
+                  </span>
+                </span>
+              </div>
               <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.68)', fontWeight: 500 }}>
-                Drop-in .GLB + Draco tersimpan permanen di IndexedDB lokal dengan material PBR asli
+                Drop-in .GLB + Draco tersimpan permanen di lokal &amp; otomatis tersinkronisasi dari Documents\Arscity\Mods
               </div>
             </div>
           </div>
@@ -809,7 +845,36 @@ export const BlenderAssetStudioModal: React.FC<BlenderAssetStudioModalProps> = (
             gap: '10px',
           }}
         >
-          <div style={{ display: 'flex', gap: '8px' }}>
+          <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+            {desktopBridge && (
+              <button
+                type="button"
+                data-testid="blender-studio-open-mods-btn"
+                onClick={async () => {
+                  proceduralAudio.playClick();
+                  const res = await desktopBridge.openModsFolder();
+                  setStatusMessage(
+                    res.ok ? `Folder Mods dibuka: ${res.path}` : (res.error || 'Gagal membuka folder Mods')
+                  );
+                }}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '8px 14px',
+                  borderRadius: '10px',
+                  border: '1px solid rgba(7, 45, 89, 0.2)',
+                  background: '#072D59',
+                  color: '#DBF2FC',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                <FolderOpen size={14} />
+                Buka Folder Mods
+              </button>
+            )}
             <button
               type="button"
               onClick={handleExportManifest}

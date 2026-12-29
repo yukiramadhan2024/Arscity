@@ -54,6 +54,7 @@ import {
 } from '../../buildings/FirstPersonFurnitureCatalog';
 import { CitizenThoughtCard } from './CitizenThoughtCard';
 import { FacadeRenovationPanel } from './FacadeRenovationPanel';
+import { VehicleDrivingHUD } from './VehicleDrivingHUD';
 
 const FONT_SANS = "var(--font-sans, 'Plus Jakarta Sans', sans-serif)";
 const FONT_MONO = "var(--font-mono, 'JetBrains Mono', monospace)";
@@ -190,6 +191,9 @@ export const FirstPersonHUD: React.FC = () => {
   const vehicleCameraMode = fp?.vehicleCameraMode ?? 'chase';
   const isVehicleHeadlightOn = fp?.isVehicleHeadlightOn ?? false;
   const vehicleFloodDepth = isDrivingMode ? (fp?.activeVehiclePhysics?.currentFloodDepthM ?? 0) : 0;
+  const vehicleDriftIntensity = isDrivingMode ? (fp?.activeVehiclePhysics?.driftIntensity ?? 0) : 0;
+  const vehicleIsDrifting = isDrivingMode ? Boolean(fp?.activeVehiclePhysics?.isDrifting) : false;
+  const vehicleHornActive = isDrivingMode ? Boolean(fp?.isVehicleHornActive) : false;
   const outdoorComfort = !isDrivingMode && !isInsideBuilding && fp ? fp.getOutdoorComfortTelemetry() : null;
   const facingRenovationBldId = !isDrivingMode && !isInsideBuilding ? (fp?.facingRenovationBuildingId ?? null) : null;
   const facingRenovationBldName = !isDrivingMode && !isInsideBuilding ? (fp?.facingRenovationBuildingName ?? null) : null;
@@ -1484,190 +1488,42 @@ export const FirstPersonHUD: React.FC = () => {
       )}
 
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && isDrivingMode && (
-        <div
-          data-testid="driving-telemetry-bar"
-          className="arscity-hud-panel"
-          style={{
-            position: 'absolute',
-            bottom: '20px',
-            left: '50%',
-            transform: 'translateX(-50%)',
-            display: 'flex',
-            alignItems: 'center',
-            gap: '8px',
-            padding: '7px 14px',
-            borderRadius: '9999px',
-            color: '#DBF2FC',
-            fontSize: '11px',
-            fontWeight: 600,
-            fontFamily: FONT_SANS,
-            zIndex: 55,
-            pointerEvents: 'auto',
-            whiteSpace: 'nowrap'
+        <VehicleDrivingHUD
+          speedKmh={vehicleSpeedKmh}
+          gear={vehicleGear}
+          vehicleLabel={vehicleLabel}
+          vehicleColorCss={vehicleColorCss}
+          cameraMode={vehicleCameraMode}
+          isHeadlightOn={isVehicleHeadlightOn}
+          driftIntensity={vehicleDriftIntensity}
+          isDrifting={vehicleIsDrifting}
+          isHornActive={vehicleHornActive}
+          floodDepthM={vehicleFloodDepth}
+          onToggleCamera={() => {
+            fp?.toggleVehicleCameraMode();
+            fp?.lockPointer();
+            triggerRefresh();
           }}
-        >
-          <span
-            style={{
-              padding: '3px 8px',
-              borderRadius: '9999px',
-              background: vehicleGear === 'R' ? '#FD6E8E' : '#072D59',
-              border: '1px solid rgba(211, 239, 250, 0.28)',
-              color: vehicleGear === 'R' ? '#072D59' : '#DBF2FC',
-              fontFamily: FONT_MONO,
-              fontWeight: 800,
-              fontSize: '11px'
-            }}
-          >
-            {vehicleGear}
-          </span>
-
-          <div
-            style={{
-              display: 'inline-flex',
-              alignItems: 'baseline',
-              gap: '4px',
-              paddingRight: '4px'
-            }}
-          >
-            <span
-              style={{
-                fontFamily: FONT_MONO,
-                fontVariantNumeric: 'tabular-nums',
-                fontSize: '15px',
-                fontWeight: 800,
-                color: '#DBF2FC'
-              }}
-            >
-              {vehicleSpeedKmh}
-            </span>
-            <span style={{ fontFamily: FONT_MONO, fontSize: '10px', color: 'rgba(219, 242, 252, 0.78)' }}>
-              KM/H
-            </span>
-          </div>
-
-          <span
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '5px',
-              padding: '3px 9px',
-              borderRadius: '9999px',
-              background: 'rgba(219, 242, 252, 0.10)',
-              color: '#DBF2FC',
-              fontSize: '10.5px',
-              fontWeight: 700
-            }}
-          >
-            <span
-              style={{
-                width: '8px',
-                height: '8px',
-                borderRadius: '50%',
-                background: vehicleColorCss,
-                border: '1px solid rgba(255, 255, 255, 0.45)'
-              }}
-            />
-            <span>{vehicleLabel}</span>
-          </span>
-
-          {vehicleFloodDepth > 0.05 && (
-            <span
-              style={{
-                padding: '3px 8px',
-                borderRadius: '9999px',
-                background: '#FC8296',
-                color: '#072D59',
-                fontFamily: FONT_MONO,
-                fontSize: '9.5px',
-                fontWeight: 800,
-              }}
-            >
-              {`GENANGAN ${Math.round(vehicleFloodDepth * 100)}cm`}
-            </span>
-          )}
-
-          <button
-            type="button"
-            className="arscity-hud-btn"
-            onClick={() => {
-              fp?.toggleVehicleCameraMode();
-              fp?.lockPointer();
-              triggerRefresh();
-            }}
-            style={{
-              borderRadius: '9999px',
-              padding: '4px 10px',
-              fontSize: '10.5px',
-            }}
-          >
-            <span style={{ fontFamily: FONT_MONO, color: '#FD6E8E' }}>[V / C]</span>
-            <span>{vehicleCameraMode === 'chase' ? 'Kamera Kejar' : 'Kamera Kokpit'}</span>
-          </button>
-
-          <button
-            type="button"
-            className={`arscity-hud-btn${isVehicleHeadlightOn ? ' active' : ''}`}
-            onClick={() => {
-              fp?.toggleVehicleHeadlightManual();
-              fp?.lockPointer();
-              triggerRefresh();
-            }}
-            style={{
-              borderRadius: '9999px',
-              padding: '4px 10px',
-              fontSize: '10.5px',
-            }}
-          >
-            <span style={{ fontFamily: FONT_MONO }}>[L]</span>
-            <span>Lampu</span>
-          </button>
-
-          <button
-            type="button"
-            className="arscity-hud-btn"
-            onPointerDown={() => {
-              fp?.startVehicleHorn();
-            }}
-            onPointerUp={() => {
-              fp?.stopVehicleHorn();
-              fp?.lockPointer();
-            }}
-            onPointerLeave={() => {
-              fp?.stopVehicleHorn();
-            }}
-            onPointerCancel={() => {
-              fp?.stopVehicleHorn();
-            }}
-            style={{
-              borderRadius: '9999px',
-              padding: '4px 10px',
-              fontSize: '10.5px',
-            }}
-            title="Tahan [G] untuk Klakson Panjang"
-          >
-            <span style={{ fontFamily: FONT_MONO }}>[G]</span>
-            <span>Tahan Klakson</span>
-          </button>
-
-          <button
-            type="button"
-            className="arscity-hud-btn arscity-hud-btn-accent"
-            onClick={() => {
-              fp?.exitVehicle(true);
-              fp?.lockPointer();
-              triggerRefresh();
-            }}
-            style={{
-              borderRadius: '9999px',
-              padding: '4px 11px',
-              fontSize: '10.5px',
-              fontWeight: 800,
-            }}
-          >
-            <span style={{ fontFamily: FONT_MONO }}>[F]</span>
-            <span>Keluar Mobil</span>
-          </button>
-        </div>
+          onToggleHeadlight={() => {
+            fp?.toggleVehicleHeadlightManual();
+            fp?.lockPointer();
+            triggerRefresh();
+          }}
+          onHornStart={() => {
+            fp?.startVehicleHorn();
+            triggerRefresh();
+          }}
+          onHornEnd={() => {
+            fp?.stopVehicleHorn();
+            fp?.lockPointer();
+            triggerRefresh();
+          }}
+          onExitVehicle={() => {
+            fp?.exitVehicle(true);
+            fp?.lockPointer();
+            triggerRefresh();
+          }}
+        />
       )}
 
       {isFirstPerson && !isPhotoMode && !isDrawerOpen && isRidingBrtBus && (
@@ -2781,7 +2637,7 @@ export const FirstPersonHUD: React.FC = () => {
                   G / L (Di Mobil)
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--label-secondary)' }}>
-                  Bunyikan klakson dan nyalakan/matikan lampu utama
+                  Bunyikan klakson [G], drift [Space], dan nyalakan/matikan lampu utama [L]
                 </div>
               </div>
             </div>

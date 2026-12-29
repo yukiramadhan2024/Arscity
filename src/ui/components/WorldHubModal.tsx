@@ -21,6 +21,7 @@ import { JsonExporter } from '../../io/JsonExporter';
 import { GlassFolder, FolderFile } from '@/components/ui/glass-folder-cards';
 import { useModalA11y } from '../hooks/useModalA11y';
 import { showSnackbar } from '../state/useSnackbarStore';
+import { getDesktopBridge } from '../../core/desktop/DesktopBridge';
 
 interface WorldHubModalProps {
   isOpen?: boolean;
@@ -53,6 +54,26 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
   const [activeMenuMapId, setActiveMenuMapId] = useState<string | null>(null);
   const [menuFlipUp, setMenuFlipUp] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const desktopBridge = getDesktopBridge();
+
+  const handleOpenSavesFolder = async () => {
+    if (!desktopBridge) return;
+    const fn = desktopBridge.openSavesFolder || desktopBridge.openProjectFolder;
+    const res = await fn();
+    if (res.ok) {
+      showSnackbar({
+        variant: 'info',
+        title: 'Folder Save Dibuka',
+        detail: res.path,
+      });
+    } else {
+      showSnackbar({
+        variant: 'warning',
+        title: 'Gagal Membuka Folder Save',
+        detail: res.error || res.path,
+      });
+    }
+  };
 
   useEffect(() => {
     if (!activeMenuMapId) return;
@@ -457,12 +478,28 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
           display: flex;
           align-items: center;
           justify-content: space-between;
-          gap: 12px;
-          padding: 10px 16px;
+          gap: 14px;
+          flex-wrap: wrap;
+          padding: 14px 18px;
           background: #FFFFFF;
-          border: 1.5px solid rgba(7, 45, 89, 0.14);
-          border-radius: 16px;
-          box-shadow: 0 4px 12px rgba(7, 45, 89, 0.06);
+          border: 1.5px solid rgba(7, 45, 89, 0.16);
+          border-radius: 18px;
+          color: #072D59;
+        }
+        .wh-preset-spotlight {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+          gap: 14px;
+        }
+        .wh-preset-card {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 14px;
+          padding: 16px 18px;
+          border-radius: 18px;
+          background: #FFFFFF;
+          border: 1.5px solid rgba(7, 45, 89, 0.16);
           color: #072D59;
         }
         .wh-folders-stage {
@@ -524,7 +561,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
           </div>
 
           {/* Right Header Controls */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
             <div
               style={{
                 display: 'flex',
@@ -536,12 +573,37 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                 border: '1px solid rgba(219, 242, 252, 0.25)',
                 fontSize: '11.5px',
                 fontWeight: 600,
+                fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                fontVariantNumeric: 'tabular-nums',
                 color: '#DBF2FC',
               }}
             >
               <HardDrive size={13} style={{ color: '#FD6E8E' }} />
               <span>{savedMapsList.length} Kota Tersimpan</span>
             </div>
+
+            {desktopBridge && (
+              <button
+                type="button"
+                data-testid="worldhub-open-saves-folder"
+                onClick={handleOpenSavesFolder}
+                className="btn-3d-pastel-light"
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '6px 14px',
+                  borderRadius: '9999px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+                title="Buka folder penyimpanan disk lokal Documents/Arscity/Saves"
+              >
+                <FolderOpen size={13} strokeWidth={2.2} style={{ color: '#072D59' }} />
+                <span>Buka Folder Save</span>
+              </button>
+            )}
 
             <button
               onClick={() => fileInputRef.current?.click()}
@@ -624,7 +686,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
               </span>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               {savedMapsList.length > 0 && (
                 <button
                   onClick={handleResumeLastCity}
@@ -633,7 +695,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                     display: 'flex',
                     alignItems: 'center',
                     gap: '6px',
-                    padding: '6px 16px',
+                    padding: '7px 16px',
                     borderRadius: '9999px',
                     backgroundColor: '#FD6E8E',
                     border: '2px solid #072D59',
@@ -659,13 +721,121 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                   display: 'flex',
                   alignItems: 'center',
                   gap: '6px',
-                  padding: '6px 14px',
+                  padding: '7px 15px',
                   fontSize: '12px',
                   fontWeight: 700,
                 }}
               >
                 <Plus size={13} strokeWidth={2.5} style={{ color: '#FD6E8E' }} />
-                <span>Kota Baru</span>
+                <span>Buat Kota Kustom</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Studio Featured Nusantara Presets */}
+          <div className="wh-preset-spotlight" data-testid="worldhub-preset-cards">
+            <div className="wh-preset-card">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 800,
+                      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                      padding: '2px 7px',
+                      borderRadius: '9999px',
+                      background: '#072D59',
+                      color: '#DBF2FC',
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    PRESET UNGGULAN
+                  </span>
+                  <span style={{ fontSize: '10px', fontWeight: 700, color: 'rgba(7, 45, 89, 0.72)' }}>
+                    4 Hero Landmark Blender 4.2
+                  </span>
+                </div>
+                <div style={{ fontSize: '15px', fontWeight: 800, letterSpacing: '-0.02em', color: '#072D59' }}>
+                  Koridor Malioboro Yogyakarta
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'rgba(7, 45, 89, 0.72)', marginTop: '3px', fontWeight: 500 }}>
+                  Tugu Nusantara, Gapura, Angkringan, Pendopo Joglo &amp; Ruko Cagar Budaya
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleLoadMalioboro}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '9px 16px',
+                  borderRadius: '12px',
+                  background: '#FD6E8E',
+                  border: '1.5px solid #072D59',
+                  color: '#072D59',
+                  fontSize: '12px',
+                  fontWeight: 800,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <Play size={12} fill="#072D59" stroke="#072D59" />
+                <span>Buka Malioboro</span>
+              </button>
+            </div>
+
+            <div className="wh-preset-card">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '7px', marginBottom: '4px' }}>
+                  <span
+                    style={{
+                      fontSize: '10px',
+                      fontWeight: 800,
+                      fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                      padding: '2px 7px',
+                      borderRadius: '9999px',
+                      background: '#DBF2FC',
+                      color: '#072D59',
+                      border: '1px solid rgba(7, 45, 89, 0.18)',
+                      letterSpacing: '0.04em',
+                    }}
+                  >
+                    SANDBOX 1600M
+                  </span>
+                  <span style={{ fontSize: '10px', fontWeight: 700, color: 'rgba(7, 45, 89, 0.72)' }}>
+                    Pahat Terain &amp; Sungai Bebas
+                  </span>
+                </div>
+                <div style={{ fontSize: '15px', fontWeight: 800, letterSpacing: '-0.02em', color: '#072D59' }}>
+                  Lahan Kosong Standar
+                </div>
+                <div style={{ fontSize: '11.5px', color: 'rgba(7, 45, 89, 0.72)', marginTop: '3px', fontWeight: 500 }}>
+                  Kanvas masterplan tropis bersih untuk merancang kota dari nol
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleLoadEmptyDirect}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '9px 15px',
+                  borderRadius: '12px',
+                  background: '#072D59',
+                  border: '1.5px solid #072D59',
+                  color: '#DBF2FC',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  whiteSpace: 'nowrap',
+                  flexShrink: 0,
+                }}
+              >
+                <Plus size={13} strokeWidth={2.4} style={{ color: '#FD6E8E' }} />
+                <span>Mulai Kosong</span>
               </button>
             </div>
           </div>
@@ -679,6 +849,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
               action="none"
               width={310}
               tone="light"
+              appear={false}
               files={folder1Files}
               onFileSelect={(file) => {
                 if (file.id === 'preset-malioboro') {
@@ -708,6 +879,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
               action="none"
               width={310}
               tone="light"
+              appear={false}
               files={folder2Files}
               onAdd={handleCreateNewCitySlot}
               onFileSelect={(file) => {
@@ -724,9 +896,9 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
               label="Berkas Proyek & CAD"
               art="none"
               action="none"
-              labelPlacement="top-left"
               width={310}
               tone="light"
+              appear={false}
               files={folder3Files}
               onFileSelect={(file) => {
                 if (file.id === 'action-import') {
@@ -788,7 +960,7 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
-                      padding: '10px 14px',
+                      padding: '13px 16px',
                       background: '#FFFFFF',
                       border: '1.5px solid rgba(7, 45, 89, 0.16)',
                       borderRadius: '14px',
@@ -802,7 +974,8 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                     >
                       <div
                         style={{
-                          fontSize: '13px',
+                          fontSize: '13.5px',
+                          letterSpacing: '-0.015em',
                           fontWeight: 700,
                           color: '#072D59',
                           whiteSpace: 'nowrap',
@@ -812,7 +985,16 @@ export const WorldHubModal: React.FC<WorldHubModalProps> = ({ isOpen = true, onC
                       >
                         {m.name}
                       </div>
-                      <div style={{ fontSize: '11px', color: 'rgba(7, 45, 89, 0.70)', fontWeight: 500, marginTop: '2px' }}>
+                      <div
+                        style={{
+                          fontSize: '11px',
+                          fontFamily: "var(--font-mono, 'JetBrains Mono', monospace)",
+                          fontVariantNumeric: 'tabular-nums',
+                          color: 'rgba(7, 45, 89, 0.72)',
+                          fontWeight: 600,
+                          marginTop: '3px',
+                        }}
+                      >
                         {m.buildingCount} Gedung • {m.roadCount} Jalan • {formatDateShort(m.updatedAt)}
                       </div>
                     </div>
